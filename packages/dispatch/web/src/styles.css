@@ -563,6 +563,13 @@ html[data-issue-page-drawn]
   mask-image: linear-gradient(to right, transparent, #000 2.5rem);
 }
 
+@media (width < 80rem) and (any-pointer: coarse) {
+  [data-plan-row] button[data-plan-edit] {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+}
+
 [data-plan-words] .dispatch-markdown pre[data-more="left right"] {
   mask-image: linear-gradient(
     to right,

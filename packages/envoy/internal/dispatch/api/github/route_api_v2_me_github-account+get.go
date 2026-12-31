@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -27,5 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
 		RefusalForm: core.RefusalProblem,
+		Going:       goingapi.Declared{LeftOut: "only a verified browser sign-in may read it, and the bar never calls as one"},
 	}
 })

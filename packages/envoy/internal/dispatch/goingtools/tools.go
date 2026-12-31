@@ -135,9 +135,6 @@ func Lookup(name string) (Tool, bool) {
 	if write, bound := fieldWrites[name]; bound {
 		return write.tool(spec), true
 	}
-	if rows, bound := readRoutes[name]; bound {
-		return Tool{Spec: spec, Routes: rows}, true
-	}
 	if rows, bound := writeRoutesV2[name]; bound {
 		return Tool{Spec: spec, Routes: rows}, true
 	}

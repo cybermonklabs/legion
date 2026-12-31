@@ -121,6 +121,9 @@ test("the Approvals menu explains both modes and what waits in each, and Auto-re
     expect(waits.textContent).toContain(
       "A close of an issue that has an open ask or a claim, because the close also withdraws the ask and releases the claim."
     );
+    expect(waits.textContent).toContain(
+      "A move of an issue to the backlog, the icebox or triage, or the removal of its legion label, while work beneath it is under way or a session claims an issue beneath it, because the change stops that work."
+    );
     expect(waits.textContent).toContain("Reads never wait.");
     await user.click(auto);
     expect(modes).toEqual(["auto_review"]);

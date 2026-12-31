@@ -90,6 +90,7 @@ export interface RowView {
   readonly quote: string | undefined;
   readonly row: number;
   readonly sentence: readonly Part[];
+  readonly spec: string | undefined;
   readonly summary: string | undefined;
   readonly values: readonly ValueView[];
 }
@@ -596,6 +597,7 @@ function classView(
     newIssue: undefined,
     quote: undefined,
     row: row.row,
+    spec: undefined,
     summary: undefined,
     values: [],
   };
@@ -642,10 +644,10 @@ function classView(
       const parent = typeof after.parent === "string" ? [reader.issue(after.parent)] : [];
       const under = parent.length === 0 ? [] : [text(`in ${row.item}, under`), ...parent];
       const where = under.length === 0 ? [text(`in ${row.item}`)] : under;
+      const made = { ...base, chips, spec: textOf(after.spec) };
       if (row.created === undefined && row.state === "waiting") {
         return {
-          ...base,
-          chips,
+          ...made,
           newIssue: {
             assigneeDefault: !namesAssignee(row.arguments),
             parent,
@@ -657,8 +659,7 @@ function classView(
       }
       if (row.created === undefined) {
         return {
-          ...base,
-          chips,
+          ...made,
           sentence: [
             text(row.state === "done" ? "Filed" : "File"),
             text(`“${reader.newTitle(row)}”`),
@@ -667,8 +668,7 @@ function classView(
         };
       }
       return {
-        ...base,
-        chips,
+        ...made,
         sentence: [
           text("Filed"),
           { key: row.created, kind: "new", row: row.row, title: reader.newTitle(row) },

@@ -40,6 +40,7 @@ const (
 
 var (
 	recordID    = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	twoPartName = regexp.MustCompile(`^([A-Za-z0-9][\w.-]*)/([\w.-]*[A-Za-z0-9])$`)
 	numberToken = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
 	pageNouns   = map[string]string{"issues": "issue", "projects": "project", "agents": "agent session", "blocks": "block"}
 )
@@ -529,13 +530,32 @@ func (f *filler) named(s *slot) ([]string, error) {
 	case "block":
 		return nil, nil
 	}
-	var named []string
+	named := f.partsNamed(s.name)
 	for _, id := range recordID.FindAllString(f.said, -1) {
 		if !slices.Contains(named, id) {
 			named = append(named, id)
 		}
 	}
 	return named, nil
+}
+
+func (f *filler) partsNamed(name string) []string {
+	segments := strings.Split(f.operation.Pattern, "/")
+	for at := 1; at < len(segments); at++ {
+		part := slices.Index([]string{segments[at-1], segments[at]}, "{"+name+"}")
+		if part < 0 || !strings.HasPrefix(segments[at-1], "{") || !strings.HasPrefix(segments[at], "{") {
+			continue
+		}
+		var named []string
+		for _, word := range strings.Fields(f.said) {
+			found := twoPartName.FindStringSubmatch(strings.Trim(word, "\"'“”‘’()[],.;:?!"))
+			if found != nil && !slices.Contains(named, found[1+part]) {
+				named = append(named, found[1+part])
+			}
+		}
+		return named
+	}
+	return nil
 }
 
 func (f *filler) describeIssues(s *slot) error {
@@ -935,7 +955,7 @@ func (f *filler) settleField(field field, found answers) error {
 		return nil
 	case fillOther:
 		if field.required {
-			return askError{question: cannotFill}
+			return askError{question: f.fieldAsk(field)}
 		}
 		return f.leave(f.leftOut(field))
 	}
@@ -1008,6 +1028,9 @@ func (f *filler) call() (goingapi.Call, error) {
 		call.Body = f.body
 	}
 	if _, _, err := f.catalogue.Resolve(call); err != nil {
+		if f.read {
+			return goingapi.Call{}, askError{question: cannotResolveRead}
+		}
 		return goingapi.Call{}, askError{question: cannotResolve}
 	}
 	return call, nil

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -129,7 +128,7 @@ func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
 			faulty.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 				core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 			})
-			(*api.ServerGoingWritesForTest(w.Server)) = faulty
+			testserver.GoingWritesOf(w.Server).Put(faulty)
 			_, listener := testserver.AgentOf(w.Server, t.Context())
 			claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
 			if refusal != nil || claim.Run == nil || len(claim.Run.Rows) != 1 {

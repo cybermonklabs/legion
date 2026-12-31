@@ -160,9 +160,7 @@ func TestAnEditMadeBetweenTheCheckAndTheWriteIsNotWrittenOver(t *testing.T) {
 	t.Parallel()
 	c, comment := startCommentEdit(t)
 	edits := c.EditBeforeTheWrite(t, comment, "Alice's later words.")
-	if _, err := c.CarryOutInThisProcess(t, c.Step); err != nil {
-		t.Fatalf("carry out the comment edit: %v", err)
-	}
+	c.CarryOut(t, c.Step)
 	if body := c.CommentBody(t, comment); edits.Load() != 1 || body != "Alice's later words." {
 		t.Fatalf("after %d edits the comment holds %q, want the words written after the check kept", edits.Load(), body)
 	}

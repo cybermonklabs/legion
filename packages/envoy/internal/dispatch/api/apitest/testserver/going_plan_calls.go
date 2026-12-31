@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -34,20 +33,6 @@ func (c CommandCallRun) CarryOut(t *testing.T, step int) agentwire.CallAnswer {
 		t.Fatalf("carry out the call row at step %d: %v", step, err)
 	}
 	return answer
-}
-
-// CarryOutInThisProcess carries out the run's first row through a listener in this process, not
-// over the agent socket. A test that sets the server's write routes just before the call uses it:
-// the call then reads those routes on the test's own goroutine, after the test set them. Over the
-// socket, a goroutine of the listener reads them, and the race detector sees no order between the
-// two.
-func (c CommandCallRun) CarryOutInThisProcess(t *testing.T, step int) (agentwire.CallAnswer, error) {
-	t.Helper()
-	row := c.Run.Rows[0]
-	_, listener := AgentOf(c.W.Server, t.Context())
-	answer, refusal := core.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
-		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-	return answer, apitest.WireError(refusal)
 }
 
 func (c CommandCallRun) Comments(t *testing.T, words string) int {
@@ -86,7 +71,7 @@ func (c CommandCallRun) CommentBody(t *testing.T, comment string) string {
 
 func (c CommandCallRun) EditBeforeTheWrite(t *testing.T, comment, words string) *atomic.Int32 {
 	t.Helper()
-	canonical, edits, edited := (*api.ServerGoingWritesForTest(c.W.Server)), new(atomic.Int32), http.NewServeMux()
+	canonical, edits, edited := GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), http.NewServeMux()
 	edited.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		if edits.Add(1) == 1 {
 			apitest.RequireCommandStatus(t, "Alice edits the comment after the bar checked it", apitest.DispatchRequest(t, c.W.Alice, http.MethodPatch,
@@ -94,7 +79,7 @@ func (c CommandCallRun) EditBeforeTheWrite(t *testing.T, comment, words string) 
 		}
 		canonical.ServeHTTP(rw, r)
 	})
-	(*api.ServerGoingWritesForTest(c.W.Server)) = edited
+	GoingWritesOf(c.W.Server).Put(edited)
 	return edits
 }
 
