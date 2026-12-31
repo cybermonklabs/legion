@@ -606,7 +606,11 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *core.PlanBackend,
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}
-		if newer || !goingplan.SameValue(values[field], effect.After[field]) || (effect.Kind == "create" && issue.ClosedAt != nil) {
+		now, wrote := values[field], effect.After[field]
+		if field == "components" {
+			now, wrote = goingOwnComponents(now), goingOwnComponents(wrote)
+		}
+		if newer || !goingplan.SameValue(now, wrote) || (effect.Kind == "create" && issue.ClosedAt != nil) {
 			line.Fields = append(line.Fields, keptGoingField(field, writer))
 			continue
 		}
@@ -670,6 +674,8 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *core.PlanBackend,
 				return goingplan.Call{}, nil, err
 			}
 			m.Rank = &rank
+		case field == "components":
+			body[field] = goingOwnComponents(value)
 		case field == "advances":
 			body["advances_revision"] = json.RawMessage(strconv.FormatInt(issue.AdvancesRevision, 10))
 			body[field] = value
@@ -682,6 +688,14 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *core.PlanBackend,
 		return goingplan.Call{}, m, nil
 	}
 	return goingplan.Call{Method: http.MethodPatch, Path: path, Body: core.GoingValue(body)}, m, nil
+}
+
+func goingOwnComponents(value json.RawMessage) json.RawMessage {
+	var components model.IssueComponents
+	if json.Unmarshal(value, &components) != nil || (components.InheritedFrom == nil && components.Mode != "inherit") {
+		return value
+	}
+	return json.RawMessage(`{"mode":"inherit"}`)
 }
 
 func goingSetDifference(a, b []string) []string {
