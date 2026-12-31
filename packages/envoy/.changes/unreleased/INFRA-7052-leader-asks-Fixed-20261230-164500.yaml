@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Four more reads of the listener and of the `presence` package now ask again, for up to one second,
+  when a NATS server that knows no leader of the stream answers first. Before, one such answer
+  refused a CI webhook with HTTP 503 (with `ENVOY_CI_COPIES` on), left the proof out of the answer to a
+  session's registration, or failed `presence.ReadSession`. `presence.ReadSession` also no longer takes
+  the answer of a server that is still starting and holds nothing, which made a present session read as
+  absent. When no leader answers in that second, each read answers as before.
+time: 2026-12-30T16:45:00Z
+custom:
+  Issue: INFRA-7052

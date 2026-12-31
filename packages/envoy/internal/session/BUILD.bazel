@@ -171,7 +171,7 @@ go_test(
 )
 
 # session_test compiles with testhooks, so only this target runs what the package compiles without it
-# (nohooks.go).
+# (nohooks.go and move_heard_nohooks.go).
 # keep
 go_test_part(
     name = "session_untagged_test",
