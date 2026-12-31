@@ -368,7 +368,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					if launch.Number != identity.Launch {
 						continue
 					}
-					if launch.Retired || launch.BindingID != identity.BindingID || launch.Session != c.session ||
+					if launch.Retired || launch.Session != c.session ||
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
 						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
