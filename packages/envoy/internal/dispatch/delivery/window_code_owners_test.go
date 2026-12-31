@@ -1443,9 +1443,10 @@ func TestNewHeadsAreChosenBeforeTheBootstrapBacklog(t *testing.T) {
 
 // A head whose last read of its files failed keeps a place in each pass of the file step, however
 // many heads with no failure wait: a branch rewritten before every pass leaves as many lists to read
-// again as the step reads, and a failed head sorts after each of them. #20's read failed, and 101
-// approved heads with no list wait for the step's 100 places. The reserved place comes first in its
-// group, so a pass that runs out of time after two reads still reads #20.
+// again as the step reads, and a failed head sorts after each of them. #20's read failed, and 100
+// approved heads whose lists a rewrite dropped wait with it for the step's 100 places. The reserved
+// place comes before the dropped lists, after the heads never read, so a pass that runs out of time
+// after two reads still reads #20.
 //
 // Fails where every place goes first to the heads with no failure: #20 is left out of every pass.
 // Fails too where the reserved place comes last: the pass ends before it reads #20.
@@ -1470,6 +1471,13 @@ func TestAFailedFileReadKeepsAPlaceInAFullPass(t *testing.T) {
 		values ($1, 20, 'head-20', 'main', clock_timestamp())`, repo); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+		select repo, number, head_sha, base_ref, '{}', '', clock_timestamp() - interval '1 hour'
+		from pull_request_heads where repo = $1 and number > 20`, repo); err != nil {
+		t.Fatal(err)
+	}
+	markWindowMove(t, r, false, nil)
 	_, heads, _, err := r.passFileHeads(ctx, repo)
 	if err != nil || len(heads) != windowFileReads {
 		t.Fatalf("chosen heads = %d, err = %v; want %d", len(heads), err, windowFileReads)
