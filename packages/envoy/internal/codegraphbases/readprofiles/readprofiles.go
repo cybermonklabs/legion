@@ -16,9 +16,11 @@ import (
 const Setting = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES"
 
 // Parse reads value, comma-separated owner=PROFILE entries, into a map from owner to profile.
-// Each owner is a GitHub login in lower case and is named once; several owners may name one
-// profile. It checks only the form of each profile name: the caller holds the names to its own
-// broker rules. An empty value is an empty map.
+// Each owner is a GitHub login in lower case and is named once. The scheduler asks for each grant
+// with no target, which the broker refuses for a token profile of more than one account, so each
+// owner needs a profile of its own account; the broker, not Parse, holds that rule. Parse checks
+// only the form of each profile name: the caller holds the names to its own broker rules. An empty
+// value is an empty map.
 func Parse(value string) (map[string]string, error) {
 	profiles := map[string]string{}
 	if strings.TrimSpace(value) == "" {

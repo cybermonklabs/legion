@@ -708,7 +708,8 @@ With broker-backed serving (`githubReadBrokerProfile`), which leaves the App uns
 
 To read through the broker's airlock proxy, set `DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES` and `DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE` on the scheduler entry, and set `agentSecretsUrl`, `agentSecretsAudience`, `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap`.
 `DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES` holds comma-separated `owner=PROFILE` entries, such as `example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ`: for each GitHub owner, the profile with which the scheduler reads that owner's repositories.
-Each owner is a GitHub login in lower case and is named once; several owners can name one profile.
+Each owner is a GitHub login in lower case and is named once.
+The scheduler asks for each grant with no target, and the broker refuses that for a token profile that names more than one account, so give each owner a profile of that owner's account alone.
 Each repository in `DISPATCH_CODEGRAPH_PRIVATE_SOURCES` must be a normalized `github.com/<owner>/<name>`, in lower case and with no `.git` suffix, and needs an entry for its owner.
 The component refuses, as Dispatch refuses at startup, a malformed entry, an owner in upper case or named twice, a reserved profile name, the builder's profile, a private source that is not normalized or whose owner no entry names, and a missing service.
 The scheduler pod then gets `DISPATCH_AGENT_SECRETS_URL`, `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL`, a token projected for its own ServiceAccount (`DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`) and the airlock's certificate (`DISPATCH_BROKER_CA_FILE`).
