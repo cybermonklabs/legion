@@ -64,6 +64,9 @@ It reads Dispatch until a staging that holds the planted head has ended, and fai
 8. Run TRAIN's full suite at the 2a staging commit:
 `python3 -I $R parts --commit <2a sha>`, then `python3 -I $R launch --commit <2a sha> --max-jobs <n>`.
 If the bot deletes its staging branch before the parts end, first push the commit to a branch of your own, so that each Job can fetch it.
+Before `launch`, compare agent-infra's `dispatch/build-tester/native-job.json` of the serving release with the parts' environment for the tests tagged `requires-docker` or `requires-userns`.
+On 2026-12-31 both ran in legion-remote-test's pod runner with no sandbox runtime, no Docker daemon and host user namespaces, so the parts take no `--grade-docker`; the dry run's `parts.json` keeps that comparison under `tagged_tests`.
+If the bot's template has changed, run those tests in parts of their own with the matching `--class` or `--grade-docker`.
 
 9. `python3 -I $R status --commit <2a sha>` must exit 0: every test of the query in exactly one stored run record.
 It writes `train-runs.json` and prints the `--train-run` arguments.
@@ -71,7 +74,8 @@ It writes `train-runs.json` and prints the `--train-run` arguments.
 10. Build the judge at lane Checkers5's pushed commit, `python3 -I $R judge-build --ref <commit>`, since the pod runs no `go build`.
 
 11. Judge:
-`python3 -I $R judge --name real --judge-bin <binary> --group <2a sha> --planted <2b sha> --train-runs $W/train/<2a sha 12>/train-runs.json --objects gs://theorem-build-io/out/legion/ --query-dir $W/qd --cluster theorem-multikueue --project theorem-agent-infra --namespace builds --principal <the bot's identity in the audit log>`.
+`python3 -I $R judge --name real --judge-bin <binary> --group <2a sha> --planted <2b sha> --train-runs $W/train/<2a sha 12>/train-runs.json --objects gs://theorem-build-io/out/legion/ --query-dir $W/qd --cluster theorem-multikueue --project theorem-agent-infra --namespace builds --principal 'serviceAccount:theorem-agent-infra.svc.id.goog[dispatch/dispatch]'`.
+That principal follows the form the audit log gives other Workload Identity accounts; before the run, read the identity of the first bot Job create with `gcloud logging read 'protoPayload.methodName="io.k8s.batch.v1.jobs.create" AND protoPayload.resourceName:"namespaces/builds/jobs/mbb-"' --project theorem-agent-infra --format='value(protoPayload.authenticationInfo.principalEmail)'`, and use what it prints if it differs.
 `judge-real.json` keeps the exit, the output and the judge's `--record`, which `merge-bot-check build-shadow --from-file` replays.
 
 ## The dry run of 2026-12-31
