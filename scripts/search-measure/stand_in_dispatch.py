@@ -46,8 +46,8 @@ _ROUTES = (
     _Route("/api/v2/comments/{id}", "COMMENT_NOT_FOUND"),
     _Route("/api/v2/asks/{id}", "ASK_NOT_FOUND"),
     _Route("/api/v2/search-coverage"),
-    _Route("/api/v2/search-results", keys=_LIST | {"q", "project", "keywords_only"}, most=50),
-    _Route("/api/v2/search-records", keys=_LIST | {"from", "to", "caller_kind", "after"}, most=500),
+    _Route("/api/v2/search-results", keys=_LIST | {"q", "project", "author", "from", "keywords_only"}, most=50),
+    _Route("/api/v2/search-records", keys=_LIST | {"from", "to", "caller_kind", "client_prefix", "after"}, most=500),
 )
 
 

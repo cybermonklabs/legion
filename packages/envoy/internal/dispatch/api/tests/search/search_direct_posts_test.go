@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,7 +36,9 @@ import (
 // embed a comment of REL's issue, none of the posts holds a window or a vector. So a search of each
 // post's word that runs its meaning statement, whose query has the vector every window has, of REL
 // and of every project, at the present and at a cut taken after the passes, names none of the posts
-// to bob, bob's agent token, T or carol.
+// to bob, bob's agent token, T or carol. Last, with the meaning vectors filled, the same searches of
+// the present read those vectors (core.MeaningVectorArmsHeader): each finds the comment of REL's
+// issue, whose text holds no word of the query, and none of the posts.
 //
 // Negative controls: with the comment arms' filter (searchCommentOwned) answering true, and the
 // page reading a hit's missing issue key as empty (scanSearchRows fails on a hit of no owner, which
@@ -167,7 +170,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	testserver.SafeHorizon(t, rig.Served)
 	embeddedCut := apitest.DatabaseCut(t, rig.Database)
 	apitest.FillTextVersionsPast(t, rig.Database, embeddedCut)
-	meaningSearch := func(t *testing.T, caller, word, project string, at *asof.Cut) {
+	meaningSearch := func(t *testing.T, caller, word, project string, at *asof.Cut) map[string]bool {
 		t.Helper()
 		query := url.Values{"q": {word}, "limit": {"50"}}
 		if project != "" {
@@ -186,14 +189,17 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 		if answer.Degraded != "" {
 			t.Errorf("%s answered degraded %q, want its meaning statement's answer", what, answer.Degraded)
 		}
+		hits := map[string]bool{}
 		for _, hit := range answer.Results {
+			hits[hit.Kind+" "+hit.ID] = true
 			if found, ok := named[hit.ID]; ok {
 				t.Errorf("%s found %s, a %s hit", what, found, hit.Kind)
 			}
 		}
+		return hits
 	}
 	readers := slices.DeleteFunc(slices.Sorted(maps.Keys(callers)), func(caller string) bool { return caller == "alice" })
-	t.Run("by meaning", func(t *testing.T) {
+	if !t.Run("by meaning", func(t *testing.T) {
 		for _, caller := range readers {
 			t.Run(caller, func(t *testing.T) {
 				t.Parallel()
@@ -203,6 +209,33 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 						for _, project := range []string{"REL", ""} {
 							for _, at := range []*asof.Cut{nil, &embeddedCut} {
 								meaningSearch(t, caller, word, project, at)
+							}
+						}
+					})
+				}
+			})
+		}
+	}) {
+		return
+	}
+
+	apitest.FillMeaningVectors(t, ctx, rig.Database)
+	graphs(t, rig.Database)
+	served := rig.Handler
+	rig.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set(core.MeaningVectorArmsHeader, "on")
+		served.ServeHTTP(w, r)
+	})
+	t.Run("by the meaning vector arms", func(t *testing.T) {
+		for _, caller := range readers {
+			t.Run(caller, func(t *testing.T) {
+				t.Parallel()
+				for _, word := range words {
+					t.Run(word, func(t *testing.T) {
+						t.Parallel()
+						for _, project := range []string{"REL", ""} {
+							if !meaningSearch(t, caller, word, project, nil)["comment "+issueComment] {
+								t.Errorf("%s's search of %q (project %q) by the arms found no comment of REL's issue, which its vector alone answers", caller, word, project)
 							}
 						}
 					})

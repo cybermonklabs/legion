@@ -106,7 +106,7 @@ func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if !s.RequireCommentV2(w, r, id) {
 		return
 	}
 	var answer commentBodyV2

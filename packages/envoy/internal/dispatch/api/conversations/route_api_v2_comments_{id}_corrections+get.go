@@ -23,8 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:       postCorrectionsV2Query{},
 		List:        core.ListBoundsForAPI{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
-		IDs:         v2CommentIDs(),
-		Refusals:    core.ListRefusals(core.PositionRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, commentMissingRefusal, core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal),
+		IDs:         V2CommentIDs(),
+		Refusals:    core.ListRefusals(core.PositionRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, CommentMissingRefusal, core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -28,7 +28,7 @@ import (
 )
 
 var (
-	commentMissingRefusal = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
+	CommentMissingRefusal = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
 
 	deliveryMissingRefusal  = apicode.Refusal{Condition: apicode.DeliveryMissing, Code: apicode.DeliveryNotFound}
 	broadcastMissingRefusal = apicode.Refusal{Condition: apicode.BroadcastMissing, Code: apicode.BroadcastNotFound}
@@ -37,7 +37,7 @@ var (
 var (
 	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
 	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
-	correctionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
+	CorrectionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
 )
 
 var (
@@ -56,7 +56,7 @@ var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id.",
 	contracts.PostHistoryPageLimit, contracts.PostHistoryPageLimit)
 
-func v2CommentIDs() *core.IdRoute {
+func V2CommentIDs() *core.IdRoute {
 	return &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound}
 }
 
@@ -175,7 +175,7 @@ type createBroadcastV2Input struct {
 	SessionIDs []string `json:"session_ids" required:"true"`
 }
 
-func (s *Server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
+func (s *Server) RequireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.RequireHeldV2(w, r, id, "comment", core.CommentHeldSQL, missingCommentV2(id))
 }
 
@@ -292,7 +292,7 @@ func (s *Server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request
 	if !s.AdmitsDirectPostRead(w, r) {
 		return
 	}
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.answerPostCorrectionsV2(w, r, refs.ItemComment)
@@ -363,7 +363,7 @@ func (s *Server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := core.V2Body[createCommentDeliveryInput](r)

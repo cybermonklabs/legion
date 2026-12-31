@@ -56,6 +56,7 @@ go_library(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/pgdsn/pgdsnflag",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

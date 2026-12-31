@@ -407,6 +407,7 @@ export function codexConversations() {
     const roleClaims: { readonly role: string; readonly session_id: string }[] = []
     const sends: { readonly from: unknown; readonly to: unknown; readonly message: unknown }[] = []
     let gap: EnvoyGapKey | undefined
+    let hasGapWithoutKey = false
     let firstRegistration = 0
     let refusesRegistrations = false
     let refusesReleases = false
@@ -486,13 +487,15 @@ export function codexConversations() {
             confirmedGaps.push({ ...gap })
             gap = undefined
           }
+          const withoutKey = hasGapWithoutKey ? { gap: true } : {}
+          hasGapWithoutKey = false
           return Response.json({
             ...interest,
             session_id: asking,
             topics: read.body["topics"],
             delivery: {
               ...consumerDelivery(asking),
-              ...(gap === undefined ? {} : { gap: true, gap_key: gap }),
+              ...(gap === undefined ? withoutKey : { gap: true, gap_key: gap }),
             },
           })
         }
@@ -1156,6 +1159,9 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
       firstRegistration: () => registrations[firstRegistration],
       reportGap: (loss: EnvoyGapKey): void => {
         gap = loss
+      },
+      reportGapWithoutKey: (): void => {
+        hasGapWithoutKey = true
       },
       rollout: (of: Omit<RolloutStart, "thread"> & Partial<Pick<RolloutStart, "thread">>) => {
         const rollout = writeRollout(home, { thread, ...of })

@@ -44,13 +44,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			},
 		},
 		Scope:          core.ScopeSessionForAPI,
-		IDs:            v2CommentIDs(),
+		IDs:            V2CommentIDs(),
 		SessionOwnsKey: true,
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&Server{Server: apiMoveServer}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
+			core.UndeclaredKeyRefusal, CommentMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
 			core.MentionInvalidRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, core.TargetMissingRefusal,
 			core.QuoteAmbiguousRefusal, core.ActingSessionMismatchRefusal, definitionLateRefusal,
 			{Condition: apicode.DirectReplyToAnOwnedComment, Code: apicode.CommentNotDirect},

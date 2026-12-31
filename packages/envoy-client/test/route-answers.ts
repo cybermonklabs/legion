@@ -93,7 +93,7 @@ export function instance(raw: Schema, extent: Extent, depth = 0, held = document
     const values = branchesOf(schema, held);
     if (values.length > 1) {
       throw new Error(
-        `a union of ${values.length} branches below an answer's top: an instance writes one of them, and answersOf splits only the top`
+        `a union of ${values.length} branches below an answer's members: an instance writes one of them, and answersOf splits only the top and its members`
       );
     }
     return values[0] === undefined ? null : instance(values[0], extent, depth, held);
@@ -156,6 +156,26 @@ function answerSchema(route: string, status: number): Schema {
   return schema;
 }
 
+function memberBranches(part: Schema, held: OpenApiDocument): Schema[] {
+  const schema = resolved(part, held);
+  const properties = (schema.properties ?? {}) as Record<string, Schema>;
+  const union = Object.entries(properties).find(
+    ([, member]) => branchesOf(member, held).length > 1
+  );
+  if (union === undefined) return [part];
+  const [name, member] = union;
+  const { anyOf, oneOf } = resolved(member, held);
+  const nulls = ((anyOf ?? oneOf) as Schema[]).filter(
+    (branch) => resolved(branch, held).type === "null"
+  );
+  return branchesOf(member, held).flatMap((branch) =>
+    memberBranches(
+      { ...schema, properties: { ...properties, [name]: { anyOf: [branch, ...nulls] } } },
+      held
+    )
+  );
+}
+
 export interface DeclaredAnswer {
   readonly status: number;
   readonly branch: number;
@@ -173,7 +193,8 @@ export function answersOf(route: string): DeclaredAnswer[] {
     const schema = answerSchema(route, status);
     const top = resolved(schema, held);
     const branches = (top.anyOf ?? top.oneOf) as Schema[] | undefined;
-    for (const [branch, part] of (branches ?? [schema]).entries()) {
+    const parts = (branches ?? [schema]).flatMap((part) => memberBranches(part, held));
+    for (const [branch, part] of parts.entries()) {
       out.push({ status, branch, schema: part, held });
     }
   }

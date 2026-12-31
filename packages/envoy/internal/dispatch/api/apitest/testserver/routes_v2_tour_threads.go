@@ -38,6 +38,11 @@ func threadsTourSteps() []TourStep {
 			http.StatusCreated)
 	}
 	issueKey := func(t *testing.T, tour *RouteTour) string { return tour.Issue(t).Key }
+	threadFollower := func(session func() string) func(*testing.T, *RouteTour) TourRequest {
+		return func(t *testing.T, tour *RouteTour) TourRequest {
+			return TourRequest{Path: map[string]string{"id": comment(t, tour), "session_id": session()}, As: alice}
+		}
+	}
 	commentState := func(name string, object func(*testing.T, *RouteTour) string, body map[string]any) TourStep {
 		return TourStep{
 			Method: http.MethodPut, Pattern: "/comments/{id}/state", Name: name, Status: http.StatusOK,
@@ -85,6 +90,16 @@ func threadsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/comments/{id}/followers", Status: http.StatusOK,
 			Setup: on("id", comment, nil, nil, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/comments/{id}/followers/{session_id}", Status: http.StatusOK,
+			Setup:   threadFollower(func() string { return "session-tour-follower-" + uuid.NewString()[:8] }),
+			Missing: commentMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/comments/{id}/followers/{session_id}", Status: http.StatusNoContent,
+			Setup:   threadFollower(func() string { return apitest.TourSession }),
+			Missing: commentMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/comments/{id}/body", Status: http.StatusOK,

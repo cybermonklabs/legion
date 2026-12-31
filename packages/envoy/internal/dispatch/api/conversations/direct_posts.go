@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -151,10 +152,10 @@ func directAttemptAsCommitted(deliveries []model.CommentDelivery) []model.Commen
 }
 
 func (input directPostInput) Comment() core.CommentInput {
-	return core.CommentInput{
+	return core.CommentInput{CommentCreate: posts.CommentCreate{
 		Body: input.Body, ReplyTo: input.ReplyTo, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
 		Mentions: input.Mentions, Delivery: input.Delivery,
-	}
+	}}
 }
 
 func (s *Server) AdmitsDirectPostRead(w http.ResponseWriter, r *http.Request) bool {
@@ -405,17 +406,7 @@ func DirectPostWriteRefusal(ctx context.Context, q core.Queryer, id string) erro
 	return nil
 }
 
-type DirectReplyInput struct {
-	Actor          *model.Actor                       `json:"actor"`
-	Attempt        int                                `json:"attempt" required:"true"`
-	Body           *string                            `json:"body"`
-	Error          *string                            `json:"error"`
-	Target         *string                            `json:"target"`
-	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
-	ReplyToBlock   *string                            `json:"reply_to_block"`
-	Quote          *string                            `json:"quote"`
-	Occurrence     *int                               `json:"occurrence"`
-}
+type DirectReplyInput CommentReplyInput
 
 func (s *Server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -432,12 +423,7 @@ func (s *Server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.CommentNotDirect, "comment "+id+" belongs to an issue or a document: answer it at "+route)
 		return
 	}
-	input := core.V2Body[DirectReplyInput](r)
-	reply := CommentReplyInput{
-		Actor: input.Actor, Target: input.Target, Attempt: input.Attempt, Body: input.Body, Error: input.Error,
-		CommandOutcome: input.CommandOutcome, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
-	}
-	s.answerCommentDelivery(w, r, reply, core.V2Query[commentRepliesV2Query](r).FollowUp, nil)
+	s.answerCommentDelivery(w, r, CommentReplyInput(core.V2Body[DirectReplyInput](r)), core.V2Query[commentRepliesV2Query](r).FollowUp, nil)
 }
 
 type agentCommentsQuery struct {

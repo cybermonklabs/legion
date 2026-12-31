@@ -42,10 +42,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		}},
 		Shape:          core.RouteShape{Status: http.StatusOK, Response: core.AcceptedCommentDelivery{}},
 		Scope:          core.ScopeSessionForAPI,
-		IDs:            v2CommentIDs(),
+		IDs:            V2CommentIDs(),
 		SessionOwnsKey: true,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, deliveryMissingRefusal, core.EnvoyUnreachableRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, deliveryMissingRefusal, core.EnvoyUnreachableRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},

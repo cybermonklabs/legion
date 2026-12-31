@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -133,8 +134,10 @@ func (s *Server) IssueMessageComment(ctx context.Context, q Queryer, key string,
 		}
 	}
 	comment := CommentInput{
-		Body: input.Body, ReplyTo: input.InReplyTo, ReplyToBlock: input.InReplyToBlock, Quote: input.Quote,
-		Occurrence: input.Occurrence, Actor: input.Actor, Urgency: input.Urgency,
+		CommentCreate: posts.CommentCreate{
+			Body: input.Body, ReplyTo: input.InReplyTo, ReplyToBlock: input.InReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
+		},
+		Actor: input.Actor, Urgency: input.Urgency,
 	}
 	if target != nil {
 		comment.Mentions = []struct {

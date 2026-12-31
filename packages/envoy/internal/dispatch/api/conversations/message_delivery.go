@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -98,14 +99,8 @@ func (s *Server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 const roleHolderWait = roleholder.KeptRoleWindow
 
 type MessageReplyInput struct {
-	Actor          *model.Actor                       `json:"actor"`
-	Attempt        int                                `json:"attempt" required:"true"`
-	Body           *string                            `json:"body"`
-	Error          *string                            `json:"error"`
-	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
-	InReplyToBlock *string                            `json:"in_reply_to_block"`
-	Quote          *string                            `json:"quote"`
-	Occurrence     *int                               `json:"occurrence"`
+	posts.MessageReply
+	Actor *model.Actor `json:"actor"`
 }
 
 func (s *Server) replyMessage(w http.ResponseWriter, r *http.Request) {
@@ -135,8 +130,11 @@ func (input MessageReplyInput) CommentReply(ctx context.Context, q core.Queryer,
 	}
 	target, err := core.MessageMention(ctx, q, message)
 	return CommentReplyInput{
-		Actor: input.Actor, Target: target, Attempt: input.Attempt, Body: input.Body, Error: input.Error, CommandOutcome: input.CommandOutcome,
-		ReplyToBlock: input.InReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
+		CommentReply: posts.CommentReply{
+			Target: target, Attempt: input.Attempt, Body: input.Body, Error: input.Error,
+			ReplyToBlock: input.InReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
+		},
+		Actor: input.Actor, CommandOutcome: (*model.SessionAnswerCommandOutcome)(input.CommandOutcome),
 	}, err
 }
 

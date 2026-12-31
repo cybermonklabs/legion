@@ -1,7 +1,9 @@
 package store
 
 import (
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -65,5 +67,44 @@ func TestTheCopyBatchSizeFollowsItsHold(t *testing.T) {
 	}
 	if rows != ceiling {
 		t.Errorf("ten fast batches from the floor left the size at %d, want the ceiling %d", rows, ceiling)
+	}
+}
+
+// TestABatchOfMovedPostsWaitsAMinuteForAHeldLock: production's writers hold locks for many seconds
+// while the copy runs, so a batch whose lock another writer holds for 59 seconds still commits, and
+// one whose lock is held for good fails within two seconds after the minute, with the lock's own
+// error. Production change that fails it: a patience of ten seconds.
+func TestABatchOfMovedPostsWaitsAMinuteForAHeldLock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		held    time.Duration
+		commits bool
+	}{
+		{"held for 59 seconds", 59 * time.Second, true},
+		{"held for good", time.Hour, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				_, err := retryMovedPostsBatch(t.Context(), "the test", movedPostsPatience, func() error {
+					if time.Since(began) < row.held {
+						return ErrLockBound
+					}
+					return nil
+				})
+				stood := time.Since(began)
+				if row.commits {
+					if err != nil {
+						t.Fatalf("a batch whose lock was held for %s failed after %s: %v", row.held, stood, err)
+					}
+					return
+				}
+				if !errors.Is(err, ErrLockBound) || stood < time.Minute || stood > time.Minute+2*time.Second {
+					t.Fatalf("a batch whose lock was held for good ended after %s with %v, want the lock's error a minute after its start", stood, err)
+				}
+			})
+		})
 	}
 }

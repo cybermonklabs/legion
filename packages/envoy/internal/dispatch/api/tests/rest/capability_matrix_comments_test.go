@@ -169,6 +169,9 @@ func TestADirectPostIsJudgedAsItsWritesWhileNoProjectIsPrivate(t *testing.T) {
 			for _, each := range family.cases {
 				if post := each.targets["comment"]; post == matrixUnreadPost || post == matrixReadersPost {
 					each.want = matrixReadersPostWant
+					if strings.HasSuffix(each.tool, "follow") {
+						each.want = matrixFollowPostWant
+					}
 					capabilityMatrixRig{CapabilityRig: rig.CapabilityRig, class: class}.Run(t, each)
 				}
 			}
@@ -546,6 +549,7 @@ var (
 		map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})
 	matrixReadersPostWant = matrixIssuesWant(apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
 		map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})
+	matrixFollowPostWant = matrixAskFollowWant(apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"), matrixUnreadableTarget)
 )
 
 var capabilityMatrixCommentsCases = []capabilityMatrixCase{
@@ -807,6 +811,52 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_resolve_comment", state: "direct-post-its-caller-reads",
 		targets: map[string]string{"comment": matrixReadersPost},
 		want:    matrixReadersPostWant},
+
+	{tool: "dispatch_follow", state: "open-comment",
+		targets: map[string]string{"comment": matrixOpenComment},
+		want:    matrixAskFollowWant(apitest.WantAllowed(), nil)},
+	{tool: "dispatch_follow", state: "comment-in-an-asks-thread",
+		targets: map[string]string{"comment": matrixAskThreadComment},
+		want:    matrixAskFollowWant(apitest.WantDenied("ASK_THREAD"), nil)},
+	{tool: "dispatch_follow", state: "comment-for-another-session",
+		targets: map[string]string{"comment": matrixOpenCommentForActor}, policy: map[string]any{"actor": matrixOtherSession},
+		added: map[string]any{"actor": matrixOtherSession},
+		want:  matrixAskFollowWant(apitest.WantDenied("ACTOR_SESSION_MISMATCH"), nil)},
+	{tool: "dispatch_follow", state: "direct-post-its-caller-does-not-read",
+		targets: map[string]string{"comment": matrixUnreadPost},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
+	{tool: "dispatch_follow", state: "direct-post-its-caller-reads",
+		targets: map[string]string{"comment": matrixReadersPost},
+		want:    matrixFollowPostWant},
+	{tool: "dispatch_follow", state: "missing-comment",
+		targets: map[string]string{"comment": capabilityMissingID},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
+	{tool: "dispatch_follow", state: "private-comment",
+		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate), unseen: &matrixUnseenTarget},
+
+	{tool: "dispatch_unfollow", state: "comment-never-followed",
+		targets: map[string]string{"comment": matrixDocumentComment},
+		want:    matrixAskFollowWant(apitest.WantAllowed(), nil)},
+	{tool: "dispatch_unfollow", state: "comment-in-an-asks-thread",
+		targets: map[string]string{"comment": matrixAskThreadComment},
+		want:    matrixAskFollowWant(apitest.WantDenied("ASK_THREAD"), nil)},
+	{tool: "dispatch_unfollow", state: "comment-for-another-session",
+		targets: map[string]string{"comment": matrixOpenCommentForActor}, policy: map[string]any{"actor": matrixOtherSession},
+		added: map[string]any{"actor": matrixOtherSession},
+		want:  matrixAskFollowWant(apitest.WantDenied("ACTOR_SESSION_MISMATCH"), nil)},
+	{tool: "dispatch_unfollow", state: "direct-post-its-caller-does-not-read",
+		targets: map[string]string{"comment": matrixUnreadPost},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
+	{tool: "dispatch_unfollow", state: "direct-post-its-caller-reads",
+		targets: map[string]string{"comment": matrixReadersPost},
+		want:    matrixFollowPostWant},
+	{tool: "dispatch_unfollow", state: "missing-comment",
+		targets: map[string]string{"comment": capabilityMissingID},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
+	{tool: "dispatch_unfollow", state: "private-comment",
+		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate), unseen: &matrixUnseenTarget},
 }
 
 func matrixWithProvingSession(byClass map[string]apitest.MatrixWant) map[string]apitest.MatrixWant {

@@ -32,6 +32,9 @@ body: |-
     the same words a second time.
   - It can show a question as open that release 1 saw answered. Release 1 keeps the first answer and
     shows a second one as a reply.
+  - If two programs hold one session and take the same old message at the same moment, one at each
+    build, the older build can accept it once more after release 1 has. Both programs then show the
+    message. One acceptance stays stored, and no text is lost.
   - A direct post, a Retry of an old message and a mention that an edit added to one wait while an
     older process sends, and after a rollback until release 1 serves again.
   - It shows no direct post of release 1 and stores no answer to one. From pi-envoy 33.9.0 and
@@ -41,9 +44,13 @@ body: |-
     and stores nothing, and the person does not see an answer that an outdated plugin sent there.
 
   The message lists, `GET /issues/{key}/messages` and `GET /agents/{session_id}/messages`, hold each
-  thread whose first post was a message or came to a recipient through a message route, with its
-  replies, and the second one the agent's direct posts too. Every other comment is in the comment
-  lists alone, also a post that a message route wrote to nobody.
+  thread whose first post was a message, came to a recipient through a message route, or is a
+  person's comment on the issue that names one recipient alone, with a delivery. Each thread has its
+  replies, and the second list holds the agent's direct posts too. Every other comment is in the
+  comment lists alone, also a post that a message route wrote to nobody.
+
+  On the new issue page, Contents lists each old message of yours that starts a thread, as it lists
+  your comments. Before, it listed one only where something other than a message was placed under it.
 
   A newer plugin, or an open page of release 1, beside a Dispatch from before release 1, as while the
   plugins are updated first and after a rollback: `dispatch comment --session` fails with 404 after a

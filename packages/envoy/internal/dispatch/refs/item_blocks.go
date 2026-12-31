@@ -1423,8 +1423,9 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // that same statement (clearItemWindowsOwed, writeWindows). It writes no block row and no
 // reference: the index of this item's blocks stands, and only its windows are missing, so
 // everything it reads is read before it holds a transaction id. A comment with no issue and no
-// document has no window: the store lets none owe one (comment_block_state_owner), so the arm
-// lists none.
+// document has no window, since its conversation alone may read its text and a window's text goes to
+// the embedding service: the store lets none owe one (comment_block_state_owner), and this writes it
+// none and removes any that it holds.
 //
 // It is the one writer of an item's windows, and the delete of a post is the one other remover
 // of them (TombstoneItem). An index of the item's blocks records the blocks and leaves the
@@ -1443,9 +1444,12 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 	if err != nil {
 		return false, err
 	}
-	_, found, err := LockItemOwner(ctx, tx, kind, itemID)
+	owner, found, err := LockItemOwner(ctx, tx, kind, itemID)
 	if err != nil || !found {
 		return false, err
+	}
+	if kind == ItemComment && owner == (store.OwnerLock{}) {
+		return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID), nil, clearItemWindowsOwed(tables, itemID))
 	}
 	blocks, windowContext, found, err := itemWindowText(ctx, tx, kind, tables, itemID)
 	if err != nil || !found {
@@ -1535,7 +1539,9 @@ func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables i
 // when it already is, so the owed arm takes it oldest first as it takes every other.
 func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) error {
 	if _, err := tx.Exec(ctx, `
-		update `+tables.state+` set owed_at = coalesce(owed_at, now()) where `+tables.item+` = $1::uuid
+		insert into `+tables.state+` (`+tables.item+`, owed_at)
+		select id, now() from `+tables.items+` where id = $1::uuid
+		on conflict (`+tables.item+`) do update set owed_at = coalesce(`+tables.state+`.owed_at, excluded.owed_at)
 	`, itemID); err != nil {
 		return fmt.Errorf("mark %s %s owed a block index: %w", kind, itemID, err)
 	}

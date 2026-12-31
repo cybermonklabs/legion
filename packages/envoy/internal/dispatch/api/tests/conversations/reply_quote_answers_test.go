@@ -101,8 +101,8 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	}
 
 	plain := []string{
-		"POST /api/v1/comments/{id}/reply 200", "DELETE /api/v1/comments/{id} 200",
-		"PATCH /api/v1/messages/{id} 200", "DELETE /api/v1/messages/{id} 200",
+		"POST /api/v2/comments/{id}/replies 200", "DELETE /api/v2/comments/{id} 200",
+		"PATCH /api/v2/messages/{id} 200", "DELETE /api/v2/messages/{id} 200",
 	}
 
 	issueFeed := "/api/v1/issues/" + f.issue + "/events"
