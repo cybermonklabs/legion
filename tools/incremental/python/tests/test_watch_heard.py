@@ -343,22 +343,30 @@ for _ in range(2):
     assert (done.returncode, done.stdout, done.stderr) == (0, "gone True\n", "")
 
 
-def test_what_happens_after_the_modules_are_taken_apart_is_no_error(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize("before", ["", "watch.begin(here, here); watch.finish_stage()"])
+def test_what_happens_after_the_modules_are_taken_apart_is_no_error(
+    before: str, tmp_path: pathlib.Path
+) -> None:
     """Of a module that somebody still holds then, Python puts None in the place of each name: first
     of those with a line before them."""
-    ends = """
-import posix
+    ends = f"""
+import atexit, posix, threading
 
 import incremental_watch as watch
 from incremental_watch import _hooks
 
 watch.install(own=[])
-lists, names = posix.listdir, vars(_hooks)
+lists, names, here = posix.listdir, vars(_hooks), posix.getcwd()
+{before}
+atexit._run_exitfuncs()
 for is_first in (True, False):
     for name in names:
         if name != "__builtins__" and name.startswith("_") is is_first:
             names[name] = None
     lists(".")
+    other = threading.Thread(target=lists, args=(".",))
+    other.start()
+    other.join()
 """
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
     done = subprocess.run(

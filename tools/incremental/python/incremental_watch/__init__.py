@@ -87,6 +87,8 @@ Nothing names these:
   its name: `pickle.load(file)`; an import statement of the project is up to the host;
 - a module that is added to an archive on `sys.path`, and the archive from which the host itself
   imports the project: `code.zip`;
+- what C code reads in a thread that a stage left, after that stage and before the next one begins.
+  What Python code reads there counts for each later stage;
 - what a load read before another one began in another thread, as there is one load at a time;
 - what a process used that was forked while the project loads:
   `multiprocessing.get_context("fork").Pool(1).map(os.path.getsize, ["words.txt"])` in a module;

@@ -828,7 +828,7 @@ def _ends() -> None:
     """The process ends. Python then takes the modules apart, and what somebody still holds goes when
     nothing works any more: so no thing of the project is held here, and nobody is told."""
     global _kept
-    _hooks.listener = None
+    _hooks.listener = _hooks.of_others = None
     heard.stops()
     _kept = Kept(_hooks.is_of_project)
 
@@ -897,6 +897,7 @@ def before_stages(root: str, scratch: str) -> None:
         if _kept.left:
             _running.is_heard = True
             _kept.hears(is_between=True)
+    _hooks.of_others = None
 
 
 def begin(
@@ -919,6 +920,8 @@ def begin(
     if _running is not None:
         _running.handed = handed
     _kept.hears()
+    # What another thread reads before that, it can keep where nobody finds the change.
+    _hooks.of_others = None
 
 
 def _names(folder: str, kind: Callable[[os.DirEntry[str]], str] | None = None) -> dict[str, str]:
@@ -1096,8 +1099,11 @@ def _can_be_of_a_stage(process: str) -> bool:
 
 def pause() -> None:
     """The stage's own code is over. What the process does from here on is the host's."""
+    if isinstance(_hooks.listener, Seen):
+        # A thread that goes on can read something and leave it for a later stage
+        _hooks.of_others = Seen(), threading.get_ident()
     if _hooks.listener is not None:
-        _kept.pause()
+        _kept.pause(_hooks.own)
         if _running is not None:
             _running.ended = time.time_ns()
     _hooks.listener = None
@@ -1139,20 +1145,20 @@ _CAN_COME_LATE = (
     *("reads", "links", "lists", "variables", "before_python", "missed", "unheard"),
     *("modules", "got", "given"),
 )
-_ended: tuple[Seen, dict[str, int]] | None = None
-"""What heard the stage before, and how much of each it had as that stage ended."""
+_ended: tuple[tuple[Seen, collections.Counter[str]], ...] = ()
+"""What heard the last stages, and the other threads after each, with how much of each was taken."""
+_MOST_ENDED = 4
 
 
 def _hear_late() -> None:
     """A thread that goes on can have begun to look in the stage before and put that down only now.
     What it found then can be in the hands of any later stage."""
-    if _ended is None:
-        return
-    live, counts = _ended
-    if any(len(getattr(live, what)) > count for what, count in counts.items()):
-        late = live.beyond(counts)
-        _find_modules(late)
-        _earlier.take_over(late)
+    for live, counts in _ended:
+        if any(len(getattr(live, what)) > counts[what] for what in _CAN_COME_LATE):
+            late = live.beyond({what: counts[what] for what in _CAN_COME_LATE})
+            counts.update({what: len(getattr(late, what)) for what in _CAN_COME_LATE})  # adds
+            _find_modules(late)
+            _earlier.take_over(late)
 
 
 def _settle() -> Seen | None:
@@ -1163,7 +1169,11 @@ def _settle() -> Seen | None:
     if seen is not None:
         _hear_late()
         live, seen = seen, seen.as_of_now()
-        _ended = live, {what: len(getattr(seen, what)) for what in _CAN_COME_LATE}
+        counts = {what: len(getattr(seen, what)) for what in _CAN_COME_LATE}
+        ended = [(live, collections.Counter(counts))]
+        if _hooks.of_others is not None and isinstance(others := _hooks.of_others[0], Seen):
+            ended.append((others, collections.Counter()))
+        _ended = (*_ended, *ended)[-_MOST_ENDED:]
         seen.takes = [*_kept.left] if seen.has_forked else _kept.taken()
         seen.takes += seen.handed
         seen.find_seen_before()
