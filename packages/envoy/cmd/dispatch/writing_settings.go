@@ -199,9 +199,6 @@ func resolveWritingSettings(env settingValues, problems *settingProblems) writin
 	}
 	spec = askCompareModelSpec
 	cfg.AskCompareModel = resolveModelGroup(env, spec.prefix, spec.whose, "", standIn, problems)
-	if cfg.AskCompareModel != (modelGroup{}) {
-		cfg.AskCompareModel.Effort = agentloop.EffortUnset
-	}
 	if problems.stop() {
 		return cfg
 	}

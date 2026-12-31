@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -18,6 +19,7 @@ func newAskCompare(group modelGroup, pacer *modelpace.Pacer) (*core.AskCompare, 
 	if err != nil {
 		return nil, fmt.Errorf("the ask comparison's model: %w", err)
 	}
+	model.Effort = agentloop.EffortUnset
 	pace, err := group.pace(pacer)
 	if err != nil {
 		return nil, fmt.Errorf("the ask comparison's model: %w", err)
