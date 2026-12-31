@@ -26,6 +26,7 @@ import (
 
 func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	t.Parallel()
+	start := time.Now()
 	url := workflowNATS(t)
 	clock := newWaveClock()
 	p := newFlowLive(t, url, "FP", "", clock)
@@ -42,6 +43,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		p.waitStatus(key, "done")
 	}
 	p.wantInFlight("completed setup runs")
+	t.Logf("TIMING %s: %s", "setup runs done", time.Since(start))
 	p.wantDelivered("completed setup runs", initial...)
 	clock.advance(time.Minute)
 	for _, number := range []int{11, 12, 13, 14} {
@@ -51,6 +53,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		p.waitSlot(fmt.Sprintf("FP-%d", number))
 	}
 	r11, r12, r13, r14 := p.runID("FP-11"), p.runID("FP-12"), p.runID("FP-13"), p.runID("FP-14")
+	t.Logf("TIMING %s: %s", "four admitted", time.Since(start))
 	p.wantInFlight("admission", r11, r12, r13, r14)
 	p.wantDelivered("admission", initial...)
 	p.wantSelectedPlan("admission", "FP-11", "FP-12", "FP-13", "FP-14")
@@ -62,6 +65,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.wantInFlight("other project's admission", r11, r12, r13, r14)
 	p.wantDelivered("other project's admission", initial...)
 	q.d.stop()
+	t.Logf("TIMING %s: %s", "FQ stopped", time.Since(start))
 
 	p.seedPhase("FP-11", phase.Implementing)
 	state, _ := settled(t, p.d, "FP-11 holds its slot before the link", func(state api.State) bool { return holdsSlot(state, "FP-11") })
@@ -75,6 +79,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		return writer
 	}
 	committedBy := slotWriter()
+	t.Logf("TIMING %s: %s", "FP-11 slot read", time.Since(start))
 	keepsSlot := func(when string) {
 		t.Helper()
 		state, body := settled(t, p.d, "FP-11 "+when, func(api.State) bool { return true })
@@ -98,6 +103,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		return slices.Equal(linked.Keys, []string{"FP-99"})
 	})
 	keepsSlot("while it waits on FP-99")
+	t.Logf("TIMING %s: %s", "link consumed", time.Since(start))
 	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept through a wait", initial...)
 	p.move(11, "in_progress")
@@ -106,6 +112,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		return held && kept.Revision > linked.Revision && len(kept.Keys) == 0
 	})
 	keepsSlot("once its link is gone")
+	t.Logf("TIMING %s: %s", "unlink consumed", time.Since(start))
 	p.wantInFlight("slot kept after a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept after a wait", initial...)
 
@@ -115,6 +122,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.d.stop()
 	rebindHeldPorts(t, &p.cfg)
 	p.boot()
+	t.Logf("TIMING %s: %s", "rebooted", time.Since(start))
 	p.wantInFlight("reboot", r11, r12, r13, r14)
 	p.wantDelivered("reboot", initial...)
 
@@ -122,6 +130,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.pull(12, 112, record.PullRequestOpen)
 	p.wantInFlight("unmerged close and replacement", r11, r12, r13, r14)
 	p.wantDelivered("unmerged close and replacement", initial...)
+	t.Logf("TIMING %s: %s", "replacement", time.Since(start))
 
 	first := clock.Now()
 	p.merge(11, 11)
@@ -130,11 +139,13 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.wantDelivered("delivery while still running", withEleven...)
 	p.move(11, "done")
 	p.waitStatus("FP-11", "done")
+	t.Logf("TIMING %s: %s", "FP-11 done", time.Since(start))
 	p.wantInFlight("done after delivery", r12, r13, r14)
 	p.wantDelivered("done after delivery", withEleven...)
 
 	p.move(13, "backlog")
 	p.waitStatus("FP-13", "backlog")
+	t.Logf("TIMING %s: %s", "FP-13 backlog", time.Since(start))
 	p.wantInFlight("backlog", r12, r14)
 	p.wantDelivered("backlog", withEleven...)
 	// Main published an unrelated merge (#42 on unrelated-work) and a merge from a fork's
@@ -147,12 +158,14 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.merge(12, 112)
 	p.move(12, "done")
 	p.waitStatus("FP-12", "done")
+	t.Logf("TIMING %s: %s", "FP-12 done", time.Since(start))
 	withReplacement := append(slices.Clone(withEleven), r12)
 	p.wantInFlight("the replacement's merge and done", r14)
 	p.wantDelivered("the replacement's merge and done", withReplacement...)
 
 	p.move(11, "todo")
 	p.waitSlot("FP-11")
+	t.Logf("TIMING %s: %s", "FP-11 reopened slot", time.Since(start))
 	r11b := p.runID("FP-11")
 	if r11b == r11 {
 		t.Fatalf("reopen of FP-11: got run %d, want a different identity", r11b)
@@ -163,6 +176,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	clock.advanceTo(first.Add(24 * time.Hour))
 	p.wantInFlight("age-out", r14, r11b)
 	p.wantDelivered("age-out", r12)
+	t.Logf("TIMING %s: %s", "end", time.Since(start))
 }
 
 type flowLive struct {
