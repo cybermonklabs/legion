@@ -195,8 +195,12 @@ func bazelBinary(command string, getenv func(string) string) (string, bool, erro
 		variable = "LEGION_TEST_BUILD_DISPATCH"
 	case "./cmd/listener":
 		variable = "LEGION_TEST_BUILD_LISTENER"
+	case "./cmd/role-service":
+		variable = "LEGION_TEST_BUILD_ROLE_SERVICE"
 	case "./cmd/dev-oidc-issuer":
 		variable = "LEGION_TEST_BUILD_OIDC_ISSUER"
+	case "./cmd/merge-window":
+		variable = "LEGION_TEST_BUILD_MERGE_WINDOW"
 	case "./internal/testnats/cmd/natsd":
 		variable = "LEGION_TEST_BUILD_NATSD"
 	case "./internal/testnats/cmd/fixturebuckets":
@@ -297,6 +301,6 @@ func ProvisionFixtureBucketsAs(t testing.TB, natsURL, seedFile string, flags ...
 		command.Env = append(os.Environ(), "FIXTUREBUCKETS_NKEY_SEED_FILE="+seedFile)
 	}
 	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("fixturebuckets could not provision %s with the buckets a listener copies: %v\n%s", natsURL, err, output)
+		t.Fatalf("fixturebuckets could not provision %s with the operator-managed buckets: %v\n%s", natsURL, err, output)
 	}
 }

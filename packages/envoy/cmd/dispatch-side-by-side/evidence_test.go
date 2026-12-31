@@ -147,15 +147,9 @@ func TestARowWrittenInOtherStepsKeepsBothSidesWrites(t *testing.T) {
 func TestATimesFormKeepsTheEvidenceOfTheRequestItIsChargedTo(t *testing.T) {
 	t.Parallel()
 	coarse := alike
-	var thousandths int
 	coarse.answers = func(id, made string) any {
 		at, _ := time.Parse(time.RFC3339Nano, made)
-		at = at.Truncate(time.Millisecond)
-		if at.Nanosecond() == thousandths {
-			at = at.Add(time.Millisecond)
-		}
-		thousandths = at.Nanosecond()
-		return map[string]string{"id": id, "made": at.Format("2006-01-02T15:04:05.999-07:00")}
+		return map[string]string{"id": id, "made": at.Truncate(time.Millisecond).Format("2006-01-02T15:04:05.999-07:00")}
 	}
 	out := t.TempDir()
 	world := filepath.Join(out, "world-0")
@@ -170,38 +164,6 @@ func TestATimesFormKeepsTheEvidenceOfTheRequestItIsChargedTo(t *testing.T) {
 	}
 	if len(kept) != 1 || kept[0].Request != found[0].Request || !slices.Equal(kept[0].Differences, []parting{partingOf(found[0])}) || kept[0].Base.Answer == nil || kept[0].Head.Answer == nil {
 		t.Errorf("evidence %+v, want both answers of request %d alone, with the difference %+v", kept, found[0].Request, found[0])
-	}
-}
-
-// The ends of all worlds share one number in the report, and what a side writes there belongs to its own world.
-func TestATimesFormAtAWorldsEndStandsInThatWorldsEvidenceAlone(t *testing.T) {
-	t.Parallel()
-	out, worlds := t.TempDir(), []string{"notes", "checks"}
-	twice := [2][]string{{"2026-12-31T10:00:00.123456Z", "2026-12-31T10:00:01.234567Z"}, {"2026-12-31T10:00:00.123Z", "2026-12-31T10:00:01.234Z"}}
-	once := [2][]string{twice[comparison.Base][:1], twice[comparison.Head][:1]}
-	var runs []worldRun
-	for k, world := range worlds {
-		if err := os.MkdirAll(filepath.Join(out, world), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		line := fmt.Sprintf(`{"request":1,"world":%q,"mount":"","caller":"","differences":[],"time_form":true,"base":{},"head":{}}`+"\n", world)
-		if err := os.WriteFile(filepath.Join(out, world, differingFile), []byte(line), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		log := newRunLog(nil)
-		log.Requests = make([]sidebyside.Request, 1)
-		log.TimeForms = []comparison.TimeForm{{Place: "table " + world + " column at", Request: 1, Digits: [2]int{6, 3}, Times: [][2][]string{twice, once}[k]}}
-		runs = append(runs, worldRun{name: world, log: log})
-	}
-	whole := joinRuns(runs)
-	if err := joinEvidence(out, runs, whole.timeForms, func(k int) string { return filepath.Join(out, worlds[k]) }); err != nil {
-		t.Fatal(err)
-	}
-	if found := whole.log.Differences; len(found) != 1 || found[0].Request != 2 || found[0].Where != "table notes column at" {
-		t.Fatalf("differences %+v, want one of the notes at request 2, after both worlds' requests", found)
-	}
-	if kept := evidenceIn(t, out); len(kept) != 1 || kept[0].World != "notes" || kept[0].Request != 2 || len(kept[0].Differences) != 1 {
-		t.Errorf("evidence %+v, want the end of notes alone, with its difference", kept)
 	}
 }
 

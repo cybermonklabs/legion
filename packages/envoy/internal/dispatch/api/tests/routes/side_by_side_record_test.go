@@ -248,6 +248,8 @@ type sideBySideRecording struct {
 	short    []byte
 	answered sidebyside.Answer
 	unmade   []sidebyside.UnmadeFor
+
+	sessionsWork bool
 }
 
 func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, dir string, written io.Writer) *sideBySideRecording {
@@ -582,10 +584,24 @@ func (rec *sideBySideRecording) sendSteps(t *testing.T, world *callerWorld, step
 	return unbuilt
 }
 
+// recordSessionsWork puts the sessions that the tour's steps address to work in a project of the tour.
+// Where a world holds a private project, the server conceals from a sender each session that worked in
+// no project the sender sees, and which requests a world was sent before its steps changes with the routes.
+func recordSessionsWork(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
+	apitest.SeedExec(t, tour.Database, "the work of the tour's sessions", `
+		insert into session_projects (session_id, project_key) select session, $2 from unnest($1::text[]) session`,
+		[]string{apitest.TourRecipient, apitest.InterruptTestSession}, tour.Project(t))
+}
+
 func (rec *sideBySideRecording) sendStep(t *testing.T, tour *testserver.RouteTour, step testserver.TourStep) int {
 	t.Helper()
 	route := tour.StepRoute(t, step)
 	rec.Setup("")
+	if !rec.sessionsWork {
+		recordSessionsWork(t, tour)
+		rec.sessionsWork = true
+	}
 	request := step.Setup(t, tour)
 	rec.sends(tourCallerName(request.As))
 	answered := tour.Send(t, route, request, "").Code
