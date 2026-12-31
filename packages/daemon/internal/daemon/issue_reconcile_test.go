@@ -1170,3 +1170,133 @@ func TestAPassStartsAfterTheKeyTheLastPassStoppedOn(t *testing.T) {
 		t.Fatalf("the reconcile owes nothing after two passes, want %s still owed: its read never answers", reconcileRunning)
 	}
 }
+
+type listingWithout struct {
+	*droppingDispatch
+	hidden      string
+	refused     bool
+	rankRefused bool
+}
+
+func (d *listingWithout) ListIssues(ctx context.Context, project string, statuses []string) ([]dispatch.IssueSummary, error) {
+	listed, err := d.droppingDispatch.ListIssues(ctx, project, statuses)
+	if d.refused {
+		return nil, &dispatch.TransientError{Err: errors.New("Dispatch refused the listing")}
+	}
+	return slices.DeleteFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == d.hidden }), err
+}
+
+func (d *listingWithout) RankOrder(_ context.Context, project string) (dispatch.RankOrder, error) {
+	if d.rankRefused {
+		return dispatch.RankOrder{}, &dispatch.Error{Status: 404, Code: "PROJECT_NOT_FOUND", Message: "no project " + project}
+	}
+	return dispatch.RankOrder{}, &dispatch.Error{Status: 404, Code: "NO_ROUTE", Message: "no route for GET /api/v2/projects/" + project + "/rank-order"}
+}
+
+func TestAReadOwedBesideARelistReadsTheIssueItsListingLacks(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	rig.client.move(t, reconcileWaiting, "labels", func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
+	listing := &listingWithout{droppingDispatch: rig.client, hidden: reconcileWaiting, refused: true}
+	rig.w.dispatch = listing
+	rig.w.wakeIssueReconcile(reconcileWaiting)
+	rig.w.wakeIssueRelist()
+	keepsBoth := func(after string) {
+		t.Helper()
+		rig.w.reconcileOwed(t.Context())
+		rig.w.issueReconcileMu.Lock()
+		owed := rig.w.issueReconcileOwed
+		rig.w.issueReconcileMu.Unlock()
+		if !owed.all || !maps.Equal(owed.issues, map[string]bool{reconcileWaiting: true}) {
+			t.Errorf("after %s the reconcile owes %+v, want the relist and %s's read", after, owed, reconcileWaiting)
+		}
+		if got := viewOf(t, rig.w.pool, reconcileWaiting); !got.HandedOver {
+			t.Fatalf("%s after %s = %+v, want its label as recorded: nothing has read it yet", reconcileWaiting, after, got)
+		}
+	}
+
+	keepsBoth("a refused listing")
+	listing.refused, listing.rankRefused = false, true
+	keepsBoth("a listing without the issue and a refused rank order, as Dispatch answers a caller that does not see the project")
+	if _, rows, _ := rig.client.reads(); len(rows) != 0 {
+		t.Errorf("the failed passes read the rows %v, want none", rows)
+	}
+
+	listing.rankRefused = false
+	rig.w.reconcileOwed(t.Context())
+	if got := viewOf(t, rig.w.pool, reconcileWaiting); got.HandedOver {
+		t.Errorf("%s after a relist whose listing lacks it = %+v, want its label repaired: the read owed for it reads it by key", reconcileWaiting, got)
+	}
+	if listings, rows, _ := rig.client.reads(); listings != 3 || !maps.Equal(rows, map[string]int{reconcileWaiting: 1}) {
+		t.Errorf("the three passes read %d listings and the rows %v, want three listings and %s's row once", listings, rows, reconcileWaiting)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), unlistedOwedLine); len(lines) != 1 {
+		t.Errorf("the passes logged %v, want one line that the relist queues a read by key of %s", lines, reconcileWaiting)
+	}
+	if rig.w.owesIssueReconcile() {
+		t.Errorf("the reconcile owes %+v after the relist, want nothing", rig.w.issueReconcileOwed)
+	}
+}
+
+type projectListing struct {
+	*backlogStopDispatch
+}
+
+func (d projectListing) ListIssues(ctx context.Context, project string, statuses []string) ([]dispatch.IssueSummary, error) {
+	listed, err := d.backlogStopDispatch.ListIssues(ctx, project, statuses)
+	return slices.DeleteFunc(listed, func(summary dispatch.IssueSummary) bool { return !claim.KeyOfProject(project, summary.Key) }), err
+}
+
+func TestAnOwedReadOfAnotherProjectsIssueStaysOutOfThisProjectsAdmission(t *testing.T) {
+	t.Parallel()
+	const outside, followed = "OTHER-5", "OTHER-6"
+	rig := newBacklogStopRig(t, true)
+	rig.client.mu.Lock()
+	for _, key := range []string{outside, followed} {
+		rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Rank: "C", HandedOver: true, LastSeq: 1})
+	}
+	rig.client.mu.Unlock()
+	rig.w.dispatch = projectListing{rig.client}
+	rig.w.taskIssues.trackOutsideIssue(followed, "a-team")
+	rig.client.move(t, backlogStopWaiting, "labels", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
+	leavesOutside := func(pass string) {
+		t.Helper()
+		rig.w.reconcileOwed(t.Context())
+		if _, rows, _, _ := rig.client.reads(); rows[outside] != 0 || rows[followed] != 0 {
+			t.Errorf("%s read the rows %v, want none of %s or %s: they are of another project", pass, rows, outside, followed)
+		}
+		for _, key := range []string{outside, followed} {
+			if got := readIssue(t, rig.w.pool, key); got != nil {
+				t.Errorf("%s recorded %s as %+v, want no record: admission takes only issues of CAPTURE", pass, key, got)
+			}
+		}
+		q := rig.w.taskIssues
+		q.mu.Lock()
+		reads := maps.Clone(q.retryReads)
+		delete(q.retryReads, followed)
+		q.mu.Unlock()
+		if _, owed := reads[followed]; !owed {
+			t.Errorf("%s left the task reconcile the reads %v, want %s's: a task of CAPTURE waits on it", pass, reads, followed)
+		}
+		if _, owed := reads[outside]; owed {
+			t.Errorf("%s left the task reconcile the reads %v, want none of %s: no task of CAPTURE waits on it", pass, reads, outside)
+		}
+	}
+
+	rig.w.wakeIssueReconcile(outside)
+	rig.w.wakeIssueReconcile(followed)
+	rig.w.wakeIssueReconcile(backlogStopWaiting)
+	leavesOutside("the give-ups' pass")
+	rig.w.wakeIssueReconcile(outside)
+	rig.w.wakeIssueReconcile(followed)
+	rig.w.wakeIssueRelist()
+	leavesOutside("the relist's pass")
+
+	rig.settle(t)
+	if got := backlogStopViewOf(t, rig.w.pool, backlogStopWaiting); got.HandedOver || got.LastDispatchSeq != 2 {
+		t.Errorf("%s after the passes = %+v, want its label removal recorded at revision 2", backlogStopWaiting, got)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), outsideOwedLine); len(lines) != 4 {
+		t.Errorf("the passes logged %v, want four lines, one for each owed read of %s and %s", lines, outside, followed)
+	}
+}

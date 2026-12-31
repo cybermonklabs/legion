@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	legionclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -29,6 +30,10 @@ const issueRepairedLine = "workflow: the issue reconcile repaired the daemon's c
 const issueLeftLine = "workflow: the issue reconcile changed nothing of a record behind what Dispatch showed it"
 
 const leftOutOfAdmissionLine = "workflow: the issue reconcile's listing left a stale issue out of admission's decision; it reads it again"
+
+const unlistedOwedLine = "workflow: the issue reconcile's listing holds no row of issues it owed a read; it queues a read by key of each"
+
+const outsideOwedLine = "workflow: the issue reconcile owed a read of another project's issue; it leaves that issue to the task reconcile, which reads it where a task of this project waits on it"
 
 type issueReconcileOwed struct {
 	issues map[string]bool
@@ -118,7 +123,7 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 	var left issueReconcileOwed
 	switch {
 	case owed.all:
-		left = w.reconcileIssues(ctx, issueReconcileOnGap, nil)
+		left = w.reconcileIssues(ctx, issueReconcileOnGap, nil, slices.Sorted(maps.Keys(owed.issues))...)
 	case len(owed.issues) != 0:
 		keys := slices.Sorted(maps.Keys(owed.issues))
 		if owed.after != "" {
@@ -189,23 +194,62 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 		BlockedBy: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread}
 }
 
-func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {
+func relistOwed(folded []string) issueReconcileOwed {
+	owed := issueReconcileOwed{all: true}
+	for _, key := range folded {
+		if owed.issues == nil {
+			owed.issues = map[string]bool{}
+		}
+		owed.issues[key] = true
+	}
+	return owed
+}
+
+func (w *workflowRuntime) leaveOutsideReads(cause string, keys []string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool {
+		if claim.KeyOfProject(w.dispatchProject, key) {
+			return false
+		}
+		followed := w.taskIssues != nil && w.taskIssues.tracksOutsideIssue(key)
+		if followed {
+			w.taskIssues.deferRead(intake.IssueHint{Issue: key, Reload: true})
+		}
+		w.log.Info(outsideOwedLine, "cause", cause, "issue", key, "followed", followed)
+		return true
+	})
+}
+
+func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string, folded ...string) issueReconcileOwed {
 	var issues []dispatch.IssueSummary
 	var left issueReconcileOwed
-	if keys == nil {
+	relist := keys == nil
+	folded = w.leaveOutsideReads(cause, folded)
+	if !relist {
+		keys = w.leaveOutsideReads(cause, keys)
+		if len(keys) == 0 {
+			return left
+		}
+	}
+	if relist {
 		listed, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 		if err != nil {
 			if ctx.Err() == nil {
 				w.log.Warn("workflow: the issue reconcile could not read Dispatch's listing; it reads it again", "cause", cause, "error", err)
 			}
-			return issueReconcileOwed{all: true}
+			return relistOwed(folded)
 		}
 		issues = listed
 		if err := w.readRankOrder(ctx); err != nil {
 			if ctx.Err() == nil {
 				w.log.Warn("could not read the committed order during issue reconciliation", "cause", cause, "error", err)
 			}
-			return issueReconcileOwed{all: true}
+			return relistOwed(folded)
+		}
+		keys = slices.DeleteFunc(slices.Clone(folded), func(key string) bool {
+			return slices.ContainsFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+		})
+		if len(keys) != 0 {
+			w.log.Info(unlistedOwedLine, "cause", cause, "issues", keys)
 		}
 	}
 	owe := func(key string) {
@@ -240,8 +284,8 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		reads[key] = intake.ObservedIssue(issue)
 	}
 	failed := func() issueReconcileOwed {
-		if keys == nil {
-			return issueReconcileOwed{all: true}
+		if relist {
+			return relistOwed(folded)
 		}
 		owed := issueReconcileOwed{issues: maps.Clone(left.issues), after: left.after}
 		if owed.issues == nil {
