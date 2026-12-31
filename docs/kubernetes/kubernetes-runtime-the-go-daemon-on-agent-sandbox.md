@@ -79,12 +79,13 @@ Every lifecycle step takes the global serializer before it reads the lifecycle r
 
 Once no claim of the tree runs or is launching, the runtime deletes the tree's Sandboxes, found by listing them from the API by the tree's label, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`):
 each delete carries the listed object's UID and resourceVersion plus `foreground` propagation and is awaited until the API no longer has it, the listing is read again until it holds none or holds only Sandboxes the cleanup keeps (below), and a delete the API refuses because the Sandbox changed since the listing lists again after a short wait.
-Nothing is handed over any more: the cleanup deletes every Sandbox the listing names, a carried child's included, because a child carried into a tree of its own has nothing left to be handed
-— the work was on its pod's disk, which went with the pod, or on a kept volume, which goes with the Sandbox — and that child's own tree creates a Sandbox for it at its first launch (`ensureSandbox`).
-The exception is the Sandbox of an issue admitted under `codex_issues` while that issue's home is another live tree: the cleanup keeps it and its volume (`cleanupTreeSandbox`), and a launch of the issue's own tree that is not refused relabels it (`ensureSandbox`).
+The cleanup keeps the Sandbox of an issue that now lives in another tree (`cleanupTreeSandbox`, `sandboxHome`):
+when `Store.IssueSandboxHome` names a live tree other than the one cleaned up, or names the issue's own key while that issue waits for its slot, and no claim of the issue may still run outside that tree, the cleanup relabels the Sandbox for that tree and leaves its pod, so a carried child keeps its pod and the unpushed work on its disk.
+While such a claim still runs, the cleanup leaves the Sandbox as it is, and the orphan sweep decides it again once that claim has stopped.
+A Sandbox whose issue has no such tree is deleted, and a kept volume with it.
 A Sandbox the new tree's launch relabelled before the cleanup reached it fails the cleanup's fence and is no longer in the next listing, so it is left to that tree.
-The orphan sweep still keeps a Sandbox whose home is another tree (`Store.IssueSandboxHome`:
-a child whose hand-over is pending, or one carried into a tree of its own that it is in or can still be admitted into), which is how a carried child's Sandbox survives a sweep between its launch and its old tree's cleanup.
+The orphan sweep applies the same rule to a Sandbox whose tree has ended: it keeps one labelled with its issue's home, relabels one whose issue lives in another tree, and deletes the rest.
+The wait of a child for its slot ends by itself: once the child leaves the line or closes, or its hand-over is cancelled into a tree that is gone, `Store.IssueSandboxHome` names nothing and the sweep deletes the Sandbox.
 Agent Sandbox v1.0.3 creates each Sandbox's PVC with that Sandbox as its controller owner and `blockOwnerDeletion: true`;
 foreground deletion keeps the owner visible until Kubernetes garbage collection deletes every blocking dependent
 — an issue Sandbox's role Secrets, one for each role its pod was built with, and the claim a controller's or a cache's Sandbox owns.
@@ -100,8 +101,9 @@ A root that left admission's waiting line before a slot opened its tree (labelle
 A child of a closed tree re-admitted as a root of its own keeps its key, so its claims and its Sandbox's name.
 Its old tree's cleanup does not wait on a claim of it that runs nothing;
 each of its claims is re-pointed to its new tree before its first start there, and binds that tree's epoch;
-and its root launch takes over the Sandbox its old tree left, if the cleanup has not reached it yet:
-the Sandbox is relabelled for the new tree (`ensureSandbox`, `internal/runtime/sandbox/relaunch.go`), and whether it is that Sandbox or one made afresh, the launch brings a new pod, with a disk of its own or on the kept volume of a relabelled Sandbox, and the roles resume from the session table.
+and its root launch takes over the Sandbox its old tree left, or the one the cleanup or the sweep already relabelled for it:
+when no claim of the issue still runs outside the new tree, the launch relabels the Sandbox and keeps its pod and the work on its disk (`ensureSandbox`, `internal/runtime/sandbox/relaunch.go`), and the roles resume from the session table; a launch that finds no Sandbox makes one, with a new pod and a disk of its own.
+A launch that still names the old tree once the Sandbox carries the issue's tree is refused with `ErrPreviousTreeInUse` and waits, so it does not take the Sandbox back.
 A role still in a turn when the old tree closed holds that close's stop until the turn ends, and the carry's new generation can reach the issue before the close's stop row of a role has run at all, after a stop of the old tree finished without acting (a production check's look start supersedes the linger's stop), or before that look's start, already past its fences, brings its claim up in the old tree.
 So the move itself, a hand-over, an orphan carry or an adoption, queues a stop of the old tree for every role of the issue (`Engine.StopLeftTree`, `internal/workflow/adopt.go`).
 Every row of the old tree serves an earlier generation, but such a stop or tree close still stops a claim that stands in the old tree, waiting while its claim's machine is still to come: a claim stored with no machine of this daemon's, which a stopped daemon, or a daemon of an earlier release during an upgrade, left in the store.
