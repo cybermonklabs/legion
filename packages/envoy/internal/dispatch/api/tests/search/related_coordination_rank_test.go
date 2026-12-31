@@ -193,7 +193,7 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.SeedNearCopyPlanCorpus(t, database, 16)
+	seedKeywordProbeCorpus(t, database)
 	picked := core.RelatedTermsForTest{}
 	quoted := make([]string, 0, 4)
 	for k := range 4 {
@@ -234,4 +234,25 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	}
 	generic := matches(t, 1, "set plan_cache_mode = force_generic_plan")[0]
 	apitest.RequireSearchItemsReadByWordProbes(t, "the match on a connection whose cached plans are generic", generic)
+}
+
+func seedKeywordProbeCorpus(t *testing.T, database *store.Store) {
+	t.Helper()
+	triggers := []struct{ table, name string }{
+		{"issues", "issues_embeddings_enqueue"},
+		{"issues", "search_coverage_issues_rows"},
+		{"artifacts", "search_coverage_artifacts_rows"},
+		{"artifact_versions", "artifact_versions_issue_embeddings_enqueue"},
+		{"artifact_versions", "search_coverage_artifact_versions_rows"},
+	}
+	setTriggers := func(state string) {
+		t.Helper()
+		for _, trigger := range triggers {
+			apitest.SeedExec(t, database, state+" "+trigger.name,
+				"alter table "+trigger.table+" "+state+" trigger "+trigger.name)
+		}
+	}
+	setTriggers("disable")
+	apitest.SeedNearCopyPlanCorpus(t, database, 16)
+	setTriggers("enable")
 }
