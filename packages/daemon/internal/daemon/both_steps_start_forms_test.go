@@ -68,12 +68,17 @@ func (r *owingStart) dropsTheLaunch() {
 	}
 }
 
-func (r *owingStart) holdsAStartThatNamesADecision() {
+func (r *owingStart) isOwedAnAnswer() {
 	r.t.Helper()
 	r.write("keep a person's decision", func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: r.key, Ref: keptAsk, Decision: record.DecisionAskAnswered,
 			Actor: "user:alice", At: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)})
 	})
+}
+
+func (r *owingStart) holdsAStartThatNamesADecision() {
+	r.t.Helper()
+	r.isOwedAnAnswer()
 	r.admitPass()
 	r.finishes(r.runs(r.startRow()))
 	if named := string(r.machine().Claim().Pending.Kept); !strings.Contains(named, keptAsk) || !strings.Contains(named, criteriaApproval.Artifact) {

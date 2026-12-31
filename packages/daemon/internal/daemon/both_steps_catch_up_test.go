@@ -150,6 +150,8 @@ func TestBothKeptApprovalsReachTheArchitectOnce(t *testing.T) {
 		{"a new architect's start, then a catch-up", aStartTellsBothApprovalsAcrossARestart},
 		{"a newer task replaces the start that a provider error took back", aReplacedStartLosesNoApproval},
 		{"a newer task replaces a start whose approval cannot be told now", aReplacedStartQueuesNothingToTell},
+		{"a newer task replaces a start whose take-back the store refused", aStartWhoseTakeBackTheStoreRefusedLosesNothingKept},
+		{"the store goes on refusing the take-back of a start", aStartIsReplacedOnlyOnceTheStoreTakesItBack},
 		{"what changed during the turn of a start that a provider error took back", aTakenBackStartRestoresNoOldApproval},
 		{"a start of an earlier run that a provider error took back", aStartOfAnEarlierRunTellsWhatItHolds},
 		{"a task launch that took a start over tells nothing kept", aTaskLaunchThatTookAStartOverTellsNothingKept},

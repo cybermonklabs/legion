@@ -628,6 +628,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So the first write of a launched task without a run gives back what the start held, the decisions included, and queues the catch-up for it.
   The import of a task workflow can write a launch on a queued start too, and that start keeps its text, its run and what it holds.
   A task that is retired before a turn did it leaves what it held with no message, so the transaction that retires it also queues the catch-up for what can be told now: the operator's own task can take its place, and no other event follows that one.
+  What the retirement gives back is what the stored task says, so the supervisor retires a task that it took back only once the store has taken it back too.
+  While that write fails the task stays, and whoever asked for the retirement asks again.
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.

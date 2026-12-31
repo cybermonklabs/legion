@@ -6,6 +6,8 @@ body: |-
   that tells the first. A start whose turn a provider error ended, and that another task then
   replaced, no longer loses the approval that it named: a catch-up tells the architect of it. The same
   holds for the approval and the decisions that a start named before a task launch took it over.
+  When the daemon's store cannot take a task back at once, the task stays until it can, so that no
+  approval and no answer that the task named is lost.
   Migration `20261230125723_readmitted_approval_step_key` changes the key of
   `readmitted_approvals` to the root and the step, and an earlier release cannot write that table then:
   move the daemons of every project on one database to this release together, and before a rollback

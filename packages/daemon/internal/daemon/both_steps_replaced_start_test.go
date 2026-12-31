@@ -288,18 +288,11 @@ func aReplacedStartLosesNoApproval(t *testing.T) {
 		replace func(r *owingStart)
 	}{
 		{"by the root's next start", func(r *owingStart) {
-			root := r.issue()
-			r.write("start the architect again", func(ctx context.Context, tx pgx.Tx) error { return r.engine.StartArchitect(ctx, tx, root) })
+			r.isStartedAgain()
 			r.finishes(r.runs(r.startRow()))
 		}},
 		{"by the task of an owner's step", func(r *owingStart) {
-			root := r.issue()
-			root.Phase, root.Status = phase.Accepting, "needs_review"
-			r.put(root)
-			seedAcceptanceRun(r.t, r.pool, r.key, "default", 1, r.token, record.RunOpen, time.Now())
-			enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, r.key, record.SuperviseRequest{Op: "start", Tree: r.key, Role: claim.RoleArchitect,
-				Generation: root.GenerationOf("start", claim.RoleArchitect), Phase: phase.Accepting, Task: "Accept the widget.",
-				OwnerStep: &record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}}, time.Now()))
+			r.isGivenAnOwnersStep()
 			r.finishes(r.runs(r.startRow()))
 		}},
 		{"by the operator's task", func(r *owingStart) {
@@ -316,23 +309,176 @@ func aReplacedStartLosesNoApproval(t *testing.T) {
 			r.sendsTheCatchUps()
 			r.wantOwed("once the other step's catch-up was told", "criteria 7/8 held")
 			tc.replace(r)
-			if task := r.machine().Claim().Pending; task == nil || task.ID == start {
-				t.Fatalf("the architect holds %+v, want the newer task in the place of its start's %s", task, start)
-			}
-			r.takeTheTask()
-			r.sendsTheCatchUps()
-			heard := r.sentCatchUps()
-			for _, prompt := range r.prompts()[before:] {
-				heard = append(heard, prompt.Message)
-			}
-			for _, words := range []string{toldCriteria, toldSpec} {
-				if times := strings.Count(strings.Join(heard, "\n"), words); times != 1 {
-					t.Errorf("the architect was told %q %d times after its start was replaced, want once, in %q", words, times, heard)
-				}
-			}
-			r.wantOwed("once every message was sent")
+			r.holdsTheNewerTask(start)
+			r.isToldOnceSince(before, toldCriteria, toldSpec)
 		})
 	}
+}
+
+func (r *owingStart) isStartedAgain() {
+	r.t.Helper()
+	root := r.issue()
+	r.write("start the architect again", func(ctx context.Context, tx pgx.Tx) error { return r.engine.StartArchitect(ctx, tx, root) })
+}
+
+func (r *owingStart) isGivenAnOwnersStep() {
+	r.t.Helper()
+	root := r.issue()
+	root.Phase, root.Status = phase.Accepting, "needs_review"
+	r.put(root)
+	seedAcceptanceRun(r.t, r.pool, r.key, "default", 1, r.token, record.RunOpen, time.Now())
+	enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, r.key, record.SuperviseRequest{Op: "start", Tree: r.key, Role: claim.RoleArchitect,
+		Generation: root.GenerationOf("start", claim.RoleArchitect), Phase: phase.Accepting, Task: "Accept the widget.",
+		OwnerStep: &record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}}, time.Now()))
+}
+
+func (r *owingStart) isToldOnceSince(prompts int, words ...string) {
+	r.t.Helper()
+	r.takeTheTask()
+	r.sendsTheCatchUps()
+	heard := r.sentCatchUps()
+	for _, prompt := range r.prompts()[prompts:] {
+		heard = append(heard, prompt.Message)
+	}
+	for _, said := range words {
+		if times := strings.Count(strings.Join(heard, "\n"), said); times != 1 {
+			r.t.Errorf("the architect was told %q %d times after its start was replaced, want once, in %q", said, times, heard)
+		}
+	}
+	r.wantOwed("once every message was sent")
+	if owed := keptDecisions(r.t, r.pool, r.records, r.key); len(owed) != 0 {
+		r.t.Errorf("the architect is still owed %+v once every message was sent, want no decision", owed)
+	}
+}
+
+func (r *owingStart) isRefusedItsTakeBacks(times int) (refused func() int, answers func()) {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.ctx, fmt.Sprintf(`create sequence take_backs;
+		create function refuse_the_take_back() returns trigger language plpgsql as $$
+		begin
+			if nextval('take_backs') <= %d then
+				raise exception 'the store cannot take this task back now' using errcode = '40001';
+			end if;
+			return new;
+		end $$;
+		create trigger refuse_the_take_back before update on pending_task_deliveries for each row
+			when (old.claim_token = '%s' and old.confirmed_at is not null and new.confirmed_at is null)
+			execute function refuse_the_take_back()`, times, r.token)); err != nil {
+		r.t.Fatalf("plant the refusal of a take-back: %v", err)
+	}
+	return func() int {
+			r.t.Helper()
+			var asked int
+			if err := r.pool.QueryRow(r.ctx, `select case when is_called then last_value::int else 0 end from take_backs`).Scan(&asked); err != nil {
+				r.t.Fatalf("count the take-backs: %v", err)
+			}
+			return min(asked, times)
+		}, func() {
+			r.t.Helper()
+			if _, err := r.pool.Exec(r.ctx, `drop trigger refuse_the_take_back on pending_task_deliveries`); err != nil {
+				r.t.Fatalf("lift the refusal of a take-back: %v", err)
+			}
+		}
+}
+
+func (r *owingStart) isTakenBackInMemoryAlone(start string, refused func() int) {
+	r.t.Helper()
+	r.hears(supervise.StreamTurnEnd{Claim: r.token})
+	err := r.machine().Handle(r.ctx, supervise.StreamPromptResult{Claim: r.token, DeliveryID: start, AgentInvoked: true,
+		Error: "overloaded_error", HTTPStatus: 529})
+	r.waitMachine()
+	if held := r.machine().Claim().Pending; err == nil || refused() != 2 || held == nil || held.ID != start || !held.ConfirmedAt.IsZero() {
+		r.t.Fatalf("the provider error answered %v after %d refused take-backs, and the architect holds %+v; want an error, 2 and its start's task taken back",
+			err, refused(), held)
+	}
+	r.wantOwed("while the store holds the start confirmed", "spec 7/8")
+}
+
+func (r *owingStart) storedTask() string {
+	r.t.Helper()
+	var stored string
+	if err := r.pool.QueryRow(r.ctx, `select delivery_id || case when confirmed_at is null then '' else ' confirmed' end
+		from pending_task_deliveries where claim_token = $1`, string(r.token)).Scan(&stored); err != nil {
+		r.t.Fatalf("read the architect's stored task: %v", err)
+	}
+	return stored
+}
+
+func (r *owingStart) sweepsTheStarts() {
+	r.t.Helper()
+	now := r.runner.now().Add(time.Minute)
+	r.runner.now = func() time.Time { return now }
+	if drained, _ := r.runner.drain(r.ctx, r.key, []record.OutboxKind{record.OutboxKindSupervise}); !drained {
+		r.t.Fatal("the outbox did not drain the root's starts")
+	}
+	r.waitMachine()
+}
+
+func (r *owingStart) keepsItsStart(start string, refused func() int, tried int) {
+	r.t.Helper()
+	if held := r.machine().Claim().Pending; held == nil || held.ID != start || refused() <= tried {
+		r.t.Fatalf("the architect holds %+v after %d refused take-backs, want its start's %s kept and a refusal after the %d before", held, refused(), start, tried)
+	}
+	if stored := r.storedTask(); stored != start+" confirmed" {
+		r.t.Fatalf("the store holds the task %q while it refuses the take-back, want the start's %s as its turn confirmed it", stored, start)
+	}
+}
+
+func (r *owingStart) holdsTheNewerTask(start string) {
+	r.t.Helper()
+	if task := r.machine().Claim().Pending; task == nil || task.ID == start {
+		r.t.Fatalf("the architect holds %+v, want the newer task in the place of its start's %s", task, start)
+	}
+}
+
+func aStartWhoseTakeBackTheStoreRefusedLosesNothingKept(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		again func(r *owingStart)
+	}{
+		{"by the root's next start", (*owingStart).isStartedAgain},
+		{"by the task of an owner's step", (*owingStart).isGivenAnOwnersStep},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwingStart(t)
+			r.isOwedAnAnswer()
+			start := r.turnOfTheStartBegins()
+			refused, _ := r.isRefusedItsTakeBacks(3)
+			r.isTakenBackInMemoryAlone(start, refused)
+			before := len(r.prompts())
+			tc.again(r)
+			r.sweepsTheStarts()
+			r.keepsItsStart(start, refused, 2)
+			r.sweepsTheStarts()
+			r.holdsTheNewerTask(start)
+			r.isToldOnceSince(before, keptAsk, toldCriteria, toldSpec)
+		})
+	}
+}
+
+func aStartIsReplacedOnlyOnceTheStoreTakesItBack(t *testing.T) {
+	r := newOwingStart(t)
+	r.isOwedAnAnswer()
+	start := r.turnOfTheStartBegins()
+	refused, answers := r.isRefusedItsTakeBacks(1000)
+	r.isTakenBackInMemoryAlone(start, refused)
+	before := len(r.prompts())
+	r.isStartedAgain()
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.key, record.SuperviseRequest{Op: "start", Tree: r.key, Role: claim.RoleImplementer,
+		Generation: r.issue().Generation, Task: "Implement the widget."}, time.Now()))
+	for range 3 {
+		tried := refused()
+		r.sweepsTheStarts()
+		r.keepsItsStart(start, refused, tried)
+		if worker, found := r.sup.Machine(mustClaimToken(t, r.key, claim.RoleImplementer)); !found || worker.Claim().Pending == nil {
+			t.Fatal("the implementer holds no task while the store refuses the architect's take-back, want its start to wait for no other role")
+		}
+	}
+	answers()
+	r.sweepsTheStarts()
+	r.holdsTheNewerTask(start)
+	r.isToldOnceSince(before, keptAsk, toldCriteria, toldSpec)
 }
 
 func aReplacedStartQueuesNothingToTell(t *testing.T) {
