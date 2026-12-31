@@ -5,7 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
-import { useAskSubmitGuard, useNotedPresses } from "./second-press";
+import { useAskSubmitGuard, useItemPress, useNotedPresses } from "./second-press";
 
 const SPOT = { clientX: 300, clientY: 200 };
 
@@ -68,6 +68,11 @@ async function press(name: string, coords = SPOT): Promise<void> {
 async function tap(name: string, coords = SPOT): Promise<void> {
   const target = screen.getByRole("button", { name });
   await userOnFakeClock().pointer([{ coords, keys: "[TouchA]", target }]);
+}
+
+async function pressBeside(clientX: number): Promise<void> {
+  const coords = { ...SPOT, clientX };
+  await userOnFakeClock().pointer([{ coords, keys: "[MouseLeft]", target: document.body }]);
 }
 
 beforeEach(() => {
@@ -190,13 +195,278 @@ test.each([
 test("a refused click beside the one that opened a question does not let the next through", async () => {
   const { sent, show } = onePlace();
   show(undefined);
-  await userOnFakeClock().pointer([
-    { coords: { ...SPOT, clientX: 300 }, keys: "[MouseLeft]", target: document.body },
-  ]);
+  await pressBeside(300);
   show("second");
   await press("Answer second", { ...SPOT, clientX: 277 });
   await press("Answer second", { ...SPOT, clientX: 302 });
   expect(sent).toEqual([]);
+});
+
+test.each([
+  ["an old Cancel", "Cancel first", 1_100, [277, 300, 277, 302], []],
+  ["a send just before", "Answer first", 600, [276, 281, 271, 305], ["first"]],
+] as const)(
+  "after %s, a refused click beside the one that opened a question does not let the next through",
+  async (_, before, wait, [acting, opening, beside, back], expected) => {
+    const { sent, show } = onePlace();
+    await press(before, { ...SPOT, clientX: acting });
+    show(undefined);
+    await tick(wait);
+    await pressBeside(opening);
+    show("second");
+    await tick(150);
+    await press("Answer second", { ...SPOT, clientX: beside });
+    await tick(150);
+    await press("Answer second", { ...SPOT, clientX: back });
+    expect(sent).toEqual([...expected]);
+  }
+);
+
+test("a refused click beside the one that sent does not let the next through when the question comes late", async () => {
+  const { sent, show } = onePlace();
+  await press("Answer first");
+  await tick(150);
+  await pressBeside(280);
+  show(undefined);
+  await tick(2_850);
+  show("second");
+  await tick(100);
+  await press("Answer second", { ...SPOT, clientX: 312 });
+  expect(sent).toEqual(["first"]);
+});
+
+test.each([
+  ["with a Cancel just before", true],
+  ["with nothing just before", false],
+])(
+  "%s, a row that comes to Pending changes lets no click through beside the one that opened a question",
+  async (_, cancels) => {
+    const box = outbox();
+    let show: (askId: string | undefined) => void = () => {};
+    let comes = () => {};
+    function Row(): ReactNode {
+      useItemPress("late write");
+      return null;
+    }
+    function Page(): ReactNode {
+      const [askId, setAskId] = useState<string | undefined>("first");
+      const [row, setRow] = useState(false);
+      show = setAskId;
+      comes = () => setRow(true);
+      return (
+        <>
+          {askId === undefined ? null : <Card askId={askId} key={askId} {...box} />}
+          {row ? <Row /> : null}
+        </>
+      );
+    }
+    renderIn(<Page />);
+    if (cancels) await press("Cancel first");
+    act(() => show(undefined));
+    await tick(600);
+    await pressBeside(300);
+    act(() => show("second"));
+    await tick(200);
+    await press("Answer second", { ...SPOT, clientX: 277 });
+    await tick(300);
+    act(() => comes());
+    await tick(100);
+    await press("Answer second", { ...SPOT, clientX: 302 });
+    expect(box.sent).toEqual([]);
+  }
+);
+
+test("a click beside the first of a double click on a row does not send the question it opened", async () => {
+  const { sent, show } = onePlace();
+  show(undefined);
+  await pressBeside(300);
+  await tick(150);
+  await pressBeside(322);
+  await tick(150);
+  show("second");
+  await tick(50);
+  await press("Answer second", { ...SPOT, clientX: 290 });
+  expect(sent).toEqual([]);
+});
+
+test("a click after a slow answer lands does not send the question that was below it all along", async () => {
+  const box = outbox();
+  let leave = () => {};
+  function List(): ReactNode {
+    const [gone, setGone] = useState(false);
+    leave = () => setGone(true);
+    return (
+      <>
+        {gone ? null : <Card askId="first" {...box} />}
+        <Card askId="second" {...box} />
+      </>
+    );
+  }
+  renderIn(<List />);
+  await tick(3_000);
+  await press("Answer first");
+  await tick(1_500);
+  await press("Answer first");
+  await tick(100);
+  act(() => box.landing.get("first")?.());
+  act(() => leave());
+  await tick(100);
+  await press("Answer second");
+  expect(box.sent).toEqual(["first"]);
+});
+
+test("slow clicks while the next question loads do not let one beside the click that sent through", async () => {
+  const { sent, show } = onePlace();
+  await press("Answer first", { ...SPOT, clientX: 309 });
+  await tick(1_600);
+  await pressBeside(311);
+  await tick(1_100);
+  await pressBeside(288);
+  await tick(200);
+  show("second");
+  await tick(900);
+  await press("Answer second", { ...SPOT, clientX: 323 });
+  expect(sent).toEqual(["first"]);
+});
+
+test.each([
+  ["a click beside the one that sent it", [], 310],
+  ["a click at the very pixel of the one that sent it", [], 300],
+  ["a click after refused ones beside the one that sent it", [320, 277], 340],
+] as const)("%s opens a question again and takes no second press", async (_, before, opening) => {
+  const { sent, show } = onePlace();
+  await press("Answer first");
+  show(undefined);
+  for (const clientX of before) {
+    await tick(1_500);
+    await pressBeside(clientX);
+  }
+  await tick(1_500);
+  await pressBeside(opening);
+  show("first");
+  await tick(200);
+  await press("Answer first", { ...SPOT, clientX: opening });
+  expect(sent).toEqual(["first"]);
+
+  await tick(850);
+  await press("Answer first", { ...SPOT, clientX: opening });
+  expect(sent).toEqual(["first", "first"]);
+});
+
+test("an answer that lands after its question was opened again lets no second press through", async () => {
+  const { landing, sent, show } = onePlace();
+  await press("Answer first");
+  show(undefined);
+  await tick(500);
+  await pressBeside(310);
+  show("first");
+  await tick(900);
+  act(() => landing.get("first")?.());
+  await tick(200);
+  await press("Answer first", { ...SPOT, clientX: 310 });
+  expect(sent).toEqual(["first"]);
+});
+
+function rowsPlace(first: readonly string[]) {
+  const { sent } = outbox();
+  let set: (ids: readonly string[]) => void = () => {};
+  function Row({ id }: { id: string }): ReactNode {
+    const { cancel, press: retry } = useItemPress(id);
+    return (
+      <>
+        <button onClick={() => retry(() => sent.push(id))} type="button">
+          Retry {id}
+        </button>
+        <button onClick={() => cancel(() => sent.push(`-${id}`))} type="button">
+          Discard {id}
+        </button>
+      </>
+    );
+  }
+  function Rows(): ReactNode {
+    const [ids, setIds] = useState(first);
+    set = setIds;
+    return ids.map((id) => <Row id={id} key={id} />);
+  }
+  renderIn(<Rows />);
+  return { sent, show: (...ids: string[]) => act(() => set(ids)) };
+}
+
+test.each([
+  ["Retry B", "", ["A", "B"], ["A", "B"]],
+  ["Discard B", "", ["A", "B"], ["A", "B"]],
+  ["Discard B", " when a row above them leaves between the two taps", ["Z", "A", "B"], ["A", "B"]],
+] as const)(
+  "Retry A after its row left and came back works at once though a refused tap near it came before it left, and %s waits its second%s",
+  async (next, _, first, last) => {
+    const { sent, show } = rowsPlace(first);
+    const above = first.filter((id) => id === "Z");
+    await tap("Retry A");
+    await tick(200);
+    await tap("Discard A", { ...SPOT, clientX: 360 });
+    await tick(300);
+    show(...above, "B");
+    await tick(200);
+    show(...first);
+    await tick(800);
+    await tap("Retry A");
+    expect(sent).toEqual(["A", "A"]);
+
+    await tick(150);
+    show(...last);
+    await tick(150);
+    await tap(next, { ...SPOT, clientX: 340 });
+    expect(sent).toEqual(["A", "A"]);
+  }
+);
+
+test("a kept Retry of a question that left and came back works at once though a click beside it came before it left", async () => {
+  const { landing, sent, show } = onePlace();
+  await press("Retry kept first");
+  await tick(100);
+  act(() => landing.get("first")?.());
+  await tick(200);
+  await pressBeside(310);
+  await tick(1_590);
+  show(undefined);
+  await tick(10);
+  show("first");
+  await tick(300);
+  await press("Retry kept first");
+  expect(sent).toEqual(["first", "first"]);
+
+  await tick(750);
+  await press("Retry kept first");
+  expect(sent).toEqual(["first", "first", "first"]);
+});
+
+test("a kept Retry works at once when another control of its question appears after a click beside the one that sent it", async () => {
+  const box = outbox();
+  let open = () => {};
+  function Other(): ReactNode {
+    useAskSubmitGuard("first");
+    return null;
+  }
+  function Question(): ReactNode {
+    const [more, setMore] = useState(false);
+    open = () => setMore(true);
+    return (
+      <>
+        <Card askId="first" {...box} />
+        {more ? <Other /> : null}
+      </>
+    );
+  }
+  renderIn(<Question />);
+  await press("Retry kept first");
+  await tick(100);
+  act(() => box.landing.get("first")?.());
+  await tick(200);
+  await pressBeside(310);
+  act(() => open());
+  await tick(300);
+  await press("Retry kept first");
+  expect(box.sent).toEqual(["first", "first"]);
 });
 
 test("a second tap is measured from the tap that sent, not from an earlier one near it", async () => {

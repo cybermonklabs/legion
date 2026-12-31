@@ -4,7 +4,7 @@ import { gapName } from "./host";
 import type { Seen } from "./judge";
 
 function inMemory(
-  { copies, forgottenThrough, heard, link, passed, rights, settled, store }: Facts,
+  { copies, forgottenThrough, heard, link, passed, putOff, rights, settled, store }: Facts,
   { host }: Seen
 ): readonly string[] {
   const first = new Map<string, bigint>();
@@ -19,7 +19,8 @@ function inMemory(
       cameOn !== link ||
       last.rights !== rights ||
       (last.call ?? 0) < forgottenThrough ||
-      [host.handled, host.refused, passed, settled].some((done) => done.has(id))
+      (host.handled.has(id) && !putOff.has(id)) ||
+      [host.refused, passed, settled].some((done) => done.has(id))
     )
       continue;
     const other = first.get(id);
@@ -34,7 +35,8 @@ export const isGap = (name: string): boolean => name.startsWith("gap/");
  * comes again once they are over and nothing behind it is open. A gap that a page names stands before each copy that the host
  * has not open, so one that is open can stand on either side of a copy that was put off since. It need not stand before a copy of an
  * earlier page, and it may wait with a later gap until the 5 seconds of that one are over. Where the reading begins anew, no copy
- * comes again before its page. */
+ * comes again before its page. The library does not know what another program of the host has handled, so such a copy that was put
+ * off here holds what stands behind it too. */
 export function putOffDemands(facts: Facts, seen: Seen, hostCalls: number): readonly string[] {
   const { droppedThrough, ending, gaps, heard, page, pageThrough, putOff } = facts;
   const { host, now } = seen;
