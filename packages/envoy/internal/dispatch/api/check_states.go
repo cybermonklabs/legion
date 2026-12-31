@@ -1105,7 +1105,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		tx, began = next, time.Now()
 		tx = docs.FenceTransactionSchema(ctx, tx)
-		if err := c.events.LockOwners(ctx, tx, owner.Event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
+		if err := c.events.LockOwners(ctx, tx, owner.Event(model.CheckStatesActor)); err != nil {
 			return err
 		}
 		var stored int64
@@ -1163,7 +1163,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		serial++
 		payload.Serial = serial
-		event, err := c.events.Append(ctx, tx, model.CheckStateChanged.New(owner.Event("", model.CheckStatesActor, nil), model.CheckStatesActor, payload))
+		event, err := c.events.Append(ctx, tx, model.CheckStateChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, payload))
 		if err != nil {
 			return 0, err
 		}
@@ -1431,7 +1431,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			}
 			if len(part) == 0 {
 				for _, task := range changed {
-					wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event("", model.CheckStatesActor, nil), model.CheckStatesActor, report.TaskChanged{Task: task}))
+					wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, report.TaskChanged{Task: task}))
 					if err != nil {
 						return settled, err
 					}
@@ -1446,7 +1446,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 	}
 	for _, payload := range windowWakes {
-		wake, err := c.events.Append(ctx, tx, model.WorkflowTaskGitHubReadinessChanged.New(owner.Event("", model.CheckStatesActor, nil), model.CheckStatesActor, payload))
+		wake, err := c.events.Append(ctx, tx, model.WorkflowTaskGitHubReadinessChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, payload))
 		if err != nil {
 			return settled, err
 		}
