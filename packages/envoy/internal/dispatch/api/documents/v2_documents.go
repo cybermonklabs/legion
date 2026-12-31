@@ -377,7 +377,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		reader.Resolve()
 		return core.NewPage(reads, listed.Total, query), nil
 	}
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+	if cut, atCut := asof.CutFrom(r.Context()); atCut && trees && !trees {
 		past, err := page()
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
