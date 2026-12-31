@@ -1,7 +1,7 @@
 -- Puts back events_row_security_stamp as 20261230165500 made it: an issue.role_failed written after this is for readers of
 -- every project alone. Run it only once no process serves a build that writes issue.role_failed.
 create or replace function public.events_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
   t public.events%rowtype;
   k record;
