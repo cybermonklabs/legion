@@ -96,7 +96,7 @@ func TestCampaignMakesNoJobThatAReadingOfThePublicProjectsDoesNotCover(t *testin
 // TestCampaignMakesNoRunOfACopyWithAProjectThatTurnedPrivate closes one of the copy's projects in
 // production once the copy is made, where its runs come next and where the move of a fourth shape
 // does. The dump makes neither, the campaign names the command that deletes the copy and not the
-// project, runs it nowhere, and asks for a next dump.
+// project, deletes the copy once the dump is over, and asks for a next dump.
 func TestCampaignMakesNoRunOfACopyWithAProjectThatTurnedPrivate(t *testing.T) {
 	t.Parallel()
 	for name, shapes := range map[string]int{"its runs next": 3, "its move next": 4} {
@@ -124,10 +124,16 @@ func testCampaignClosesACopy(t *testing.T, tc *testCampaign) {
 	if n := tc.made(campaignRoleShape) + tc.made(campaignRoleDerive); n != 0 {
 		t.Errorf("the campaign made %d runs and moves of a copy with a project that turned private", n)
 	}
-	if n := tc.made(campaignRoleDelete); n != 0 {
-		t.Errorf("the campaign deleted %d instances by itself", n)
-	}
 	st := tc.stateNow()
+	var deleted []string
+	for _, j := range st.Jobs {
+		if j.Role == campaignRoleDelete {
+			deleted = append(deleted, j.Copy)
+		}
+	}
+	if want := []string{copyOfState(st, 1, tableCopyPrepared).Instance}; !slices.Equal(deleted, want) {
+		t.Errorf("the campaign deleted %q, want the closed copy's instance %q alone", deleted, want)
+	}
 	for _, cp := range st.Dumps[0].Copies {
 		if !cp.Closed || !strings.Contains(cp.Dead, ": 1; delete this copy and take a newer recovery point") ||
 			cp.Instance != "" && !strings.HasSuffix(cp.Dead, " delete "+cp.Instance) {

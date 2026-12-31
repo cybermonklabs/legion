@@ -670,8 +670,8 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 	proof, perr := readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
 	cp := st.Dumps[0].Copies[0]
 	switch {
-	case !slices.Equal(roles, []string{campaignRolePrepare, campaignRoleRecall}) || len(st.Dumps[0].Copies) != 1:
-		t.Errorf("the recall part's dry run made %v of the copies %+v, want the prepared copy and its check alone", roles, st.Dumps[0].Copies)
+	case !slices.Equal(roles, []string{campaignRolePrepare, campaignRoleRecall, campaignRoleDelete}) || len(st.Dumps[0].Copies) != 1:
+		t.Errorf("the recall part's dry run made %v of the copies %+v, want the prepared copy, its check and the copy's delete alone", roles, st.Dumps[0].Copies)
 	case cp.Recall.Attempts[0].Host != cp.Job || cp.Recall.Attempts[0].Instance != cp.Instance:
 		t.Errorf("the copy's check ran on %+v, want the copy's own instance %s", cp.Recall.Attempts[0], cp.Instance)
 	case perr != nil || proof.Failure != "" || !slices.Contains(proof.Inputs, "CB_RECALL_WINDOW_ROWS") || !maps.Equal(proof.Version, st.RecallVersions[0].Files):
