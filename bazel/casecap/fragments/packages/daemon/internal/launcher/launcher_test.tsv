@@ -370,6 +370,7 @@
 ["TestPGDiskTheResetLineReplacesANewlineInADatabaseName"]	300
 ["TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld"]	300
 ["TestPGDiskUnderTheFloorResetsAServerThatDoesNotAnswer"]	300
+["TestPGDiskUnixSocketIgnoresCompetingLoopbackServer"]	300
 ["TestPIDOneLauncherCleansDetachedDescendants"]	300
 ["TestPIDOneLauncherReapsOrphansWhileRoleStaysResident"]	300
 ["TestPIDOneLauncherUsesConfiguredShutdownGrace"]	300
@@ -461,7 +462,6 @@
 ["TestTheGuardsVisibilityKeepIsInTheRolesOwnStateDirectory"]	300
 ["TestTheGuestWatchKeepsANonDumpableAgentsScore"]	300
 ["TestTheHelloNamesTheLaunchersLeakCheckPin"]	300
-["TestTheKindGuardReadsEveryEntryWithLstat"]	300
 ["TestTheLauncherHelloSaysItResumesBySession"]	300
 ["TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp"]	300
 ["TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy"]	300

@@ -4437,6 +4437,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestPGDiskTheResetLineReplacesANewlineInADatabaseName"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestPGDiskTheResetLineReplacesANewlineInADatabaseName"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestPGDiskUnderTheFloorResetsAServerThatDoesNotAnswer"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestPGDiskUnderTheFloorResetsAServerThatDoesNotAnswer"]]
+//packages/daemon/internal/launcher:launcher_test	go	["TestPGDiskUnixSocketIgnoresCompetingLoopbackServer"]	300	["//packages/daemon/internal/launcher:launcher_test","go",["TestTheKindGuardReadsEveryEntryWithLstat"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestPIDOneLauncherCleansDetachedDescendants"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_7","go",["TestPIDOneLauncherCleansDetachedDescendants"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestPIDOneLauncherReapsOrphansWhileRoleStaysResident"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestPIDOneLauncherReapsOrphansWhileRoleStaysResident"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestPIDOneLauncherUsesConfiguredShutdownGrace"]	300	-
@@ -4528,7 +4529,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheGuardsVisibilityKeepIsInTheRolesOwnStateDirectory"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestTheGuardsVisibilityKeepIsInTheRolesOwnStateDirectory"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheGuestWatchKeepsANonDumpableAgentsScore"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestTheGuestWatchKeepsANonDumpableAgentsScore"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheHelloNamesTheLaunchersLeakCheckPin"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_7","go",["TestTheHelloNamesTheLaunchersLeakCheckPin"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestTheKindGuardReadsEveryEntryWithLstat"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestTheKindGuardReadsEveryEntryWithLstat"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheLauncherHelloSaysItResumesBySession"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestTheLauncherHelloSaysItResumesBySession"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy"]	300	-
