@@ -78,7 +78,13 @@ import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { PanelShown } from "../shell/KeptPanel";
 import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shell/keymap";
-import { closestMatching, focusedMatching, focusIsLoose, roveIndex } from "../shell/roving";
+import {
+  closestMatching,
+  focusedMatching,
+  focusIsLoose,
+  readsThePage,
+  roveIndex,
+} from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import { HandoffPane } from "./HandoffPane";
@@ -890,7 +896,7 @@ export default function ThreadsTab({
         when: () =>
           !columns &&
           !(document.activeElement !== null && takesText(document.activeElement)) &&
-          (inOpenPane() || (reading && focusFell())),
+          (inOpenPane() || (reading && readsThePage())),
       },
       leaveSearch: {
         run: () => {
@@ -981,7 +987,7 @@ export default function ThreadsTab({
     run: () => focusAnswerField(answerBox()),
     when: () =>
       answerBox() !== null &&
-      (focusFell() ||
+      (readsThePage() ||
         onPaneScroller() ||
         (focusedRow() !== null && focusedRow() === listRow(rowIdOf(record)))),
   };
@@ -1044,7 +1050,7 @@ export default function ThreadsTab({
         inOwnCard(openCard(), "[data-ask-option]") !== null),
   };
   useAskCardKeys(
-    () => (tabShown && (focusInList() || focusFell() || onPaneScroller()) ? openCard() : null),
+    () => (tabShown && (focusInList() || readsThePage() || onPaneScroller()) ? openCard() : null),
     [],
     "threads"
   );

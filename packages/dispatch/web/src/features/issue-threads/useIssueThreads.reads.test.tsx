@@ -12,7 +12,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
@@ -58,6 +58,7 @@ import type {
   MyReplyThreadRow,
   UserIssueState,
 } from "../../api/types";
+import { useFocusAfterPress } from "../../components/press-focus";
 import { readOut } from "../../components/read-button";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import askBody from "../issue-page/threads/fixtures/ask.json";
@@ -71,6 +72,7 @@ import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import { PanelShown } from "../shell/KeptPanel";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { landOnPageMain } from "../shell/roving";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
@@ -3540,15 +3542,31 @@ function KeyedThreads({
   );
 }
 
+function PageMain({ children }: { readonly children: ReactNode }): ReactNode {
+  const main = useRef<HTMLElement>(null);
+  useFocusAfterPress(main);
+  return (
+    <main ref={main} tabIndex={-1}>
+      {children}
+    </main>
+  );
+}
+
+function BareMain({ children }: { readonly children: ReactNode }): ReactNode {
+  return <main tabIndex={-1}>{children}</main>;
+}
+
 async function drawKeyedThreads(
   width: number,
   {
     asks = [],
+    main: Main = BareMain,
     record,
     shown = true,
     unread = [],
   }: {
     readonly asks?: readonly ReturnType<typeof othersAsk>[];
+    readonly main?: typeof PageMain;
     readonly record?: string;
     readonly shown?: boolean;
     readonly unread?: readonly string[];
@@ -3598,9 +3616,11 @@ async function drawKeyedThreads(
     >
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <PanelShown value={shown}>
-            <KeyedThreads editLabels={editLabels} setPriority={setPriority} />
-          </PanelShown>
+          <Main>
+            <PanelShown value={shown}>
+              <KeyedThreads editLabels={editLabels} setPriority={setPriority} />
+            </PanelShown>
+          </Main>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -4014,6 +4034,75 @@ test("with the focus in the list, the open question's own keys act on it", async
     await page.user.keyboard("n");
     expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
   } finally {
+    page.restore();
+  }
+});
+
+async function drawFromPageMain(width: number) {
+  const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 6)], record: "ask-1" });
+  await screen.findByRole("textbox", { name: "Your answer" });
+  act(() => landOnPageMain(document.querySelector("main")));
+  expect(page.focused()).toBe("MAIN");
+  return page;
+}
+
+test("Enter goes to the open question's answer box from the page's main part, where a link lands", async () => {
+  const page = await drawFromPageMain(1_440);
+  try {
+    await page.user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Your answer" }));
+  } finally {
+    page.restore();
+  }
+});
+
+test("the open question's own keys act from the page's main part", async () => {
+  const page = await drawFromPageMain(1_440);
+  try {
+    await page.user.keyboard("n");
+    expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+test("in the single-item layout, Escape goes back to the list from the page's main part", async () => {
+  const page = await drawFromPageMain(700);
+  try {
+    await page.user.keyboard("{Escape}");
+    expect(page.opened()).toEqual(openThread());
+  } finally {
+    page.restore();
+  }
+});
+
+test("in the single-item layout, a new thread sent from the keyboard takes the focus once its slow read draws it, from the page's main part", async () => {
+  const written = commentBody as unknown as CommentRead;
+  const stubs = [
+    spyOn(api, "createComment").mockResolvedValue({
+      ...written.comment,
+      id: "c-new",
+      issue_key: ISSUE.key,
+    }),
+    spyOn(api, "getComment").mockReturnValue(new Promise(() => {})),
+    spyOn(api, "listCommentThreads").mockReturnValue(new Promise(() => {})),
+    spyOn(api, "listMyReplies").mockReturnValue(new Promise(() => {})),
+  ];
+  const page = await drawKeyedThreads(700, { main: PageMain });
+  try {
+    await page.user.click(screen.getByRole("button", { name: "New thread" }));
+    await page.user.type(await screen.findByRole("textbox", { name: "Comment" }), "Check it.");
+    act(() => screen.getByRole("button", { name: "Send" }).focus());
+    await page.user.keyboard("{Enter}");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("c-new")));
+    await act(afterFrameAndTasks);
+    expect(page.focused()).toBe("MAIN");
+    page.readThread("c-new");
+    await waitFor(() => expect(page.focused()).toBe("inbox-pane-scroller"));
+    await page.user.keyboard("{Escape}");
+    expect(page.opened()).toEqual(openThread());
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
     page.restore();
   }
 });
