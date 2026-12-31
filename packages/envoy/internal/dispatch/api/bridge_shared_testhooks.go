@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -223,6 +224,8 @@ var RegisterWithForTest = registerWith
 
 const RoomReadIntervalForTest = roomReadInterval
 
+const DefaultSocketCheckBoundForTest = defaultSocketCheckBound
+
 var RouteContextForTest = routeContext
 
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
@@ -264,6 +267,8 @@ var ServerApplyAskRewriteForTest = (*server).applyAskRewrite
 var ServerAskReadsForTest = (*server).AskReads
 
 var ServerAskRoutesForTest = (*server).askRoutes
+
+func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
 
 var ServerBackgroundForTest = (*server).background
 
@@ -314,6 +319,10 @@ func ServerCommitPullsForTest(v *server) *delivery.CommitPullReads { return &v.C
 func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossProjectWait }
 
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
+
+func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
+
+func ServerDeliveryChangesForTest(v *server) **delivery.ChangeMover { return &v.DeliveryChanges }
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
@@ -384,6 +393,8 @@ func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.Heartbeat
 var ServerHeldByTheHiddenTargetCheckForTest = func(apiMoveServer *server, arg0 apiMoveCore.ApiRoute) bool {
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).HeldByTheHiddenTargetCheck(arg0)
 }
+
+var ServerHideAgentOriginsForTest = (*server).hideAgentOrigins
 
 var ServerHorizonForTest = (*server).Horizon
 
@@ -477,7 +488,7 @@ var ServerReadPrioritiesForTest = func(apiMoveServer *server, arg0 apiMoveContex
 	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadPriorities(arg0, arg1, arg2)
 }
 
-func ServerReadWorkersForTest(v *server) **duty.Work { return &v.ReadWorkers }
+func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
 
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 
@@ -558,6 +569,8 @@ var ServerSettleRelayIntentForTest = func(apiMoveServer *server, arg0 apiMoveCon
 }
 
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
+
+type KeySettlementForTest = keySettlement
 
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 

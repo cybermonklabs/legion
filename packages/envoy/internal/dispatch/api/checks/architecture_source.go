@@ -17,7 +17,8 @@ import (
 )
 
 func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `order by project_key, id`)
+	seen, arguments := core.ProjectRowsSeen(r.Context(), "project_key")
+	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where true`+seen+` order by project_key, id`, arguments...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -68,7 +69,10 @@ func querySources(ctx context.Context, q core.Queryer, tail string, args ...any)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) { return architecture.ScanSource(row) })
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) {
+		source, err := architecture.ScanSource(row)
+		return shownSource(ctx, source), err
+	})
 }
 
 type putArchitectureSourceInput struct {
@@ -266,6 +270,7 @@ func (s *Server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	}
 	repo := owner + "/" + name
 	source, err := s.Deps.Architecture.Sync(r.Context(), key, repo)
+	source = shownSource(r.Context(), source)
 	switch {
 	case err == nil:
 		core.WriteJSON(w, http.StatusOK, source)
@@ -322,9 +327,14 @@ func (s *Server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 			s.WriteHandlerError(w, r, result.Err)
 			return nil, false
 		}
-		sources = append(sources, result.Source)
+		sources = append(sources, shownSource(r.Context(), result.Source))
 	}
 	return sources, true
+}
+
+func shownSource(ctx context.Context, source model.ArchitectureSource) model.ArchitectureSource {
+	source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
+	return source
 }
 
 func ProjectSourceMissingError(key string) *apicode.Refused {

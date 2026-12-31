@@ -11,8 +11,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/settings/architecture-sources",
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:       core.SightUntilPrivateForAPI,
-	Description: "List every project's architecture sources, by project and then in the order each project added them.",
+	Sight:       core.SightOpenOnlyForAPI,
+	Description: "List the architecture sources of every project that the caller sees, by project and then in the order each project added them.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).listArchitectureSources(arg0, arg1)
 	},

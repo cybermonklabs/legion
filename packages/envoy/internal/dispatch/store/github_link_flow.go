@@ -110,6 +110,9 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 		return ErrGitHubLinkEnded
 	}
 	if err := tx.Commit(ctx); err != nil {
+		if CommitStoredNothing(err) {
+			return fmt.Errorf("commit the GitHub link completion: %w", err)
+		}
 		stands, readErr := s.completionStands(ctx, claim, access)
 		if readErr != nil {
 			return fmt.Errorf("%w: commit the GitHub link completion: %w; read its outcome: %w", ErrGitHubLinkOutcomeUnknown, err, readErr)

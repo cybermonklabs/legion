@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/users", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/users"),
 		Description: fmt.Sprintf("Everyone who has signed in, by lowercase email, each {login, name}: the assignee picker's "+
 			"options, and the directory of people. name is null until a sign-in supplies a name claim. A stored name "+

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A deployment that configured neither setting answers both empty, so the bar files an issue
@@ -199,6 +201,52 @@ func TestNewIssueSettingsRefuseProjectScopedCredentials(t *testing.T) {
 	}
 	if after := apitest.DecodeBody[core.NewIssueSettingsForTest](t, rig.AsPerson(t, http.MethodGet, path, nil)); after != before {
 		t.Fatalf("scoped writes changed the defaults from %+v to %+v", before, after)
+	}
+}
+
+func storedNewIssueSettings(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var stored string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select to_jsonb(s) || jsonb_build_object('xmin', s.xmin::text) from new_issue_settings s
+	`).Scan(&stored); err != nil {
+		t.Fatalf("read the stored new-issue settings: %v", err)
+	}
+	return stored
+}
+
+func TestAnEqualPutOfTheNewIssueSettingsWritesNothing(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	type record struct {
+		UpdatedBy model.Actor `json:"updated_by"`
+		UpdatedAt time.Time   `json:"updated_at"`
+	}
+	put := func(login string) (string, record) {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/new-issue",
+			map[string]any{"label": "intake", "session": "session-2"}, login)
+		apitest.RequireTaken(t, "save as "+login, answer, http.StatusOK)
+		if got := apitest.DecodeBody[core.NewIssueSettingsForTest](t, answer); got.Label != "intake" || got.Session != "session-2" {
+			t.Fatalf("a save as %s answers %+v", login, got)
+		}
+		stored := storedNewIssueSettings(t, database)
+		var row record
+		if err := json.Unmarshal([]byte(stored), &row); err != nil {
+			t.Fatalf("decode the stored settings %s: %v", stored, err)
+		}
+		return stored, row
+	}
+	stored, alices := put("alice")
+	if again, _ := put("alice"); again != stored {
+		t.Errorf("alice's equal save leaves %s, want %s as before it", again, stored)
+	}
+	stored, bobs := put("bob")
+	if bobs.UpdatedBy.ID != "bob" || !bobs.UpdatedAt.After(alices.UpdatedAt) {
+		t.Errorf("bob's save of alice's values is stored as %s, want it by bob and later than %s", stored, alices.UpdatedAt)
+	}
+	if again, _ := put("bob"); again != stored {
+		t.Errorf("bob's equal save leaves %s, want %s as before it", again, stored)
 	}
 }
 

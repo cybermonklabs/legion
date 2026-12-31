@@ -62,6 +62,8 @@ var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
 
+type GoingRouteMutationForTest = GoingRouteMutation
+
 func HeadCIRecordsReadErrForTest(v *HeadCIRecords) error { return v.ReadErr }
 
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
