@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "sidebyside_test",
+    size = "small",
     srcs = [
         "lineids_test.go",
         "plan_test.go",

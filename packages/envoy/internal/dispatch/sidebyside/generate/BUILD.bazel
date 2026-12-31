@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "generate_test",
+    size = "small",
     srcs = [
         "generate_test.go",
         "guards_test.go",
