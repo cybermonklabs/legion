@@ -247,6 +247,13 @@ func TestGeneratedAndFixturesAreUntouched(t *testing.T) {
 	checkRewrite(t, "wrapped.go", wrapped, wrapped)
 }
 
+func TestVerbatimForkCopiesKeepTheirComments(t *testing.T) {
+	t.Parallel()
+	const src = "package apierror\n\n// FromError converts an error.\nfunc fromError() {\n\t// Unwrap first.\n}\n"
+	checkRewrite(t, "packages/atefake/internal/fork/apierror/apierror.go", src, src)
+	checkRewrite(t, "packages/atefake/validation.go", src, "package apierror\n\nfunc fromError() {\n}\n")
+}
+
 func TestKeepsReleaseMarker(t *testing.T) {
 	t.Parallel()
 	const marker = "// kept for one " + "release: sample\n"

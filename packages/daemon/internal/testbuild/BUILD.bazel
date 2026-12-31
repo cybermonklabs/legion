@@ -14,6 +14,9 @@ go_library(
 go_test(
     name = "testbuild_test",
     size = "small",  # keep
-    srcs = ["testbuild_test.go"],
+    srcs = [
+        "stamp_test.go",
+        "testbuild_test.go",
+    ],
     embed = [":testbuild"],
 )
