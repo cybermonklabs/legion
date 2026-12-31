@@ -82,6 +82,7 @@ bun_script_test(
         "//packages/envoy-client:docs_reference_inputs",
         "//packages/envoy/cmd/dispatch:go_files",
         "//packages/envoy/internal/dispatch/api:go_files",
+        "//packages/envoy/internal/dispatch/api/platform:go_files",
         "//packages/envoy/internal/dispatch/delivery:go_files",
         "//packages/envoy/internal/dispatch/processes:go_files",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
