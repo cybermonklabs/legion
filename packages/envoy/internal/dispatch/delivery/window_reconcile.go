@@ -665,7 +665,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
-		r.logger.Warn("dispatch: merge window: owed base moves not applied before the GitHub reads; the read tries them again after the reads",
+		r.logger.Warn("dispatch: merge window: owed base moves not applied before the GitHub reads; they stay owed, and the read tries again once those reads succeed",
 			"repo", full, "error", err)
 	}
 	stage = "queue"
