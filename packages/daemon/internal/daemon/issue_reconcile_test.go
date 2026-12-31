@@ -952,8 +952,31 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 				rig.client.listed = append(rig.client.listed, summary)
 				rig.client.seedHistory(summary)
 				rig.client.mu.Unlock()
-				rig.consume(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }))
+				parked := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+				rig.consume(t, parked)
 				if key == child {
+					// Dispatch stores a stop notice on each open descendant, even within the same project.
+					notice := func() intake.DispatchIssue {
+						rig.client.mu.Lock()
+						defer rig.client.mu.Unlock()
+						at := slices.IndexFunc(rig.client.listed, func(row dispatch.IssueSummary) bool { return row.Key == child })
+						if at < 0 {
+							t.Fatalf("Dispatch has no child %s to notify of the stop", child)
+						}
+						row := &rig.client.listed[at]
+						row.LastSeq++
+						event := busEvent{ID: rig.client.recordEventNumber(child, row.LastSeq), Key: child, Seq: row.LastSeq,
+							Type: intake.StopReachedEventType, At: parked.CreatedAt,
+							Actor:   map[string]any{"kind": aPerson.Kind, "id": aPerson.ID},
+							Payload: map[string]any{"by": reconcileRunning, "by_seq": parked.Seq, "cause": "backlog"}}
+						rig.client.logs[child] = append(rig.client.logs[child], event.raw())
+						return intake.DispatchIssue{Key: child, Seq: row.LastSeq, Type: intake.StopReachedEventType}
+					}()
+					rig.consume(t, notice)
+					stop := readIssue(t, rig.w.pool, child)
+					if stop == nil || stop.StoppedBy != reconcileRunning || stop.StopSeq != notice.Seq {
+						t.Fatalf("the child stop notice at %d left %+v, want it held by %s at that revision", notice.Seq, stop, reconcileRunning)
+					}
 					rig.consume(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }))
 				}
 				stopped = readIssue(t, rig.w.pool, key)
@@ -975,6 +998,12 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 					rig.settleNativeAdmission(t)
 				}
 				rig.consume(t, todo)
+				applied, err := intake.Applied(t.Context(), rig.w.pool, "dispatch", []string{intake.DispatchEventID(rig.client.eventNumber(key, todo.Seq))})
+				if err != nil {
+					t.Fatalf("read the dispatched Todo receipt: %v", err)
+				}
+				t.Logf("after Todo at %d, child hold was at %d, applied %v, record %+v", todo.Seq, stopped.StopSeq, applied, readIssue(t, rig.w.pool, key))
+				t.Log(rig.logs.String())
 				rig.consume(t, edited)
 				got = readIssue(t, rig.w.pool, key)
 			}) {
