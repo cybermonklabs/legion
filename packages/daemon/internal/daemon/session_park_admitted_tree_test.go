@@ -770,6 +770,7 @@ func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 	plan := p.uploadPlan(t, tree.child, admittedParkHeldTask(claim.RoleReviewer))
 	p.unseen(t, func() {
 		p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, p.currentGrant(t, tree.child, tree.root), plan)
+		time.Sleep(3 * time.Second)
 		p.takeHeld(t, tree, tree.child)
 	})
 	holds := p.holds[tree.name]
