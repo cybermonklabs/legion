@@ -288,6 +288,63 @@ for (const width of WIDTHS) {
     }
 
     for (const after of [0, 1_200] as const) {
+      test(`case 1: Cancel pressed while Send request for changes is under way, then the same spot ${after === 0 ? "at once" : "after 1.2 s"}`, async ({
+        page,
+      }) => {
+        test.setTimeout(120_000);
+        await createProject({ default_assignee: "alice", key: PROJECT, name: "Writes" });
+        const asked = [await approval("Ledger"), await approval("Mirror")];
+        const seen = watch(page);
+        let held = false;
+        await page.route("**/api/v1/asks/*/answer", async (route) => {
+          if (route.request().method() === "POST" && !held) {
+            held = true;
+            await page.waitForTimeout(700).catch(() => undefined);
+          }
+          await route.fallback().catch(() => undefined);
+        });
+        await page.goto("/");
+        const [first, next] = await inListOrder(listRows(page), asked);
+        if (first === undefined || next === undefined) throw new Error("two items");
+        await selectRow(page, first.id);
+        const card = cardOf(page, first.id);
+        await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+        await card.getByRole("textbox", { name: "Reason (required)" }).click();
+        await page.keyboard.type(WORDS);
+        const spot = await centre(card.getByRole("button", { exact: true, name: "Cancel" }));
+        const sendSpot = await centre(
+          card.getByRole("button", { exact: true, name: "Send request for changes" })
+        );
+        await pressAt(page, width, sendSpot);
+        await page.waitForTimeout(100);
+        const atCancel = await describeAt(page, spot);
+        await pressAt(page, width, spot);
+        const afterCancel = { focus: await describeAt(page, "focus"), under: await describeAt(page, spot) };
+        if (after > 0) await page.waitForTimeout(after);
+        const atSecond = { focus: await describeAt(page, "focus"), under: await describeAt(page, spot) };
+        await pressAt(page, width, spot);
+        await page.waitForTimeout(3_000);
+        log({
+          afterCancel,
+          atCancel,
+          atSecond,
+          case: "1 Cancel while Send request for changes is under way",
+          end: {
+            first: await shows(cardOf(page, first.id)),
+            focus: await describeAt(page, "focus"),
+            next: await shows(cardOf(page, next.id)),
+          },
+          first: await server(first),
+          input: width === 390 ? "tap" : "mouse",
+          next: await server(next),
+          second: after === 0 ? "at once" : "after 1.2 s",
+          width,
+          writes: seen,
+        });
+      });
+    }
+
+    for (const after of [0, 1_200] as const) {
       test(`case 1: Stop trying on the card's Approve under way, then the same press ${after === 0 ? "at once" : "after 1.2 s"}`, async ({
         page,
       }) => {
