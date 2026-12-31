@@ -112,6 +112,51 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 	}
 }
 
+// TestADeployThatTheReleaseBeforeIsStoringStays: a server of the release before writes without the
+// lease. Its transaction holds the deploy of a pull request's one row when a second row is stored and a
+// pass gives the pull request another deploy. Both rows then show the first one.
+func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	merge, merged := commitNumbered(101), time.Now().Add(-48*time.Hour)
+	rig.merged(t, "acme/widgets", 1, merge, merged)
+	first := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(1), merged.Add(2*time.Hour))
+	late := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(3), merged.Add(time.Hour))
+
+	earlier, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = earlier.Rollback(rig.ctx) }()
+	if _, err := earlier.Exec(rig.ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+		values ('acme/widgets', 1, $1, $2) on conflict (repo, number) do nothing`, merge, first); err != nil {
+		t.Fatal(err)
+	}
+	rig.merged(t, "Acme/Widgets", 1, merge, merged)
+	pool, pid := oneConnectionPool(t, rig.pool)
+	attributed := make(chan error, 1)
+	go func() {
+		attributed <- attributePullRequest(rig.ctx, pool, unattributedPullRequest{repo: "Acme/Widgets", number: 1, merge: merge, mergedAt: merged}, late)
+	}()
+	if err, answered := storetest.WaitForQueuedBehind(t, earlier, pid, attributed); answered {
+		t.Fatalf("the pass's write ended (%v) while the earlier release's was open: the two did not overlap", err)
+	}
+	if err := earlier.Commit(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the pass's write beside the earlier release's to end", attributed); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.deployOf(t, "acme/widgets", 1); got != first {
+		t.Errorf("KEPT TABLE: the pull request is deployed by %d (the pass's is %d), want %d still", got, late, first)
+	}
+	for _, repo := range []string{"Acme/Widgets", "acme/widgets"} {
+		if got := rig.shownDeploys(t)[repo]; got != first {
+			t.Errorf("READER: %s#1 shows the deploy %d (0 is none, the pass's is %d), want %d", repo, got, late, first)
+		}
+	}
+}
+
 // TestAPassThatLostItsLeaseAttributesNoDeploy: once another server holds the reconcile's lease, both
 // writes of the pass that held it before are refused, and no row takes a deploy.
 func TestAPassThatLostItsLeaseAttributesNoDeploy(t *testing.T) {

@@ -293,6 +293,10 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select from delivery_pull_requests where lower(repo) = lower($1) and number = $2
+		order by repo collate "C" for no key update`, pr.repo, pr.number); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `update delivery_pull_requests pr
 		set deploy_id = attribution.deploy_id, deploy_merge_sha = attribution.deploy_merge_sha, deploy_attributed_at = attribution.deploy_attributed_at
 		from (
