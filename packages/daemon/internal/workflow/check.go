@@ -180,7 +180,7 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 	if record.RunsAgain(issue) {
 		e.logOnCommit(ctx, "workflow: production check closed while its issue runs again; its claims and pod are the run's", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "phase", issue.Phase)
-		return nil
+		return e.closeTreePastLinger(ctx, tx, root)
 	}
 	openChecks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -209,6 +209,12 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 			return err
 		}
 	}
+	return e.closeTreePastLinger(ctx, tx, root)
+}
+
+// closeTreePastLinger queues again the close of a tree past its linger once no check of the tree is
+// open: a release before SAMI-1 put that close off to an open check's bound.
+func (e *Engine) closeTreePastLinger(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	if root.LingerUntil == nil || e.now().Before(*root.LingerUntil) {
 		return nil
 	}

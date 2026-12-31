@@ -1957,7 +1957,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)
   plan-length: 4 issues — 2 control (random), 2 long (random)
   roots waiting on a person: 1, 0 answered and standing in the admission line — WIDGETS-9 waits on ask 7f3c2a10, unanswered
-  open production checks: 1; the oldest, WIDGETS-12 #42 at 4b7d2a1, worked by the tester, look 1 woken by merge at 2026-10-03T10:15:02Z, next look 2026-10-03T16:00:00Z
+  open production checks: none
   open update rounds: none
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
@@ -2354,8 +2354,7 @@ Closing the terminal leaves the project without one, and the daemon logs
     registered and said it is ready by then. The first shim hello moves the deadline from the
     launch's provisioning bound to the base registration bound.
   - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
-    claim was last retried. A production check's retry of a claim whose launches ran out keeps the
-    count one short of the limit.
+    claim was last retried.
   - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
     failed launches within an hour also hold its next launch (`launch-held`).
 

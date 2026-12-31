@@ -51,7 +51,6 @@ const EndChildRule = "The child's managing architect records a fold in Dispatch.
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
 	"A fold ends the child's remaining work. An ordinary close can keep workers. " +
 	"It keeps the agent and session of a retro it starts or finds open. " +
-	"A merged child's production-check worker is also kept. " +
 	"The pod stays while an agent it keeps still needs it. " +
 	"A move out of the workflow keeps the running turn of any agent it keeps. " +
 	"The daemon tells a kept phase turn that its phase work stops. " +

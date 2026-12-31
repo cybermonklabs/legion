@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -195,18 +196,21 @@ func applyEarlierReleaseRows(rig checkRig, id string, check record.ProductionChe
 
 // The boot closes as not run each open check, which only a release before SAMI-1 opened, and the wake
 // and bound rows that release queued start nothing. A tree past its linger that the check kept open
-// closes again.
+// closes again: that release put the tree's close off to the check's bound, and the boot queues it
+// again whether the child verifies or runs again.
 func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name               string
 		rootPastItsLinger  bool
+		implementingChild  bool
 		wakeBeforeTheBoot  bool
 		noBound            bool
 		wantLingerCloseRow bool
 	}{
 		{name: "a check of a verifying child of a running root"},
 		{name: "a check of a verifying child of a root past its linger", rootPastItsLinger: true, wantLingerCloseRow: true},
+		{name: "a check of an implementing child of a root past its linger", rootPastItsLinger: true, implementingChild: true, wantLingerCloseRow: true},
 		{name: "a check whose wake comes due before the boot", wakeBeforeTheBoot: true},
 		{name: "a check with no bound", noBound: true},
 	} {
@@ -217,6 +221,9 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 			if tc.rootPastItsLinger {
 				until := lookBootWoken
 				root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
+			}
+			if tc.implementingChild {
+				child.Phase, child.Status, child.DispatchStatus = phase.Implementing, PhaseStatus(phase.Implementing), PhaseStatus(phase.Implementing)
 			}
 			wake := lookBootWoken.Add(2 * time.Hour)
 			check := lookBootCheck()
@@ -232,8 +239,16 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 			seedAt(t, rig.pool, child, child.Phase)
 			putProductionCheck(t, rig.pool, check)
 			queueEarlierReleaseRows(t, rig, check)
-			if got := issueOutboxOf(t, rig.pool, root.Key, string(record.OutboxKindLingerClose)); len(got) != 0 {
-				t.Fatalf("premise: linger_close rows of %s before the boot = %+v, want none", root.Key, got)
+			lingerClosesBefore := 0
+			if tc.rootPastItsLinger {
+				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+					return rig.engine.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, check.BoundAt)
+				})
+				lingerClosesBefore = 1
+			}
+			if got := issueOutboxOf(t, rig.pool, root.Key, string(record.OutboxKindLingerClose)); len(got) != lingerClosesBefore {
+				t.Fatalf("premise: linger_close rows of %s before the boot = %+v, want %d: the one an earlier release put off to the check's bound where the root is past its linger",
+					root.Key, got, lingerClosesBefore)
 			}
 
 			if tc.wakeBeforeTheBoot {
@@ -256,9 +271,10 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 				t.Fatalf("the check after the boot = %+v, want it closed as not run at look %d", closed, check.Looks)
 			}
 			lingerCloses := issueOutboxOf(t, rig.pool, root.Key, string(record.OutboxKindLingerClose))
-			if (len(lingerCloses) != 0) != tc.wantLingerCloseRow {
-				t.Fatalf("linger_close rows of %s after the boot = %+v, want present = %t: a tree past its linger closes again once no check is open",
-					root.Key, lingerCloses, tc.wantLingerCloseRow)
+			due := slices.ContainsFunc(lingerCloses, func(row outboxRow) bool { return row.nextAt.Before(check.BoundAt) })
+			if due != tc.wantLingerCloseRow {
+				t.Fatalf("linger_close rows of %s after the boot = %+v, want one due before the check's bound %s = %t: a tree past its linger closes again once no check is open",
+					root.Key, lingerCloses, check.BoundAt, tc.wantLingerCloseRow)
 			}
 
 			applyEarlierReleaseRows(rig, "earlier", check)
