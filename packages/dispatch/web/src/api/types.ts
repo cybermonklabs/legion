@@ -42,7 +42,6 @@ export type {
   AskRead,
   AskResolution,
   AskResolutionWithTrees,
-  AskRewriteAnswer,
   AskThread,
   AskTurn,
   AskUrgency,
@@ -285,11 +284,11 @@ export type {
   ArchitectureTreeRetired,
   ArchitectureTreeSource,
   ArtifactV2,
+  AskRewriteAnswer,
   CreatedAgentToken,
   CreatePriorityInput,
   DeliverySettings,
   DeliverySettingsInput,
-  DispatchUser,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
@@ -311,6 +310,9 @@ export type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+
+export type DispatchUser = Pick<SignedInUserV2, "login">;
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;
