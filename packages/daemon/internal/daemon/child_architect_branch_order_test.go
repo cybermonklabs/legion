@@ -12,17 +12,18 @@ func TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest(t *te
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 	gh := newBranchGitHub(t, nil, branchExists)
 	rig.runner.githubAPI = gh.url
-	admitChildBeforeClosingTree(rig)
+	admitChildBeforeTheTreeStops(rig)
 	wantFirstStartHeldByLinger(rig)
 	if architectStartAttempts(rig) == 0 {
-		t.Fatal("the outbox did not try the child's architect start while the tree was parked")
+		t.Fatal("the outbox did not try the child's architect start while the tree was stopped")
 	}
-	parked := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
 	called := len(rig.rt.Calls())
-	reopenTheRoot(rig)
-	reopened := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
-	if len(parked) != 1 || len(reopened) != 1 || reopened[0].row.ID != parked[0].row.ID {
-		t.Fatalf("the child's architect starts after re-admission = %+v, want the one start that waited: %+v", reopened, parked)
+	reopenTheRoot(rig, token)
+	resumeTheChild(rig)
+	wantAdmittedChild(rig)
+	wantSlot(rig, doorChild, true)
+	if starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect); len(starts) != 1 {
+		t.Fatalf("the child's architect starts after its re-admission = %+v, want one start waiting", starts)
 	}
 	wantTheWaitingStartToAct(rig, token, called)
 

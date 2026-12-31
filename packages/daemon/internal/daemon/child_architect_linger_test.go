@@ -9,15 +9,17 @@ import (
 func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *testing.T) {
 	t.Parallel()
 	rig := newTaskNativeChildArchitectRig(t)
-	admitChildBeforeClosingTree(rig)
+	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+	admitChildBeforeTheTreeStops(rig)
 	wantFirstStartHeldByLinger(rig)
-	before := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
 	called := len(rig.rt.Calls())
 
-	reopenTheRoot(rig)
-	after := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
-	if len(before) != 1 || len(after) != 1 || after[0].row.ID != before[0].row.ID {
-		t.Fatalf("the child's architect starts after the tree reopened = %+v, want the original held start %+v", after, before)
+	reopenTheRoot(rig, token)
+	resumeTheChild(rig)
+	wantAdmittedChild(rig)
+	wantSlot(rig, doorChild, true)
+	if starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect); len(starts) != 1 {
+		t.Fatalf("the child's architect starts once its tree runs again = %+v, want one start queued", starts)
 	}
-	wantTheWaitingStartToAct(rig, mustClaimToken(t, doorChild, claim.RoleArchitect), called)
+	wantTheWaitingStartToAct(rig, token, called)
 }

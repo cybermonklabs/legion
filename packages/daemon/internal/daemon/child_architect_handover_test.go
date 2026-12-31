@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -34,7 +35,8 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 		t.Fatalf("the child's architect before the hand-over = %+v, want it in the tree of %s on its session", before, doorRoot)
 	}
 
-	closeRigRoot(rig, doorRoot, "root", "U")
+	closeRefusedOverTheOpenChild(rig)
+	closeRootOverItsOpenChildAsAnEarlierDispatchDid(rig)
 	rig.drain()
 	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != before.Session {
 		t.Fatalf("the child's architect while its tree lingers = %+v, want it suspended with its session", got)
@@ -83,4 +85,21 @@ func applyBoardStatus(rig *childArchitectRig, id string, event childArchitectBoa
 		rig.t.Fatalf("read the board's status event %d for %s: %v", event.ID, doorChild, err)
 	}
 	rig.apply(id, fact)
+}
+
+// closeRootOverItsOpenChildAsAnEarlierDispatchDid delivers a person's close of the root that a
+// Dispatch without R41's refusal committed over the open child. This is the older inconsistent
+// record the test exercises on purpose: Dispatch refuses that close today (closeRefusedOverTheOpenChild
+// shows it), and a root closed so before the refusal lingers in the daemon at done with its open
+// child, which the linger's end hands to Legion (unfinishedHandOvers). The board commits the close as
+// commitMove does, without the refusal.
+func closeRootOverItsOpenChildAsAnEarlierDispatchDid(rig *childArchitectRig) {
+	rig.t.Helper()
+	closed := rootMoved(rig, doorRoot, "root", "U", record.DoneStatus)
+	closed.Type = "issue.closed"
+	rig.deliver(closed, rig.board.commit(closed))
+	rig.settle()
+	if root := readIssue(rig.t, rig.pool, doorRoot); root == nil || !root.Lingers() || root.Status != record.DoneStatus || root.StoppedBy != "" {
+		rig.t.Fatalf("the root an earlier Dispatch closed over its open child = %+v, want it lingering at done without a stop", root)
+	}
 }

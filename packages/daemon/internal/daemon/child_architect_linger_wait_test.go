@@ -26,18 +26,21 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Run("a reopen inside the linger", func(t *testing.T) {
 		rig := newTaskNativeChildArchitectRig(t)
 		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-		admitChildBeforeClosingTree(rig)
+		admitChildBeforeTheTreeStops(rig)
 		wantFirstStartHeldByLinger(rig)
 
 		called := len(rig.rt.Calls())
-		reopenTheRoot(rig)
+		reopenTheRoot(rig, token)
+		resumeTheChild(rig)
+		wantAdmittedChild(rig)
+		wantSlot(rig, doorChild, true)
 		wantTheWaitingStartToAct(rig, token, called)
 	})
 
 	t.Run("a linger that has run out", func(t *testing.T) {
 		rig := newTaskNativeChildArchitectRig(t)
 		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-		admitChildBeforeClosingTree(rig)
+		admitChildBeforeTheTreeStops(rig)
 		root := readIssue(t, rig.pool, doorRoot)
 		expired := time.Now().Add(-time.Minute)
 		root.LingerUntil = &expired
@@ -52,19 +55,22 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		}
 
 		called := len(rig.rt.Calls())
-		reopenTheRoot(rig)
+		reopenTheRoot(rig, token)
+		resumeTheChild(rig)
+		wantAdmittedChild(rig)
+		wantSlot(rig, doorChild, true)
 		wantTheWaitingStartToAct(rig, token, called)
 	})
 
 	t.Run("a re-admitted root waiting for its slot", func(t *testing.T) {
 		rig := newTaskNativeChildArchitectRig(t)
 		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-		admitChildBeforeClosingTree(rig)
+		admitChildBeforeTheTreeStops(rig)
 		wantFirstStartHeldByLinger(rig)
 
 		var held int
 		if err := rig.pool.QueryRow(rig.ctx, `select count(*) from slots`).Scan(&held); err != nil || held != 0 {
-			t.Fatalf("the parked tree holds %d slots (%v), want the park to have given back every one", held, err)
+			t.Fatalf("the stopped tree holds %d slots (%v), want the stop to have given back every one", held, err)
 		}
 		others, ranks := []string{"LEGION-20", "LEGION-21", "LEGION-22"}, []string{"W", "X", "Y"}
 		for i, key := range others {
@@ -75,29 +81,34 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		holdSlot(t, rig.pool, others...)
 
 		called := len(rig.rt.Calls())
-		reopenTheRoot(rig)
+		reopenTheRoot(rig, token)
 		if root := readIssue(t, rig.pool, doorRoot); root.Lingers() || root.Status != "todo" || root.Phase != phase.Admitted {
 			t.Fatalf("the root after its todo under a full cap = %s at %s lingering until %v, want it re-admitted and waiting in the line at admitted in todo",
 				root.Status, root.Phase, root.LingerUntil)
 		}
-		wantRootSlot(rig, false)
-		before := architectStartAttempts(rig)
-		testwait.Eventually(t, "another attempt of the waiting start of the child's architect while its root waits for a slot", func() bool {
-			rig.drain()
-			return architectStartAttempts(rig) > before
-		})
-		if _, found := rig.sup.Machine(token); found {
-			t.Fatal("the child got an architect claim while its re-admitted root waits for a slot, want its start waiting until the tree is opened")
-		}
-		if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
-			t.Fatalf("the child's architect was launched %+v while its root waits for a slot, want no launch", launches)
-		}
-
+		wantSlot(rig, doorRoot, false)
 		closeRigRoot(rig, others[0], others[0], "W")
-		wantRootSlot(rig, true)
+		wantSlot(rig, doorRoot, true)
 		if root := readIssue(t, rig.pool, doorRoot); root.Phase != phase.Admitted || root.Status != "in_progress" {
 			t.Fatalf("the root after a slot came free stands at %s/%s, want admitted/in_progress", root.Phase, root.Status)
 		}
+		rig.drain()
+		wantChildHeldByTheRootsStop(rig)
+
+		resumeTheChild(rig)
+		wantSlot(rig, doorChild, false)
+		before := architectStartAttempts(rig)
+		testwait.Eventually(t, "another attempt of the waiting start of the child's architect while the child waits for a slot", func() bool {
+			rig.drain()
+			return architectStartAttempts(rig) > before
+		})
+		if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
+			t.Fatalf("the child's architect was launched %+v while the child waits for a slot, want no launch", launches)
+		}
+
+		closeRigRoot(rig, others[1], others[1], "X")
+		wantAdmittedChild(rig)
+		wantSlot(rig, doorChild, true)
 		wantTheWaitingStartToAct(rig, token, called)
 	})
 }
@@ -152,7 +163,11 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 	}
 }
 
-func admitChildBeforeClosingTree(rig *childArchitectRig) {
+// admitChildBeforeTheTreeStops admits the child and writes its admission to Dispatch, so that the
+// child's first architect start is queued and has not run. A person's close of the root is then
+// refused (closeRefusedOverTheOpenChild), and the person stops the tree through the root instead
+// (stopTheTreeThroughTheRoot).
+func admitChildBeforeTheTreeStops(rig *childArchitectRig) {
 	rig.t.Helper()
 	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	wantAdmittedChild(rig)
@@ -170,8 +185,41 @@ func admitChildBeforeClosingTree(rig *childArchitectRig) {
 	if len(starts) != 1 || starts[0].request.Phase != "" || starts[0].request.Task != "" {
 		rig.t.Fatalf("the child's admission queued %+v architect starts, want one ordinary first start", starts)
 	}
-	closeRigRoot(rig, doorRoot, "root", "U")
+	closeRefusedOverTheOpenChild(rig)
+	stopTheTreeThroughTheRoot(rig)
+}
+
+// closeRefusedOverTheOpenChild has a person close the root while the child is open. Dispatch refuses
+// the close of an issue with an open child (R41; the board's closeRefused) and commits no event, so
+// the root runs on and the open child, which no stop holds, keeps its admission and its slot (R58).
+func closeRefusedOverTheOpenChild(rig *childArchitectRig) {
+	rig.t.Helper()
+	revision, refused := rig.board.revision(doorRoot), len(rig.board.refusedCloses)
+	closeRoot := rootMoved(rig, doorRoot, "root", "U", record.DoneStatus)
+	closeRoot.Type = "issue.closed"
+	rig.apply(doorRoot+"-close-refused", closeRoot)
+	if got := rig.board.revision(doorRoot); got != revision || len(rig.board.refusedCloses) != refused+1 {
+		rig.t.Fatalf("Dispatch took a person's close of %s over its open child %s (revision %d, was %d), want the close refused",
+			doorRoot, doorChild, got, revision)
+	}
+	if root := readIssue(rig.t, rig.pool, doorRoot); root == nil || root.Lingers() || root.Status == record.DoneStatus {
+		rig.t.Fatalf("the root after its refused close = %+v, want it still running", root)
+	}
 	wantAdmittedChild(rig)
+	wantSlot(rig, doorChild, true)
+}
+
+// stopTheTreeThroughTheRoot has a person move the root to the backlog: the stop Dispatch commits
+// through the parent, with a stop notice on each open descendant (R36). The root's tree lingers, the
+// root's stop holds the child, and the stop gives back the child's slot (R58).
+func stopTheTreeThroughTheRoot(rig *childArchitectRig) {
+	rig.t.Helper()
+	rig.apply("root-backlog", rootMoved(rig, doorRoot, "root", "U", "backlog"))
+	if root := readIssue(rig.t, rig.pool, doorRoot); root == nil || !root.Lingers() || root.Status != "backlog" {
+		rig.t.Fatalf("the root after a person's backlog = %+v, want its tree lingering in the backlog", root)
+	}
+	wantChildHeldByTheRootsStop(rig)
+	wantSlot(rig, doorChild, false)
 }
 
 func rootMoved(rig *childArchitectRig, key, title, rank, status string) intake.DispatchIssue {
@@ -181,12 +229,14 @@ func rootMoved(rig *childArchitectRig, key, title, rank, status string) intake.D
 		Title: title, Rank: rank, PersonActor: "a-person"}
 }
 
+// closeRigRoot has a person close key, a root with no open child, which Dispatch takes: the root's
+// tree lingers at done with no stop.
 func closeRigRoot(rig *childArchitectRig, key, title, rank string) {
 	rig.t.Helper()
-	closed := rootMoved(rig, key, title, rank, "done")
+	closed := rootMoved(rig, key, title, rank, record.DoneStatus)
 	closed.Type = "issue.closed"
 	rig.apply(key+"-closed", closed)
-	if root := readIssue(rig.t, rig.pool, key); root == nil || !root.Lingers() || root.Status != "done" || root.StoppedBy != "" {
+	if root := readIssue(rig.t, rig.pool, key); root == nil || !root.Lingers() || root.Status != record.DoneStatus || root.StoppedBy != "" {
 		rig.t.Fatalf("the manually closed root = %+v, want it lingering at done without a stop", root)
 	}
 }
@@ -202,14 +252,35 @@ func wantFirstStartHeldByLinger(rig *childArchitectRig) {
 	}
 }
 
-func reopenTheRoot(rig *childArchitectRig) {
+// reopenTheRoot has a person move the root back to todo. The root runs again at a new generation,
+// and the root's stop still holds the child, whose architect nothing launches: resuming a parent does
+// not resume its descendants (R36).
+func reopenTheRoot(rig *childArchitectRig, architect claim.Token) {
 	rig.t.Helper()
-	before := readIssue(rig.t, rig.pool, doorRoot)
+	before, called := readIssue(rig.t, rig.pool, doorRoot), len(rig.rt.Calls())
 	rig.apply("root-todo", rootMoved(rig, doorRoot, "root", "U", "todo"))
 	if root := readIssue(rig.t, rig.pool, doorRoot); root.Lingers() || root.Generation <= before.Generation {
 		rig.t.Fatalf("the root after its reopen = %+v, want a new generation after %d without a linger", root, before.Generation)
 	}
-	wantAdmittedChild(rig)
+	rig.drain()
+	wantChildHeldByTheRootsStop(rig)
+	if launches := launchesSince(rig.rt, architect, called); len(launches) != 0 {
+		rig.t.Fatalf("the root's reopen launched the child's architect %+v, want nothing launched while the root's stop holds the child", launches)
+	}
+}
+
+// resumeTheChild has a person move the child to todo, which ends the root's stop of it (R36). The
+// child comes back as a fresh admission at a new generation; Dispatch's admission rule and a free
+// slot decide when it runs (R48, R58).
+func resumeTheChild(rig *childArchitectRig) {
+	rig.t.Helper()
+	stopped := readIssue(rig.t, rig.pool, doorChild)
+	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorChild) + 1,
+		Type: "issue.updated", Status: "todo", StatusChanged: true, HandedOver: true, Title: doorChild, Parent: doorRoot, Rank: "V",
+		PersonActor: "a-person"})
+	if got := readIssue(rig.t, rig.pool, doorChild); got.StoppedBy != "" || got.Generation <= stopped.Generation {
+		rig.t.Fatalf("the child after a person's todo = %+v, want the root's stop ended at a generation past %d", got, stopped.Generation)
+	}
 }
 
 func wantAdmittedChild(rig *childArchitectRig) {
@@ -220,23 +291,30 @@ func wantAdmittedChild(rig *childArchitectRig) {
 	}
 }
 
-func wantRootSlot(rig *childArchitectRig, want bool) {
+func wantChildHeldByTheRootsStop(rig *childArchitectRig) {
+	rig.t.Helper()
+	if got := readIssue(rig.t, rig.pool, doorChild); got == nil || got.StoppedBy != doorRoot || got.Tree != doorRoot {
+		rig.t.Fatalf("the child = %+v, want it held in the tree of %s by that root's stop", got, doorRoot)
+	}
+}
+
+func wantSlot(rig *childArchitectRig, key string, want bool) {
 	rig.t.Helper()
 	var got bool
-	if err := rig.pool.QueryRow(rig.ctx, `select exists(select 1 from slots where issue = $1)`, doorRoot).Scan(&got); err != nil || got != want {
-		rig.t.Fatalf("the slot of %s exists = %t, %v, want %t", doorRoot, got, err, want)
+	if err := rig.pool.QueryRow(rig.ctx, `select exists(select 1 from slots where issue = $1)`, key).Scan(&got); err != nil || got != want {
+		rig.t.Fatalf("the slot of %s exists = %t, %v, want %t", key, got, err, want)
 	}
 }
 
 func wantTheWaitingStartToAct(rig *childArchitectRig, token claim.Token, called int) {
 	rig.t.Helper()
-	testwait.Eventually(rig.t, "the waiting start of the child's architect to run once the tree runs again", func() bool {
+	testwait.Eventually(rig.t, "the waiting start of the child's architect to run once the child runs again", func() bool {
 		rig.drain()
 		return rig.architectStarts(doorChild) == 0
 	})
 	launches := launchesSince(rig.rt, token, called)
 	if len(launches) != 1 || launches[0].Method != "Spawn" {
-		rig.t.Fatalf("the tree running again launched the child's architect %+v, want one spawn of a fresh claim", launches)
+		rig.t.Fatalf("the child running again launched its architect %+v, want one spawn of a fresh claim", launches)
 	}
 	rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 }

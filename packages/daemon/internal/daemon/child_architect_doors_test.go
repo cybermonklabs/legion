@@ -197,8 +197,9 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 //     for an issue it holds no move of, those of the issue's record, which counts as handed over.
 //   - It writes a stop notice only for a move into the backlog (stopCause). Dispatch also writes one
 //     for a cancelled close and for the removal of the Legion label; neither is modelled.
-//   - It models one of Dispatch's refusals of a status move (refuses), and the rig asks it only
-//     where a test does.
+//   - It models two of Dispatch's refusals of a status move. It refuses every close of an issue
+//     with an open child that the rig delivers (closeRefused). It answers the other (refuses) only
+//     where a test asks it.
 //   - The daemon's own status writes commit on the board (daemonWrite), and the rig delivers no
 //     notification of them, as the daemon takes its own write as applied.
 //   - The board accepts a move at any later revision, where Dispatch numbers each event next.
@@ -219,6 +220,8 @@ type childArchitectBoard struct {
 	mu     sync.Mutex
 	event  int64
 	events map[string][]json.RawMessage
+	// refusedCloses are the closes the board refused (closeRefused), in the order the rig sent them.
+	refusedCloses []intake.DispatchIssue
 }
 
 type childArchitectBoardEvent struct {
@@ -395,6 +398,20 @@ func (b *childArchitectBoard) refuses(move intake.DispatchIssue) bool {
 		}
 	}
 	return stopped != 0 && stopped >= resumed
+}
+
+// closeRefused answers whether Dispatch refuses move as the close of an issue with an open child
+// (R41; closeBlockers in Dispatch's api/core/issue_close.go names CLOSE_CHILD_OPEN, and
+// judgeVerifiedClose refuses it even for a close with a cancel reason). Dispatch reads the
+// children by parent and takes a child as open while its status is not done (openChildren). The
+// board takes each child's parent and status as openDescendants does. Dispatch commits no event for
+// a refused close.
+func (b *childArchitectBoard) closeRefused(move intake.DispatchIssue) bool {
+	b.rig.t.Helper()
+	if move.Type != "issue.closed" && move.Status != record.DoneStatus {
+		return false
+	}
+	return len(b.rig.openChildren(move.Key)) > 0
 }
 
 func boardActor(move intake.DispatchIssue) map[string]any {
@@ -612,13 +629,25 @@ func (b *childArchitectBoard) PutTaskPlan(_ context.Context, issue, id string, _
 	return dispatch.WorkflowPlan{}, fmt.Errorf("the rig's Dispatch takes no task plan, here %s of %s", id, issue)
 }
 
-// lifecycle delivers a status move as Dispatch and the daemon's task workflow take it. The board
-// commits the move with every stop notice Dispatch commits in the same transaction
-// (queueDescendantStops) before the daemon reads any of them. The daemon then takes the move's
-// notification, and each notice's, through the task issue queue's worker (reconcile): the worker
-// reads the issue's Dispatch workflow, refuses one older than the notification, and applies it.
+// lifecycle delivers a status move as Dispatch and the daemon's task workflow take it: the board
+// commits it (commitMove) before the daemon reads any of its events, and the daemon then takes them
+// (deliver).
 func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 	r.t.Helper()
+	r.deliver(move, r.commitMove(move))
+}
+
+// commitMove commits move on the board with every stop notice Dispatch commits in the same
+// transaction (queueDescendantStops), and answers their notifications. For a close the board refuses
+// (closeRefused) it commits nothing and answers none.
+func (r *childArchitectRig) commitMove(move intake.DispatchIssue) []intake.IssueHint {
+	r.t.Helper()
+	if r.board.closeRefused(move) {
+		r.board.mu.Lock()
+		r.board.refusedCloses = append(r.board.refusedCloses, move)
+		r.board.mu.Unlock()
+		return nil
+	}
 	cause := r.board.stopCause(move)
 	var recipients []string
 	if cause != "" {
@@ -628,6 +657,14 @@ func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 	for _, recipient := range recipients {
 		hints = append(hints, r.board.notice(recipient, move, cause))
 	}
+	return hints
+}
+
+// deliver has the daemon take the notifications of move's events through the task issue queue's
+// worker (reconcile): the worker reads the issue's Dispatch workflow, refuses one older than the
+// notification, and applies it.
+func (r *childArchitectRig) deliver(move intake.DispatchIssue, hints []intake.IssueHint) {
+	r.t.Helper()
 	for _, hint := range hints {
 		if err := r.queue.reconcile(r.admissionCtx(r.ctx), hint); err != nil {
 			r.t.Fatalf("the task issue queue's worker on the %s of %s at revision %d, from the move of %s to %s: %v",
@@ -641,6 +678,17 @@ func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 // passes through a done issue and names it not. Dispatch reads an issue as open while its closed_at
 // is null; the rig's only closing status is done.
 func (r *childArchitectRig) openDescendants(key string) []string {
+	r.t.Helper()
+	return r.openBeneath(key, false)
+}
+
+// openChildren answers the open children of key, one level down, by the same parents and statuses.
+func (r *childArchitectRig) openChildren(key string) []string {
+	r.t.Helper()
+	return r.openBeneath(key, true)
+}
+
+func (r *childArchitectRig) openBeneath(key string, childrenOnly bool) []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select key, coalesce(parent, '') from issues where project = $1`, "LEGION")
 	if err != nil {
@@ -674,7 +722,9 @@ func (r *childArchitectRig) openDescendants(key string) []string {
 			if parent != walk[0] {
 				continue
 			}
-			walk = append(walk, issue)
+			if !childrenOnly {
+				walk = append(walk, issue)
+			}
 			if r.board.statusOf(issue) != record.DoneStatus {
 				open = append(open, issue)
 			}
