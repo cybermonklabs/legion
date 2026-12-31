@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -166,5 +167,49 @@ func TestACallCancelledWhileItReadsTheAnswerIsCancelledAndNotSentAgain(t *testin
 				t.Errorf("error key %q; want the sent key %q", e.IdempotencyKey, sent.Key)
 			}
 		})
+	}
+}
+
+// A cancel while the body of a refusal or a failure (a status outside 2xx) is read gives the same
+// error as a cancel while a 2xx body is read: CANCELLED, with the status of the answer whose body
+// was cut and the same Applied, never the code or the retry of the cut problem body.
+func TestACallCancelledWhileItReadsAProblemAnswerIsCancelledAndNotSentAgain(t *testing.T) {
+	t.Parallel()
+	problem := `{"error":"the listener refuses this call for the test","code":"REFUSED_FOR_TEST","expected":["session_id"]}`
+	for _, status := range []int{http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable} {
+		for _, tc := range retryCalls() {
+			t.Run(strconv.Itoa(status)+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := listenerclienttest.New(t)
+				f.Script(tc.method, tc.route, listenerclienttest.Answer{Status: status, Body: problem, Stall: true})
+				ctx, cancel := context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				base := &http.Transport{}
+				t.Cleanup(base.CloseIdleConnections)
+				c := newCaller(t, listenerclient.Options{BaseURL: f.URL(), Bearer: "token", Transport: cancelAfterHeaders{base: base, cancel: cancel}})
+				err := tc.call(ctx, c)
+				requests := f.Requests()
+				applied := listenerclient.AppliedAnswerLost
+				if tc.method == http.MethodGet {
+					applied = listenerclient.AppliedNo
+				}
+				e := wantCancelled(t, err, context.Canceled, applied)
+				if len(requests) != 1 || e.Status != status {
+					t.Fatalf("%d requests, error status %d; want the one request and the status %d of the answer whose body was cut", len(requests), e.Status, status)
+				}
+				if len(e.Expected) != 0 {
+					t.Errorf("expected fields %q; a cut problem body names none", e.Expected)
+				}
+				if !tc.keyed {
+					return
+				}
+				var sent struct {
+					Key string `json:"idempotency_key"`
+				}
+				if json.Unmarshal(requests[0].Body, &sent) != nil || sent.Key == "" || e.IdempotencyKey != sent.Key {
+					t.Errorf("error key %q; want the sent key %q", e.IdempotencyKey, sent.Key)
+				}
+			})
+		}
 	}
 }
