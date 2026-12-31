@@ -428,9 +428,12 @@ grep -qF "/work/loadgen legion-settings -dispatch-url http://dispatch.$ns.svc:87
 rewrite_at=$(rline 'file-store-rewrite -pg-file') legion_at=$(rline 'stub-legion -listen') settings_at=$(rline 'loadgen legion-settings') bg_at=$(rline 'background -phase start')
 served_at=$(rline "storage.$ns.svc.cluster.local/loadgen/served") run_at=$(rline 'run -source mix')
 { [ -n "$rewrite_at" ] && [ -n "$legion_at" ] && [ -n "$settings_at" ] && [ -n "$bg_at" ] && [ -n "$served_at" ] && [ -n "$run_at" ] &&
-  ((rewrite_at < legion_at && legion_at < settings_at && settings_at < bg_at && bg_at < served_at && served_at < run_at)); } ||
-  fail "replay-mix's order is not the rewrite, the Legion stand-in, its settings, the first count, the served read and the run (lines $rewrite_at $legion_at $settings_at $bg_at $served_at $run_at)"
-(($(grep -c "storage.$ns.svc.cluster.local/loadgen/served" "$fake/kubectl.log") == 2)) || fail "replay-mix did not read what the file store served once before and once after the run"
+  ((rewrite_at < legion_at && legion_at < settings_at && settings_at < bg_at && bg_at < run_at && run_at < served_at)); } ||
+  fail "replay-mix's order is not the rewrite, the Legion stand-in, its settings, the first count, the run and the served read (lines $rewrite_at $legion_at $settings_at $bg_at $run_at $served_at)"
+(($(grep -c "storage.$ns.svc.cluster.local/loadgen/served" "$fake/kubectl.log") == 1)) || fail "replay-mix did not read what the file store served once, after the run"
+start=$(grep '^replay-mix-lf ' "$fake/runner-starts") || fail "replay-mix started no loadgen run"
+[[ $start == *" -stand-ins chat=https://stub-chat.$ns.svc:"*",file_store=https://storage.$ns.svc.cluster.local"*",legion=http://stub-legion.$ns.svc:"* ]] ||
+  fail "the run was not told to read what each stand-in had served as its window opens: $start"
 grep -qx 'stub-legion-lf' "$fake/runner-stops" || fail "replay-mix did not stop the Legion stand-in: $(cat "$fake/runner-stops" 2>/dev/null)"
 jq -e --slurpfile st "$state" '.legion == $st[0].stub_legion + {served: {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 0}}
   and .file_store == $st[0].stub_file_store + {served: {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 0}}
