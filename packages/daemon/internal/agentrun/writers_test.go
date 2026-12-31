@@ -49,6 +49,20 @@ func message(delivery, text, writer string, at int64) string {
 	return fmt.Sprintf("%q: %s by %q at %d", delivery, text, writer, at)
 }
 
+func wantWriter(t *testing.T, r *rig, delivery, want string) {
+	t.Helper()
+	lines := r.view("watch").messages()
+	for _, line := range lines {
+		if strings.HasPrefix(line, fmt.Sprintf("%q: ", delivery)) {
+			if !strings.Contains(line, fmt.Sprintf(" by %q at ", want)) {
+				t.Errorf("a client sees %s, want it by %q", line, want)
+			}
+			return
+		}
+	}
+	t.Errorf("no line of a client is %s: %q", delivery, lines)
+}
+
 func TestTwoEqualMessagesThatAreReadTogetherKeepTheirWritersOverARestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)

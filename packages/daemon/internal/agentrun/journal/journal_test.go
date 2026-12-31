@@ -537,7 +537,7 @@ func TestAMessageInsideATurnIsUnreadUntilTheModelAnswered(t *testing.T) {
 	turn := r.begin("own")
 	r.unread(turn, "inside")
 	r.must(r.Shown(turn, "own"))
-	if _, err := r.Into(turn, "job", 1); err != nil {
+	if _, err := r.Into(turn, "job", "", 1); err != nil {
 		t.Fatal(err)
 	}
 	r.wantUnread("before the conversation shows the job", true, "inside")
@@ -566,7 +566,7 @@ func TestTheEndOfAJobIsSavedBeforeItGoesIntoATurn(t *testing.T) {
 	sent := make(map[string][]string)
 	for _, job := range []string{"shown", "absent", "own turn first"} {
 		before := r.Message(job).Sent
-		id, err := r.Into(turn, job, 3)
+		id, err := r.Into(turn, job, "", 3)
 		r.must(err)
 		sent[job] = append(before, id)
 		if got := r.Blocks(id); got != 3 {
@@ -603,11 +603,11 @@ func TestTheEndOfAJobIsSavedBeforeItGoesIntoATurn(t *testing.T) {
 	r.wantUnfound("with its proof")
 	r.steer("a client's", "")
 	r.wantUnfound("after the message of a client", "a client's")
-	if _, err := r.Into(turn, "shown", 1); !errors.Is(err, ErrStarted) {
+	if _, err := r.Into(turn, "shown", "", 1); !errors.Is(err, ErrStarted) {
 		t.Errorf("Into of a job with its proof gives %v, want %v", err, ErrStarted)
 	}
 	r.end(turn, launcherwire.EndReasonStopped)
-	if _, err := r.Into(turn, "late", 1); !errors.Is(err, ErrNotOpen) {
+	if _, err := r.Into(turn, "late", "", 1); !errors.Is(err, ErrNotOpen) {
 		t.Errorf("Into of a turn that ended gives %v, want %v", err, ErrNotOpen)
 	}
 }
@@ -1331,6 +1331,10 @@ func TestAMessageKeepsItsActor(t *testing.T) {
 	want("in the turn", "message-2", "person:ben@example.com")
 	r.steer("message-2", "")
 	want("after a second steer without an actor", "message-2", "person:ben@example.com")
+	if _, err := r.Into(turn.ID, "job:call_1", "legion", 1); err != nil {
+		t.Fatal(err)
+	}
+	want("a job's end in the turn", "job:call_1", "legion")
 	r.must(r.Stop(turn.ID))
 	want("after a stop", "message-1", "person:ana@example.com")
 	r.end(turn.ID, launcherwire.EndReasonStopped)
