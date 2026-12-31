@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -103,12 +104,12 @@ var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_main
 const diagnosisCleanupTimeout = 1 * time.Second
 
 const (
-	lockNotAvailable     = "55P03"
-	deadlockDetected     = "40P01"
-	serializationFailure = "40001"
+	lockNotAvailable     = pgerrcode.LockNotAvailable
+	deadlockDetected     = pgerrcode.DeadlockDetected
+	serializationFailure = pgerrcode.SerializationFailure
 )
 
-const queryCanceled = "57014"
+const queryCanceled = pgerrcode.QueryCanceled
 
 // Locking.GiveWayTo and Locking.GiveWayKey name the sessions the lock watch cancels: a session of
 // the current database whose application_name is GiveWayTo and that holds GiveWayKey, a

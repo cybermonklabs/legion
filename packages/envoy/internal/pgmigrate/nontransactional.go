@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
@@ -403,7 +404,7 @@ func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
 	return cmp.Or(m.StatementTimeout, override, IndexBuildStatementTimeout)
 }
 
-const uniqueViolation = "23505"
+const uniqueViolation = pgerrcode.UniqueViolation
 
 func uniqueBuildError(err error, index indexStatement) error {
 	var pgErr *pgconn.PgError
