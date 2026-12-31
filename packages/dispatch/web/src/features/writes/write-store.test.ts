@@ -25,6 +25,7 @@ import {
   type WriteBounds,
   type WriteRequest,
 } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
 import { ACTION_BOUND_MS, armHandOff, pressLive, pressOfWrite } from "../../components/focus-place";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
@@ -3606,7 +3607,7 @@ const coveredReads = {
 test.each([
   {
     fields: { subject: "review:artifact-1" },
-    held: "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.",
+    held: "This document can no longer be read. You can review it once it can be read again.",
     name: "a review that an earlier build kept",
     stored: { detail: {}, kind: "review" },
     request: { body: { state: "approved" }, path: "/api/v1/artifacts/artifact-1/reviews" },
@@ -3618,7 +3619,7 @@ test.each([
       reviewScope: coveredReads,
       subject: "review:artifact-1",
     },
-    held: "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.",
+    held: "This document can no longer be read. You can review it once it can be read again.",
     name: "a review that this build kept",
     request: {
       body: { reason: "Name the rollback step.", state: "changes_requested" },
@@ -3627,7 +3628,7 @@ test.each([
   },
   {
     fields: { reviewScope: coveredReads, subject: "approval:ask-1" },
-    held: "The documents of this request have not loaded here yet. Open the request in your Inbox, and you can retry once they load.",
+    held: "This document can no longer be read. You can approve it once it can be read again.",
     name: "an Inbox Approve that this build kept",
     request: { body: { selected: ["Approve"] }, path: "/api/v1/asks/ask-1/answer" },
   },
@@ -3638,8 +3639,8 @@ test.each([
     request: { body: { selected: ["Approve"] }, path: "/api/v1/asks/ask-1/answer" },
   },
 ])(
-  "the registry of kinds alone decides the Retry of $name by what it covers",
-  ({ fields, held, request, stored = { detail: null, kind: "write" } }) => {
+  "the registry of kinds alone decides the Retry of $name by what it covers, once Dispatch refuses the document",
+  async ({ fields, held, request, stored = { detail: null, kind: "write" } }) => {
     const tab = keptTab();
     try {
       keptEntry(
@@ -3650,9 +3651,16 @@ test.each([
       );
       const entry = { ...(tab.kept("kept") as object), ...fields };
       tab.storage.setItem("dispatch.write:kept", JSON.stringify(entry));
-      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      const client = new DispatchQueryClient();
+      client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      const writes = new Writes(client, tab.page(), memoryFiles());
       writes.resume("alice");
-      expect(writes.retryRefusal(row(writes)?.id ?? 0)).toBe(held);
+      const kept = row(writes)?.id ?? 0;
+      expect(writes.retryRefusal(kept)).toBeNull();
+      const refused = new ApiError(404, { error: "gone" });
+      const read = { queryFn: () => Promise.reject(refused), queryKey: coveredReads.read };
+      await client.fetchQuery({ ...read, retry: false }).catch(() => undefined);
+      expect(writes.retryRefusal(kept)).toBe(held);
       expect(tab.kept("kept")).toMatchObject({ ...stored, ...fields });
     } finally {
       tab.close();

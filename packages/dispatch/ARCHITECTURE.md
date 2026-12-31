@@ -207,15 +207,15 @@ Each concern goes through one module (paths under `web/src/`):
   An approval request that is drawn as a question's card (`AskCard` or `DashboardAskBody`), as on the Dashboard, in the Conversation, in the margin or in the Inbox drawer, does not read its document, so it still sends; Dispatch refuses a reader who lost access.
   Request changes in the Inbox also waits for the visible text, and sends nothing while a read of any document of its request is old, failed or refused.
   In the card, that holds its first press, Send request for changes in the foot, and the Retry of a request for changes that has stopped; none of the three waits for the first read of another document of the request.
-  A kept review keeps its document read, other covered documents and shown text with it, so Retry in the corner notice is held while one of those reads is old or refused, also after the document's controls have gone or the page has loaded again.
+
+- A kept review keeps its document read, other covered documents and shown text with it, so Retry in the corner notice is held while one of those reads is old or refused, also after the document's controls have gone or the page has loaded again.
   A review beside a title names the version that its reader saw, so Dispatch refuses its Retry once a newer one is saved; the row then offers no Retry and keeps the reason until the next review of that document.
   Request changes in the Inbox names no version, so its Retry can send it for a newer one than its reader saw.
-  Retry of a stopped review waits until those reads are loaded; the corner notice tells the reader to open its page, and Discard stays available.
-  A recent review still in flight at reload keeps its automatic resend while those reads are unknown; a known stale read or refusal stops it.
+  A read that has not loaded, as after a reload, holds neither Retry nor the automatic resend of a recent review; a known stale read or refusal holds both, and Discard stays available.
   A mounted chip replaces the text version it shows and the current text of a comparison, and the page read unless a chip with the kept one is still mounted; the other covered reads stay.
   An Inbox Approve kept through a reload carries the same reads, and takes a newer version only once the pane has drawn its text.
   Its Retry in the corner notice asks the pane's rule: it sends nothing once Dispatch refuses a document of the request or the text of its newest version, or while the request names a newer version than the pane showed, and it still sends where a document may only be old.
-  Once stopped, that Retry also waits for reads that have not loaded: for the text alone while the pane is open, else for every document of the request too.
+  Once stopped, that Retry also waits for the text while the pane is open.
   The reads of both are stored in a field of their own (`reviewScope`), beside a form that an earlier build knows: a review is a `review` write whose detail holds its reason alone, and an Inbox Approve is a plain write.
   An earlier build deletes a kept write whose kind or detail it does not know, and with it the key and the reason.
   One that such a build kept has no such field, so a review asks the document's own read and an Inbox Approve is sent, since it names the revision it answers; a review that it kept as a plain write takes its reason from the request.

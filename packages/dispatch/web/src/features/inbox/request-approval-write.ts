@@ -35,8 +35,6 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
     "This request is for a newer version than the text shown here. That version is loading now, and you can approve it once it is shown here.",
   newer_unshown:
     "This request is for a newer version than the text you approved. Open the request in your Inbox to read that version.",
-  not_loaded:
-    "The documents of this request have not loaded here yet. Open the request in your Inbox, and you can retry once they load.",
   text_failed:
     "The text of this request could not be loaded. You can approve it once it is shown here.",
   text_loading:
@@ -115,12 +113,9 @@ function retryHeldBecause(
     if (!drawn || !namesNewer(client, requested)) return "newer_unshown";
     return kindOf(read) === "old" ? "newer" : "newer_loading";
   }
-  if (!stopped) return null;
-  const missing = (drawn ? texts : [read, ...others]).filter(
-    (queryKey) => client.getQueryData(queryKey) === undefined
-  );
+  if (!stopped || !drawn) return null;
+  const missing = texts.filter((queryKey) => client.getQueryData(queryKey) === undefined);
   if (missing.length === 0) return null;
-  if (!drawn) return "not_loaded";
   return missing.some((queryKey) => kindOf(queryKey) === "failed") ? "text_failed" : "text_loading";
 }
 

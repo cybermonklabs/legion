@@ -31,9 +31,6 @@ export const DOCUMENT_UNREADABLE =
 export const DOCUMENT_MAY_BE_OLD =
   "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.";
 
-const REVIEW_NOT_LOADED =
-  "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.";
-
 export interface ReviewScope {
   readonly others: readonly QueryKey[];
   readonly read: QueryKey;
@@ -76,12 +73,6 @@ export function reviewRefusal(client: QueryClient, { others, read }: ReviewScope
   if (kinds.has("refused")) return DOCUMENT_UNREADABLE;
   if (kinds.has("old") || kinds.has("failed")) return DOCUMENT_MAY_BE_OLD;
   return null;
-}
-
-function notLoaded(client: QueryClient, { others, read }: ReviewScope, drawn: boolean): boolean {
-  return (drawn ? others : [read, ...others]).some(
-    (queryKey) => !isCurrentText(queryKey) && readState(client, queryKey).kind === "loading"
-  );
 }
 
 const refusalListeners = new WeakMap<QueryClient, Set<() => void>>();
@@ -246,12 +237,10 @@ export const reviewWrite = defineWriteKind<ReviewWrite>({
     }
     void client.invalidateQueries();
   },
-  retryRefusal: (client, { detail, status, subject }) => {
+  retryRefusal: (client, { detail, subject }) => {
     const drawn = scopeDrawn(client, subject);
     const others = detail.others.filter((queryKey) => !drawn || !isCurrentText(queryKey));
-    const refusal = reviewRefusal(client, withOpenTexts(client, subject, { ...detail, others }));
-    if (refusal !== null || status !== "refused") return refusal;
-    return notLoaded(client, detail, drawn) ? REVIEW_NOT_LOADED : null;
+    return reviewRefusal(client, withOpenTexts(client, subject, { ...detail, others }));
   },
   storedAs: ({ detail, ...kept }) => {
     const { reason, ...reviewScope } = detail as ReviewWrite;
