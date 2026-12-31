@@ -905,7 +905,7 @@ func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
-	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
+	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows, lookedRows: f.LookedRows}
 }
 
 func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
@@ -1403,6 +1403,7 @@ type SearchParametersFieldsForTest struct {
 	Versions       *store.TextVersions
 	Viewer         model.Viewer
 	WideRows       int
+	LookedRows     int
 	Who            model.Actor
 }
 

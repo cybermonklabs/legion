@@ -600,7 +600,7 @@ func (pair *searchStatements) build(k SearchKinds, missing store.SearchIndexSet,
 	} else {
 		read := func(projects searchProjectScope, window searchWindow, path searchBM25Path) (string, bool) {
 			if lists == searchOneKeywordList {
-				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, searchWordsAlone, false)
+				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, searchWordsAlone, searchKeywordListLookup{})
 			}
 			return searchBM25ReadSQL(projects, window, k, missing, path, searchBM25ProductionDepths)
 		}
@@ -1575,7 +1575,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{}, err
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
-		parameters.lists, parameters.wideRows = s.searchKeywordLists(ctx, read, parameters), s.KeywordListWideRows
+		parameters.lists, parameters.wideRows, parameters.lookedRows = s.searchKeywordLists(ctx, read, parameters), s.KeywordListWideRows, s.KeywordListLookedRows
 		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}

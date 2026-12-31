@@ -3,6 +3,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"sync"
 	"sync/atomic"
@@ -204,17 +205,22 @@ const (
 var ServerSearchKeywordListsForTest = (*Server).searchKeywordLists
 
 type SearchKeywordListDepthsForTest struct {
-	Rows, Scan, KindRows, KindScan int
-	Again                          bool
+	Rows, Scan, KindRows, KindScan, Looked int
+	Again                                  bool
 }
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.depths(), searchQueryParts{words: true, conditions: true}, true)
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.depths(), searchQueryParts{words: true, conditions: true}, searchKeywordListLookup{total: true})
 }
 
 func (d SearchKeywordListDepthsForTest) depths() searchKeywordListDepths {
-	return searchKeywordListDepths{rows: d.Rows, scan: d.Scan, kindRows: d.KindRows, kindScan: d.KindScan, again: d.Again}
+	return searchKeywordListDepths{rows: d.Rows, scan: d.Scan, kindRows: d.KindRows, kindScan: d.KindScan, looked: cmp.Or(d.Looked, searchBM25ConditionCandidateLimit), again: d.Again}
 }
+
+var (
+	SearchKeywordListReaderLabelForTest    = searchKeywordListReaderLabel
+	SearchKeywordListReaderProjectsForTest = searchKeywordListReaderProjects
+)
 
 var SearchKeywordListScoreForTest = searchKeywordListScore
 
