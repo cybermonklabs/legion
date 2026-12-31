@@ -292,7 +292,7 @@ func requireExternalCloseMerge(t *testing.T, f testserver.TaskSettlementFixture,
 		t.Fatalf("work receipt %s binds pull %d/%d at %s, want %d/%d at %s: %v",
 			receipt, repositoryID, pullID, commit, head.RepositoryID, head.PullRequestID, apitest.TaskWorkflowHead, err)
 	}
-	snapshot := heldTaskWorkflow(t, testserver.NewTourContract(t), f.TaskWorkflowRig)
+	snapshot := f.HeldWorkflow(t, testserver.NewTourContract(t))
 	work := apitest.TaskAttemptIn(t, snapshot, attempt)
 	merged := snapshot.ReportedPull(&work)
 	if !work.Delivered || work.Report == nil || work.Report.ID != receipt || merged == nil ||
@@ -306,12 +306,4 @@ func requireExternalCloseMerge(t *testing.T, f testserver.TaskSettlementFixture,
 	t.Logf("repository id=%d pull id=%d merged at %v; finalization event id=%d seq=%d at %v: %+v",
 		head.RepositoryID, head.PullRequestID, mergedAt, event.id, event.seq, event.at, payload)
 	return event, mergedAt
-}
-
-func heldTaskWorkflow(t *testing.T, contract *testserver.TourContract, rig testserver.TaskWorkflowRig) workflowstore.TaskWorkflow {
-	t.Helper()
-	response := apitest.WantStatus(t, "read the issue's task workflow",
-		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
-	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
-	return *apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).TaskWorkflow
 }
