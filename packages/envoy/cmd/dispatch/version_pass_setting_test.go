@@ -180,7 +180,6 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		if deltas := deltaVersions(t, database); len(deltas) != 0 {
 			t.Errorf("with the pass off the database holds delta rows of versions %v, want none", deltas)
 		}
-		process.awaitLinesQueuedSoFar(t)
 		if lines := process.linesMatching(versionPassDeferral); len(lines) != 1 {
 			t.Errorf("the process logged the deferral %d times, want once:\n%s", len(lines), process.Output.String())
 		}
