@@ -67,7 +67,7 @@ export function IssuePropertiesRow({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 pt-1 pb-2 text-sm min-[761px]:gap-x-3 min-[761px]:px-6 min-[761px]:pt-px md:any-pointer-coarse:gap-y-2 md:any-pointer-coarse:pt-1 ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 pt-1 pb-2 text-sm min-[761px]:gap-x-3 min-[761px]:px-6 min-[761px]:pb-1 md:any-pointer-coarse:gap-y-2 md:any-pointer-coarse:pb-2 ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {}
@@ -151,6 +151,7 @@ function WaitingCount({ count, issueKey }: { count: number; issueKey: string }):
         className={`inline-flex min-h-7 max-w-full shrink-0 rounded-full border text-xs font-semibold any-pointer-coarse:my-1 ${pageWaitingChip}`}
       >
         <TextButton
+          corner="full"
           data-testid="issue-whose-turn"
           onClick={press}
           tone="inherit"

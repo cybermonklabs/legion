@@ -1509,6 +1509,44 @@ function pressAreaOf(
   }, 44);
 }
 
+// SLOW(>=2s): the header's seed and a load of the issue
+test("with a mouse the title's block covers no part of the outline that the focus draws on the header's counts", async ({
+  browser,
+}) => {
+  const seeded = await seedHeader();
+  await patchIssue(seeded.key, { labels: [...TWENTY_LABELS] });
+  const context = await asUser(browser, "alice", { viewport: DESKTOP });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    await page.keyboard.press("Tab");
+    for (const [what, count] of [
+      ["what waits on the reader", waitingCount(page)],
+      ["the labels left", labelsLeft(page)],
+    ] as const) {
+      await count.focus();
+      const reading = () =>
+        count.evaluate((button) => {
+          const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(button);
+          const reach = Number.parseFloat(outlineOffset) + Number.parseFloat(outlineWidth);
+          const { left, right, top } = button.getBoundingClientRect();
+          const hit = document.elementFromPoint((left + right) / 2, top - reach + 0.5);
+          return {
+            covered: hit === null || hit.closest("[data-identity-block]") !== null,
+            drawn: outlineStyle !== "none" && reach > 0,
+          };
+        });
+      await expect
+        .poll(reading, { message: `the outline on the count of ${what}` })
+        .toEqual({ covered: false, drawn: true });
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 for (const width of [IPHONE_13.width, 1366]) {
   // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
   test(`on a touch screen ${width} px wide the header's counts take a press over 44 px and cover no control above or below them`, async ({
