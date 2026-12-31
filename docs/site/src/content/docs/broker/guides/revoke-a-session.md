@@ -76,7 +76,7 @@ The helper signs these operator calls with the machine's credential, and refuses
 `grant revoke` takes the same route as `agent-secrets revoke` when a launcher key or the helper identifies a session, or when `agent-secrets` names a session of its own.
 With `ENVOY_AGENT_SOCKET` set, that session is the one the socket's `GET /session` answers.
 Otherwise `agent-secrets` names one only under an agent harness (Oh My Pi, Claude Code or Codex) that is an ancestor of the process: the first variable that holds a session id (a UUID) among `ENVOY_SESSION_ID`, that harness's own (`OMP_SESSION_ID`; `CLAUDE_CODE_SESSION_ID`; `AGENT_SESSION_OMP_ID`, then `CODEX_THREAD_ID`) and `DISPATCH_SESSION_ID`.
-Where the process tree cannot be read, it takes the first of all those variables, every harness's in that order.
+Where the process tree cannot be read, it takes the first of all those variables that holds a session id, every harness's in the order above.
 Outside a harness it names none, whatever those variables hold.
 That route requires the grant's enrollment and, when known, its session.
 The helper's operator check covers only the registered process tree.
