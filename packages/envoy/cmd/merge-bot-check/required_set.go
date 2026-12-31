@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"hash"
 	"io"
 	"maps"
 	"net/http"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -37,7 +40,14 @@ The ruleset has no merge_queue rule, a strict_required_status_checks_policy of f
 The bypass list passes only with exactly one entry, RepositoryRole 5 (actor_type RepositoryRole, actor_id 5) in bypass_mode always. A second entry, a different actor type, ID or mode fails. An unread or empty list is UNKNOWN.
 Every rule GitHub applies to the branch must come from the selected ruleset. The rules and all their parameters must match that ruleset. A rule from any other ruleset fails, as do merge_queue and workflows rules.
 Classic branch protection must require no status check. A 404 "Branch not protected" states that there is no protection unless it also contains enabled: true or a check object, which is UNKNOWN. An HTTP 200 protection object with enabled: false disables any checks still listed there. An HTTP 200 with active or unspecified protection must record required_status_checks explicitly. A null value records that it has no classic checks. An active check object must contain both contexts and checks and enumerate a check name. An unreadable protection response does not hide the results of the other checks.
-The pull-request workflow must trigger on pull_request. Under cutover, cutover-rollback and cutover-rollback-unwritten it also triggers on pushes to automation/merge-bot/**, with branches: ['automation/merge-bot/**'] as the push trigger's whole filter. The merge bot judges the run of each group it pushes there, so a missing staging trigger fails, as does a push trigger for any other branch, tag or path. Under trigger-removed any push trigger fails. GitHub lists a skipped job in a run and the bot judges a staging run only when it lists ci alone, so ci is the one job. ci waits for no job and runs on every staging push and every pull request that is ready for review, at each of its heads. Under the name ci, or with no name, it has no if, and its pull_request types include opened, synchronize and reopened (GitHub's default when types is left out). To skip a draft, the job must use the name ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}, which GitHub evaluates only when the job runs, with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft, and types that also include ready_for_review, since a draft marked ready with no new commit starts only a ready_for_review run. Any other if fails. GitHub reports a skipped job as a passing check, so the draft if under the name ci fails, and so does the draft name with any other if. A pull_request filter applies to the whole workflow, and ci must run for every pull request into the selected branch, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
+The pull-request workflow must trigger on pull_request. Under cutover, cutover-rollback and cutover-rollback-unwritten it also triggers on pushes to automation/merge-bot/**, with branches: ['automation/merge-bot/**'] as the push trigger's whole filter. The merge bot judges the run of each group it pushes there, so a missing staging trigger fails, as does a push trigger for any other branch, tag or path. Under trigger-removed any push trigger fails.
+ci must run on every staging push and every ready pull request. The pull_request types must include opened, synchronize and reopened (GitHub's default). To skip drafts, ci must use the name `+ciReadyName+` and the types must also include ready_for_review. GitHub reports a skipped job as a passing check, so a job named ci must not skip drafts.
+The workflow may contain ci alone, with no needs. Under the name ci, or with no name, it has no if. With the draft name above, it must use if: `+ciReadyCondition+`.
+The only other layout has three jobs with runners and steps. None may set continue-on-error. Neither helper may set a name. Only package-part may set a strategy:
+  prepare-packages has no needs and uses if: `+ciPrepareCondition+`
+  package-part has needs: prepare-packages, only the matrix dimension part, and if: `+ciPartCondition+`
+  ci uses the draft name, needs: [prepare-packages, package-part] and if: `+ciJoinCondition+`
+The always() condition lets ci run even when the helpers fail or skip. A pull_request filter applies to the whole workflow, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
 The checker resolves YAML aliases. The saved workflow must match the selected repository, branch and path, and its text must match its Git blob hash.
 Each saved branch response records the repository and branch from its GitHub request. A repository-owned ruleset observation must corroborate the exact repository. Organization sources corroborate the owner alone. Enterprise sources cannot corroborate the repository. A check whose required evidence is absent or empty returns UNKNOWN and names the unread evidence. Replay refuses ambiguous keys, unknown fields in the recording envelope, target, branch response scopes or workflow descriptor, and conflicting target flags. GitHub responses may contain additional fields. Use --record to capture complete evidence for the current GitHub state.`,
 		collectRequiredSet, func(run *requiredSetRun, _ options) result {
@@ -639,11 +649,19 @@ func recordRequiredSetProtection(ctx context.Context, c *apiClient, repo, branch
 	return append(recorded, '}'), nil
 }
 
-func gitBlobSHA(text string) string {
-	h := sha1.New()
+func gitBlobSHA(text, sha string) (string, error) {
+	var h hash.Hash
+	switch commitid.FormatName(sha) {
+	case commitid.SHA1:
+		h = sha1.New()
+	case commitid.SHA256:
+		h = sha256.New()
+	default:
+		return "", fmt.Errorf("its sha %q is not %s", sha, commitid.Words)
+	}
 	_, _ = fmt.Fprintf(h, "blob %d\x00", len(text))
 	_, _ = io.WriteString(h, text)
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 var branchSelector = evidence.Both(evidence.Object(map[string]evidence.Shape{

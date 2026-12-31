@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -16,7 +17,7 @@ import (
 // (workflowstore.NewDependencyGraph) that no issue link holds. pmdoc.CanIntroduceQualifiedPlanNeed
 // decides whether this build may write such a need. packages/envoy/ARCHITECTURE.md adds the fleet:
 // every replica must read those needs, and its plan writer and relationship writer must check the
-// same graph under the same dependency lock. Block schema 25 is the first whose relationship writer
+// same graph under the same locks. Block schema 25 is the first whose relationship writer
 // (assertNoWaitPath) walks plan needs beside issue links; a process below it accepts a blocked_by or
 // parent link that closes a cycle through such a need. So this build adds a need into another issue,
 // and grants a task that needs another issue's work, only while no process below 25 serves.
@@ -44,9 +45,9 @@ func qualifiedNeedActivationMissing() string {
 // requireFleetSharesTaskNeeds refuses a take of a task that needs another issue's work while a
 // process below the floor serves: a new grant, which binds that work's results
 // (TaskWorkflow.DependencyInputs), and an outside grant that Take authorizes again. An exact local
-// retry of a grant is not refused. It takes no dependency lock, and
-// TestQualifiedTaskDependencyUsesOriginalAttempt requires that such a take does not wait on it: a
-// take holds the owner locks, which a dependency write takes after the dependency locks, and the
+// retry of a grant is not refused. It takes no lock of the wait graph, and
+// TestQualifiedTaskDependencyUsesOriginalAttempt requires that such a take does not wait on one: a
+// take holds the owner locks, which a write of the graph takes after those locks, and the
 // need it reads is stored, so the reader floor already refuses every registration below the floor.
 // The refusal is a 503, so the daemon keeps its take request and sends it again; a 409 would end
 // that request (the daemon's RefuseTaskTake).
@@ -58,7 +59,7 @@ func requireFleetSharesTaskNeeds(ctx context.Context, tx pgx.Tx, issue string, t
 	if err != nil || shares {
 		return err
 	}
-	return errorf(apicode.TaskTakeFleetBehind,
+	return core.Errorf(apicode.TaskTakeFleetBehind,
 		"task %s needs work of another issue; %s; send the same take again later",
 		task.ID, qualifiedNeedActivationMissing())
 }

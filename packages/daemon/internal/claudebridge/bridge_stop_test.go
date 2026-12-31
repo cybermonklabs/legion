@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,6 +43,26 @@ func (c *inboxClient) stopAnswer(id, outcome string, withdrawn ...string) {
 func (c *inboxClient) person(id, message, content string) {
 	c.t.Helper()
 	c.writeLine(map[string]string{"id": id, "message": message, "content": content})
+}
+
+func (c *inboxClient) stable(id, input, content string) {
+	c.t.Helper()
+	c.writeLine(map[string]string{"id": id, "message": "dispatch-" + id, "inputUuid": input, "content": content})
+}
+
+func (c *inboxClient) negotiate(id string) {
+	c.t.Helper()
+	c.writeLine(map[string]string{"id": id, "kind": "capabilities"})
+	var got map[string]any
+	c.readLine(&got)
+	want := map[string]any{"id": id, "ok": true, "capabilities": map[string]any{"inputUuid": true, "correlatedAnswers": true}}
+	if !reflect.DeepEqual(got, want) {
+		c.t.Fatalf("capabilities answer %v, want %v", got, want)
+	}
+}
+
+func stopNotKnown(turn string) string {
+	return "a stop of turn " + turn + " found this message already with Claude Code, which did not say whether it ran"
 }
 
 func (c *inboxClient) deliveryAnswer(id, errText, code string) {
@@ -157,6 +178,20 @@ func TestTheBridgeTellsClaudeCodeItReadsAStopLine(t *testing.T) {
 			path := inboxPathOf(t, r)
 			if !strings.Contains(r.recorded(), "\ninbox-stop "+path+"\n") {
 				t.Fatalf("Claude Code did not get the inbox path as the stop sign:\n%s", r.recorded())
+			}
+		})
+	}
+}
+
+func TestTheBridgeTellsClaudeCodeWhichSessionItStarted(t *testing.T) {
+	t.Parallel()
+	for _, flag := range []string{"--session-id", "--resume"} {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+			r := newRigWithEnv(t, []string{"LEGION_CLAUDE_BRIDGE_SESSION=22222222-2222-4333-8444-555555555555"}, flag, sessionID)
+			r.sawInput(`"type":`)
+			if !strings.Contains(r.recorded(), "\nbridge-session 11111111-2222-4333-8444-555555555555\n") {
+				t.Fatalf("Claude Code was not told the session that the bridge started:\n%s", r.recorded())
 			}
 		})
 	}
@@ -447,38 +482,47 @@ func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
 func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 	t.Parallel()
 	for _, person := range []bool{true, false} {
-		t.Run(fmt.Sprintf("taking is a person=%t", person), func(t *testing.T) {
-			t.Parallel()
-			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-			w, inbox := r.idleWatch(), r.dialInbox()
-			if person {
-				inbox.person("taking", "dispatch-taking", beforePromptCheck)
-			} else {
-				inbox.deliver("taking", beforePromptCheck)
-			}
-			turn := w.turnState("watch", true)
-			r.expect("agent_start", nil)
-			inbox.person("queued", "dispatch-queued", "say must not run")
-			r.logged("Envoy delivery queued waits")
-			c := r.requestStop("stop", turn)
-			r.waitInterrupts(2)
-			r.release("stop-result")
-			withdrawn := "withdrawn by a stop of turn " + turn
-			if person {
-				inbox.deliveryAnswer("taking", withdrawn, "withdrawn")
-				c.stopAnswer("stop", "stopped", "dispatch-taking", "dispatch-queued")
-			} else {
-				inbox.deliveryAnswer("taking", "Claude Code ended the step without taking the delivery", "")
-				c.stopAnswer("stop", "stopped", "dispatch-queued")
-			}
-			inbox.deliveryAnswer("queued", withdrawn, "withdrawn")
-			r.expect("message_end", nil)
-			r.expect("agent_end", nil)
-			w.turnState("watch", false)
-			if r.state("withdrawn") || strings.Contains(r.recorded(), "say must not run") {
-				t.Fatal("withdrawn delivery ran")
-			}
-		})
+		for _, negotiated := range []bool{false, true} {
+			t.Run(fmt.Sprintf("taking is a person=%t, negotiated=%t", person, negotiated), func(t *testing.T) {
+				t.Parallel()
+				r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+				w, inbox := r.idleWatch(), r.dialInbox()
+				if negotiated {
+					inbox.negotiate("capabilities")
+				}
+				if person {
+					inbox.person("taking", "dispatch-taking", beforePromptCheck)
+				} else {
+					inbox.deliver("taking", beforePromptCheck)
+				}
+				turn := w.turnState("watch", true)
+				r.expect("agent_start", nil)
+				inbox.person("queued", "dispatch-queued", "say must not run")
+				r.logged("Envoy delivery queued waits")
+				c := r.requestStop("stop", turn)
+				r.waitInterrupts(2)
+				r.release("stop-result")
+				withdrawn := "withdrawn by a stop of turn " + turn
+				if person && !negotiated {
+					inbox.deliveryAnswer("taking", withdrawn, "withdrawn")
+					c.stopAnswer("stop", "stopped", "dispatch-taking", "dispatch-queued")
+				} else {
+					if person {
+						inbox.deliveryAnswer("taking", stopNotKnown(turn), "not_known")
+					} else if !negotiated {
+						inbox.deliveryAnswer("taking", "Claude Code ended the step without taking the delivery", "")
+					}
+					c.stopAnswer("stop", "stopped", "dispatch-queued")
+				}
+				inbox.deliveryAnswer("queued", withdrawn, "withdrawn")
+				r.expect("message_end", nil)
+				r.expect("agent_end", nil)
+				w.turnState("watch", false)
+				if r.state("withdrawn") || strings.Contains(r.recorded(), "say must not run") {
+					t.Fatal("withdrawn delivery ran")
+				}
+			})
+		}
 	}
 }
 
@@ -838,6 +882,7 @@ func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 		{map[string]string{"kind": "stop", "turn": turn}, "an inbox stop line has no id"},
 		{map[string]string{"id": "no-turn", "kind": "stop"}, "an inbox stop line has no turn"},
 		{map[string]string{"kind": "turns"}, "an inbox turns line has no id"},
+		{map[string]string{"kind": "capabilities"}, "an inbox capabilities line has no id"},
 	} {
 		c.writeLine(tc.line)
 		c.deliveryAnswer(tc.line["id"], tc.refusal, "")
@@ -941,18 +986,95 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 			}
 		})
 	}
-	t.Run("first delivery stopped before the prompt check", func(t *testing.T) {
-		t.Parallel()
-		r := startRig(t, []string{"FAKE_CLAUDE_INITIALIZE=hold"}, &stopClock{}, "--resume", sessionID)
-		w, inbox := r.idleWatch(), r.dialInbox()
-		inbox.person("first", "dispatch-first", "stoppable resume-initialize.jsonl")
-		r.logged("Envoy delivery first waits")
-		r.release("initialize")
-		turn := w.turnState("watch", true)
-		c := r.requestStop("first-stop", turn)
-		r.waitInterrupts(2)
-		r.release("stop-result")
-		c.stopAnswer("first-stop", "stopped", "dispatch-first")
-		inbox.deliveryAnswer("first", "withdrawn by a stop of turn "+turn, "withdrawn")
-	})
+	for _, negotiated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first delivery stopped before the prompt check, negotiated=%t", negotiated), func(t *testing.T) {
+			t.Parallel()
+			r := startRig(t, []string{"FAKE_CLAUDE_INITIALIZE=hold"}, &stopClock{}, "--resume", sessionID)
+			w, inbox := r.idleWatch(), r.dialInbox()
+			if negotiated {
+				inbox.negotiate("capabilities")
+			}
+			inbox.person("first", "dispatch-first", "stoppable resume-initialize.jsonl")
+			r.logged("Envoy delivery first waits")
+			r.release("initialize")
+			turn := w.turnState("watch", true)
+			c := r.requestStop("first-stop", turn)
+			r.waitInterrupts(2)
+			r.release("stop-result")
+			if negotiated {
+				c.stopAnswer("first-stop", "stopped")
+				inbox.deliveryAnswer("first", stopNotKnown(turn), "not_known")
+			} else {
+				c.stopAnswer("first-stop", "stopped", "dispatch-first")
+				inbox.deliveryAnswer("first", "withdrawn by a stop of turn "+turn, "withdrawn")
+			}
+		})
+	}
+}
+
+func TestInboxAnswersKeepTheirOrderUntilCapabilitiesAreRead(t *testing.T) {
+	t.Parallel()
+	for _, negotiated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("negotiated=%t", negotiated), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, "--resume", sessionID)
+			c := r.dialInbox()
+			if negotiated {
+				c.negotiate("capabilities")
+			}
+			c.stable("held", recordedInput, "held open-held")
+			r.sawInput("held open-held")
+			c.stable("repeat", recordedInput, "held open-held")
+			repeated := func() {
+				c.deliveryAnswer("repeat", "the bridge already has input "+recordedInput, "repeat_pending")
+			}
+			if negotiated {
+				repeated()
+				c.negotiate("again")
+				c.writeLine(map[string]string{"id": "turns", "kind": "turns"})
+				c.deliveryAnswer("turns", "an inbox turns line needs a connection of its own", "")
+			} else {
+				c.noAnswer()
+			}
+			r.release("open-held")
+			c.deliveryAnswer("held", "", "")
+			if !negotiated {
+				repeated()
+			}
+			c.stable("next", nextInput, "say next")
+			c.deliveryAnswer("next", "", "")
+			if got := strings.Count(r.recorded(), `"text":"held open-held"`); got != 1 {
+				t.Fatalf("Claude Code got the repeated input %d times:\n%s", got, r.recorded())
+			}
+		})
+	}
+}
+
+func TestAClosedCorrelatedInboxLeavesTheBridgeServing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, "--resume", sessionID)
+	c := r.dialInbox()
+	c.negotiate("capabilities")
+	c.stable("held", recordedInput, "held open-held")
+	r.sawInput("held open-held")
+	_ = c.conn.Close()
+	r.release("open-held")
+	other := r.dialInbox()
+	other.deliver("next", "say next")
+	other.deliveryAnswer("next", "", "")
+}
+
+func TestAnInputUUIDReachesClaudeCodeOnlyInItsCanonicalForm(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, "--resume", sessionID)
+	c := r.dialInbox()
+	for _, input := range []string{"not-a-uuid", strings.ToUpper(recordedInput), strings.ReplaceAll(recordedInput, "-", ""), "{" + recordedInput + "}"} {
+		c.stable("malformed", input, "say malformed")
+		c.deliveryAnswer("malformed", "an inbox delivery's inputUuid is not a lowercase, hyphenated UUID", "")
+	}
+	c.stable("stable", recordedInput, "say stable")
+	c.deliveryAnswer("stable", "", "")
+	if got := r.recorded(); strings.Contains(got, "say malformed") || !strings.Contains(got, `"uuid":"`+recordedInput+`"`) {
+		t.Fatalf("Claude Code's inputs:\n%s", got)
+	}
 }

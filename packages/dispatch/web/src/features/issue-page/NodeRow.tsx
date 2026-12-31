@@ -49,8 +49,9 @@ import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
-import { bringOnScreen } from "./identity-block";
+import { bringOnScreen, partToPlace, useHeldInRoom } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
+import { LineAct } from "./LineAct";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
@@ -356,6 +357,7 @@ export function useRowOnScreen(
   below: number = BELOW_WHAT_STAYS,
   placesItself = true
 ): () => void {
+  const seen = useHeldInRoom(row, focused);
   const pressed = useRef(false);
   const placing = useRef(placesItself);
   placing.current = placesItself;
@@ -375,15 +377,16 @@ export function useRowOnScreen(
     const place = () => {
       if (!placing.current) return;
       if (pressed.current) return;
-      bringOnScreen(element);
-      belowWhatStays(element, below);
+      const part = partToPlace(element, seen.current);
+      bringOnScreen(part);
+      belowWhatStays(part, below);
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
     const grown = new ResizeObserver(place);
     grown.observe(element);
     return () => grown.disconnect();
-  }, [below, focused, row]);
+  }, [below, focused, row, seen]);
   return press;
 }
 
@@ -768,31 +771,27 @@ export function RowActs({
   return (
     <p className={pageRowActs} data-row-acts="">
       {acts.map(({ act, label, run }) => (
-        <button
-          className={`dispatch-inline-link ${pageRowAct}`}
+        <LineAct
           data-row-act={act}
           key={act}
+          line={pageRowAct}
           onClick={run}
-          onMouseDown={(event) => event.preventDefault()}
           tabIndex={tabStops ? undefined : -1}
-          type="button"
           {...pageChrome}
         >
           {label}
-        </button>
+        </LineAct>
       ))}
       {reference === undefined ? null : (
-        <button
-          className={`dispatch-inline-link ${pageRowAct}`}
+        <LineAct
           data-row-copy=""
+          line={pageRowAct}
           onClick={() => copy(reference)}
-          onMouseDown={(event) => event.preventDefault()}
           tabIndex={tabStops ? undefined : -1}
-          type="button"
           {...pageChrome}
         >
           {CONTROL_LABELS.copy_reference}
-        </button>
+        </LineAct>
       )}
       {status === "idle" ? null : (
         <span
@@ -1001,7 +1000,8 @@ function NodeReference({
           : text !== undefined && named
             ? chipName(target, text.text)
             : "";
-  const words = ambiguous ? chip.ref : (word ?? name);
+  const asWritten = ambiguous || target === undefined;
+  const words = asWritten ? chip.ref : (word ?? name);
   if (!gone && words === "") return reads;
   const href = chip.gone || target === undefined ? undefined : referenceHref(target);
   const opening =
@@ -1015,7 +1015,7 @@ function NodeReference({
       <EditedMark at={chip.editedAt} marks={pageChrome} />
     );
   const shown =
-    ambiguous || word !== undefined ? (
+    asWritten || word !== undefined ? (
       words
     ) : deletedLine !== undefined && citation === undefined ? (
       <span className="italic" data-post-deleted="" {...pageChrome}>
@@ -1050,7 +1050,7 @@ function NodeReference({
       {gone ? (
         <span {...pageChrome}>{CONTROL_LABELS.target_gone}</span>
       ) : href === undefined ? (
-        <span className={ambiguous ? undefined : "whitespace-nowrap"} data-chip-name="" {...marks}>
+        <span className={asWritten ? undefined : "whitespace-nowrap"} data-chip-name="" {...marks}>
           {shown}
         </span>
       ) : (
@@ -1160,17 +1160,15 @@ export function KeepOpen({
   tabStops: boolean;
 }): ReactNode {
   return (
-    <p>
-      <button
-        className={`dispatch-inline-link text-xs leading-6 font-medium ${pageQuietText}`}
+    <p className={pageRowActs}>
+      <LineAct
+        line={pageQuietText}
         onClick={onPin}
-        onMouseDown={(event) => event.preventDefault()}
         tabIndex={tabStops ? undefined : -1}
-        type="button"
         {...pageChrome}
       >
         {pinned ? CONTROL_LABELS.let_close : CONTROL_LABELS.keep_open}
-      </button>
+      </LineAct>
     </p>
   );
 }

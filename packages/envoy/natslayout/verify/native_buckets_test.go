@@ -49,7 +49,7 @@ func bucketsWithNoRow(native *types.Package, l natslayout.Layout) (read, missing
 	}
 	for _, name := range native.Scope().Names() {
 		c, ok := native.Scope().Lookup(name).(*types.Const)
-		if !ok || !strings.Contains(name, "Bucket") || c.Val().Kind() != constant.String {
+		if !ok || !strings.HasSuffix(name, "Bucket") || c.Val().Kind() != constant.String {
 			continue
 		}
 		stream := "KV_" + constant.StringVal(c.Val())
@@ -75,5 +75,10 @@ func TestEveryNativeBucketHasAStoreRow(t *testing.T) {
 	t.Run("a-new-bucket", func(t *testing.T) {
 		_, missing := bucketsWithNoRow(nativePackage(t, `const NewBucket = "envoy_new"`), l)
 		require.Equal(t, []string{"KV_envoy_new"}, missing)
+	})
+	t.Run("a-word-that-names-a-bucket", func(t *testing.T) {
+		read, missing := bucketsWithNoRow(nativePackage(t, `const GapBucketGone = "bucket_gone"`), l)
+		require.NotContains(t, read, "KV_bucket_gone")
+		require.Empty(t, missing)
 	})
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 // SendsMetric counts each send that the service took, once, by the caller's kind, outcome and reason.
@@ -31,6 +32,7 @@ const (
 	noListener            = "no_listener"
 	noAnswer              = "no_answer"
 	tooManySends          = "too_many_sends"
+	storesUnavailable     = "stores_unavailable"
 	unreadableAnswer      = "unreadable_answer"
 	listenerUnavailable   = "listener_unavailable"
 	listenerMaybeStored   = "listener_maybe_stored"
@@ -53,9 +55,10 @@ var sendReasons = map[string][]string{
 	},
 	native.RoleSendOutcomeUnavailable: {
 		noConnection, noListener, noAnswer, tooManySends, unreadableAnswer, native.RoleUnavailableSenderRateLimited,
-		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied,
+		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied, storesUnavailable,
 	},
-	outcomeError: {invalidRequest, foreignReply, listenerRefused},
+	native.RoleSendOutcomeEnded: {rolelease.EndExpired, rolelease.EndRefused},
+	outcomeError:                {invalidRequest, foreignReply, listenerRefused},
 }
 
 // Sends counts sends on SendsMetric. Whoever decides a send counts it: the endpoint what it turns

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,57 +13,79 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight:       sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:       core.SightPathForAPI,
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
-		Handler:     s.importTaskWorkflow, Resource: "workflow-import", Kind: kindItem,
-		Body:  requestBody{Kind: bodyJSON, Type: workflowstore.TaskWorkflowImport{}},
-		Shape: routeShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
+		Handler:     (&server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: core.KindItemForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowstore.TaskWorkflowImport{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		NoCommand: "program-only:workflow-import",
-		Refusals: documentRefusals(undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
-			runReportConflictRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
+		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+			runReportConflictRefusal, graphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
 	}
 })
 
 func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[workflowstore.TaskWorkflowImport](r)
-	graphWrite := slices.ContainsFunc(input.Plan.Tasks, func(task report.PlanTask) bool {
-		return len(task.QualifiedNeeds) != 0 || task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
-	})
-	s.mutateTaskGraph(w, r, "", false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
-		if !writer.provesProjectDaemon(workflow.Project) {
+	input := core.V2Body[workflowstore.TaskWorkflowImport](r)
+	var dependencies planDependencies
+	var lock func(context.Context, pgx.Tx, core.IssueWriter, string) error
+	if len(input.Plan.Tasks) != 0 {
+		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project string) error {
+			if !writer.ProvesProjectDaemon(project) {
+				return nil
+			}
+			imported, err := workflowstore.HasTaskImport(ctx, tx, r.PathValue("key"))
+			if err != nil || imported {
+				return err
+			}
+			dependencies, err = s.lockPlanDependencies(ctx, tx, planLock{
+				caller: writer.CallerProject, plan: workflowstore.ImportedPlan(r.PathValue("key"), input.Plan),
+			})
+			return err
+		}
+	}
+	s.mutateTaskGraph(w, r, false, lock, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+		if !writer.ProvesProjectDaemon(workflow.Project) {
 			return nil, false, errReportDaemon
 		}
 		var err error
-		if input.ID, err = runReportUUID("import_id", input.ID); err != nil {
+		if input.ID, err = core.RunReportUUID("import_id", input.ID); err != nil {
 			return nil, false, err
 		}
 		if input.Plan.ID != "" {
-			if input.Plan.ID, err = runReportUUID("plan.id", input.Plan.ID); err != nil {
+			if input.Plan.ID, err = core.RunReportUUID("plan.id", input.Plan.ID); err != nil {
 				return nil, false, err
 			}
 		}
 		for i := range input.Attempts {
 			attempt := &input.Attempts[i]
-			if attempt.ID, err = runReportUUID("attempt.id", attempt.ID); err != nil {
+			if attempt.ID, err = core.RunReportUUID("attempt.id", attempt.ID); err != nil {
 				return nil, false, err
 			}
-			if attempt.TeamRun, err = runReportUUID("attempt.team_run", attempt.TeamRun); err != nil {
+			if attempt.TeamRun, err = core.RunReportUUID("attempt.team_run", attempt.TeamRun); err != nil {
 				return nil, false, err
 			}
 		}
-		answer, changed, err := workflow.Import(ctx, tx, input, writer.actor, s.clock().Now())
+		answer, changed, err := workflow.Import(ctx, tx, input, writer.Actor, s.Clock().Now())
+		if errors.Is(err, workflowstore.ErrPlanInput) {
+			return nil, false, core.Errorf(apicode.PlanInput, "%s", err)
+		}
 		if err != nil || !changed {
 			return answer, changed, err
 		}
-		if graphWrite {
-			if err := checkImportedTaskPlanDependencies(ctx, tx, writer.callerProject, workflow); err != nil {
+		if lock != nil {
+			if dependencies.trees == nil {
+				return nil, false, fmt.Errorf("the workflow import of %s writes a plan, and its write holds no issue tree", workflow.Issue)
+			}
+			if err := checkImportedTaskPlanDependencies(ctx, tx, writer.CallerProject, workflow, dependencies); err != nil {
 				return nil, false, err
 			}
 		}
@@ -75,10 +98,13 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller string, workflow *workflowstore.TaskWorkflow) error {
+func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller string, workflow *workflowstore.TaskWorkflow, dependencies planDependencies) error {
 	written, err := workflowstore.NewestPlan(ctx, tx, workflow.Issue)
 	if err != nil || written == nil {
 		return err
+	}
+	if dependencies.refusal != nil {
+		return dependencies.refusal
 	}
 	candidate := *written
 	candidate.Tasks = slices.Clone(written.Tasks)
@@ -88,20 +114,36 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 	if err := preparePlanDependencies(ctx, tx, caller, workflow.Plan, &candidate); err != nil {
 		return err
 	}
-	for i, task := range candidate.Tasks {
-		if !slices.Equal(task.QualifiedNeeds, written.Tasks[i].QualifiedNeeds) {
-			return errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
+	var issues []string
+	for _, task := range candidate.Tasks {
+		for _, input := range task.DependencyInputs {
+			issues = append(issues, input.Issue)
 		}
 	}
-	return assertPlanDependencyGraph(ctx, tx, &candidate)
-}
-
-func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {
-	id, err := runReportUUID("person_wait.id", wait.ID)
+	slices.Sort(issues)
+	visible, err := core.IssuesVisibleTo(ctx, tx, caller, slices.Compact(issues))
 	if err != nil {
 		return err
 	}
-	askID, err := runReportUUID("person_wait.ask_id", wait.AskID)
+	for i, task := range candidate.Tasks {
+		for _, input := range task.DependencyInputs {
+			if !visible[input.Issue] {
+				return core.Errorf(apicode.PlanInput, "task %s holds a dependency result of missing or inaccessible issue %s", task.ID, input.Issue)
+			}
+		}
+		if !slices.Equal(task.QualifiedNeeds, written.Tasks[i].QualifiedNeeds) {
+			return core.Errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
+		}
+	}
+	return assertPlanDependencyGraph(ctx, tx, dependencies.trees, &candidate)
+}
+
+func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {
+	id, err := core.RunReportUUID("person_wait.id", wait.ID)
+	if err != nil {
+		return err
+	}
+	askID, err := core.RunReportUUID("person_wait.ask_id", wait.AskID)
 	if err != nil {
 		return err
 	}
@@ -120,8 +162,8 @@ func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue stri
 		where issue_key = $1 and ask_id = $2::uuid and ask_revision = $3)`, issue, askID, wait.AskRevision).Scan(&exists); err != nil || exists {
 		return err
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(issue).event("workflow.wait.declared", ask.Author,
-		map[string]any{"wait_id": id, "ask_id": askID, "ask_revision": wait.AskRevision}))
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(issue).Event("", ask.Author, nil), ask.Author,
+		model.WorkflowWaitDeclaredEventPayload{WaitID: id, AskID: askID, AskRevision: wait.AskRevision}))
 	if err != nil {
 		return err
 	}
@@ -251,7 +293,7 @@ func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	}
 	pull := workflow.Pull(ref.Repository, ref.Number)
 	if pull == nil || pull.Head == "" || pull.HeadRepository == "" {
-		return errorf(apicode.RunReportConflict, "Dispatch has not recorded the imported review's pull request head")
+		return core.Errorf(apicode.RunReportConflict, "Dispatch has not recorded the imported review's pull request head")
 	}
 	if pull.Head != receipt.Commit || !strings.EqualFold(pull.HeadRepository, ref.Repository) ||
 		pull.State != "open" && pull.State != "merged" {

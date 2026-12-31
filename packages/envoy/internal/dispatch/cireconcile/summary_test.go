@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,8 +26,6 @@ type summaryWitness struct {
 	completed uint64
 	ended     chan struct{}
 }
-
-var _ cistore.SummaryObserver = (*summaryWitness)(nil)
 
 func (p *summaryWitness) SummaryScheduled(key string, revision uint64, kind string) {
 	p.mu.Lock()
@@ -69,17 +67,17 @@ func (h *harness) noSettlementAt(sub *nats.Subscription, why, owner, repo, numbe
 
 func (h *harness) subjectRecords(owner, repo, number string) ([]nats.KeyValueEntry, error) {
 	h.t.Helper()
-	keys := cistore.Key(owner, repo, number, "") + ">"
-	_, records, err := h.ci.HeldEntries(h.giveUp, keys)
+	keys := cirecord.Key(owner, repo, number, "") + ">"
+	held, err := h.ci.HeldEntries(h.giveUp, keys)
 	if err != nil {
 		return nil, fmt.Errorf("list the CI records %s: %w", keys, err)
 	}
-	return records, nil
+	return held.Entries, nil
 }
 
 func (h *harness) waitForNoSettlement(sub *nats.Subscription, why, owner, repo, number string) ([]string, error) {
 	h.t.Helper()
-	prefix := cistore.Key(owner, repo, number, "")
+	prefix := cirecord.Key(owner, repo, number, "")
 	var judged []string
 	var failure error
 	drivenUntil(h, why+": decisive passes of the summary loop for "+prefix, func() (string, bool) {
@@ -113,7 +111,7 @@ func (h *harness) judgeSubject(why, owner, repo, number string) (judged, keys []
 			decisive = false
 			continue
 		}
-		var durable cistore.State
+		var durable cirecord.State
 		if err := json.Unmarshal(entry.Value(), &durable); err != nil {
 			return judged, keys, false, fmt.Errorf("%s: decode CI record %s: %w", why, key, err)
 		}

@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/workflow-changes", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight:    sightFiltered,
-		Resource: "workflow-changes", Kind: kindReport, Read: readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/workflow-changes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:    core.SightFilteredForAPI,
+		Resource: "workflow-changes", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
 		Description: "The writes of issues' plans and of runs of their acceptance steps in a UTC day, oldest first by the " +
 			"time of the write, then by kind and node: each write's workflow node (the plan's or the run's id), kind " +
 			"(plan or acceptance), issue, and changed_at, the time Dispatch stamped the write with. A node written twice " +
@@ -18,9 +19,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"left out, and so are the writes of an issue whose project the caller does not see. Such a write appends no " +
 			"event, so this read is where its time is read. day is the UTC date, YYYY-MM-DD; a missing day or one that " +
 			"is no date is 400 INVALID_QUERY.",
-		Handler:  s.getWorkflowChanges,
-		Query:    workflowChangesQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: workflowChangesV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, {Condition: apicode.WorkflowChangesDayInvalid, Code: apicode.InvalidQuery}},
+		Handler:     (&server{Server: s}).getWorkflowChanges,
+		Query:       workflowChangesQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: workflowChangesV2{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, {Condition: apicode.WorkflowChangesDayInvalid, Code: apicode.InvalidQuery}},
+		RefusalForm: core.RefusalProblem,
 	}
 })

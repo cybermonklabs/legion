@@ -14,11 +14,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -26,7 +28,11 @@ import (
 const (
 	guardedHub = `authorization { user: "pass-test", password: "pass-test" }`
 	openHub    = ""
+
+	passAdmittedRole = "legion-infra-infra-10-reviewer"
 )
+
+var errPassHook = errors.New("an earlier reconnect hook failed")
 
 type passLifetimeRig struct {
 	*passRig
@@ -61,6 +67,11 @@ func (r *passLifetimeRig) reconnect(t *testing.T, hub string) {
 	if err := r.server.Reload(t, hub); err != nil {
 		t.Fatalf("reload the hub so that it asks for a credential %t: %v", guarded, err)
 	}
+	r.reconnectListener(t, guarded)
+}
+
+func (r *passLifetimeRig) reconnectListener(t *testing.T, guarded bool) {
+	t.Helper()
 	client := r.deps.client
 	conn, hooked := client.Connection(), client.HookedConnectionEvents()
 	before := conn.Stats().Reconnects
@@ -94,6 +105,38 @@ func (r *passLifetimeRig) requireNothingStored(t *testing.T) {
 	if copies := r.keptCopies(t, passRole); len(copies) != 0 {
 		t.Fatalf("a hand-over that came over an open hub stored %+v, want nothing", copies)
 	}
+}
+
+func (r *passLifetimeRig) requireRefused(t *testing.T, what, code string) {
+	t.Helper()
+	if err := r.deps.client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the listener's subscriptions: %v", err)
+	}
+	item := passEnvelope(passRole, "agent", passSender, "refused-"+id.New(), "to a listener that takes none now")
+	r.asRoleService(t, r.guardedURL).send(t, passOf(t, passSession(passSender, "INFRA"), item)).requireCode(t, what, code)
+	if copies := r.keptCopies(t, passRole); len(copies) != 0 {
+		t.Fatalf("%s stored %+v, want nothing", what, copies)
+	}
+}
+
+func (r *passLifetimeRig) holdAnAnswer(t *testing.T, message string) (held <-chan struct{}, release func()) {
+	t.Helper()
+	holds, gate := make(chan struct{}), make(chan struct{})
+	hold := sync.OnceFunc(func() { close(holds) })
+	delivery := *r.deps.delivery
+	keep := delivery.keepPublish
+	delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, kept bus.Keep) (bus.StoredAck, error) {
+		ack, err := keep(ctx, subject, item, msgID, kept)
+		if item.PayloadSummary == message {
+			hold()
+			<-gate
+		}
+		return ack, err
+	}
+	r.deps.delivery = &delivery
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	return holds, release
 }
 
 func (r *passLifetimeRig) requireRestored(t *testing.T) {
@@ -140,6 +183,32 @@ func (g *passHookGate) hold(client *bus.Client) {
 	})
 }
 
+func (g *passHookGate) holdThenFail(client *bus.Client) {
+	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
+		select {
+		case g.entered <- struct{}{}:
+		default:
+		}
+		<-g.opened
+		return errPassHook
+	})
+}
+
+func (g *passHookGate) fail(client *bus.Client) {
+	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
+		select {
+		case <-g.opened:
+			return nil
+		default:
+		}
+		select {
+		case g.entered <- struct{}{}:
+		default:
+		}
+		return errPassHook
+	})
+}
+
 const passLatchReply = "pass-callback-latch"
 
 type passCallbackLatch struct {
@@ -169,7 +238,7 @@ func TestAHandOverOverAnOpenHubStoresNothingAndAGuardedHubTakesThemAgain(t *test
 	rig.hooksSettled(t)
 
 	forged := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "open-"+id.New(), "from anybody"))
-	rig.asRoleService(t, rig.openURL).send(t, forged).require(t, "a hand-over over the open hub", http.StatusServiceUnavailable)
+	rig.asRoleService(t, rig.openURL).send(t, forged).requireCode(t, "a hand-over over the open hub", listenerwire.CodeRolePassUnavailable)
 	rig.requireNothingStored(t)
 	if gauge, ready := subscribedGauge(rig.met), readyOf(t, rig.deps.client); gauge != passNotSubscribed || ready != passServing {
 		t.Fatalf("on the open hub the listener shows %q and answers /readyz with %+v, want %q and %+v", gauge, ready, passNotSubscribed, passServing)
@@ -177,6 +246,15 @@ func TestAHandOverOverAnOpenHubStoresNothingAndAGuardedHubTakesThemAgain(t *test
 	if lines := logLines(logs.String(), "role pass stopped"); len(lines) != 1 || !strings.Contains(lines[0], `"level":"ERROR"`) || !strings.Contains(lines[0], "asks its clients for no credential") {
 		t.Fatalf("the listener logged %q, want one error that says why it takes no hand-over", lines)
 	}
+
+	if _, err := rig.deps.client.SubscribeCore(native.RolePassSubject, rig.pass.take, native.RolePassQueue); err != nil {
+		t.Fatalf("subscribe on the open hub: %v", err)
+	}
+	if err := rig.deps.client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription on the open hub: %v", err)
+	}
+	rig.asRoleService(t, rig.openURL).send(t, forged).requireCode(t, "a hand-over over the open hub on a subscription of the present connection", listenerwire.CodeRolePassUnavailable)
+	rig.requireNothingStored(t)
 
 	rig.reconnect(t, guardedHub)
 	rig.hooksSettled(t)
@@ -224,6 +302,14 @@ func TestAHandOverQueuedOnAnOpenHubIsNotServedAfterTheGuardedRecovery(t *testing
 				gate.open()
 				rig.hooksSettled(t)
 			}
+			guarded := rig.asRoleService(t, rig.guardedURL).service
+			answers, err := guarded.SubscribeSync(natsgrant.RoleServiceInbox + ".forged")
+			if err != nil {
+				t.Fatalf("listen for the answer to the queued hand-over: %v", err)
+			}
+			if err := guarded.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("flush the subscription for that answer: %v", err)
+			}
 			ended := make(chan struct{})
 			if err := conn.Barrier(func() { close(ended) }); err != nil {
 				t.Fatalf("mark the end of the queued callbacks: %v", err)
@@ -237,6 +323,17 @@ func TestAHandOverQueuedOnAnOpenHubIsNotServedAfterTheGuardedRecovery(t *testing
 				t.Fatal("a hand-over still runs")
 			}
 			rig.requireNothingStored(t)
+			if !row.hooksFirst {
+				reply, err := answers.NextMsgWithContext(testwait.Context(t))
+				if err != nil {
+					t.Fatalf("receive the answer to the queued hand-over: %v", err)
+				}
+				answer, err := readPassAnswer(reply)
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer.requireCode(t, "the hand-over queued on the open hub", listenerwire.CodeRolePassUnavailable)
+			}
 
 			gate.open()
 			rig.hooksSettled(t)
@@ -266,29 +363,7 @@ func TestAStopDuringAReconnectLeavesNoSubscriptionForHandOvers(t *testing.T) {
 func TestAnUnconfirmedHandOverSubscriptionClearsItsGaugeUntilTheRetryAnswers(t *testing.T) {
 	t.Parallel()
 	hub := startPassOnASilentHub(t)
-	hub.relay.Move()
-	hub.pass.settle(hub.pass.subscribe)
-	if gauge := subscribedGauge(hub.met); gauge != passSubscribed {
-		t.Fatalf("the confirmed subscription shows %q, want %q", gauge, passSubscribed)
-	}
-	hub.clk.Advance(rolePassConfirmPause)
-	testwait.Eventually(t, "the initial confirmation retry to finish after its answer", func() bool {
-		hub.pass.running.mu.Lock()
-		defer hub.pass.running.mu.Unlock()
-		return hub.pass.running.n == 0
-	})
-	hub.goesSilent(t)
-	settled := make(chan struct{})
-	go func() {
-		hub.pass.settle(hub.pass.subscribe)
-		close(settled)
-	}()
-	hub.leavesAQuestionUnanswered(t)
-	testwait.Receive(t, "the unanswered confirmation to return", settled)
-	if gauge := subscribedGauge(hub.met); gauge != passNotSubscribed {
-		t.Fatalf("an unanswered confirmation still shows %q, want %q", gauge, passNotSubscribed)
-	}
-	hub.relay.Move()
+	hub.losesItsConfirmation(t)
 	hub.clk.Advance(rolePassConfirmPause)
 	testwait.Eventually(t, "the existing confirmation retry to restore the subscription gauge", func() bool {
 		return subscribedGauge(hub.met) == passSubscribed
@@ -299,5 +374,133 @@ func TestAnUnconfirmedHandOverSubscriptionClearsItsGaugeUntilTheRetryAnswers(t *
 	hub.pass.drain()
 	if !hub.pass.await(testwait.Context(t)) {
 		t.Fatal("the listener's stop left a confirmation retry running")
+	}
+}
+
+func TestAFinalAnswerAfterAnUnansweredConfirmationIsLogged(t *testing.T) {
+	t.Parallel()
+	const refused, stopped = "role pass refused", "role pass stopped"
+	for _, row := range []struct {
+		name, says string
+		open       bool
+	}{
+		{name: "NATS refuses the subscription", says: refused},
+		{name: "the server asks for no credential", says: stopped, open: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var others []string
+			if row.open {
+				_, open := testnats.Start(t)
+				others = append(others, open)
+			}
+			hub := startPassOnASilentHub(t, others...)
+			hub.losesItsConfirmation(t)
+			requireFinal := func(says string) {
+				t.Helper()
+				lines := logLines(hub.logs.String(), says)
+				if gauge := subscribedGauge(hub.met); gauge != passNotSubscribed || len(lines) != 1 || !strings.Contains(lines[0], `"level":"ERROR"`) {
+					t.Fatalf("after an unanswered confirmation the listener shows %q and logged %q, want %q and one error that says %q", gauge, lines, passNotSubscribed, says)
+				}
+			}
+			hub.earlier.Store(!row.open)
+			hub.signsInAgain(t)
+			hub.asksNoMore(t, "the confirmation retry to finish after the final answer")
+			requireFinal(row.says)
+			if row.open {
+				hub.earlier.Store(true)
+				hub.signsInAgain(t)
+				requireFinal(refused)
+			}
+			hub.pass.drain()
+			if !hub.pass.await(testwait.Context(t)) {
+				t.Fatal("the listener's stop left a confirmation retry running")
+			}
+		})
+	}
+}
+
+func TestAReconnectClearsTheSubscriptionGaugeUntilTheHandOversOwnHookRuns(t *testing.T) {
+	t.Parallel()
+	gate, logs := newPassHookGate(), &logtest.Buffer{}
+	rig := newPassLifetimeRig(t, logs, gate.hold)
+	t.Cleanup(gate.open)
+	if gauge := subscribedGauge(rig.met); gauge != passSubscribed {
+		t.Fatalf("before the reconnect the listener shows %q, want %q; the test proves nothing", gauge, passSubscribed)
+	}
+	rig.reconnect(t, guardedHub)
+	testwait.Receive(t, "the reconnect hooks to reach the earlier hook", gate.entered)
+	if gauge, ready := subscribedGauge(rig.met), readyOf(t, rig.deps.client); gauge != passNotSubscribed || ready != passServing {
+		t.Fatalf("while an earlier reconnect hook still runs the listener shows %q and answers /readyz with %+v, want %q and %+v", gauge, ready, passNotSubscribed, passServing)
+	}
+	rig.requireRefused(t, "a valid hand-over while an earlier reconnect hook still runs", listenerwire.CodeRolePassUnavailable)
+	testwait.Eventually(t, "the listener to log why it takes no role send while an earlier reconnect hook still runs", func() bool {
+		return len(logLines(logs.String(), passInterrupted)) > 0
+	})
+	gate.open()
+	rig.hooksSettled(t)
+	rig.requireRestored(t)
+	requireOneReconnect(t, logs)
+}
+
+func TestAFailedEarlierReconnectHookDoesNotKeepTheListenerFromHandOvers(t *testing.T) {
+	t.Parallel()
+	gate, logs := newPassHookGate(), &logtest.Buffer{}
+	rig := newPassLifetimeRig(t, logs, gate.fail)
+	t.Cleanup(gate.open)
+	rig.reconnect(t, guardedHub)
+	testwait.Receive(t, "the reconnect hooks to reach the earlier hook", gate.entered)
+	testwait.Eventually(t, "the listener to subscribe again although the earlier reconnect hook fails", func() bool {
+		return len(logLines(logs.String(), passInterrupted)) > 0 && subscribedGauge(rig.met) == passSubscribed
+	})
+	item := passEnvelope(passRole, "agent", passSender, "beside-a-failed-hook-"+id.New(), "while the earlier hook fails")
+	rig.asRoleService(t, rig.guardedURL).send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "a hand-over while the earlier reconnect hook fails", http.StatusAccepted)
+	if copies := rig.keptCopies(t, passRole); len(copies) != 1 {
+		t.Fatalf("a hand-over while the earlier reconnect hook fails stored %+v, want one copy", copies)
+	}
+	rig.requireEarlierHookFails(t)
+	gate.open()
+	rig.hooksSettled(t)
+	rig.requireRestored(t)
+	requireOneReconnect(t, logs)
+}
+
+func TestAFailedEarlierReconnectHookLetsNoHandOverInOverAnOpenHub(t *testing.T) {
+	t.Parallel()
+	gate, logs := newPassHookGate(), &logtest.Buffer{}
+	rig := newPassLifetimeRig(t, logs, gate.fail)
+	t.Cleanup(gate.open)
+	rig.reconnect(t, openHub)
+	testwait.Receive(t, "the reconnect hooks to reach the earlier hook", gate.entered)
+	testwait.Eventually(t, "the listener to log that the server asks for no credential", func() bool {
+		return len(logLines(logs.String(), "role pass stopped")) > 0
+	})
+	forged := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "open-"+id.New(), "from anybody"))
+	rig.asRoleService(t, rig.openURL).send(t, forged).requireCode(t, "a hand-over over the open hub while the earlier reconnect hook fails", listenerwire.CodeRolePassUnavailable)
+	rig.requireNothingStored(t)
+	if gauge := subscribedGauge(rig.met); gauge != passNotSubscribed {
+		t.Fatalf("on the open hub, while the earlier reconnect hook fails, the listener shows %q, want %q", gauge, passNotSubscribed)
+	}
+	rig.requireEarlierHookFails(t)
+	gate.open()
+	rig.reconnect(t, guardedHub)
+	rig.hooksSettled(t)
+	rig.requireRestored(t)
+}
+
+func (r *passLifetimeRig) requireEarlierHookFails(t *testing.T) {
+	t.Helper()
+	if _, err := r.deps.client.HookStall(); !errors.Is(err, errPassHook) {
+		t.Fatalf("the reconnect hooks report %v, want the earlier hook's failure; the test proves nothing", err)
+	}
+}
+
+const passInterrupted = `"msg":"role pass interrupted`
+
+func requireOneReconnect(t *testing.T, logs *logtest.Buffer) {
+	t.Helper()
+	lost, confirmed := logLines(logs.String(), passInterrupted), logLines(logs.String(), `"msg":"role pass subscribed"`)
+	if len(lost) != 1 || len(confirmed) != 1 {
+		t.Fatalf("over one reconnect the listener logged the interruptions %q and the subscriptions %q, want one of each", lost, confirmed)
 	}
 }

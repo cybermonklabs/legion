@@ -1,6 +1,6 @@
 import type { HandledIdentity, LiveDelivery } from "./identity";
 import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
-import { decideCommand } from "./legacy-takeover";
+import { decideCommand, hasStarted, wasTakenBack } from "./legacy-takeover";
 import type {
   Binding,
   CommandPayload,
@@ -18,6 +18,7 @@ import type {
 } from "./records";
 import {
   ConfirmedOutcomeSchema,
+  hostRecord,
   projectRecords,
   receiptCoversRow,
   sameBinding,
@@ -25,11 +26,27 @@ import {
   UnconfirmedOutcomeSchema,
 } from "./records";
 
+export const COMMAND_START_LIMIT_MS = 60_000;
+export const COMMAND_LATE_REPLY =
+  "The command was not run: this session could not start it within 60 seconds. Send it as a new message to run it.";
+
+export type BeginCommand = (text: string) => Promise<void>;
+
+export class StartRefusedError extends Error {
+  override readonly name = "StartRefusedError";
+  readonly isTakenBack: boolean;
+
+  constructor(isTakenBack: boolean) {
+    super(isTakenBack ? "a Stop took this command back" : "a copy of this command has started");
+    this.isTakenBack = isTakenBack;
+  }
+}
+
 export type DeliveryRequest<Outcome> = {
   readonly binding: Binding;
   readonly identity: HandledIdentity;
   readonly signal?: AbortSignal;
-  readonly effect: () => DeliveryWork<Outcome>;
+  readonly effect: (begin: BeginCommand) => DeliveryWork<Outcome>;
   readonly command?: {
     readonly text: string;
     readonly authoritativeCreatedAt: number | undefined;
@@ -39,13 +56,15 @@ export type DeliveryRequest<Outcome> = {
     ) => Promise<DeliveryWork<Outcome>>;
   };
   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
+  readonly tellHidden?: () => Promise<unknown>;
 };
 export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
+  takeBack(work: DeliveryWork<unknown>): boolean;
 };
 export interface StoreHoldOptions {
   readonly awaitRetry: (reason: string) => Promise<void>;
-  readonly refused?: (answer: Unavailable) => void;
+  readonly refused?: (answer: Unavailable, askedAt: number) => void;
   readonly answered?: () => void;
 }
 export interface StoreHold {
@@ -84,17 +103,17 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
     waiting: () => waiting,
     async ask(question, until) {
       let leave: (() => void) | undefined;
-      const refuse = (answer: Unavailable): void => {
+      const refuse = (answer: Unavailable, askedAt: number): void => {
         waiting = true;
-        options.refused?.(answer);
+        options.refused?.(answer, askedAt);
       };
-      const answered = async <T>(work: Promise<T>): Promise<T> => {
+      const answered = async <T>(work: Promise<T>, askedAt: number): Promise<T> => {
         let silentMs = 0;
         const silence = setInterval(() => {
           silentMs += SILENCE_MS;
           if (asking === undefined) leave = lead();
           const reason = `the store has not answered for ${silentMs / 1_000} seconds`;
-          refuse({ kind: "unavailable", reason });
+          refuse({ kind: "unavailable", reason }, askedAt);
         }, SILENCE_MS);
         try {
           return await until(work);
@@ -108,7 +127,8 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
             while (asking !== undefined) await until(asking);
             if (waiting) leave = lead();
           }
-          const answer = await answered(question());
+          const askedAt = Date.now();
+          const answer = await answered(question(), askedAt);
           if (!isUnavailable(answer)) {
             if (leave !== undefined) {
               waiting = false;
@@ -116,7 +136,7 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
             }
             return answer;
           }
-          refuse(answer);
+          refuse(answer, askedAt);
           if (leave === undefined) {
             if (asking !== undefined) continue;
             leave = lead();
@@ -188,8 +208,18 @@ export function createDeliveryCoordinator(
   const hold = options.hold ?? createStoreHold({ awaitRetry });
   const liveBindings = new Map<string, LiveDelivery<Result>[]>();
   const lanes = new Map<string, Promise<void>>();
+  const open = new Map<DeliveryWork<unknown>, HandledIdentity>();
+  const takenBack = new Map<DeliveryWork<unknown>, HandledIdentity>();
+  let starting: Promise<unknown> = Promise.resolve();
 
   return {
+    takeBack(work) {
+      const identity = open.get(work);
+      if (identity === undefined) return false;
+      open.delete(work);
+      takenBack.set(work, identity);
+      return true;
+    },
     deliver(request: DeliveryRequest<Outcome>) {
       const binding = { ...request.binding };
       const identity = HandledIdentitySchema.parse(request.identity);
@@ -212,6 +242,7 @@ export function createDeliveryCoordinator(
       void work.admitted.catch(() => undefined);
       void work.effect.catch(() => undefined);
       live.push({ identity, work });
+      open.set(work, identity);
       const predecessor = lanes.get(laneKey) ?? Promise.resolve();
       const released = Promise.withResolvers<void>();
       const lane = predecessor.then(() => released.promise);
@@ -273,6 +304,8 @@ export function createDeliveryCoordinator(
             : result;
         });
       };
+      let hasBegun = false;
+      let beginning: Promise<void> | undefined;
       const persist = async (outcome: Outcome): Promise<Outcome> => {
         (records.capability === "confirmed"
           ? ConfirmedOutcomeSchema
@@ -283,15 +316,16 @@ export function createDeliveryCoordinator(
           if (!sameBinding(binding, row.binding))
             throw new Error("Delivery effect belongs to another binding");
         }
-        await append({
-          format: 1,
-          required: true,
-          ...binding,
-          id: recordId(),
-          recordedAt: now(),
-          kind: "completion",
-          payload: { identity, confirmation: records.capability, outcome } as CompletionPayload,
-        });
+        await beginning?.catch(() => undefined);
+        await append(
+          hostRecord(
+            binding,
+            "completion",
+            { identity, confirmation: records.capability, outcome } as CompletionPayload,
+            now(),
+            recordId()
+          )
+        );
         await storeAnswers();
         return outcome;
       };
@@ -302,10 +336,35 @@ export function createDeliveryCoordinator(
         admit();
         completion.resolve(await persist(await until(delivery.effect)));
       };
+      const begin: BeginCommand = (text) => {
+        if (beginning !== undefined) return beginning;
+        beginning = starting.then(async () => {
+          const answer = await ask(() => records.read(binding));
+          const view = answer.kind === "found" ? answer.value : undefined;
+          if (wasTakenBack(view, takenBack.values(), identity)) throw new StartRefusedError(true);
+          if (view !== undefined && hasStarted(view, identity)) throw new StartRefusedError(false);
+          await append(
+            hostRecord(
+              binding,
+              "command-state",
+              { identity, command: text, state: "started" },
+              now(),
+              recordId()
+            )
+          );
+          if (wasTakenBack(undefined, takenBack.values(), identity))
+            throw new StartRefusedError(true);
+          open.delete(work);
+          hasBegun = true;
+        });
+        starting = beginning.catch(() => undefined);
+        return beginning;
+      };
       const start = async (effect: () => DeliveryWork<Outcome>) => {
         await storeAnswers();
         await run(effect());
       };
+      const startEffect = () => start(() => request.effect(begin));
       void (async () => {
         try {
           await until(predecessor);
@@ -320,12 +379,18 @@ export function createDeliveryCoordinator(
             if (decision.kind === "handled" && decision.completion !== undefined) {
               const { completion: saved, forNow } = decision;
               const settle = async (outcome: Result) => {
-                if (forNow === true)
+                open.delete(work);
+                if (forNow === true) {
+                  if (saved.outcome.kind === "legacy-unknown" && request.tellHidden !== undefined) {
+                    admit();
+                    await until(request.tellHidden());
+                  }
                   await persist({
                     kind: "passed-over",
                     shown: false,
                     reason: "the agent saw an earlier copy of this message",
                   });
+                }
                 admit();
                 completion.resolve(outcome);
               };
@@ -349,15 +414,15 @@ export function createDeliveryCoordinator(
                       continue;
                     }
                     if (!sameRow(original, confirmed.value.row))
-                      await append({
-                        format: 1,
-                        required: true,
-                        ...binding,
-                        id: recordId(),
-                        recordedAt: now(),
-                        kind: "display-confirmed",
-                        payload: { completionId: saved.id, effect: confirmed.value },
-                      });
+                      await append(
+                        hostRecord(
+                          binding,
+                          "display-confirmed",
+                          { completionId: saved.id, effect: confirmed.value },
+                          now(),
+                          recordId()
+                        )
+                      );
                     await settle(
                       saved.outcome.kind === "conversation" ||
                         saved.outcome.kind === "legacy-unknown"
@@ -367,12 +432,40 @@ export function createDeliveryCoordinator(
                     return;
                   }
                   if (saved.confirmation === "unconfirmed-host") {
-                    await start(request.effect);
+                    await startEffect();
                     return;
                   }
                 }
               }
               await settle(saved.outcome);
+              return;
+            }
+            const row =
+              decision.kind === "handled" && decision.command !== undefined
+                ? { kind: "absent" as const }
+                : await ask(() => records.findRepeat(binding, identity, now()));
+            if (row.kind === "found") {
+              open.delete(work);
+              if (records.capability === "confirmed") {
+                const confirmed = await confirm(records, row.value);
+                if (confirmed.kind === "absent") {
+                  await retryRow("Recovered row changed during confirmation");
+                  continue;
+                }
+                completion.resolve(
+                  await persist({ kind: "conversation", shown: true, effect: confirmed.value })
+                );
+              } else {
+                completion.resolve(
+                  await persist({
+                    kind: "conversation",
+                    shown: true,
+                    row: row.value,
+                    writtenAt: row.seenAt ?? now(),
+                  })
+                );
+              }
+              admit();
               return;
             }
             let command = decision.kind === "handled" ? decision.command : undefined;
@@ -385,43 +478,44 @@ export function createDeliveryCoordinator(
                   state: "result-not-known",
                 };
               else {
-                const reservation: HostRecord<"command-state"> = {
-                  format: 1,
-                  required: true,
-                  ...binding,
-                  id: recordId(),
-                  recordedAt: now(),
-                  kind: "command-state",
-                  payload: { identity, command: request.command.text, state: "started" },
-                };
-                let reserved = false;
-                let reservationWrite: Promise<void> | undefined;
+                const { text } = request.command;
                 let started: DeliveryWork<Outcome> | undefined;
-                const reserve = (): Promise<void> => {
-                  if (reservationWrite === undefined) {
-                    reservationWrite = append(reservation).then(() => {
-                      reserved = true;
-                    });
+                let guarded: DeliveryWork<Outcome> | undefined;
+                try {
+                  if (request.command.withStart === undefined) await begin(text);
+                  else
+                    guarded = await until(
+                      request.command.withStart(
+                        () => begin(text),
+                        () => {
+                          check();
+                          if (!hasBegun)
+                            throw new Error("Command start requires a confirmed reservation");
+                          started ??= request.effect(begin);
+                          return started;
+                        }
+                      )
+                    );
+                } catch (error) {
+                  if (!(error instanceof StartRefusedError)) throw error;
+                  if (error.isTakenBack) {
+                    if (!open.has(work)) throw error;
+                    admit();
+                    completion.resolve(
+                      await persist({ kind: "withdrawn", shown: false, reason: error.message })
+                    );
+                    return;
                   }
-                  return reservationWrite;
-                };
-                if (request.command.withStart !== undefined) {
-                  const delivery = await until(
-                    request.command.withStart(reserve, () => {
-                      check();
-                      if (!reserved)
-                        throw new Error("Command start requires a confirmed reservation");
-                      if (started === undefined) started = request.effect();
-                      return started;
-                    })
-                  );
-                  await run(delivery);
+                  command = { identity, command: text, state: "result-not-known" };
+                }
+                if (guarded !== undefined) {
+                  await run(guarded);
                   return;
                 }
-                await reserve();
               }
             }
             if (command !== undefined) {
+              open.delete(work);
               if (command.state === "answered") {
                 admit();
                 completion.resolve(
@@ -445,33 +539,7 @@ export function createDeliveryCoordinator(
               }
               return;
             }
-            if (request.command === undefined) {
-              const row = await ask(() => records.findRepeat(binding, identity, now()));
-              if (row.kind === "found") {
-                if (records.capability === "confirmed") {
-                  const confirmed = await confirm(records, row.value);
-                  if (confirmed.kind === "absent") {
-                    await retryRow("Recovered row changed during confirmation");
-                    continue;
-                  }
-                  completion.resolve(
-                    await persist({ kind: "conversation", shown: true, effect: confirmed.value })
-                  );
-                } else {
-                  completion.resolve(
-                    await persist({
-                      kind: "conversation",
-                      shown: true,
-                      row: row.value,
-                      writtenAt: row.seenAt ?? now(),
-                    })
-                  );
-                }
-                admit();
-                return;
-              }
-            }
-            await start(request.effect);
+            await startEffect();
             return;
           }
         } catch (error) {
@@ -479,6 +547,8 @@ export function createDeliveryCoordinator(
           completion.reject(error);
         } finally {
           released.resolve();
+          open.delete(work);
+          takenBack.delete(work);
           live.splice(
             live.findIndex((open) => open.work === work),
             1

@@ -30,8 +30,9 @@ import (
 type PackFailure int
 
 const (
-	CutShort    PackFailure = -1
-	ResetStream PackFailure = -2
+	CutShort      PackFailure = -1
+	ResetStream   PackFailure = -2
+	EndBeforePack PackFailure = -3
 )
 
 type GitHubStandIn struct {
@@ -132,6 +133,16 @@ func failPack(tb testing.TB, w http.ResponseWriter, r *http.Request, backend htt
 	w.Header().Del("Content-Length")
 	w.WriteHeader(answer.Code)
 	body := answer.Body.Bytes()
+	if failure == EndBeforePack {
+		section := []byte("000dpackfile\n")
+		end := bytes.Index(body, section)
+		if end < 0 {
+			tb.Errorf("the answer to the pack request holds no packfile section to end before: %q", body)
+			return
+		}
+		_, _ = w.Write(slices.Concat(body[:end+len(section)], []byte("0000")))
+		return
+	}
 	_, _ = w.Write(body[:len(body)/2])
 	w.(http.Flusher).Flush()
 	if failure == ResetStream {

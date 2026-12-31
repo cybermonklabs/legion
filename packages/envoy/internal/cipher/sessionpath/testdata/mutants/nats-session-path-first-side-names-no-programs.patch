@@ -1,0 +1,14 @@
+# nats-session-path-first-side-names-no-programs: the path that a listener's word stores does not say what the session's program can run.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAServedSessionsPathSaysWhatItsProgramCanRun/a-program-for-both-paths
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -239,7 +239,7 @@
+ 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
+ 		case path == "":
+ 			path = Legacy
+-			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
++			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), nil)
+ 		case path == Legacy:
+ 			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
+ 		}

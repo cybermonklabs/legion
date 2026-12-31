@@ -13,7 +13,7 @@ const (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 97,
+	Order: 101,
 	Settings: []setting{
 		{Name: podViewProjectSetting, Default: "none: Dispatch reads no pods", Required: "no",
 			Description: "The Google Cloud project whose Managed Service for Prometheus holds the Kubernetes series of the pods agents' sessions run in. " +

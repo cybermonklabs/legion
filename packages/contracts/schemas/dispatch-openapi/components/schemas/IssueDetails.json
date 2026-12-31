@@ -101,6 +101,9 @@
       ],
       "type": "object"
     },
+    "conversation_nodes": {
+      "type": "boolean"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
@@ -132,9 +135,6 @@
         "null",
         "string"
       ]
-    },
-    "eligible": {
-      "type": "boolean"
     },
     "external_links": {
       "items": {
@@ -305,12 +305,6 @@
     },
     "title": {
       "type": "string"
-    },
-    "unmet_blockers": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
     },
     "updated_at": {
       "format": "date-time",

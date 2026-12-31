@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -48,7 +47,7 @@ const (
 	hourLettersStored   = `test_role_dead_letters{result="stored"}`
 	hourLettersRefused  = `test_role_dead_letters{result="refused"}`
 	hourUndecodable     = "test_role_kept_undecodable"
-	hourExpiryExplained = "No session held the role in the hour that Envoy kept the message."
+	hourExpiryExplained = "Envoy found no live session that holds the role after the hour ended."
 )
 
 type hourRig struct {
@@ -416,7 +415,8 @@ func (r *hourRig) envoyLetters() []contracts.Envelope {
 }
 
 func isDeadLetter(item contracts.Envelope) bool {
-	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.")
+	return item.Source == "envoy" && (strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.") ||
+		strings.HasPrefix(item.DedupeKey, "publish.") && item.SourceEventID != item.EventID)
 }
 
 func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
@@ -868,12 +868,13 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want its one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored.Add(time.Hour), rig.now(),
-			"The hour ended before session "+holder+", which holds the role now, took the message.")
+			"The hour ended before the session that holds the role now took the message.")
+		requireLetterText(t, letters[0], letterText{hides: []string{holder}, role: true})
 		if want := "Envoy dropped your message to role " + role + ": its hour ended before the session that holds the role now took it."; letters[0].PayloadSummary != want {
 			t.Fatalf("the dead letter's summary is %q, want %q", letters[0].PayloadSummary, want)
 		}
 		if strings.Contains(letters[0].Payload, hourExpiryExplained) {
-			t.Fatalf("the dead letter says no session held the role, while %s held it live:\n%s", holder, letters[0].Payload)
+			t.Fatalf("the dead letter says that no session holds the role, while %s holds it live:\n%s", holder, letters[0].Payload)
 		}
 		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != 0 {
 			t.Fatalf("the claimant's agent subject holds %+v, want nothing: a copy past its hour is not forwarded", stored)
@@ -1007,7 +1008,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		noFurtherFrame(t, rig.client().Conn, holder, frames)
 	})
 
-	t.Run("j a holder that does not take the copy's delivery mode claims the role and the copy is dropped with a dead letter naming that holder and the mode", func(t *testing.T) {
+	t.Run("j a holder that does not take the copy's delivery mode claims the role and the copy is dropped with a dead letter naming the mode and not that holder", func(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
 		const (
@@ -1033,7 +1034,8 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(),
-			"Session "+holder+" held the role.", "does not take the delivery mode steer.")
+			"The session that held the role does not take the delivery mode steer.")
+		requireLetterText(t, letters[0], letterText{hides: []string{holder}, role: true})
 		if stored := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(stored) != 1 || stored[0]["reason"] != "delivery_mode" {
 			t.Fatalf("the dead letter lines are %v, want one with reason delivery_mode", stored)
 		}
@@ -1300,7 +1302,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(), "does not take the delivery mode steer.")
-		for _, wrong := range []string{"No session held the role", "no session held the role", "The hour ended before session", "its hour ended before"} {
+		for _, wrong := range []string{"found no live session", "The hour ended before", "its hour ended before"} {
 			if strings.Contains(letters[0].Payload, wrong) || strings.Contains(letters[0].PayloadSummary, wrong) {
 				t.Fatalf("the dead letter of a copy dropped for its delivery mode says %q:\n%s\n%s", wrong, letters[0].PayloadSummary, letters[0].Payload)
 			}
@@ -1346,7 +1348,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(), "The message may have reached that session.")
-		for _, wrong := range []string{"No session held the role", "no session held the role", "The hour ended before session"} {
+		for _, wrong := range []string{"found no live session", "The hour ended before the session"} {
 			if strings.Contains(letters[0].Payload, wrong) || strings.Contains(letters[0].PayloadSummary, wrong) {
 				t.Fatalf("the dead letter of a copy whose forward was claimed says %q:\n%s\n%s", wrong, letters[0].PayloadSummary, letters[0].Payload)
 			}
@@ -1398,7 +1400,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(),
 			"does not take the delivery mode steer.", "The message may have reached that session.")
-		for _, wrong := range []string{"No session held the role", "no session held the role", "The hour ended before", "its hour ended before"} {
+		for _, wrong := range []string{"found no live session", "The hour ended before", "its hour ended before"} {
 			if strings.Contains(letters[0].Payload, wrong) || strings.Contains(letters[0].PayloadSummary, wrong) {
 				t.Fatalf("the dead letter of a copy dropped inside its hour for its delivery mode says %q:\n%s\n%s", wrong, letters[0].PayloadSummary, letters[0].Payload)
 			}
@@ -1531,9 +1533,9 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		verdict.drop.Forwarded || verdict.report == nil {
 		t.Fatalf("an expiry claim taken over by a clock inside the hour is judged %+v, want the expired dead letter with its report and no forward", verdict)
 	}
-	const refusedAfterForward = "Session " + refuser + " held the role. Session " + refuser + " does not take the delivery mode steer. " +
+	const refusedAfterForward = "The session that held the role does not take the delivery mode steer. " +
 		"Before that, Envoy started to send the message to the session that held the role then. " +
-		"Envoy did not confirm that send. The message may have reached that session."
+		"Envoy did not confirm that send. The message may have reached that session. " + rolenotice.ReadRole
 	verdict := judged(refuser, forward, 30*time.Minute)
 	if letter, _ := keptRoleDeadLetter("claimed-role", stored, verdict.item, verdict.at, verdict.drop); verdict.step != keptCopyDeadLetter ||
 		!strings.Contains(letter.Payload, "\n"+refusedAfterForward+"\n") {
@@ -1621,25 +1623,17 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 		phrase       = "zephyr-quokka-7731 is what the author deleted"
 		messageID    = "0b5e7c1e-2f4a-4c0e-9d3b-6a1f8e2c4d71"
 		commentID    = "7d2c9a40-5b1e-4f3a-8c6d-1e9b0a7f3c52"
-		askID        = "3c8e1f5a-6b2d-4e9c-a7f0-5d1b8c3e2a96"
-		artifactID   = "4f1a6b2c-8d3e-4a5f-9b0c-2e7d1a3f6c84"
 		postUnquoted = "Envoy names a comment or a message from Dispatch by its ID and its reference and quotes none of it, because its author can edit or delete it."
 		unquoted     = "Envoy does not quote a message from Dispatch, and names this one by its event ID alone."
 	)
 	stored := bus.StoredMessage{Sequence: 11, Time: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
 	dropped := stored.Time.Add(time.Hour + time.Minute)
 	drop := rolenotice.Drop{Reason: rolenotice.Expired}
-	alice := model.Actor{Kind: "user", ID: "alice"}
 	body := phrase + "\n\nThe rest of the post."
-	frame := func(t *testing.T, event model.Event, summary string) contracts.Envelope {
-		t.Helper()
-		payload, err := json.Marshal(event)
-		if err != nil {
-			t.Fatalf("encode event %d: %v", event.ID, err)
-		}
+	frame := func(eventID int, payload, summary string) contracts.Envelope {
 		return contracts.Envelope{
-			EventID: fmt.Sprintf("dispatch-%d", event.ID), Source: "dispatch", SourceSession: sender, SourceEventID: fmt.Sprint(event.ID),
-			Topic: contracts.RoleTopicPrefix + role, DedupeKey: bus.PublishDedupePrefix + id.New(), PayloadSummary: summary, Payload: string(payload),
+			EventID: fmt.Sprintf("dispatch-%d", eventID), Source: "dispatch", SourceSession: sender, SourceEventID: fmt.Sprint(eventID),
+			Topic: contracts.RoleTopicPrefix + role, DedupeKey: bus.PublishDedupePrefix + id.New(), PayloadSummary: summary, Payload: payload,
 		}
 	}
 	named := func(t *testing.T, item contracts.Envelope) (string, contracts.Envelope) {
@@ -1651,7 +1645,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 			"The event ID of the message is " + item.EventID + ".",
 			"",
 			"Envoy kept the message at 2026-11-20T09:00:00Z. Envoy dropped the message at 2026-11-20T10:01:00Z.",
-			hourExpiryExplained + " You can use envoy_role_get to see which session holds the role before you send the message again.",
+			hourExpiryExplained + " You can use envoy_role_get to see which session holds the role before you send the message again. It names only the present holder.",
 			"The key of the message is " + strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) + ". " +
 				"If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. " +
 				"To send the message again, send it as a new message with a new key.",
@@ -1664,7 +1658,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 				t.Fatalf("line %d of the dead letter is %q, want %q", i+1, lines[i], want[i])
 			}
 		}
-		if want := "Envoy dropped your message to role " + role + ": no session held the role in the hour that Envoy kept it."; letter.PayloadSummary != want {
+		if want := "Envoy dropped your message to role " + role + ": Envoy found no live session that holds the role after its hour ended."; letter.PayloadSummary != want {
 			t.Fatalf("the dead letter's summary is %q, want %q", letter.PayloadSummary, want)
 		}
 		return lines[2], letter
@@ -1678,10 +1672,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("a a Dispatch message's dead letter names the message by its reference and its id and gives none of its body", func(t *testing.T) {
 		t.Parallel()
-		item := frame(t, model.Event{
-			ID: 41, IssueKey: new("CORE-12"), Type: "message.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-			Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: new("CORE-12"), Author: alice, Body: body, CreatedAt: stored.Time}},
-		}, "CORE-12 message created: "+phrase+" The rest of the post.")
+		item := frame(41, dispatchEventJSON(t, "dead letter: a Dispatch message"), "CORE-12 message created: "+phrase+" The rest of the post.")
 		line, letter := named(t, item)
 		if want := "The message is Dispatch message " + messageID + ": dispatch://CORE-12/message/" + messageID + ". " + postUnquoted +
 			" Read the reference to see the message as it is now."; line != want {
@@ -1692,10 +1683,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("b a Dispatch comment's dead letter names the comment by its reference and its id and gives none of its body", func(t *testing.T) {
 		t.Parallel()
-		item := frame(t, model.Event{
-			ID: 42, IssueKey: new("CORE-12"), Type: "comment.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-			Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new("CORE-12"), Author: alice, Body: body, CreatedAt: stored.Time}},
-		}, "CORE-12 comment created: "+phrase+" The rest of the post.")
+		item := frame(42, dispatchEventJSON(t, "dead letter: a Dispatch comment"), "CORE-12 comment created: "+phrase+" The rest of the post.")
 		line, letter := named(t, item)
 		if want := "The message is Dispatch comment " + commentID + ": dispatch://CORE-12/comment/" + commentID + ". " + postUnquoted +
 			" Read the reference to see the comment as it is now."; line != want {
@@ -1706,13 +1694,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("c a Dispatch comment on a project document is named by the document's reference to it", func(t *testing.T) {
 		t.Parallel()
-		item := frame(t, model.Event{
-			ID: 43, ArtifactID: new(artifactID), Project: "CORE", Type: "comment.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-			Payload: model.CommentEventPayload{
-				Comment:      model.Comment{ID: commentID, ArtifactID: new(artifactID), Author: alice, Body: body, CreatedAt: stored.Time},
-				ArtifactName: "notes.md", ProjectKey: "CORE", ArtifactSlug: "notes-md",
-			},
-		}, "CORE/notes-md comment created: "+phrase+" The rest of the post.")
+		item := frame(43, dispatchEventJSON(t, "dead letter: a Dispatch comment on a project document"), "CORE/notes-md comment created: "+phrase+" The rest of the post.")
 		line, letter := named(t, item)
 		if want := "The message is Dispatch comment " + commentID + ": dispatch://CORE/artifact/notes-md/comment/" + commentID + ". " + postUnquoted +
 			" Read the reference to see the comment as it is now."; line != want {
@@ -1723,29 +1705,18 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("d a Dispatch frame that names no post is named by its event id alone, with no reason of an author's, and gives none of its body", func(t *testing.T) {
 		t.Parallel()
-		noEvent := frame(t, model.Event{ID: 44}, phrase)
-		noEvent.Payload = body
+		noEvent := frame(44, body, phrase)
 		for _, tc := range []struct {
 			name string
 			item contracts.Envelope
 		}{
 			{"a frame whose payload is no event", noEvent},
-			{"a comment on a project document whose event, an older server's, names no slug", frame(t, model.Event{
-				ID: 45, ArtifactID: new(artifactID), Project: "CORE", Type: "comment.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-				Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, ArtifactID: new(artifactID), Author: alice, Body: body, CreatedAt: stored.Time}},
-			}, "CORE/notes-md comment created: "+phrase)},
-			{"a comment's delivery receipt, whose payload names no post's id", frame(t, model.Event{
-				ID: 46, IssueKey: new("CORE-12"), Type: "comment.delivery", Actor: alice, CreatedAt: stored.Time,
-				Payload: model.CommentDeliveryEventPayload{CommentID: commentID, Target: "session:ses_letter_target", Attempt: 1, State: "sent"},
-			}, "CORE-12 comment delivery")},
-			{"an ask's frame", frame(t, model.Event{
-				ID: 48, IssueKey: new("CORE-12"), Type: "ask.opened", Actor: alice, Notify: true, CreatedAt: stored.Time,
-				Payload: model.AskEventPayload{Ask: model.Ask{ID: askID, IssueKey: new("CORE-12"), Author: alice, Kind: "question", Question: phrase + "?"}},
-			}, "CORE-12 ask opened: "+phrase+"?")},
-			{"an issue's frame", frame(t, model.Event{
-				ID: 49, IssueKey: new("CORE-12"), Type: "issue.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-				Payload: model.IssueEventPayload{Issue: model.Issue{Key: "CORE-12", Project: "CORE", Number: 12, Title: phrase, Status: "todo"}},
-			}, "CORE-12 issue created: "+phrase)},
+			{"a comment on a project document whose event, an older server's, names no slug", frame(45,
+				dispatchEventJSON(t, "dead letter: a comment on a project document whose event, an older server's, names no slug"), "CORE/notes-md comment created: "+phrase)},
+			{"a comment's delivery receipt, whose payload names no post's id", frame(46,
+				dispatchEventJSON(t, "dead letter: a comment's delivery receipt"), "CORE-12 comment delivery")},
+			{"an ask's frame", frame(48, dispatchEventJSON(t, "dead letter: an ask's event"), "CORE-12 ask opened: "+phrase+"?")},
+			{"an issue's frame", frame(49, dispatchEventJSON(t, "dead letter: an issue's event"), "CORE-12 issue created: "+phrase)},
 		} {
 			line, letter := named(t, tc.item)
 			if line != unquoted || strings.Contains(letter.Payload, "dispatch://") {
@@ -1760,14 +1731,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("e a raw role publish keeps its first line, whatever its payload holds", func(t *testing.T) {
 		t.Parallel()
-		event, err := json.Marshal(model.Event{
-			ID: 47, IssueKey: new("CORE-12"), Type: "message.created", Actor: alice, CreatedAt: stored.Time,
-			Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: new("CORE-12"), Author: alice, Body: body}},
-		})
-		if err != nil {
-			t.Fatalf("encode the event: %v", err)
-		}
-		eventPayload := string(event)
+		eventPayload := dispatchEventJSON(t, "dead letter: a message event a raw role publish carries")
 		for _, tc := range []struct {
 			name    string
 			payload *string
@@ -2239,9 +2203,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 			sender = "ses_hour_wake_sender"
 		)
 		first := rig.listeners[0]
-		reporting, stopReporting := context.WithCancel(context.Background())
-		t.Cleanup(stopReporting)
-		first.route.wakes = newWakeReporter(reporting, first.harness.client)
+		first.route.wakes = newTestWakeReporter(t, first.harness.client)
 
 		stored := map[string]laneCopy{}
 		for _, role := range []string{routed, taken} {

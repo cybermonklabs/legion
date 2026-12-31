@@ -5,8 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -117,15 +115,7 @@ func TestADaemonsKeptCopyEndsWithItsOwnDeadLetter(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
 	listener := rig.listeners[0]
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), rig.client().Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, rig.client())
 	caller := ciphertokentest.NewCaller(t)
 	const daemonToken = "access-token-of-the-keeping-daemon"
 	broker.Says(daemonToken, daemonAnswer("EXAMPLE", "ada@example.com", caller.JKT()))
@@ -322,8 +312,8 @@ func TestAnUnclaimedDirectControllerCopyTellsItsSenderWhenThreeHoursEnd(t *testi
 	if len(letters) != 1 {
 		t.Fatalf("the vacant controller's copy %s left %d dead letters after its deadline, want one", receipt.EventID, len(letters))
 	}
-	const wantSummary = "Envoy dropped your message to role legion-rr-controller: no session held the role in the three hours that Envoy kept it."
-	const wantExplanation = "No session held the role in the three hours that Envoy kept the message."
+	const wantSummary = "Envoy dropped your message to role legion-rr-controller: Envoy found no live session that holds the role after its three hours ended."
+	const wantExplanation = "Envoy found no live session that holds the role after the three hours ended."
 	if letters[0].PayloadSummary != wantSummary || !strings.Contains(letters[0].Payload, wantExplanation) {
 		t.Fatalf("the controller's expiry reports the wrong retention period: %s\n%s", letters[0].PayloadSummary, letters[0].Payload)
 	}

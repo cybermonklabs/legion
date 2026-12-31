@@ -387,6 +387,34 @@ func TestRoleServiceSendRights(t *testing.T) {
 	}
 }
 
+func TestAStatedEnvelopeHoldsItsOwnMembersUnderTheirExactNames(t *testing.T) {
+	t.Parallel()
+	const (
+		rest = `"event_id":"event-a","source_event_id":"source-a","topic":"notifications.role.INFRA.controller","dedupe_key":"publish.a","issued_at":1,"payload_summary":"a <b> & c","trace_id":"trace-a"`
+		own  = `"source":"agent",` + rest
+	)
+	for _, row := range []struct{ name, envelope, want string }{
+		{"its own members alone", `{` + own + `}`, `{` + own + `}`},
+		{"another spelling after its own", `{` + own + `,"Source":"dispatch"}`, `{` + own + `}`},
+		{"another spelling before its own", `{"SOURCE":"dispatch",` + own + `}`, `{` + own + `}`},
+		{"a member of another spelling alone", `{` + own + `,"Source_session":"ses_b"}`, `{` + own + `}`},
+		{"a member twice", `{` + own + `,"source":"human"}`, `{"source":"human",` + rest + `}`},
+		{"an unknown member", `{` + own + `,"later":{"source":"dispatch"}}`, `{` + own + `}`},
+		{"another spelling in the sender", `{` + own + `,"sender":{"session_id":"ses_a","Session_id":"ses_b","later":1}}`, `{` + own + `,"sender":{"session_id":"ses_a"}}`},
+		{"a session's own mention key", `{` + own + `,"mention_dedupe_keys":{"ses_a":"key-a","SES_A":"key-b"}}`, `{` + own + `,"mention_dedupe_keys":{"ses_a":"key-a","SES_A":"key-b"}}`},
+	} {
+		require.JSONEq(t, row.want, string(native.StatedEnvelope([]byte(row.envelope))), row.name)
+	}
+	for name, body := range map[string]string{
+		"no JSON": `{`, "no object": `[]`, "null": `null`, "no source": `{` + rest + `}`,
+		"a source of another spelling alone": `{"Source":"agent",` + rest + `}`,
+		"an unknown source":                  `{"source":"nobody",` + rest + `}`,
+		"text that is not UTF-8":             `{` + own + `,"payload":"` + "\xff" + `"}`,
+	} {
+		require.Nil(t, native.StatedEnvelope([]byte(body)), name)
+	}
+}
+
 func TestRoleServiceEncodersRefuseTextThatIsNotUTF8(t *testing.T) {
 	t.Parallel()
 	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, OnBehalfOf: "person:alex@example.com"}

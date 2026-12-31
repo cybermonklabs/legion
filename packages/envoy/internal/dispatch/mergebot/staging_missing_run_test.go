@@ -72,6 +72,7 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 			t.Fatalf("deleted-run cause lost its selected identity: %+v", row)
 		}
 	}
+	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: {}, 4: {}})
 	for range 3 {
 		r.step(t)
 	}

@@ -13,12 +13,15 @@ import (
 const (
 	RelayHeaderSubject      = "Envoy-Subject"
 	RelayHeaderScopeSubject = "Envoy-Scope-Subject"
+	RelayHeaderProjects     = "Envoy-Projects"
 	RelayHeaderStreamSeq    = "Envoy-Stream-Seq"
 	RelayHeaderStreamID     = "Envoy-Stream-Id"
 	RelayHeaderDelivered    = "Envoy-Delivered"
 	RelayHeaderStoredAt     = "Envoy-Stored-At"
 	RelayHeaderGap          = "Envoy-Gap"
 	RelayHeaderGapReason    = "Envoy-Gap-Reason"
+	RelayHeaderGapStreamID  = "Envoy-Gap-Stream-Id"
+	RelayHeaderGapStreamSeq = "Envoy-Gap-Stream-Seq"
 )
 
 type RelayGapReason uint8

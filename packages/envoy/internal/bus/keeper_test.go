@@ -417,9 +417,15 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 			t.Fatalf("watch %s: %v", subject, err)
 		}
 	}
+	const marker = "envoy.keeper.test.missing-bucket-marker"
+	markers := make(chan *nats.Msg, 1)
+	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
+		t.Fatalf("watch the marker: %v", err)
+	}
 	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch: %v", err)
 	}
+	cluster.AwaitInterest(t, marker)
 
 	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), WithKeepInterval(testKeepInterval), WithLogger(logs.logger), heldKeeperStepGuard(t))
 	opened := client.JS()
@@ -447,6 +453,18 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	if read := answeredRead(t, js, "KV_"+missing); !errors.Is(read.err, nats.ErrStreamNotFound) {
 		t.Fatalf("read KV_%s = %v, want it still missing", missing, read)
 	}
+	if err := client.Connection().Publish(marker, nil); err != nil {
+		t.Fatalf("send the marker: %v", err)
+	}
+	testwait.Receive(t, "the marker the keeper's connection sent after its passes", markers)
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch: %v", err)
+	}
+	done := make(chan struct{})
+	if err := watcher.Barrier(func() { close(done) }); err != nil {
+		t.Fatalf("queue the missing bucket observation barrier: %v", err)
+	}
+	testwait.Receive(t, "queued missing bucket observations to finish", done)
 	if n := missingRequests.Load(); n != 0 {
 		t.Fatalf("the keeper sent %d create or update requests for the missing bucket, want none", n)
 	}
@@ -460,6 +478,29 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	if want := map[string]any{listed: "1 -> 3"}; !reflect.DeepEqual(raises, want) {
 		t.Fatalf("the keeper's raises logged %v, want %v", raises, want)
 	}
+}
+
+// A bucket a program adds once it has opened it (KeepBucket) is raised by the keeper from its
+// next pass on, as one named at the connect is (WithKeptBuckets): the listener names its state
+// bucket there, since a pod whose NATS user lacks the grant for it opens none and must not have
+// the keeper refused on it every period. Until it is added the keeper leaves it alone.
+func TestTheKeeperRaisesABucketItsProgramAddsAfterTheStart(t *testing.T) {
+	t.Parallel()
+	cluster, js := startClusterJetStream(t)
+	const added = "envoy_keeper_added"
+	client := startOnCluster(t, cluster, WithReplicas(3), WithKeepInterval(testKeepInterval))
+	if _, err := EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: added, Storage: nats.FileStorage, Replicas: 3, History: 5, TTL: time.Hour}); err != nil {
+		t.Fatalf("open %s at three copies: %v", added, err)
+	}
+	stream := "KV_" + added
+	info := testnats.AwaitSettledStream(t, js, stream)
+	lowered := info.Config
+	lowered.Replicas = 1
+	testnats.UpdateStream(t, js, lowered)
+	heldFor(t, []*Client{client}, js, stream, "one copy", 4, func(info *nats.StreamInfo) bool { return info.Config.Replicas == 1 })
+
+	client.KeepBucket(added)
+	awaitKept(t, js, stream, "three copies", func(info *nats.StreamInfo) bool { return info.Config.Replicas == 3 })
 }
 
 func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
@@ -482,6 +523,7 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch: %v", err)
 	}
+	cluster.AwaitInterest(t, marker)
 	sent := func() int {
 		n, _, err := updates.Pending()
 		if err != nil {

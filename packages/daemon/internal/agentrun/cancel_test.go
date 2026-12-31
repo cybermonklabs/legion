@@ -1,0 +1,99 @@
+package agentrun
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+)
+
+type deaf struct{}
+
+func (deaf) Update(acpclient.Update) {}
+
+func (deaf) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	return acp.RequestPermissionResponse{}, nil
+}
+
+func (deaf) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
+	return nil, acp.NewMethodNotFound(method)
+}
+
+func TestLateStopReachesNoLaterTurn(t *testing.T) {
+	t.Parallel()
+	for name, set := range map[string]func(r *runner, over, later *turn){
+		"after the end is saved":               func(r *runner, over, later *turn) { close(over.done); r.turn, r.work = later, later },
+		"while the answer is still on its way": func(r *runner, over, later *turn) { over.resulted, r.turn, r.work = true, over, later },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				agent := &agentruntest.Agent{ConfigDir: t.TempDir(), Play: func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					return turn.Hold()
+				}}
+				client, served := net.Pipe()
+				go func() { _ = agent.Serve(served) }()
+				conn, err := acpclient.Connect(t.Context(), client, acpclient.Options{Handler: deaf{}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				session, err := conn.New(t.Context(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				over := &turn{id: "the turn that ended", sent: true, done: make(chan struct{})}
+				later := &turn{id: "the turn after it", sent: true, done: make(chan struct{})}
+				r := &runner{life: t.Context(), log: slog.New(slog.DiscardHandler)}
+				set(r, over, later)
+				stopped := make(chan struct{})
+				go func() {
+					defer close(stopped)
+					_, _ = session.Prompt(t.Context(), acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("The next work.")}})
+				}()
+				synctest.Wait()
+
+				r.cancel(session, over)
+				synctest.Wait()
+				select {
+				case <-stopped:
+					t.Error("a person stopped a turn, that turn ended, and its stop then ended the turn after it: the work of that one is lost")
+				default:
+				}
+				_ = conn.Close()
+				_ = served.Close()
+				<-stopped
+			})
+		})
+	}
+}
+
+func TestTheFirstAnswerToASavedRequestStays(t *testing.T) {
+	t.Parallel()
+	r := &runner{settings: Settings{Saved: t.TempDir()}}
+	const key = "82c2ecde-ede4-40bb-809a-1b74efd152a2"
+	at := time.Date(2026, 12, 30, 14, 0, 0, 0, time.UTC)
+	name := filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix)
+	if err := os.WriteFile(name, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i, wantFirst := range []bool{true, false} {
+		first, err := r.saveAnswer(key, launcherwire.SavedAnswer{Status: 409, Body: "{}", At: at.Add(time.Duration(i) * time.Second)})
+		if err != nil || first != wantFirst {
+			t.Fatalf("answer %d was the first: %t, %v; want %t", i+1, first, err, wantFirst)
+		}
+	}
+	if kept, err := r.savedAnswer(key); err != nil || !kept.At.Equal(at) {
+		t.Fatalf("the saved answer is of %s, %v; want the first one, of %s", kept.At, err, at)
+	}
+}

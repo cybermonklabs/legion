@@ -72,7 +72,7 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	if len(reads) != 0 {
 		t.Fatalf("admission asked Dispatch to refresh %v while the project was paused", reads)
 	}
-	tickNoticeOf(t, pool, testProject)
+	assertControllerNotices(t, pool, nil)
 
 	endTestPause(t, pool, pause, fixedNow)
 	tick(t, pool, admission, "resumed-tick")

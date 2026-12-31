@@ -14,6 +14,7 @@ const cachedEntryBaseBytes = 120
 
 type cachedVersionBlocks struct {
 	stamp  int64
+	schema pmdoc.Schema
 	blocks []pmdoc.QuestionBlock
 	bytes  int64
 }
@@ -62,16 +63,18 @@ func (c *QuestionBlocksCache) recordParse() {
 	c.blockParses.Add(1)
 }
 
-func (c *QuestionBlocksCache) snapshot(doc string) ([]int32, []int64, map[int32]cachedVersionBlocks) {
+func (c *QuestionBlocksCache) snapshot(doc string, schema pmdoc.Schema) ([]int32, []int64, map[int32]cachedVersionBlocks) {
 	c.mu.RLock()
 	vers := c.docs[doc]
-	if len(vers) == 0 {
+	numbers := make([]int32, 0, len(vers))
+	for number, entry := range vers {
+		if entry.schema == schema {
+			numbers = append(numbers, number)
+		}
+	}
+	if len(numbers) == 0 {
 		c.mu.RUnlock()
 		return []int32{}, []int64{}, nil
-	}
-	numbers := make([]int32, 0, len(vers))
-	for number := range vers {
-		numbers = append(numbers, number)
 	}
 	slices.Sort(numbers)
 	stamps := make([]int64, len(numbers))
@@ -89,9 +92,10 @@ func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int6
 	if markdown != nil {
 		c.recordMarkdownRead()
 		c.recordParse()
+		schema := pmdoc.ServedSchema()
 		blocks := pmdoc.QuestionBlocks(*markdown)
 		if keep {
-			c.keep(doc, number, stamp, blocks)
+			c.keep(doc, number, stamp, schema, blocks)
 		}
 		return blocks, nil
 	}
@@ -102,17 +106,20 @@ func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int6
 	return entry.blocks, nil
 }
 
-func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, blocks []pmdoc.QuestionBlock) {
+func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, schema pmdoc.Schema, blocks []pmdoc.QuestionBlock) {
 	size := estimateQuestionBlocksBytes(blocks)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if pmdoc.ServedSchema() != schema {
+		return
+	}
 	vers := c.docs[doc]
 	if vers == nil {
 		vers = map[int32]cachedVersionBlocks{}
 		c.docs[doc] = vers
 	}
 	if prev, exists := vers[number]; exists {
-		if stamp <= prev.stamp {
+		if prev.schema == schema && stamp <= prev.stamp {
 			return
 		}
 		c.approxBytes -= prev.bytes
@@ -121,6 +128,7 @@ func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, blocks
 	}
 	vers[number] = cachedVersionBlocks{
 		stamp:  stamp,
+		schema: schema,
 		blocks: detachedQuestionBlocks(blocks),
 		bytes:  size,
 	}

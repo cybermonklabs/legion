@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   decideDelivery,
+  digestOfWords,
   type HandledIdentity,
+  HandledIdentitySchema,
   heldAs,
+  mayRepeat,
   type PersonIdentity,
   repeats,
 } from "./identity";
@@ -22,6 +25,14 @@ import { REPEAT_CASES } from "./repeat-cases";
 const repeatsForGood = (held: HandledIdentity, next: HandledIdentity): boolean =>
   repeats(heldAs(held, T0), next, T0 + 73 * HOUR);
 
+test("an identity takes no field under a wrong name, and a record keeps the fields of a later build", () => {
+  // @ts-expect-error Code that builds an identity gives only the fields that it names.
+  const mail: HandledIdentity = { sessionId: "recipient-a", source: "agent", words: "plain" };
+  // @ts-expect-error Code that builds a person's identity gives only the fields that it names.
+  const person: PersonIdentity = { ...PERSON.person, editedAt: "2026-12-27T12:01:00Z" };
+  expect(HandledIdentitySchema.parse({ ...mail, person })).toEqual({ ...mail, person });
+});
+
 describe("source-bound handled identities", () => {
   test("keeps source sender words and unrelated content-grouping events distinct", () => {
     const session: HandledIdentity = {
@@ -29,14 +40,21 @@ describe("source-bound handled identities", () => {
       source: "agent",
       eventId: "session-event",
       sender: "sender-a",
-      words: "Please review the exact words.\nKeep this line.",
+      wordsDigest: digestOfWords("Please review the exact words.\nKeep this line."),
     };
     const cases: readonly [HandledIdentity, HandledIdentity, boolean][] = [
       [session, { ...session }, true],
       [session, { ...session, sessionId: "recipient-b" }, false],
       [session, { ...session, source: "dispatch" }, false],
       [session, { ...session, sender: "sender-b" }, false],
-      [session, { ...session, words: "Please review the exact words. Keep this line." }, false],
+      [
+        session,
+        {
+          ...session,
+          wordsDigest: digestOfWords("Please review the exact words. Keep this line."),
+        },
+        false,
+      ],
       [session, { ...session, sender: undefined }, false],
       [{ ...session, sender: undefined }, { ...session, sender: undefined }, false],
       [
@@ -46,7 +64,12 @@ describe("source-bound handled identities", () => {
       ],
       [
         { ...session, source: "custom", sessionMail: true },
-        { ...session, source: "custom", sessionMail: true, words: "other words" },
+        {
+          ...session,
+          source: "custom",
+          sessionMail: true,
+          wordsDigest: digestOfWords("other words"),
+        },
         false,
       ],
       [
@@ -180,6 +203,19 @@ describe("a second copy of a message on record", () => {
     person: { ...PERSON.person, attempt: number },
   });
 
+  const editedAt = "2026-12-30T01:00:00Z";
+  test.each([
+    { what: "the same attempt", change: {}, expected: true },
+    { what: "an earlier attempt", change: { attempt: 1 }, expected: true },
+    { what: "a Retry in another mode", change: { attempt: 3, mode: "aside" }, expected: true },
+    { what: "another message", change: { attempt: 3, id: "another" }, expected: false },
+    { what: "corrected words", change: { attempt: 3, edited_at: editedAt }, expected: false },
+  ] as const)("$what may repeat an attempt: $expected", ({ change, expected }) => {
+    const { dedupeKey: _key, ...held } = attempt(2);
+    const person = { ...PERSON.person, attempt: 2, ...change };
+    expect(mayRepeat(held, { ...held, eventId: "another-event", person })).toBe(expected);
+  });
+
   test("counts the 72 hours from the last time the agent saw an attempt of it", () => {
     const view = found(
       projectRecords(BINDING, [
@@ -274,5 +310,17 @@ describe("a second copy of a message on record", () => {
     );
     expect(decideDelivery(both, silent, undefined, T0).kind).toBe("handled");
     expect(decideDelivery(both, quiet, undefined, T0).kind).toBe("handled");
+  });
+
+  test("a copy that another session had hides no copy that this session would show", () => {
+    const post = { sessionId: BINDING.sessionId, source: "dispatch", eventId: "event-post" };
+    const passed = { kind: "passed-over", shown: false, reason: "another session had it" } as const;
+    const after = (heldElsewhere: true | undefined) =>
+      found(projectRecords(BINDING, [completion(post, { ...passed, heldElsewhere })]));
+    expect(decideDelivery(after(undefined), post, undefined, T0).kind).toBe("handled");
+    expect(decideDelivery(after(true), post, undefined, T0).kind).toBe("unseen");
+    expect(decideDelivery(after(true), { ...post, silent: true }, undefined, T0).kind).toBe(
+      "handled"
+    );
   });
 });

@@ -12,11 +12,33 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 )
 
+const googleMintSourceSetting = "BROKER_SERVICE_ACCOUNT_MINT_SOURCES"
+
 var optionalPolicySettings = []string{
 	"BROKER_SECRETS_STORE", secretstore.SecondPrefixVariable,
 	"BROKER_SERVICES", "BROKER_SERVICE_LOGINS", "BROKER_SERVICE_ENROLLERS", "BROKER_SERVICE_ACCOUNT_SECRETS",
-	"BROKER_AZURE_LOGIN_SECRET", "BROKER_PROJECT_ACCESS_URL", signInSwitchSetting, uppercaseNamesSetting,
+	googleMintSourceSetting, "BROKER_AZURE_LOGIN_SECRET", "BROKER_PROJECT_ACCESS_URL", signInSwitchSetting, uppercaseNamesSetting,
 	gitHubAppFieldSetting, gitHubAppFieldRequestersSetting, gitHubAppFieldSecretsSetting,
+}
+
+// parseGoogleMintSources reads BROKER_SERVICE_ACCOUNT_MINT_SOURCES and holds each entry to its
+// target in accounts (BROKER_SERVICE_ACCOUNT_SECRETS): each name has one, and no entry names its
+// own target as its minting source.
+func parseGoogleMintSources(value string, accounts map[string]string) (map[string]string, error) {
+	sources, err := parseServiceAccountSecrets(googleMintSourceSetting, value)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		target, ok := accounts[name]
+		if !ok {
+			return nil, fmt.Errorf("%s: %s has no target in BROKER_SERVICE_ACCOUNT_SECRETS", googleMintSourceSetting, name)
+		}
+		if sources[name] == target {
+			return nil, fmt.Errorf("%s: %s names its own target as its minting source", googleMintSourceSetting, name)
+		}
+	}
+	return sources, nil
 }
 
 func PolicySettings() []string {
@@ -105,6 +127,9 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 		return PolicyInputs{}, err
 	}
 	if c.ServiceAccounts, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
+		return PolicyInputs{}, err
+	}
+	if c.GoogleMintSources, err = parseGoogleMintSources(getenv(googleMintSourceSetting), c.ServiceAccounts); err != nil {
 		return PolicyInputs{}, err
 	}
 	if c.AzureLoginSecret = getenv("BROKER_AZURE_LOGIN_SECRET"); c.AzureLoginSecret != "" {
