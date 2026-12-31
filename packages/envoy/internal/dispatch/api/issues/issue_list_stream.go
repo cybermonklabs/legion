@@ -113,10 +113,8 @@ func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string
 
 	shapingRequest := stream.r.WithContext(ctx)
 	for blocks := 1; ; blocks++ {
-		if hook := stream.S.IssueStreamBeforeFetch; hook != nil {
-			if err := hook(ctx, blocks, read.tx); err != nil {
-				return accesslog.StreamEndDatabase, err
-			}
+		if err := stream.S.Hooks.RunBeforeIssueStreamFetch(ctx, blocks, read.tx); err != nil {
+			return accesslog.StreamEndDatabase, err
 		}
 		issues, last, err := stream.next(ctx, read)
 		stream.line.Fetched()

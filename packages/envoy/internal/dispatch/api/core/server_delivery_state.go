@@ -16,5 +16,4 @@ type ServerDeliveryState struct {
 	EventRelay            *events.EventStreamRelay `json:"-" dispatch:"private"`
 	RelayJoin             duty.Work                `json:"-" dispatch:"private"`
 	Detached              duty.Work                `json:"-" dispatch:"private"`
-	BeforeTreeStore       func()                   `json:"-" dispatch:"private"`
 }
