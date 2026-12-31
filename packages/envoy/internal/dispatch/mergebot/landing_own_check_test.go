@@ -21,6 +21,8 @@ func TestALandingAsksForTheChecksOfTheRules(t *testing.T) {
 		failed      string
 	}{
 		{name: "dispatch_verification_is_not_asked_for", check: checknames.DispatchVerificationCheck},
+		{name: "the_merge_window_check_is_not_asked_for", check: checknames.MergeWindowCheck},
+		{name: "the_merge_order_check_is_not_asked_for", check: checknames.MergeOrderCheck},
 		{name: "a_pin_to_the_bots_app_alone_is_kept", check: "extra", pins: []int64{mergewindow.MergeBotApp},
 			runs: []mergewindow.CheckRun{{Name: "extra", App: otherApp, Conclusion: "success"}}, failed: "extra"},
 		{name: "a_pin_to_the_bots_app_beside_another_is_kept", check: "extra", pins: []int64{otherApp, mergewindow.MergeBotApp},
