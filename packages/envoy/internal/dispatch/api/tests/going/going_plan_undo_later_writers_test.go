@@ -63,7 +63,7 @@ func TestUndoKeepsAnIssueTheRunMadeOnceAnotherPersonWroteInIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.name == "nobody" {
-				requireUndoField(t, line, "status", true, "reversed")
+				requireMadeIssueClosed(t, line)
 				if status != "done" {
 					t.Fatalf("control: with nobody writing in it, Undo left the issue the run made %s, want done", status)
 				}
@@ -91,11 +91,19 @@ func TestUndoClosesAnIssueTheRunMadeWithASubIssueTheRunMadeUnderIt(t *testing.T)
 	path := w.CarryOutAll(t, "file the harbour survey and its soundings", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": apitest.CommandWitnessProject, "title": "Harbour survey"}), child)
 	undone := w.Undo(t, path, http.StatusOK)
-	requireUndoField(t, undoLineOf(t, undone, 1), "status", true, "reversed")
-	requireUndoField(t, undoLineOf(t, undone, 0), "status", true, "reversed")
+	requireMadeIssueClosed(t, undoLineOf(t, undone, 1))
+	requireMadeIssueClosed(t, undoLineOf(t, undone, 0))
 	var open int
 	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from issues where title in ('Harbour survey', 'Sound the east channel') and status <> 'done'`).Scan(&open); err != nil || open != 0 {
 		t.Fatalf("Undo left %d of the two issues the run made open (%v), want both closed", open, err)
+	}
+}
+
+func requireMadeIssueClosed(t *testing.T, line goingplan.UndoLine) {
+	t.Helper()
+	if len(line.Fields) != 2 || line.Fields[0].Field != "status" || !line.Fields[0].OK || line.Fields[0].Message != "reversed" ||
+		line.Fields[1].Field != "issue" || line.Fields[1].OK || !goingplan.BesideReceipt(line.Fields, 1) {
+		t.Fatalf("change %d undid %+v, want its status reversed and the issue it made named as staying", line.Row+1, line.Fields)
 	}
 }
 

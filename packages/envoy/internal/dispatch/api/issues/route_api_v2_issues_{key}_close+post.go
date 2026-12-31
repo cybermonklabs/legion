@@ -45,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +
 			"The refusal names only issues the caller may read and counts the rest. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
-		Going:   goingapi.Declared{Row: "Close", Words: map[string]string{"expected_revision": "revision"}},
+		Going:   goingapi.Declared{Row: "Close", Words: map[string]string{"expected_revision": "revision"}, Example: "close this issue, it duplicates WEB-3", Same: "PATCH /issues/{key}"},
 		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueCloseInput{}},
 		Shape: core.RouteShape{

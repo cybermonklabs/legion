@@ -1,6 +1,7 @@
 package question
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,28 +22,30 @@ import (
 )
 
 const (
-	searchLimit     = 10
-	hitsKept        = 6
-	targetsKept     = 3
-	subjectsOffered = 8
-	listPage        = 200
-	listPages       = 4
-	projectsPage    = 200
-	projectPages    = 5
-	projectPagesAll = 50
-	commentsRead    = 100
-	messagesRead    = 50
-	asksRead        = 50
-	eventsRead      = 100
-	fileBytes       = 512 * 1024
-	itemChars       = 3000
-	documentChars   = 12000
-	workIssuesKept  = 12
-	peoplePage      = 200
-	peoplePages     = 5
-	rosterPage      = 200
-	rosterPages     = 5
-	rosterPasses    = 3
+	searchLimit          = 10
+	hitsKept             = 6
+	targetsKept          = 3
+	subjectsOffered      = 8
+	listPage             = 200
+	listPages            = 4
+	projectsPage         = 200
+	projectPages         = 5
+	projectPagesAll      = 50
+	commentsRead         = 100
+	messagesRead         = 50
+	asksRead             = 50
+	eventsRead           = 100
+	fileBytes            = 512 * 1024
+	projectDocumentsRead = 100
+	documentsNamedRead   = 2
+	itemChars            = 3000
+	documentChars        = 12000
+	workIssuesKept       = 12
+	peoplePage           = 200
+	peoplePages          = 5
+	rosterPage           = 200
+	rosterPages          = 5
+	rosterPasses         = 3
 )
 
 var issueKey = regexp.MustCompile(`(?i)\b` + text.IssueKeyShape + `\b`)
@@ -135,6 +138,7 @@ type answer struct {
 	run          Run
 	request      Request
 	page         *issueRead
+	pageDocument *artifactRead
 	projects     []projectRead
 	projectsAll  int
 	projectsRead paged[projectRead]
@@ -303,6 +307,9 @@ func (a *answer) gather(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := a.readProjectDocuments(ctx); err != nil {
+		return err
+	}
 	if err := a.readCatalogue(ctx); err != nil {
 		return err
 	}
@@ -340,6 +347,9 @@ func (a *answer) readFirst(ctx context.Context) error {
 			a.issues[page.Key] = page
 		}
 	}
+	if err := a.readPageDocument(ctx); err != nil {
+		return err
+	}
 	var found list[hit]
 	if searched, _ := text.HeadUnits16(strings.TrimSpace(a.request.Words), contracts.SearchQueryMax); len([]rune(searched)) >= 2 {
 		if _, _, err := a.get(ctx, fmt.Sprintf("Searched Dispatch for “%s”", a.request.Words),
@@ -349,6 +359,32 @@ func (a *answer) readFirst(ctx context.Context) error {
 	}
 	a.hits = found.Items
 	return nil
+}
+
+func (a *answer) readPageDocument(ctx context.Context) error {
+	project, slug, held := documentPage(a.request.Path)
+	if !held {
+		return nil
+	}
+	var found list[artifactRead]
+	path := "/api/v2/projects/" + escapedPath(project) + "/artifacts?" + query(map[string]string{"issue": "none", "slug": slug, "include": "text"})
+	if _, read, err := a.get(ctx, "Read the document of this page", path, &found); err != nil || !read || len(found.Items) == 0 {
+		return err
+	}
+	a.pageDocument = &found.Items[0]
+	return a.readArtifact(ctx, found.Items[0])
+}
+
+func documentPage(path string) (string, string, bool) {
+	asked, err := url.Parse(path)
+	if err != nil {
+		return "", "", false
+	}
+	parts := strings.Split(strings.Trim(asked.Path, "/"), "/")
+	if len(parts) != 4 || parts[0] != "projects" || parts[2] != "documents" || parts[1] == "" || parts[3] == "" {
+		return "", "", false
+	}
+	return parts[1], parts[3], true
 }
 
 func (a *answer) readProjects(ctx context.Context, pages int) error {
@@ -530,6 +566,7 @@ func (a *answer) judgeFirst(ctx context.Context) error {
 type judgeState struct {
 	Request     string   `json:"request"`
 	ThisIssue   string   `json:"this_issue,omitempty"`
+	ThisDoc     string   `json:"this_document,omitempty"`
 	ThisProject string   `json:"this_project,omitempty"`
 	Page        string   `json:"page,omitempty"`
 	You         string   `json:"you,omitempty"`
@@ -545,6 +582,9 @@ func (a *answer) state() judgeState {
 	}
 	if a.page != nil {
 		state.ThisIssue = a.page.Key + ": " + a.page.Title
+	}
+	if a.pageDocument != nil {
+		state.ThisDoc = a.pageDocument.about()
 	}
 	for _, found := range a.hits[:min(len(a.hits), hitsKept)] {
 		state.Found = append(state.Found, found.line())
@@ -822,6 +862,38 @@ func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string
 	return nil
 }
 
+func (a *answer) readProjectDocuments(ctx context.Context) error {
+	project := cmp.Or(a.scope(), a.pageProject())
+	if !a.look.document || project == "" || a.pageDocument != nil {
+		return nil
+	}
+	var artifacts list[artifactRead]
+	path := "/api/v2/projects/" + escapedPath(project) + "/artifacts?" + query(map[string]string{"limit": strconv.Itoa(projectDocumentsRead)})
+	if _, found, err := a.get(ctx, "Read the documents and files of "+project, path, &artifacts); err != nil || !found || len(artifacts.Items) == 0 {
+		return err
+	}
+	asked := contentWords(a.request.Words)
+	most := 0
+	for _, artifact := range artifacts.Items {
+		most = max(most, heldCount(asked, contentWords(artifact.Name)))
+	}
+	named := 0
+	for _, artifact := range artifacts.Items {
+		if most > 0 && named < documentsNamedRead && heldCount(asked, contentWords(artifact.Name)) == most {
+			named++
+			if err := a.readArtifact(ctx, artifact); err != nil {
+				return err
+			}
+		}
+		if _, held := a.cited[artifact.href()]; !held {
+			a.cite(Item{Kind: "document", ID: artifact.Slug, Title: artifact.title(), Href: artifact.href()},
+				artifact.about()+", listed among the documents and files of "+project+"; Dispatch did not read its text.")
+		}
+	}
+	a.sayCut(project, "documents and files", artifacts.Total, len(artifacts.Items))
+	return nil
+}
+
 func (a *answer) sayCut(owner, noun string, total, read int) {
 	if total <= read {
 		return
@@ -835,27 +907,25 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 	if _, held := a.cited[item.Href]; held && artifact.Markdown == "" {
 		return nil
 	}
-	about := fmt.Sprintf("%s %q of %s", map[bool]string{true: "spec", false: "file"}[artifact.Primary], artifact.Name, artifact.owner())
-	if artifact.Kind == "doc" && !artifact.Primary {
-		about = fmt.Sprintf("document %q of %s", artifact.Name, artifact.owner())
+	label := "Read " + artifact.title()
+	if artifact.Kind == "doc" && artifact.Markdown == "" {
+		var whole artifactRead
+		_, found, err := a.get(ctx, label, "/api/v2/artifacts/"+escapedPath(artifact.ID)+"?include=text", &whole)
+		if err != nil || !found {
+			return err
+		}
+		if whole.Kind != "" && whole.Kind != "doc" {
+			artifact.Kind, artifact.Size, artifact.Version = whole.Kind, whole.Size, whole.Version
+		}
+		artifact.Markdown = whole.Markdown
 	}
+	about := artifact.about()
 	if why, skipped := skipFile(artifact); skipped {
 		a.cite(item, about+" "+why)
 		return nil
 	}
-	label := "Read " + artifact.title()
-	var content string
-	if artifact.Kind == "doc" {
-		var whole artifactRead
-		_, found, err := a.get(ctx, label, "/api/v2/artifacts/"+escapedPath(artifact.ID)+"?include=text", &whole)
-		if err != nil {
-			return err
-		}
-		content = whole.Markdown
-		if !found {
-			return nil
-		}
-	} else {
+	content := artifact.Markdown
+	if artifact.Kind != "doc" {
 		read, found, err := a.get(ctx, label, "/api/v2/artifacts/"+escapedPath(artifact.ID)+"/versions/"+strconv.Itoa(max(artifact.Version, 1)), nil)
 		if err != nil || !found {
 			return err
@@ -979,7 +1049,7 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 				Href: "dispatch://" + owner + "/" + found.Kind + "/" + found.ID},
 				fmt.Sprintf("%s on %s (%s), in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
 		case found.Kind == "document":
-			if err := a.readHitDocument(ctx, found, snippet, kept); err != nil {
+			if err := a.readHitDocument(ctx, found, snippet, kept <= 2 || a.hitAnswers(found)); err != nil {
 				return err
 			}
 		}
@@ -998,7 +1068,7 @@ func (a *answer) holds(words string) bool {
 	})
 }
 
-func (a *answer) readHitDocument(ctx context.Context, found hit, snippet string, rank int) error {
+func (a *answer) readHitDocument(ctx context.Context, found hit, snippet string, asked bool) error {
 	artifact := artifactRead{ID: found.ID, Kind: "doc", Version: 1}
 	switch {
 	case found.Owner.Kind == "issue" && found.Artifact != nil:
@@ -1012,7 +1082,7 @@ func (a *answer) readHitDocument(ctx context.Context, found hit, snippet string,
 	default:
 		return nil
 	}
-	if a.look.document || rank <= 2 {
+	if a.look.document || asked {
 		if err := a.readArtifact(ctx, artifact); err != nil || a.holds(snippet) {
 			return err
 		}

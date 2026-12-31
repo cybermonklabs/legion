@@ -43,10 +43,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
 		IDs: v2CommentIDs(),
 		Going: goingapi.Declared{
-			Since: goingapi.Since{Read: "GET /comments/{id}/body", Members: []string{"body"}, Match: true},
-			Undo:  goingapi.Undo{Method: http.MethodPut, Pattern: "/comments/{id}/body", Earlier: []string{"body"}},
-			Row:   "Rewrite",
-			Words: map[string]string{"body": "comment"},
+			Since:   goingapi.Since{Read: "GET /comments/{id}/body", Members: []string{"body"}, Match: true},
+			Undo:    goingapi.Undo{Method: http.MethodPut, Pattern: "/comments/{id}/body", Earlier: []string{"body"}},
+			Row:     "Rewrite",
+			Words:   map[string]string{"body": "comment"},
+			Example: "edit my comment so it says Friday",
 		},
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.AnchorDocumentMissingRefusal, ifMatchMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal,

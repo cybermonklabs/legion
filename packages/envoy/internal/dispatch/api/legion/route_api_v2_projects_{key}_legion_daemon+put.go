@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT, even for the named project. This " +
 			"write appends no event. The settings row records who created it and when it last changed. Needs " +
 			"the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
-		Going:      goingapi.Declared{Row: "Read the Legion daemon of", Words: map[string]string{"state_url": "state address"}},
+		Going:      goingapi.Declared{Row: "Read the Legion daemon of", Words: map[string]string{"state_url": "state address"}, Example: "read the Legion daemon of WEB at https://legion.example.com/state"},
 		Handler:    (&Server{Server: s}).putLegionSetting,
 		Refusals:   slices.Concat(core.HandlerJSONBodyRefusals, []apicode.Refusal{legionStateURLInvalidRefusal, pathProjectMalformedRefusal, core.ProjectMissingRefusal}),
 		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: putLegionSettingInput{}},

@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, adminRequiredRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
 			restrictedMemberRefusal,
 		},
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Set the membership of", Words: map[string]string{"member_kind": "membership"}},
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Set the membership of", Words: map[string]string{"member_kind": "membership"}, Example: "make sam@example.com a full member"},
 		RefusalForm: core.RefusalProblem,
 	}
 })

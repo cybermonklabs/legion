@@ -24,8 +24,12 @@ import (
 // words ("document"). The bar reads such a list as the person to find the record a write's path
 // names. Row, on a write, is what the write does in a person's words, with the record its path names
 // left for the row to name after it ("Comment on"); Words names, in a person's words, what a member
-// or a path value of the write holds ("body": "comment") where its name is not that word; and
-// Edits says the write changes a document's text by a batch the bar builds from a person's words.
+// or a path value of the write holds ("body": "comment") where its name is not that word; Example,
+// on a write, is words a person might type to ask for it ("comment that it shipped on Monday"); Same,
+// on a write, names another write of the catalogue, as its method and pattern, that makes the change
+// this one makes as a person asks for it ("PATCH /issues/{key}"), so the bar offers that one alone,
+// and this one where the catalogue holds no such write; and Edits says the write changes a
+// document's text by a batch the bar builds from a person's words.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -42,6 +46,8 @@ type Declared struct {
 	Noun          string
 	Row           string
 	Words         map[string]string
+	Example       string
+	Same          string
 	Edits         Edits
 }
 
@@ -67,6 +73,7 @@ type Arm struct {
 	Since   Since
 	Needs   []string
 	Row     string
+	Example string
 }
 
 // Own is an act that only the person makes: a write that is one never runs on the bar's own
@@ -177,8 +184,9 @@ type Parameter struct {
 // catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, People, Label, Of, Noun, Row, Words and Edits are as the route declares them, Records
-// naming each read by the name of its operation in the catalogue, and Of a served pattern.
+// Records, People, Label, Of, Noun, Row, Words, Example, Same and Edits are as the route declares
+// them, Records naming each read and Same a write by the name of its operation in the catalogue, and
+// Of a served pattern.
 type Operation struct {
 	Name          string
 	Method        string
@@ -205,6 +213,8 @@ type Operation struct {
 	Noun          string
 	Row           string
 	Words         map[string]string
+	Example       string
+	Same          string
 	Edits         Edits
 }
 
@@ -291,6 +301,9 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		index[operation.Name] = at
 	}
 	for _, operation := range held {
+		if at, named := index[operation.Same]; operation.Same != "" && named && !held[at].Writes() {
+			return Catalogue{}, fmt.Errorf("%s says %s makes its change, and that is a read", operation.Name, operation.Same)
+		}
 		for _, member := range slices.Sorted(maps.Keys(operation.Records)) {
 			read := operation.Records[member]
 			if at, named := index[read]; !named || held[at].Method != http.MethodGet {

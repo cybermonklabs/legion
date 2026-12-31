@@ -76,7 +76,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the sessions a person's comment on the issue reaches and " +
 			"the author session of each requirement and check it changed; a write that only moves asks and comments, and an " +
 			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
-		Going:    goingapi.Declared{Row: "Write the requirements and checks of", Own: goingapi.OwnApproval},
+		Going:    goingapi.Declared{Row: "Write the requirements and checks of", Own: goingapi.OwnApproval, Example: "add a requirement that exports finish within a minute"},
 		Handler:  (&server{Server: s}).writeNodeOperations,
 		Resource: "node-operations", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeOperationsInput{}},

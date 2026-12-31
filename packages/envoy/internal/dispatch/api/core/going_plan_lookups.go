@@ -112,13 +112,17 @@ func goingPlanPermission(err error) error {
 
 func (b *PlanBackend) Observe(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
 	shown, err := goingplan.Observe(ctx, b.Lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs})
-	if err != nil || shown.Keeps == "" {
+	if err != nil {
 		return shown, err
+	}
+	if shown.Keeps == "" {
+		return shown, b.sayCallBeside(ctx, change, &shown)
 	}
 	if err := shown.FilterRelationships(ctx, b.VisibleIssues); err != nil {
 		return goingplan.Observation{}, err
 	}
-	return shown, nil
+	err = b.sayBeside(ctx, &shown)
+	return shown, err
 }
 
 func (b *PlanBackend) Release(ctx context.Context, plan *goingplan.Plan) error {

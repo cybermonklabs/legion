@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" This setting belongs to the deployment. A project-scoped credential gets 403 " +
 			"PROJECT_SCOPE_DEPLOYMENT, even for the named project. This write appends no event. Needs the " +
 			"settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
-		Going:   goingapi.Declared{Row: "Stop reading the Legion daemon of"},
+		Going:   goingapi.Declared{Row: "Stop reading the Legion daemon of", Example: "stop reading the Legion daemon of WEB"},
 		Handler: (&Server{Server: s}).DeleteLegionSetting,
 		Refusals: slices.Concat(core.HandlerJSONBodyRefusals, []apicode.Refusal{
 			pathProjectMalformedRefusal, core.ProjectMissingRefusal, legionDaemonUnsetRefusal, bearerNamesNoSessionRefusal,

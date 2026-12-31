@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message the caller may not " +
 			"read: one of a project it does not read, or a message of a conversation with no issue that the " +
 			"conversation's rule does not let it read.",
-		Going:    goingapi.Declared{Row: "Delete"},
+		Going:    goingapi.Declared{Row: "Delete", Example: "delete the message I posted by mistake"},
 		Handler:  (&Server{Server: s}).deleteMessageV2,
 		Resource: "messages", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},

@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
 			"written. The filter form names no session, so with kind agent it marks the agent replies of every " +
 			"session, as POST /api/v1/me/inbox/read does.",
-		Going:    goingapi.Declared{Row: "Mark several items"},
+		Going:    goingapi.Declared{Row: "Mark several items", Example: "mark all of these as read"},
 		Handler:  (&Server{Server: s}).patchMarksV2,
 		Resource: "marks", Kind: core.KindCollectionForAPI, Key: "{kind}/{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: marksPatchV2Input{}},

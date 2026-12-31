@@ -51,7 +51,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"started. Shutdown cancels the late wait, a late withdrawal write and the registry lookup for a late " +
 			"reply. Blocked stop transport calls do not count toward the shutdown drain. The withdrawal write " +
 			"has its own deadline, and Dispatch logs late replies apart from the HTTP result.",
-		Going:    goingapi.Declared{Row: "Stop the turn of", Words: map[string]string{"turn_id": "turn"}},
+		Going:    goingapi.Declared{Row: "Stop the turn of", Words: map[string]string{"turn_id": "turn"}, Example: "interrupt the agent that is running now"},
 		Handler:  (&Server{Server: s}).createAgentInterrupt,
 		Resource: "interrupts", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: agentInterruptInput{}},

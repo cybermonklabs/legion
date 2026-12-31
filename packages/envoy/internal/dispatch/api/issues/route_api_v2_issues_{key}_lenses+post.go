@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"410 ARTIFACT_DELETED, naming who deleted the document and when; a lens invoked on the document before " +
 			"its delete stays. " +
 			"No event is appended and no delivery is sent.",
-		Going:   goingapi.Declared{Row: "Run a lens on", Words: map[string]string{"kind": "lens", "on": "part", "triggered_by": "trigger"}},
+		Going:   goingapi.Declared{Row: "Run a lens on", Words: map[string]string{"kind": "lens", "on": "part", "triggered_by": "trigger"}, Example: "run the security lens on this issue"},
 		Handler: (&Server{Server: s}).invokeLensV2, Resource: "lenses", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: LensInvocationInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: lensInvoked{}},

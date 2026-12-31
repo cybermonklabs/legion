@@ -51,7 +51,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
 			"test model.",
 		Handler:  (&Server{Server: s}).createDefinition,
-		Going:    goingapi.Declared{Records: map[string]string{"ask_id": "GET /asks"}, Row: "Define selected words", Words: map[string]string{"document": "document", "version": "version"}},
+		Going:    goingapi.Declared{Records: map[string]string{"ask_id": "GET /asks"}, Row: "Define selected words", Words: map[string]string{"document": "document", "version": "version"}, Example: "define rollout window as the hours between 9 and 11"},
 		Resource: "definitions", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.DefineInput{}},
 		Shape:  core.RouteShape{Status: http.StatusCreated, Response: core.DefinitionRead{}},
