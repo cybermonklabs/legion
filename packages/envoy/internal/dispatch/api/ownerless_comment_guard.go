@@ -69,8 +69,12 @@ func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 	if !ok || human {
 		return false
 	}
-	_, err := s.BearerSessionActor(r, caller, supplied)
-	return err == nil
+	_, noted, err := s.ResolveBearerSession(r, caller, supplied)
+	if err != nil {
+		return false
+	}
+	core.NoteActorSession(r, noted, supplied)
+	return true
 }
 
 func (s *server) answerMessageIDAsMissing(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {

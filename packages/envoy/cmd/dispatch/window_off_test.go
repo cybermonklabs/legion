@@ -604,6 +604,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		kind, data := g.graphQL(query.Query, query.Variables)
 		label += " (" + kind + ")"
 		answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
+	// The pull request intake reads both too, so a read here says nothing of the window.
 	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8":
 		window, answer = false, g.pull(r.URL.Path)
 	case "GET " + windowOffRepoPath + "/rules/branches/main":
