@@ -2409,6 +2409,88 @@
         "push",
         "time"
       ]
+    },
+    {
+      "name": "a third session takes the role, and only an earlier try has seen it hand the role back",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "beat",
+        "read arrives",
+        "other takes",
+        "want",
+        "time",
+        "time",
+        "claim newest arrives",
+        "other hands back"
+      ]
+    },
+    {
+      "name": "a third session takes the role after a look, and only the older claim has seen it hand the role back",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "want",
+        "ask",
+        "time",
+        "read arrives",
+        "other takes",
+        "read served",
+        "claim newest arrives",
+        "other hands back"
+      ]
+    },
+    {
+      "name": "a third session takes the role, a look is slow, and only the older claim has seen the hand-back",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "want",
+        "ask",
+        "time",
+        "read arrives",
+        "other takes",
+        "time",
+        "claim newest arrives",
+        "other hands back"
+      ]
+    },
+    {
+      "name": "an earlier try ends the hold, nobody says who has the role, and the last one is answered held",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "time",
+        "claim newest arrives",
+        "other takes",
+        "other hands back",
+        "claim served",
+        "time"
+      ]
+    },
+    {
+      "name": "a look names the keeper, and then an earlier try says that the role is handed back",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "time",
+        "claim newest arrives",
+        "other takes",
+        "push",
+        "read served",
+        "other hands back"
+      ]
     }
   ],
   "endings": [

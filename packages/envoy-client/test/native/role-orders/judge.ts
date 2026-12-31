@@ -631,6 +631,10 @@ export class RoleJudge {
     return holder.isLive && !holder.handedBack && !goesOn;
   }
 
+  thenOf(flight: Flight): Knowledge {
+    return this.#then.get(flight.id) ?? this.newest;
+  }
+
   keepsFromUs(flight: Flight, answer: RoleAnswer): boolean {
     const isOurs = holderIn(answer)?.session === ME.session || whoIn(answer) === NOBODY;
     return !isOurs && this.#keeps(flight, answer);
