@@ -203,6 +203,37 @@ test("tree-line-person: a row whose save got no answer and a draft never sent ar
   }
 });
 
+const SENT = "Stored, and its answer never came.";
+
+// SLOW(>=2s): a write whose answer is held, and a page load.
+test("tree-line-reload: a page loaded again before the answer of a stored row came draws the stored row once, with no field open", async ({
+  page,
+}) => {
+  await createProject({ key: "PLACE", name: "A log in order" });
+  const key = (await createIssue({ project: "PLACE", title: "Loaded again" })).key;
+  const top = `comment/${await comment(key, `dispatch://${key}`, "I want a log that keeps its order.")}`;
+  const written = async () => (await readNodes(key)).filter((node) => node.text === SENT);
+  let posts = 0;
+  await page.route(`**/api/v2/issues/${key}/comments`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts += 1;
+    if (posts > 1) return route.fallback();
+    await route.fetch();
+  });
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await openRowAfter(page, top);
+  await page.keyboard.type(SENT);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await written()).length).toBe(1);
+  const id = `comment/${(await written())[0]?.id}`;
+
+  await page.reload();
+  await expect(rowOf(page, id)).toContainText(SENT);
+  await expect(treeOf(page).getByText(SENT)).toHaveCount(1);
+  await expect(treeOf(page).getByRole("textbox", { name: "Row words" })).toHaveCount(0);
+  expect(await written(), "the second send wrote no second row").toHaveLength(1);
+});
+
 const HALF = "Ship it only";
 const WHOLE = `${HALF} if the gate holds.`;
 

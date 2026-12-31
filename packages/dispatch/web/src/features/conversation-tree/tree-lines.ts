@@ -41,6 +41,7 @@ export interface Line {
   readonly savedNegative?: string;
   readonly refused?: readonly LineWords[];
   readonly clashed?: Partial<LineWords>;
+  readonly clashedAt?: number;
   readonly failed?: string;
   readonly tried?: boolean;
   readonly respondsTo?: string;
@@ -167,7 +168,7 @@ export function sameWords(line: LineWords, written: LineWords): boolean {
   );
 }
 
-function asSaved(line: Line): LineWords {
+export function asSaved(line: Line): LineWords {
   return { negative: line.savedNegative, text: line.savedText ?? "" };
 }
 

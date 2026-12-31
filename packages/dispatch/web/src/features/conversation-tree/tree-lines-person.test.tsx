@@ -240,7 +240,7 @@ for (const [what, answer] of [
 }
 
 for (const last of ["the edit", "the send"] as const) {
-  test(`an edit of a saved row never sent and a line whose send got no answer, ${last} last: when the tree opens again, the edit stands in the open field or goes out, never in a closed row with nothing said`, async () => {
+  test(`an edit of a saved row never sent and a line whose send got no answer, ${last} last: when the tree opens again, the edit stands in the open field, never in a closed row with nothing said`, async () => {
     const saved = treeNode({ author: [READER], id: "c-saved", kind: "comment", text: "Saved." });
     const row = assembleTree([saved]).rows.get("comment/c-saved");
     const line = row === undefined ? undefined : rowLine(row);
@@ -263,21 +263,35 @@ for (const last of ["the edit", "the send"] as const) {
       await waitFor(() =>
         expect(sent.filter((one) => one.words === "Asked to save.")).toHaveLength(2)
       );
-      if (last === "the edit") {
-        expect(standing, "the edit stands in the open field").toBe(line.key);
-        expect(again.view.result.current.lines.find((each) => each.key === line.key)?.text).toBe(
-          "Saved. Mine."
-        );
-      } else {
-        expect(standing).not.toBe(line.key);
-        await waitFor(() => expect(sent.map((one) => one.words)).toContain("Saved. Mine."));
-      }
+      expect(standing, "the edit stands in the open field").toBe(line.key);
+      expect(again.view.result.current.lines.find((each) => each.key === line.key)?.text).toBe(
+        "Saved. Mine."
+      );
       again.view.unmount();
     } finally {
       restore();
     }
   });
 }
+
+test("a row that was sent and has no more words does not open when the tree opens again: it goes out by itself", async () => {
+  const { restore, sent, state } = server(lost);
+  try {
+    const alice = open("alice");
+    writeOne(alice.view, "Alice's line.");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    alice.view.unmount();
+
+    state.answer = () => Promise.resolve({ id: "c1" });
+    const again = open("alice");
+    expect(again.view.result.current.live).toBeNull();
+    await waitFor(() => expect(again.view.result.current.lines[0]?.stored?.id).toBe("c1"));
+    expect(sent[1]).toEqual(sent[0] as Sent);
+    again.view.unmount();
+  } finally {
+    restore();
+  }
+});
 
 for (const [status, code] of [
   [409, "LOGIN_CHANGED"],
