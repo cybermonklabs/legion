@@ -1001,8 +1001,26 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		hint.Revision, hint.Reload = 0, true
 		return hint, true, nil
 	}
+	hint, err := issueEventHint(hint, event)
+	if err != nil {
+		return IssueHint{}, true, err
+	}
+	return hint, true, nil
+}
+
+// IssueEventHint answers the hint the issue worker gets for a stored Dispatch event of an issue, as
+// taskIssueHint builds it from the notification of that event.
+func IssueEventHint(raw json.RawMessage) (IssueHint, error) {
+	var event dispatchEvent
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return IssueHint{}, fmt.Errorf("read the Dispatch event: %w", err)
+	}
+	return issueEventHint(IssueHint{Issue: event.IssueKey, Revision: event.Seq, Event: event.ID, Kind: event.Type}, event)
+}
+
+func issueEventHint(hint IssueHint, event dispatchEvent) (IssueHint, error) {
 	if event.Type == "" || event.Seq <= 0 {
-		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
+		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", hint.Issue)
 	}
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
@@ -1010,7 +1028,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 	case "issue.updated", "issue.closed":
 		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
-			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
+			return IssueHint{}, fmt.Errorf("read the potential lifecycle change of %s: %w", hint.Issue, err)
 		}
 		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
 		if event.Type == "issue.updated" {
@@ -1019,7 +1037,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 			hint.Priority = payload.changesPriority()
 		}
 	}
-	return hint, true, nil
+	return hint, nil
 }
 
 func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, progress *consumerProgress) bool {
