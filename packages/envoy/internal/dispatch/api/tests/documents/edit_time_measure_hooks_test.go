@@ -69,7 +69,7 @@ const (
 	editedTableBytes   = pmdoc.MaxDocumentBytes - 24<<10
 	editedRowBytes     = 1500
 	editedBlockCount   = 3000
-	editedBlockBytes   = 340
+	editedBlockBytes   = 382
 	editedProseBytes   = 8 * pmdoc.MaxDocumentBytes / 10
 	editedPassageBytes = 700
 	linkedIssues       = 20
@@ -159,6 +159,30 @@ type editShape struct {
 	spec     bool
 	markdown func(t *testing.T) string
 	stored   func(t *testing.T, uploaded []byte) []byte
+	splice   spliceOutcome
+}
+
+type spliceOutcome int
+
+const (
+	spliceUnjudged spliceOutcome = iota
+	splices
+	declines
+)
+
+func requireSplice(t *testing.T, shape editShape, edit timedEdit) {
+	t.Helper()
+	const wholeDocument = 500_000
+	renders := 0
+	for _, work := range edit.work {
+		if work.kind == workRender && work.phase == underTheLock && work.bytes >= wholeDocument {
+			renders++
+		}
+	}
+	fmt.Printf("SPLICE shape=%s whole-renders-under-the-lock=%d\n", shape.name, renders)
+	if shape.splice != spliceUnjudged && (shape.splice == declines) != (renders > 0) {
+		t.Errorf("the edit of the shape %s rendered the whole document %d times under the lock, which is not what its splice does", shape.name, renders)
+	}
 }
 
 func (s editShape) lacks(t *testing.T, format string, args ...any) {
@@ -179,8 +203,36 @@ func builtInShapes() map[string]editShape {
 	}
 	shapes := map[string]editShape{
 		"table":  {name: "table", markdown: text(editedTable), stored: grown},
-		"blocks": {name: "blocks", markdown: text(editedBlocks), stored: grown},
+		"blocks": {name: "blocks", markdown: text(editedBlocks), stored: grown, splice: splices},
 		"prose":  {name: "prose", markdown: text(editedProse), stored: grown},
+		"blocks-rule-first": {
+			name: "blocks-rule-first", stored: grown, splice: declines,
+			markdown: text(func() string { return "***\n\n" + editedBlocks() }),
+		},
+		"blocks-forced-as-it-stands": {
+			name: "blocks-forced-as-it-stands", markdown: text(editedBlocks), splice: declines,
+			stored: func(t *testing.T, uploaded []byte) []byte {
+				t.Helper()
+				return withMisreadBlocks(t, grown(t, uploaded), editedBlockCount/2-98, &pmdoc.Node{
+					Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(pmdoc.SpliceDeclinedBlockID)},
+					Children: []*pmdoc.Node{
+						{Type: "text", Text: "The command "},
+						{Type: "text", Text: "a\n- one", Marks: []pmdoc.Mark{{Type: "inlineCode"}}},
+						{Type: "text", Text: " stands here."},
+					},
+				})
+			},
+		},
+		"blocks-forced-line-break": {
+			name: "blocks-forced-line-break", markdown: text(editedBlocks), splice: declines,
+			stored: func(t *testing.T, uploaded []byte) []byte {
+				t.Helper()
+				return withMisreadBlocks(t, grown(t, uploaded), 0, &pmdoc.Node{Type: "paragraph"}, &pmdoc.Node{
+					Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(pmdoc.SpliceDeclinedBlockID)},
+					Children: []*pmdoc.Node{{Type: "text", Text: "\n"}},
+				})
+			},
+		},
 	}
 	for name, shape := range maps.Clone(shapes) {
 		shape.name, shape.spec = name+specShapeSuffix, true
@@ -191,6 +243,52 @@ func builtInShapes() map[string]editShape {
 		shapes[shape.name] = shape
 	}
 	return shapes
+}
+
+// withMisreadBlocks puts blocks at a place of the stored document. It fails unless they read back
+// as other blocks than they are and each other block of the document reads back as itself.
+func withMisreadBlocks(t *testing.T, state []byte, at int, blocks ...*pmdoc.Node) []byte {
+	t.Helper()
+	doc := decodedState(t, state).Clone(crdt.WithClientID(3_000_001), crdt.WithFormatCleanup(false))
+	tree := treeOf(t, doc)
+	next := *tree
+	next.Children = slices.Insert(slices.Clone(tree.Children), at, blocks...)
+	pmdoc.EnsureBlockIDs(&next)
+	fragment := doc.GetXmlFragment("prosemirror")
+	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
+		return pmdoc.Update(transaction, fragment, &next)
+	}); err != nil {
+		t.Fatalf("write the blocks that read back otherwise: %v", err)
+	}
+	stored := crdt.EncodeStateAsUpdateV1(doc, nil)
+	written := treeOf(t, decodedState(t, stored))
+	markdown := markdownOf(t, written)
+	if markdown != markdownOf(t, &next) {
+		t.Fatal("the stored document is not the one that was written")
+	}
+	back, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("read back the document with the blocks: %v", err)
+	}
+	alone := func(blocks ...*pmdoc.Node) string { return markdownOf(t, &pmdoc.Node{Type: "doc", Children: blocks}) }
+	same := func(a, b *pmdoc.Node) bool { return a.Type == b.Type && alone(a) == alone(b) }
+	after := len(tree.Children) - at
+	if len(back.Children) < len(tree.Children) || !slices.EqualFunc(back.Children[:at], tree.Children[:at], same) ||
+		!slices.EqualFunc(back.Children[len(back.Children)-after:], tree.Children[at:], same) {
+		t.Fatalf("a block beside the ones put in reads back otherwise too: %d blocks read back, of %d", len(back.Children), len(written.Children))
+	}
+	read := back.Children[at : len(back.Children)-after]
+	if slices.EqualFunc(read, blocks, same) {
+		t.Fatal("the blocks read back as they are, and they must not")
+	}
+	types := func(nodes []*pmdoc.Node) (names []string) {
+		for _, node := range nodes {
+			names = append(names, node.Type)
+		}
+		return names
+	}
+	fmt.Printf("MISREAD at=%d of=%d written=%q rendered=%q reads-back-as=%q\n", at, len(written.Children), types(blocks), alone(blocks...), types(read))
+	return stored
 }
 
 func (s editShape) oftenEdited() editShape {
@@ -574,7 +672,9 @@ func filledShape(t *testing.T, shape editShape) storetest.Filled {
 		}
 		server.index(t)
 		server.replaceStored(t, document, server.stored(t, document))
-		fmt.Printf("SHAPE shape=%s stored=%d took=%.1fs\n", shape.name, server.storedBytes(t, document), time.Since(start).Seconds())
+		tree := treeOf(t, decodedState(t, server.stored(t, document)))
+		fmt.Printf("SHAPE shape=%s stored=%d markdown=%d blocks=%d took=%.1fs\n", shape.name, server.storedBytes(t, document),
+			len(markdownOf(t, tree)), len(tree.Children), time.Since(start).Seconds())
 		server.stop()
 		if os.Getenv("EDIT_TIME_FILLED_KEYS") == "" {
 			emptyKeyColumns(t, database)
@@ -783,7 +883,9 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 			if owner != nil {
 				asked = owner.asked.Load()
 			}
-			m.note(cell, run, number, stored, control.edit(t, rig, document, edit), more)
+			timed := control.edit(t, rig, document, edit)
+			m.note(cell, run, number, stored, timed, more)
+			requireSplice(t, shape, timed.timedEdit)
 			if owner == nil {
 				continue
 			}
