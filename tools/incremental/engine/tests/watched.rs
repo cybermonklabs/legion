@@ -889,6 +889,29 @@ fn a_unit_that_asks_for_its_niceness_runs_after_its_way_of_being_scheduled_chang
     a_changed_priority_runs_only_the_unit_that_asked_for_it(&["chrt", "--batch", "0"]);
 }
 
+/// What a unit made and does not find any more, since it or a program of its own took it away, or since the kernel never made it.
+#[test]
+fn a_unit_that_took_away_what_it_made_or_could_not_make_it_is_kept() {
+    let units = [
+        "child=shell:echo 1 > n1; /bin/sh -c 'rm n1'; [ -e n1 ] || echo gone",
+        "tree=shell:mkdir -p d2/s; echo 1 > d2/s/f; [ -e d2/s/f ]; rm -rf d2; [ -e d2/s/f ] || echo gone",
+        "moved=shell:mkdir d3; echo 1 > d3/f; mv d3 e3; [ -e d3/f ] || echo gone; mkdir d3; [ -e d3/f ] || echo gone; rm -r d3 e3",
+        "refused=shell:mkdir d4; chmod 555 d4; echo 1 > d4/x; [ -e d4/x ] || echo none; chmod 755 d4; rm -rf d4",
+        "back=shell:mkdir d8; chmod 555 d8; echo 1 > d8/x; chmod 755 d8; [ -e d8/x ] || echo none; rm -r d8",
+        "early=shell:mkdir d5/x; mkdir d5; [ -e d5/x ] || echo none; rmdir d5",
+        "linked=shell:echo 1 > n6; ln nowhere m6; mv nowhere l6; [ -e m6 ] || [ -e l6 ] || echo none; rm n6",
+        "over=shell:echo 1 > n7; echo 2 > m7; mv m7 n7; [ -e m7 ] || echo gone; rm n7; [ -e n7 ] || echo gone",
+    ];
+    let project = Project::new(&units, &["--watch"]);
+    project.run();
+    let texts: Vec<_> = ["child", "tree", "moved", "refused", "back", "early", "linked", "over"]
+        .map(|unit| project.records(unit)[0]["outputs"]["found"]["text"].as_str().unwrap().replace('\n', " "))
+        .to_vec();
+    assert_eq!(texts, ["gone ", "gone ", "gone gone ", "none ", "none ", "none ", "none ", "gone gone "]);
+    let again = project.run();
+    assert!(again.values().all(|how| how.starts_with("kept")), "{again:#?}");
+}
+
 #[test]
 fn a_unit_without_an_end_mark_runs_each_time() {
     let project = Project::new(&["open=read:a.txt"], &["--watch"]);
