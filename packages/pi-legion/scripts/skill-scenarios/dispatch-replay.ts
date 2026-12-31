@@ -17,6 +17,7 @@ import { parseInstant } from "./production-dispatch";
 import { isJson } from "./replay-values";
 import type { ReplayWrites } from "./replay-writes";
 import {
+  jsonPage,
   jsonRead,
   notCapturedAnswer,
   recordedWriteRefusal,
@@ -186,11 +187,11 @@ function ownSessionRead(
   return jsonRead(body);
 }
 
-function servedByTheRun(
-  replay: DispatchReplay,
-  asked: URL,
-  now: bigint
-): (ServedRead & { marks: Pick<DispatchReadLine, "from" | "approvalPaths"> }) | undefined {
+type MarkedRead = ServedRead & {
+  marks?: Pick<DispatchReadLine, "from" | "approvalPaths">;
+};
+
+function servedByTheRun(replay: DispatchReplay, asked: URL, now: bigint): MarkedRead | undefined {
   const memory = replay.writes?.memory;
   const written = memory?.read(asked.pathname, asked.searchParams);
   if (written !== undefined && memory !== undefined) {
@@ -210,6 +211,63 @@ function servedByTheRun(
     if (own !== undefined) return { ...own, marks: { from: "session" } };
   }
   return undefined;
+}
+
+const HANDOFF_READ = /^\/api\/v2\/(?:issues\/[^/]+\/handoffs|handoffs\/[^/]+)$/;
+const NEWEST_HANDOFF = new URLSearchParams({ include: "body", limit: "1", sort: "-version" });
+const HandoffNotFound = z.object({ code: z.literal("HANDOFF_NOT_FOUND") });
+const HandoffRows = z.array(z.looseObject({ id: z.string(), phase: z.string() })).nullable();
+
+function newestHandoffPhase(asked: URL): string | undefined {
+  const rest = new URLSearchParams(asked.searchParams);
+  const phase = rest.get("phase");
+  rest.delete("phase");
+  rest.sort();
+  return phase !== null && String(rest) === String(NEWEST_HANDOFF) ? phase : undefined;
+}
+
+function capturedHandoffPaths(asked: URL): { readonly path?: string; readonly latest?: string } {
+  if (!HANDOFF_READ.test(asked.pathname)) return {};
+  const path = asked.pathname.replace("/api/v2/", "/api/v1/");
+  const phase = path.endsWith("/handoffs") ? newestHandoffPhase(asked) : undefined;
+  return phase === undefined ? { path } : { path, latest: `${path}/${phase}/latest` };
+}
+
+function capturedHandoffRead(
+  captured: ReadonlyMap<string, CapturedRead>,
+  asked: URL
+): MarkedRead | undefined {
+  const query = asked.searchParams;
+  const paths = capturedHandoffPaths(asked);
+  const latest = captured.get(paths.latest ?? "");
+  if (latest !== undefined && "body" in latest) return latestHandoffPage(latest, query);
+  const read = captured.get(paths.path ?? "");
+  if (read === undefined || !("body" in read)) return undefined;
+  const { status, contentType, body } = read;
+  const listed = asked.pathname.endsWith("/handoffs");
+  const known = listed ? ["limit", "offset", "phase"] : [];
+  if (paths.latest !== undefined) known.push("sort", "include");
+  if ([...query.keys()].some((name) => !known.includes(name))) return undefined;
+  if (!listed || status !== 200) return { status, contentType, body };
+  const phase = query.get("phase");
+  const rows = (HandoffRows.parse(parsedJson(body)) ?? []).filter(
+    (row) => phase === null || row.phase === phase
+  );
+  const [newest, ...older] = rows;
+  if (paths.latest === undefined || newest === undefined) return jsonPage(rows, query);
+  const whole = captured.get(`/api/v1/handoffs/${newest.id}`);
+  if (whole?.status !== 200 || !("body" in whole)) return undefined;
+  return jsonPage([parsedJson(whole.body), ...older], query);
+}
+
+function latestHandoffPage(
+  { status, contentType, body }: Extract<CapturedRead, { body: string }>,
+  query: URLSearchParams
+): ServedRead {
+  const answer = parsedJson(body);
+  if (status === 200) return jsonPage([answer], query);
+  if (HandoffNotFound.safeParse(answer).success) return jsonPage([], query);
+  return { status, contentType, body };
 }
 
 const REFERENCED_BY_COUNT = "referenced_by_count";
@@ -294,11 +352,11 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       const asked = new URL(capturedRoute, request.url);
       const served =
         atCut || asOf.values.length === 0
-          ? servedByTheRun(
+          ? (servedByTheRun(
               replay,
               asked,
               atCut ? cut : cut + BigInt(Math.round((performance.now() - started) * 1e6))
-            )
+            ) ?? capturedHandoffRead(byPath, asked))
           : undefined;
       if (served !== undefined) {
         if (served.uncaptured === true) {
@@ -318,7 +376,8 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       }
       const answer = byPath.get(capturedRoute);
       if (!answer) {
-        const withheld = replay.withheld.includes(capturedRoute);
+        const { path = capturedRoute, latest = path } = capturedHandoffPaths(asked);
+        const withheld = replay.withheld.includes(path) || replay.withheld.includes(latest);
         await recordRead(404, false, withheld ? { withheld } : {});
         return notCapturedAnswer("dispatch", "for this route");
       }
