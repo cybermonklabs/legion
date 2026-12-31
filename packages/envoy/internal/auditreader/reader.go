@@ -627,7 +627,7 @@ func (r *Reader) retire(l *link) {
 	if err == nil {
 		err = l.flush()
 	}
-	if err == nil && r.now().Sub(began) > fenceTimeout {
+	if err == nil && r.now().Sub(began) >= fenceTimeout {
 		err = context.DeadlineExceeded
 	}
 	r.finish(l)
