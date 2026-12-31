@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -71,7 +70,7 @@ func TestLegionCIRunAloneDoesNotPassACheck(t *testing.T) {
 		for _, job := range []string{"ci", "lint"} {
 			block := ciOKCheckOf(issue.Key, job)
 			derived := ciOKDerived(t, served, issue.Key, block)
-			states, err := apiMoveDelivery.CheckStatesCIAtForTest(t.Context(), core.DepsCiEvidenceForTest(*api.ServerDepsForTest(served)), api.ServerDepsForTest(served).DispatchChecks, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{
+			states, err := api.CheckStatesCIAtForTest(t.Context(), core.DepsCiEvidenceForTest(*api.ServerDepsForTest(served)), api.ServerDepsForTest(served).DispatchChecks, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{
 				Repo: repo, Sha: apitest.HeadCommit, Checks: []displaymodel.CheckBlock{block}, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70})},
 			}))
 			if err != nil {
@@ -211,7 +210,7 @@ func TestAgentResultForAnAbsentJobIsBoundToItsRepository(t *testing.T) {
 	t.Parallel()
 	recordedRepo, otherRepo := "acme/widgets", "acme/other"
 	key := core.CiHeadKeyOfForTest(recordedRepo, apitest.HeadCommit)
-	pass := apiMoveDelivery.PlacedDerivedForTest(displaymodel.CheckResult{ID: "agent-pass", CommitSHA: apitest.HeadCommit, CommitRepo: &recordedRepo, CIAbsent: true, Verdict: "pass", Role: "tester"})
+	pass := api.PlacedDerivedForTest(displaymodel.CheckResult{ID: "agent-pass", CommitSHA: apitest.HeadCommit, CommitRepo: &recordedRepo, CIAbsent: true, Verdict: "pass", Role: "tester"})
 	check := displaymodel.CheckBlock{When: "before_merge", Results: []displaymodel.CheckResult{pass}}
 	recorded := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: recordedRepo, Commit: apitest.HeadCommit}
 	other := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: otherRepo, Commit: apitest.HeadCommit}
@@ -238,7 +237,7 @@ func TestAgentResultForAnAbsentJobIsBoundToItsRepository(t *testing.T) {
 	if got.Answer == model.PassStandsYes || len(got.Results) != 0 {
 		t.Errorf("named read of other repository at H: %+v; want no agent pass from %s", got, recordedRepo)
 	}
-	fail := apiMoveDelivery.PlacedDerivedForTest(displaymodel.CheckResult{ID: "ci-run:2", CommitSHA: apitest.HeadCommit, Verdict: "fail"})
+	fail := api.PlacedDerivedForTest(displaymodel.CheckResult{ID: "ci-run:2", CommitSHA: apitest.HeadCommit, Verdict: "fail"})
 	check.Results = append(check.Results, fail)
 	other.Kind = model.CheckBasisPullRequest
 	got = core.PassStandsOfForTest(check, *core.NewComparisonForTest(core.ComparisonFieldsForTest{Subjects: []core.HeadSubjectForTest{*core.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: other, Repo: otherRepo})}}))
@@ -292,8 +291,8 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	rig.W().Runs(cieventstest.Run{Repo: repo, SHA: apitest.HeadCommit, Name: job, ID: 24, SuiteID: 204,
 		Status: "in_progress", StartedAt: pendingAt})
 	rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: apitest.HeadCommit, ID: 204, Count: 1, StartedAt: pendingAt.Add(-time.Second)})
-	settler := *apiMoveDelivery.NewCheckStatesSettlerForTest2(apiMoveDelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
-	if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+	settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	check = apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), block)
@@ -306,7 +305,7 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	}
 	rig.W().Runs(cieventstest.Run{Repo: repo, SHA: apitest.HeadCommit, Name: job, ID: 24, SuiteID: 204,
 		Conclusion: "skipped", StartedAt: pendingAt, CompletedAt: pendingAt.Add(time.Minute)})
-	if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	check = apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), block)
@@ -323,8 +322,8 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	if check.CI == nil || check.CI.State != model.CIStateFail || check.CI.Result != "ci-run:22" || check.PassStands.Answer != model.PassStandsNo {
 		t.Errorf("the later Actions failure did not supersede the agent result: CI=%+v standing=%+v", check.CI, check.PassStands)
 	}
-	settler = *apiMoveDelivery.NewCheckStatesSettlerForTest2(apiMoveDelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
-	if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+	settler = *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	var marked int16
@@ -357,8 +356,8 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 	id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
 	listener.Set(cirecord.State{}, false, nil)
 	rig.Webhook(repo, apitest.HeadCommit, job, 22, "completed", "failure", apitest.CiRunCompletedAt)
-	settler := *apiMoveDelivery.NewCheckStatesSettlerForTest2(apiMoveDelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
-	if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+	settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	var marked int16
@@ -373,7 +372,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 			t.Fatalf("durable evidence at the merged head: CI=%+v standing=%+v; want %s/%s from %s",
 				check.CI, check.PassStands, state, answer, result)
 		}
-		body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, apiMoveDelivery.NewCIGateForTest(repo, 70), nil)
+		body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, api.NewCIGateForTest(repo, 70), nil)
 		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.State != state ||
 			body.Checks[0].PassStands.Answer != answer {
 			t.Fatalf("gate at the merged head: %+v, err=%v; want %s/%s", body.Checks, err, state, answer)
@@ -388,7 +387,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 	rig.W().Place(repo, apitest.HeadCommit, 22, 2, 23)
 	assertVerdict(model.CIStatePass, model.PassStandsYes, "ci-run:23")
 	apitest.WriteHead(t, database, repo, 71, apitest.HeadCommit, "open", issue.Key)
-	if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	var supersedingRun int64
@@ -458,7 +457,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 		if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
 			t.Fatalf("record fallback: %d %s", response.Code, response.Body.String())
 		}
-		gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(served)), nil)
+		gate := api.NewGateReader((*api.ServerDepsForTest(served)), nil)
 		if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read || len(got.Failing) != 0 {
 			t.Fatalf("verified absence at the legacy gate: %+v (%v); want read and passing", got, err)
 		}
@@ -489,7 +488,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
 			t.Errorf("pending run with fallback: %+v (%v); want Read=true, failing [%s], no record_undecided", got, err, block)
 		}
-		body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, apiMoveDelivery.NewCIGateForTest(repo, 70), nil)
+		body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, api.NewCIGateForTest(repo, 70), nil)
 		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.Case != core.CiCaseNotCompletedForTest {
 			t.Errorf("pending run with fallback lost its CI case: %+v (%v)", body.Checks, err)
 		}
@@ -582,7 +581,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 			if unmarkedQueries != 1 {
 				t.Errorf("two unmarked configured-App skipped fallbacks sent %d authority queries, want one shared query", unmarkedQueries)
 			}
-			gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(served)), nil)
+			gate := api.NewGateReader((*api.ServerDepsForTest(served)), nil)
 			if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read || len(got.Failing) != 0 {
 				t.Errorf("gate did not pass configured-App skip fallbacks: %+v (%v)", got, err)
 			}
@@ -596,8 +595,8 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 					StartedAt: apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Minute), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt).Add(2 * time.Minute)})
 				rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: apitest.HeadCommit, ID: 302, AppID: ciCodeQLAppID,
 					AppSlug: ciCodeQLAppSlug, Count: 1, StartedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
-				settler := *apiMoveDelivery.NewCheckStatesSettlerForTest2(apiMoveDelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
-				if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+				settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+				if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 					t.Fatal(err)
 				}
 				eventView.repo, eventView.sha, eventView.saved = repo, apitest.HeadCommit, &saved
@@ -609,8 +608,8 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 				}}
 				failed.SettledHash = failed.Hash()
 				f.Set(failed, true, nil)
-				settler := *apiMoveDelivery.NewCheckStatesSettlerForTest2(apiMoveDelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, CiRecords: f, StagedCI: true})
-				if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+				settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, CiRecords: f, StagedCI: true})
+				if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 					t.Fatal(err)
 				}
 				skipped := settledBridgeFixture("")
@@ -642,7 +641,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 			logs := &logtest.Buffer{}
 			gateDeps := (*api.ServerDepsForTest(served))
 			gateDeps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
-			if got, err := apiMoveDelivery.NewGateReader(gateDeps, nil).ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read ||
+			if got, err := api.NewGateReader(gateDeps, nil).ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read ||
 				!slices.Equal(got.Failing, []string{"direct", "aliased"}) {
 				t.Errorf("loaded marker gate must refuse both fallbacks: %+v (%v)", got, err)
 			}

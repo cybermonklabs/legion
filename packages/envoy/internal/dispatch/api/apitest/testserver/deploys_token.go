@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -25,7 +25,7 @@ func RefusesInProblems(table []core.ApiRouteForTest, method, path string) bool {
 
 func MustDeployRecorderRows(t *testing.T, value string) core.DeployRecorderRows {
 	t.Helper()
-	rows, err := delivery.ParseDeployRecorderRows(value)
+	rows, err := api.ParseDeployRecorderRows(value)
 	if err != nil {
 		t.Fatal(err)
 	}

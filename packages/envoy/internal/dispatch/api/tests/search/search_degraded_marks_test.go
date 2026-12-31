@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,7 +30,7 @@ func searchDegradedCounts(t *testing.T, registry *metrics.Registry) map[string]i
 	t.Helper()
 	counts := map[string]int64{}
 	for _, line := range strings.Split(apitest.Scrape(t, registry), "\n") {
-		if !strings.HasPrefix(line, search.SearchDegradedMetricForTest+"{") {
+		if !strings.HasPrefix(line, api.SearchDegradedMetricForTest+"{") {
 			continue
 		}
 		series, value, found := strings.Cut(line, " ")
@@ -44,7 +43,7 @@ func searchDegradedCounts(t *testing.T, registry *metrics.Registry) map[string]i
 	return counts
 }
 
-func searchRecordThroughAPI(t *testing.T, handler http.Handler, id string) search.SearchRecordReadForTest {
+func searchRecordThroughAPI(t *testing.T, handler http.Handler, id string) api.SearchRecordReadForTest {
 	t.Helper()
 	target := "/api/v2/search-records?" + url.Values{
 		"from": {time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)},
@@ -55,19 +54,19 @@ func searchRecordThroughAPI(t *testing.T, handler http.Handler, id string) searc
 		t.Fatalf("read the search records: %d %s", response.Code, response.Body.String())
 	}
 	for _, record := range apitest.DecodeBody[struct {
-		Items []search.SearchRecordReadForTest `json:"items"`
+		Items []api.SearchRecordReadForTest `json:"items"`
 	}](t, response).Items {
 		if record.ID == id {
 			return record
 		}
 	}
 	t.Fatalf("the search-records API returned no record of %s: %s", id, response.Body.String())
-	return search.SearchRecordReadForTest{}
+	return api.SearchRecordReadForTest{}
 }
 
 func requireSearchDegradedCountChange(t *testing.T, registry *metrics.Registry, before map[string]int64, reason, cause string, rise int64) {
 	t.Helper()
-	wanted := fmt.Sprintf(`%s{reason=%q,cause=%q}`, search.SearchDegradedMetricForTest, reason, cause)
+	wanted := fmt.Sprintf(`%s{reason=%q,cause=%q}`, api.SearchDegradedMetricForTest, reason, cause)
 	after := searchDegradedCounts(t, registry)
 	for series, count := range after {
 		want := int64(0)
@@ -101,7 +100,7 @@ func TestADegradedAnswerNamesTheCauseOfItsReason(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			registry := metrics.New()
-			served.SearchDegraded = search.RegisterSearchDegradedForTest(registry)
+			served.SearchDegraded = api.RegisterSearchDegradedForTest(registry)
 			before := searchDegradedCounts(t, registry)
 			trace := core.NewSearchTrace()
 			core.SearchTraceTakeForTest(trace, directSearchOrigin(), core.SearchParameters{Text: "lighthouse " + row.name, Limit: core.SearchDefaultLimitForTest})
@@ -187,7 +186,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			testserver.AwaitBackgroundWrites(t, served)
 			apitest.ProcessAllPending(t, database, hiddenRowsEmbedder{})
 			apitest.DrainSearchItems(t, t.Context(), database)
-			parameters := core.SearchParameters{Text: "meridian", Limit: search.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer, Clock: clocktest.Held()}
+			parameters := core.SearchParameters{Text: "meridian", Limit: api.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer, Clock: clocktest.Held()}
 			ctx, cancel := context.WithCancel(core.WithHeldViewerForTest(t.Context(), parameters.Viewer))
 			defer cancel()
 			type result struct {

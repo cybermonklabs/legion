@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func TestAnotherProjectsDaemonPublishesRoleHoldersOfAProvenSessionsProject(t *testing.T) {
@@ -27,7 +27,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOfAProvenSessionsProject(t *te
 	const daemonToken = "a-daemon-token"
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonToken(caller.Jkt))
 
-	set := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}}
+	set := []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}}
 	published := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders", daemonToken, map[string]any{"holders": set}))
 	apitest.RequireTaken(t, "the publication of another project's daemon under its own broker token", published, http.StatusOK)
 	testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, rig.Database, issue), set)

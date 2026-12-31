@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
 func TestNewAgentTokenIsDspAndThirtyTwoBytesWithItsHash(t *testing.T) {
 	t.Parallel()
-	token, hash := access.NewAgentTokenForTest()
+	token, hash := api.NewAgentTokenForTest()
 	body, ok := strings.CutPrefix(token, "dsp_")
 	if !ok || len(body) != 43 {
 		t.Fatalf("token %q, want dsp_ followed by 43 base64url characters", token)

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -223,7 +222,7 @@ func startTimedHandoff(t *testing.T, handler http.Handler, issue string) <-chan 
 func startSettlingProcess(t *testing.T, rig *testserver.CheckStatesRig, caller string) http.Handler {
 	t.Helper()
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: rig.Database})
-	(*api.ServerCheckStatesScheduleForTest(served)) = delivery.CheckStatesProductionForTest
+	(*api.ServerCheckStatesScheduleForTest(served)) = api.CheckStatesProductionForTest
 	leases, err := rig.Callers.For(caller)
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)

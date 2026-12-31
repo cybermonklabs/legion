@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -49,4 +50,12 @@ func (s *server) timeAuth(next http.HandlerFunc) http.HandlerFunc {
 func NameCredential(deps *core.Deps, r *http.Request) {
 	presented, _ := core.PresentedCredential(deps, r)
 	core.AuthTimeOf(r.Context()).Name(presented, deps.Identity, r)
+}
+
+func TimeSignIn(signIn identity.Identity, r *http.Request) (string, error) {
+	timed := core.AuthTimeOf(r.Context())
+	timed.Start()
+	defer timed.Stop()
+	timed.Name(core.CredentialSignIn, signIn, r)
+	return signIn.Login(r)
 }

@@ -10,8 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -40,7 +39,7 @@ func cancelThroughParent(t *testing.T, rig testserver.TaskWorkflowRig, status st
 			"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key),
 			"reason": "The parent no longer wants the work.",
 		}), http.StatusOK)
-		state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close", rig.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
+		state := apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close", rig.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
 		if state.Disposition == nil || *state.Disposition != model.IssueCloseCancelled || state.FoldedInto != "" {
 			t.Fatalf("the close is %+v, want a cancellation that is not a fold", state)
 		}

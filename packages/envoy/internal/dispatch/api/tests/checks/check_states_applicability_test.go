@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -152,17 +151,17 @@ func TestTheSettlerRefreshesScopeWhenAForkClaimOverridesTheWindow(t *testing.T) 
 	rig.Exec(t, `insert into pull_request_window_facts (repo, number, head_sha, cross_repository)
 		values ($1, 2, $2, true)`, apitest.CiJobRepository, apitest.FormerC)
 	consumeScopeMarksAsTheOlderPublisher(t, rig)
-	apiMoveDelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
+	api.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 	requireSettlerCheckSet(t, rig, apitest.FormerC, "whole")
 	requireSettlerCheckSet(t, rig, apitest.FormerB, "whole")
 
 	rig.Exec(t, `delete from merge_window_repositories where repo = $1`, apitest.CiJobRepository)
-	apiMoveDelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
+	api.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 	requireSettlerCheckSet(t, rig, apitest.FormerC, "part")
 	requireSettlerCheckSet(t, rig, apitest.FormerB, "part")
 	rig.Exec(t, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.CiJobRepository, apitest.FormerA)
-	apiMoveDelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
+	api.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 	requireSettlerCheckSet(t, rig, apitest.FormerC, "whole")
 	requireSettlerCheckSet(t, rig, apitest.FormerB, "whole")
 
@@ -170,7 +169,7 @@ func TestTheSettlerRefreshesScopeWhenAForkClaimOverridesTheWindow(t *testing.T) 
 		select repo, number, head_sha, event_at, $1, true from pull_request_heads where repo = $2 and number = 2`,
 		rig.Issue, apitest.CiJobRepository)
 	consumeScopeMarksAsTheOlderPublisher(t, rig)
-	apiMoveDelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
+	api.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 	requireSettlerCheckSet(t, rig, apitest.FormerC, "part")
 	requireSettlerCheckSet(t, rig, apitest.FormerB, "part")
 }
@@ -189,8 +188,8 @@ func TestScopePublicationDoesNotWaitForTheNextHeadWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Rollback(t.Context())
-	(*core.CheckStatesHooksAfterComputeForTest(apiMoveDelivery.CheckStatesSettlerHooksForTest(rig.Settler))) = func(_ string) {
-		(*core.CheckStatesHooksAfterComputeForTest(apiMoveDelivery.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(_ string) {
+		(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
 		tag, err := next.Exec(t.Context(), `update pull_request_heads set head_ref = $3
 			where repo = $1 and number = 1 and head_sha = $2`, apitest.CiJobRepository, apitest.FormerA, settlerPartBranch)
 		if err != nil || tag.RowsAffected() != 1 {
@@ -201,7 +200,7 @@ func TestScopePublicationDoesNotWaitForTheNextHeadWrite(t *testing.T) {
 	// Publication must not wait for that writer while holding this lock.
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if _, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(rig.Settler, ctx, rig.Issue); err != nil {
+	if _, err := api.CheckStatesSettlerSettleRoundForTest(rig.Settler, ctx, rig.Issue); err != nil {
 		t.Fatalf("publish the committed branch scope while the next head write is open: %v", err)
 	}
 	requireSettlerCheckSet(t, rig, apitest.FormerA, "whole")
@@ -209,7 +208,7 @@ func TestScopePublicationDoesNotWaitForTheNextHeadWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	consumeScopeMarksAsTheOlderPublisher(t, rig)
-	apiMoveDelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
+	api.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 	requireSettlerCheckSet(t, rig, apitest.FormerA, "part")
 }
 
@@ -248,7 +247,7 @@ func TestTheSettlerRepairsNewAndFormerPullMembershipAfterAnOlderPublish(t *testi
 			where issue_key = $1 and repo = $2 and head_sha = $3`,
 			rig.Issue, apitest.CiJobRepository, apitest.FormerA, numbers)
 		consumeScopeMarksAsTheOlderPublisher(t, rig)
-		apiMoveDelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
+		api.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 		requireNumbers(numbers...)
 	}
 	requireNumbers(1)
@@ -322,14 +321,14 @@ func TestTheSettlerRefreshesScopeWhenTheCheckUnionDoesNotChange(t *testing.T) {
 	// A previous image's published set has all existing verdicts but no
 	// applicability. The normal repair must refresh it without a new mark.
 	rig.Exec(t, `update check_state_sets set pull_checks = null where issue_key = $1`, rig.Issue)
-	if ran, failed, _ := apiMoveDelivery.CheckStatesSettlerSettleForTest(rig.Settler, t.Context(), rig.Issue); !ran || failed {
+	if ran, failed, _ := api.CheckStatesSettlerSettleForTest(rig.Settler, t.Context(), rig.Issue); !ran || failed {
 		t.Fatalf("repair of a previous image's unscoped publication: ran=%t failed=%t", ran, failed)
 	}
 	requireScope(1, 2)
 	// An older publisher can also update the containing set without replacing
 	// the scope. Its new event cursor makes the old scope inapplicable.
 	rig.Exec(t, `update check_state_sets set event_seq = event_seq + 1 where issue_key = $1`, rig.Issue)
-	if ran, failed, _ := apiMoveDelivery.CheckStatesSettlerSettleForTest(rig.Settler, t.Context(), rig.Issue); !ran || failed {
+	if ran, failed, _ := api.CheckStatesSettlerSettleForTest(rig.Settler, t.Context(), rig.Issue); !ran || failed {
 		t.Fatalf("repair after older-image publication: ran=%t failed=%t", ran, failed)
 	}
 	requireScope(1, 2)
@@ -343,13 +342,13 @@ func TestTheSettlerRefreshesScopeWhenTheCheckUnionDoesNotChange(t *testing.T) {
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 1, settlerPartBranch, "", apitest.FormerA, apitest.FormerSecond(20))
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 2, settlerWholeBranch, "", apitest.FormerA, apitest.FormerSecond(20))
 	consumeScopeMarksAsTheOlderPublisher(t, rig)
-	apiMoveDelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
+	api.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 	requireScope(1, 2)
 
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 1, settlerWholeBranch, "", apitest.FormerA, apitest.FormerSecond(30))
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 2, settlerPartBranch, "", apitest.FormerA, apitest.FormerSecond(30))
-	(*core.CheckStatesHooksAfterComputeForTest(apiMoveDelivery.CheckStatesSettlerHooksForTest(rig.Settler))) = func(_ string) {
-		(*core.CheckStatesHooksAfterComputeForTest(apiMoveDelivery.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(_ string) {
+		(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
 		writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 1, settlerPartBranch, "", apitest.FormerA, apitest.FormerSecond(40))
 		writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 2, settlerWholeBranch, "", apitest.FormerA, apitest.FormerSecond(40))
 		consumeScopeMarksAsTheOlderPublisher(t, rig)
@@ -388,7 +387,7 @@ func TestTheSettlerRefreshesScopeAfterAVerificationProseEdit(t *testing.T) {
 	})
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	consumeScopeMarksAsTheOlderPublisher(t, rig)
-	apiMoveDelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
+	api.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 	requireVersion(3)
 }
 
@@ -444,7 +443,7 @@ func TestTheSettlerRepairsLinkedPullMembershipAfterAnOlderPublish(t *testing.T) 
 		rig.Exec(t, `update check_state_sets set pull_requests = $4
 			where issue_key = $1 and repo = $2 and head_sha = $3`, rig.Issue, linked, apitest.FormerA, numbers)
 		consumeScopeMarksAsTheOlderPublisher(t, rig)
-		apiMoveDelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
+		api.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 		requirePulls(step, want...)
 	}
 	requirePulls("the issue's link admits pull 2", own, admitted)
@@ -536,7 +535,7 @@ func TestTheSettlerRepairsTheVerificationVersionAfterAnOlderPublish(t *testing.T
 	oldPublish := func(step string, want int) {
 		t.Helper()
 		consumeScopeMarksAsTheOlderPublisher(t, rig)
-		apiMoveDelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
+		api.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 		requireVersion(step, want)
 	}
 	requireVersion("an ungated root issue uses its newest version", 2)
@@ -592,7 +591,7 @@ func TestTheSettlerUnionsChecksOfParentAndForkPullRequestsWithTheSameNumber(t *t
 	writeSettlerBranchHead(t, rig, parent, 70, settlerWholeBranch, "", apitest.FormerA, apitest.FormerSecond(10))
 	rig.Exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, apitest.CiJobRepository, parent)
 
-	heads, err := apiMoveDelivery.CheckStatesSettlerHeadsForTest(rig.Settler).HeadsAttributedTo(t.Context(), rig.Database.Pool, rig.Issue, delivery.HeadAnswers{}, nil, nil)
+	heads, err := api.CheckStatesSettlerHeadsForTest(rig.Settler).HeadsAttributedTo(t.Context(), rig.Database.Pool, rig.Issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,7 +621,7 @@ func TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository(t *testing.T) {
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database, BrowserPeers: true, Settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
 	apitest.WriteBrowserDocument(t, documents, rig.Verification, strings.ReplaceAll(verification, `ci_repo="`+apitest.CiJobRepository+`"`, `ci_repo="acme/.."`))
-	(*apiMoveDelivery.CheckStatesSettlerDocsForTest(rig.Settler)) = documents
+	(*api.CheckStatesSettlerDocsForTest(rig.Settler)) = documents
 	storedResult(t, rig, "c", "reviewer", "fail", apitest.FormerB, "")
 	rig.Owe(t, rig.Issue)
 	testserver.SettleOwed(t, rig)
@@ -658,7 +657,7 @@ func TestASettleThatCannotReadTheIssuesRepositoryPublishesNothing(t *testing.T) 
 	settler := rig.SettlerOf(t, (*api.ServerDepsForTest(served)), "the settler whose repository read fails", core.CheckStatesHooksForTest{})
 	rig.Owe(t, rig.Issue)
 	after := apitest.LastEventID(t, rig.Database)
-	ran, failed, _ := apiMoveDelivery.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	ran, failed, _ := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 	if refused.Failed.Load() == 0 {
 		t.Fatal("the settle sent no read of the issue's repository")
 	}
@@ -687,14 +686,14 @@ func TestASettleWaitsForTheRetryOfAFailedRead(t *testing.T) {
 	rig.Exec(t, `update check_state_serials set basis_owed = pg_current_xact_id() where issue_key = $1`, rig.Issue)
 	reads, marks := 0, apitest.MarksHeld(t, rig.Database, rig.Issue)
 	other := rig.SettlerOf(t, (*api.ServerDepsForTest(rig.Served)), "another process", *core.NewCheckStatesHooksForTest(core.CheckStatesHooksFieldsForTest{AfterMarks: func(string) { reads++ }}))
-	ran, failed, owed := apiMoveDelivery.CheckStatesSettlerSettleForTest(other, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	ran, failed, owed := api.CheckStatesSettlerSettleForTest(other, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 	left := apitest.MarksHeld(t, rig.Database, rig.Issue)
 	if !ran || failed || owed || reads != 0 || len(marks) != 1 || len(left) != 1 || left[0].Id != marks[0].Id || !left[0].DueAt.Equal(marks[0].DueAt) {
 		t.Fatalf("a settle inside the retry wait: ran=%t failed=%t owed=%t, %d reads, the marks %+v; want a turn that reads nothing and leaves %+v", ran, failed, owed, reads, left, marks)
 	}
 	listed := func() bool {
 		t.Helper()
-		issues, err := apiMoveDelivery.CheckStatesSettlerOwedIssuesForTest(other, poolguard.WithTransactionTracking(t.Context()))
+		issues, err := api.CheckStatesSettlerOwedIssuesForTest(other, poolguard.WithTransactionTracking(t.Context()))
 		if err != nil {
 			t.Fatalf("list the issues that are due: %v", err)
 		}
@@ -707,7 +706,7 @@ func TestASettleWaitsForTheRetryOfAFailedRead(t *testing.T) {
 	if !listed() {
 		t.Fatal("a pass leaves out the issue at its retry time")
 	}
-	if ran, failed, _ := apiMoveDelivery.CheckStatesSettlerSettleForTest(other, poolguard.WithTransactionTracking(t.Context()), rig.Issue); !ran || failed || reads == 0 {
+	if ran, failed, _ := api.CheckStatesSettlerSettleForTest(other, poolguard.WithTransactionTracking(t.Context()), rig.Issue); !ran || failed || reads == 0 {
 		t.Fatalf("the settle at the retry time: ran=%t failed=%t, %d reads; want one that reads", ran, failed, reads)
 	}
 }

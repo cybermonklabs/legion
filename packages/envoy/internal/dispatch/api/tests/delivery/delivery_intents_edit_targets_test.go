@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 )
 
 // An edit stores the text it is given, as it did at the base: before dispatch://INFRA-7343 the
@@ -32,14 +32,14 @@ func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *tes
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An edit names eleven targets", "before")
 
-	names := make([]string, 0, conversations.MaxCommentMentionsForTest+1)
-	targets := make([]string, 0, conversations.MaxCommentMentionsForTest+1)
-	for index := range conversations.MaxCommentMentionsForTest + 1 {
+	names := make([]string, 0, api.MaxCommentMentionsForTest+1)
+	targets := make([]string, 0, api.MaxCommentMentionsForTest+1)
+	for index := range api.MaxCommentMentionsForTest + 1 {
 		names = append(names, fmt.Sprintf("[s%d](dispatch://agent/s-eleven-%d)", index, index))
 		targets = append(targets, fmt.Sprintf("session:s-eleven-%d", index))
 	}
 	body := "Text after the edit, naming " + strings.Join(names, ", ") + "."
-	held := slices.Sorted(slices.Values(targets[:conversations.MaxCommentMentionsForTest]))
+	held := slices.Sorted(slices.Values(targets[:api.MaxCommentMentionsForTest]))
 	targetsOf := func(mentions []apitest.CommentMentionRead) []string {
 		out := make([]string, 0, len(mentions))
 		for _, mention := range mentions {
@@ -54,12 +54,12 @@ func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *tes
 		response := apitest.DispatchRequest(t, handler, http.MethodPatch, route+created.ID, map[string]any{"body": body}, "alice")
 		if response.Code != http.StatusOK {
 			t.Errorf("PATCH %s{id} with a body naming %d delivery targets answered %d %s, want 200 and the body stored: the edit stored any text at the base",
-				route, conversations.MaxCommentMentionsForTest+1, response.Code, strings.TrimSpace(response.Body.String()))
+				route, api.MaxCommentMentionsForTest+1, response.Code, strings.TrimSpace(response.Body.String()))
 			continue
 		}
 		if route == "/api/v1/comments/" {
 			if answered := targetsOf(apitest.DecodeBody[apitest.MentionedCommentRead](t, response).Mentions); !slices.Equal(answered, held) {
-				t.Errorf("PATCH %s{id} answered the mentions %q, want the first %d targets of the body: %q", route, answered, conversations.MaxCommentMentionsForTest, held)
+				t.Errorf("PATCH %s{id} answered the mentions %q, want the first %d targets of the body: %q", route, answered, api.MaxCommentMentionsForTest, held)
 			}
 		}
 		got := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+created.ID, nil, "alice")
@@ -73,14 +73,14 @@ func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *tes
 			t.Errorf("after PATCH %s{id} the comment's body reads %q, want the text the edit sent", route, read.Body)
 		}
 		if mentions := targetsOf(read.Mentions); !slices.Equal(mentions, held) {
-			t.Errorf("after PATCH %s{id} the comment holds the mentions %q, want the first %d targets of the body: %q", route, mentions, conversations.MaxCommentMentionsForTest, held)
+			t.Errorf("after PATCH %s{id} the comment holds the mentions %q, want the first %d targets of the body: %q", route, mentions, api.MaxCommentMentionsForTest, held)
 		}
 		var intended []string
 		for _, intent := range testserver.IntentsOf(t, database, created.ID) {
 			intended = append(intended, intent.Target)
 		}
 		if intended = slices.Sorted(slices.Values(intended)); !slices.Equal(intended, held) {
-			t.Errorf("after PATCH %s{id} the comment's delivery intents target %q, want one for each of the first %d targets: %q", route, intended, conversations.MaxCommentMentionsForTest, held)
+			t.Errorf("after PATCH %s{id} the comment's delivery intents target %q, want one for each of the first %d targets: %q", route, intended, api.MaxCommentMentionsForTest, held)
 		}
 	}
 }

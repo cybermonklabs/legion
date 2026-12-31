@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -33,8 +32,8 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 		saidPaused = false
 		return keyFillWait(share, walBytesPerSecond, elapsed, walBytes)
 	}
-	search.RunLeasedFill(ctx, c, leases, keyFillLease, cmp.Or(retry, keyFillRetry), search.FillLoop{
-		Fill: func(ctx context.Context) (int64, error) {
+	runLeasedFill(ctx, c, leases, keyFillLease, cmp.Or(retry, keyFillRetry), fillLoop{
+		fill: func(ctx context.Context) (int64, error) {
 			err := database.FillKeysInBackground(ctx, slog.Default(), c, wait)
 			if errors.Is(err, store.ErrKeyFillPaused) && !saidPaused {
 				if errors.Is(err, store.ErrKeyFillUnwatched) {
@@ -48,12 +47,12 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 			}
 			return 0, err
 		},
-		Done:           database.KeyFillsDone,
-		Gone:           store.ErrKeyFillsGone,
-		Table:          "key_fills",
-		ExpectedRetry:  store.ErrKeyFillPaused,
-		FailedLine:     "dispatch: the key fill failed",
-		DoneFailedLine: "dispatch: reading whether the key fill is finished failed",
-		GoneLine:       "dispatch: the key fill cannot read its progress or its pause, so this process will not try to fill again",
+		done:           database.KeyFillsDone,
+		gone:           store.ErrKeyFillsGone,
+		table:          "key_fills",
+		expectedRetry:  store.ErrKeyFillPaused,
+		failedLine:     "dispatch: the key fill failed",
+		doneFailedLine: "dispatch: reading whether the key fill is finished failed",
+		goneLine:       "dispatch: the key fill cannot read its progress or its pause, so this process will not try to fill again",
 	})
 }

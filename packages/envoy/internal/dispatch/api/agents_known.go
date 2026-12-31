@@ -1,0 +1,35 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+type knownSessions struct {
+	Sessions []core.KnownSession `json:"sessions"`
+}
+
+func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
+	sessions, err := s.KnownSessionsOf(r.Context(), r.URL.Query()["id"])
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, knownSessions{Sessions: sessions})
+}
+
+type knownSessionsV2Query struct {
+	core.PageQuery `dispatch:"private"`
+	ID             []string `query:"id"`
+}
+
+func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
+	query := core.V2Query[knownSessionsV2Query](r)
+	sessions, err := s.KnownSessionsOf(r.Context(), query.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, core.PageOf(sessions, query.PageQuery))
+}

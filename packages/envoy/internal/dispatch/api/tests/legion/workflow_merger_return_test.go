@@ -12,8 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -63,16 +62,16 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 	}
 	m.publishHead = func(head, state, reason, conclusion string) {
 		t.Helper()
-		set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
+		set := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{
 			Repo: apitest.SettlementRepo, Head: head, VerificationVersion: 1,
 			PullRequests: []int{apitest.SettlementPull}, Checks: []string{"startup"},
-			States: []delivery.CheckStateAtForTest{*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: state, Reason: reason, CiCase: conclusion})},
+			States: []api.CheckStateAtForTest{*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: state, Reason: reason, CiCase: conclusion})},
 			PullChecks: []workflowstore.PullCheckScope{{
 				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: []string{"startup"},
 			}},
 		})
-		if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
-			*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{Artifact: &verification.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set}})); err != nil {
+		if _, err := api.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{Artifact: &verification.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []api.HeadStatesForTest{set}})); err != nil {
 			t.Fatal(err)
 		}
 	}

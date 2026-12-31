@@ -2,9 +2,7 @@
 
 package api
 
-import (
-	"context"
-)
+import "context"
 
 func (s *server) startTestHooks(context.Context) {}
 

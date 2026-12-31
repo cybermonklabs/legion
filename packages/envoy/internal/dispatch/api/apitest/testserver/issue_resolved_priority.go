@@ -11,9 +11,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 type IssueNames map[string]string
@@ -220,7 +220,7 @@ func (n IssueNames) RequireFiledAs(t *testing.T, handler http.Handler, what stri
 func (rig *LegionStatusRig) PublishSeedRoles(t *testing.T, seed ResolvedSeed) {
 	t.Helper()
 	rig.PublishRoles(t, seed.A, ArchitectOf(apitest.ArchitectOfA))
-	rig.PublishRoles(t, seed.M0, ArchitectOf(apitest.ArchitectOfM0), issues.IssueRoleHolderForTest{Role: "implementer", Session: apitest.ImplementerOfM0})
+	rig.PublishRoles(t, seed.M0, ArchitectOf(apitest.ArchitectOfM0), api.IssueRoleHolderForTest{Role: "implementer", Session: apitest.ImplementerOfM0})
 	rig.PublishRoles(t, seed.B, ArchitectOf(apitest.ArchitectOfB))
 	apitest.RequireTaken(t, "the claim of M0", rig.Credential(t, apitest.LegionSharedToken).Send(t, http.MethodPost, "/api/v1/issues/"+seed.M0+"/claim", map[string]any{
 		"actor": apitest.ClaimActorBody(apitest.ClaimantOfM0, "Implementer"),

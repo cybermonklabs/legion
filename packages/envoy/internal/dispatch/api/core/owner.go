@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"net/http"
 )
 
 type Owner struct {
@@ -259,8 +258,4 @@ func IssueNotFoundOf(err error, key string) error {
 		return IssueNotFoundV2(key)
 	}
 	return err
-}
-
-func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (model.Artifact, Owner, error) {
-	return s.DocumentOwnerOf(ctx, q, r.PathValue("id"), RequestAPIVersion(r), deleted)
 }

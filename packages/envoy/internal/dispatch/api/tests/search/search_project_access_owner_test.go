@@ -11,8 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -96,7 +95,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			if err != nil {
 				t.Fatalf("bind the %s historical search statement: %v", form.name, err)
 			}
-			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "zebraquill OR spare", Author: form.author, Limit: search.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "zebraquill OR spare", Author: form.author, Limit: api.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
 			answer := apitest.ReadStatementAnswer(t, ctx, database, statement, core.SearchQueryArgumentsForTest(ctx, parameters), nil)
 			for _, item := range []string{"comment/" + comment, "ask/" + ask} {
 				if found := slices.Contains(answer.Items, item); found != reader.want {
@@ -167,12 +166,12 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			if err != nil {
 				t.Fatalf("bind the %s historical ask tail statement: %v", form.name, err)
 			}
-			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "tailaskowner", Author: form.author, Limit: search.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "tailaskowner", Author: form.author, Limit: api.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
 			answer := apitest.ReadStatementAnswer(t, ctx, database, statement, core.SearchQueryArgumentsForTest(ctx, parameters), nil)
 			var wantRows []string
 			var total, reachable int64
 			if reader.want {
-				wantRows, total, reachable = tailRows[:search.SearchMaxLimitForTest], tailHidden, contracts.SearchKindDepth
+				wantRows, total, reachable = tailRows[:api.SearchMaxLimitForTest], tailHidden, contracts.SearchKindDepth
 			}
 			if answer.Total != total || answer.Reachable != reachable || !slices.Equal(answer.Items, wantRows) {
 				t.Errorf("%s: %s reads historical ask tail total=%d reachable=%d items=%v, want total=%d reachable=%d items=%v",

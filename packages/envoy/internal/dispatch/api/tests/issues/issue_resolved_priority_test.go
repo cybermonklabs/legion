@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -230,7 +228,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	t.Run("restore with priority 0 restores M0c's thread", func(t *testing.T) {
 		handler, database, seed := seeded(t)
 		ids := threads(t, handler, seed.M0c)
-		if dismissed := testserver.DismissRows(t, handler, database, "alice", inbox.InboxDismissReplyPrefixForTest+ids[0]); dismissed != 1 {
+		if dismissed := testserver.DismissRows(t, handler, database, "alice", api.InboxDismissReplyPrefixForTest+ids[0]); dismissed != 1 {
 			t.Fatalf("dismiss the thread on %s by name: dismissed %d, want 1", seed.Name(seed.M0c), dismissed)
 		}
 		restored := apitest.PostInboxDismiss(t, handler, "alice", map[string]any{
@@ -563,7 +561,7 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 		proven.PublishSeedRoles(t, seed)
 		legacy := proven.PersonIssue(t, map[string]any{"priority": 0}).Key
 		apitest.RequireTaken(t, "shared token publishes the legacy parent's architect before the switch", apitest.PutRoleHoldersAs(t, proven.Handler, legacy, map[string]any{
-			"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []issues.IssueRoleHolderForTest{testserver.ArchitectOf(apitest.ArchitectOfM0)},
+			"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []api.IssueRoleHolderForTest{testserver.ArchitectOf(apitest.ArchitectOfM0)},
 		}), http.StatusOK)
 		apitest.RequireTaken(t, "a person turns the proven-sessions setting on", proven.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
 		t.Run("M0's architect named on the shared token", func(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -39,7 +39,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS": value}, "DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE": "on"}, "DISPATCH_PARENT_STATUS_RULE_PROJECTS")
-		if rule, err := issues.NewParentStatusRule(t.Context(), nil, resolveWith(t, nil).ParentStatusRuleProjects); err != nil || rule.On() {
+		if rule, err := api.NewParentStatusRule(t.Context(), nil, resolveWith(t, nil).ParentStatusRuleProjects); err != nil || rule.On() {
 			t.Errorf("unset: the rule is on=%t (%v), want the rule off and no error", rule.On(), err)
 		}
 		database := storetest.Open(t)
@@ -47,11 +47,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Fatalf("seed the project ACME: %v", err)
 		}
 		listed := resolveWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "ACME,BETA"}).ParentStatusRuleProjects
-		if _, err := issues.NewParentStatusRule(t.Context(), database.Pool, listed); err == nil || !strings.Contains(err.Error(), "BETA") {
+		if _, err := api.NewParentStatusRule(t.Context(), database.Pool, listed); err == nil || !strings.Contains(err.Error(), "BETA") {
 			t.Errorf("DISPATCH_PARENT_STATUS_RULE_PROJECTS=ACME,BETA with no BETA: the rule answered %v, want a refusal naming BETA", err)
 		}
 		listed = resolveWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "ACME"}).ParentStatusRuleProjects
-		if rule, err := issues.NewParentStatusRule(t.Context(), database.Pool, listed); err != nil || !rule.On() {
+		if rule, err := api.NewParentStatusRule(t.Context(), database.Pool, listed); err != nil || !rule.On() {
 			t.Errorf("DISPATCH_PARENT_STATUS_RULE_PROJECTS=ACME: the rule is on=%t (%v), want the rule on and no error", rule.On(), err)
 		}
 	},

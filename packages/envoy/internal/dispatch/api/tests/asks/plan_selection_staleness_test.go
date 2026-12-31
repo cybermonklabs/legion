@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -81,9 +80,9 @@ func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 				report.Facts{Summary: "Joined work", Commit: apitest.TaskWorkflowHead, PullRequest: &report.ResultPullRequest{Repository: repo, Number: apitest.SettlementPull}})
 			testserver.CloseReportedTask(t, f, "join", joined)
 			testserver.WriteTaskCarryHead(t, f, repo, head, "")
-			gate := delivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+			gate := api.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 			evidence := testserver.JoinedCarryEvidence(t, gate, f.Issue.Key, receipt.ID)
-			prior := delivery.TaskGateResultSnapshotForTest(&evidence)
+			prior := api.TaskGateResultSnapshotForTest(&evidence)
 			if prior == nil || !prior.Plan.TaskForm() {
 				t.Fatalf("the gate's evidence of %s holds no selected task plan: %+v", f.Issue.Key, prior)
 			}
@@ -99,7 +98,7 @@ func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 				}
 				row.check(t, prior.Plan, after.TaskWorkflow.Plan)
 			}
-			err := delivery.GateReaderRecordTaskCarryForTest(gate, t.Context(), f.Issue.Key, repo, apitest.SettlementPull, h.Origin.SHA("main"), head, evidence, true)
+			err := api.GateReaderRecordTaskCarryForTest(gate, t.Context(), f.Issue.Key, repo, apitest.SettlementPull, h.Origin.SHA("main"), head, evidence, true)
 			var exact, all int
 			if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) filter (where receipt_id = $2::uuid and head_sha = $3), count(*)
 				from workflow_task_carried_heads where issue_key = $1`, f.Issue.Key, receipt.ID, head).Scan(&exact, &all); err != nil {

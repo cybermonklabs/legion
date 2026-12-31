@@ -150,8 +150,6 @@ function namedRefusal(what: string): Glue["refusal"] {
 const SPLIT_HANDLER = "WriteHandlerError(w, r, err)";
 const SPLIT_API_SOURCE = "dispatch-blocks-api-split.go";
 const SPLIT_CORE_SOURCE = "dispatch-blocks-api-core.go";
-const SPLIT_SUBJECT_INPUTS_SOURCE = "dispatch-blocks-api-split-subject-inputs.go";
-const SPLIT_SUBJECT_INPUTS_PLACED = "internal/dispatch/api/skill_scenarios_subject_inputs.go";
 const LEGACY_SERVER_SOURCE = "dispatch-blocks-api-legacy-server.go";
 
 const HANDLER_ERROR_GLUE = {
@@ -234,6 +232,13 @@ export const VERSION_BLOCKS_GLUE = {
   placed: "internal/dispatch/docs/skill_scenarios_version_blocks.go",
   declarations: { VersionBlocks: linesOf(/^func VersionBlocks\(.*$/gm) },
   forms: {
+    artifact: {
+      source: "dispatch-blocks-docs-with-artifact-version-blocks.go",
+      declares: {
+        VersionBlocks:
+          /^func VersionBlocks\(\w+ string, \w+ versions\.Stored\) \(string, \[\]model\.ArtifactBlock, error\)/,
+      },
+    },
     declared: {
       source: "dispatch-blocks-docs-with-version-blocks.go",
       declares: {
@@ -421,12 +426,6 @@ const INPUT_TYPES = [
 ] as const;
 
 const ROOT_INPUT_TYPES = ["claimIssueInput", "approvalRequestInput"] as const;
-/** ROOT_INPUT_TYPES as the packages under api/ name them once the api package declares none of
- * them, each with the folder under api/ that declares it. */
-const SUBJECT_INPUT_TYPES = [
-  ["ClaimIssueInput", "issues"],
-  ["ApprovalRequestInput", "documents"],
-] as const;
 const CORE_INPUT_TYPES = [
   "CreateIssueInput",
   "UpdateIssueInput",
@@ -467,10 +466,6 @@ const SPLIT_ROOT_GLUE = {
         ...inputSignatures(ROOT_INPUT_TYPES),
         "server.*core.Server": /^\*core\.Server$/,
       },
-    },
-    subjectInputs: {
-      source: SPLIT_SUBJECT_INPUTS_SOURCE,
-      declares: { "server.*core.Server": /^\*core\.Server$/ },
     },
   },
   refusal: namedRefusal("split API input glue"),
@@ -524,8 +519,6 @@ const SPLIT_CORE_GLUE = {
   refusal: namedRefusal("split core input glue"),
 } as const satisfies Glue;
 
-type SplitInputGlue = SourceOf<typeof SPLIT_ROOT_GLUE>;
-
 function hasSplitApi(root: readonly GoCode[], core: readonly GoCode[]): boolean {
   return embeddedCoreServer(root).length !== 0 || writeCoreHandlerError(core).length !== 0;
 }
@@ -537,33 +530,9 @@ export function glueForm(
   core: readonly GoCode[] = goSources(coreApiPackage(module))
 ): ParserGlue {
   if (!hasSplitApi(api, core)) return chosenForm(HANDLER_ERROR_GLUE, module, commit, api);
-  splitInputGlue(module, commit, api, core);
-  return SPLIT_HANDLER;
-}
-
-/** The split API's input glue: the api package declares ROOT_INPUT_TYPES, or it declares none of
- * them and the packages under api/ declare SUBJECT_INPUT_TYPES, whose aliases the subjectInputs
- * form places. */
-function splitInputGlue(
-  module: string,
-  commit: string,
-  api: readonly GoCode[],
-  core: readonly GoCode[]
-): SplitInputGlue {
+  chosenForm(SPLIT_ROOT_GLUE, module, commit, api);
   chosenForm(SPLIT_CORE_GLUE, module, commit, core);
-  const root = chosenForm(SPLIT_ROOT_GLUE, module, commit, api);
-  if (root === "subjectInputs") {
-    for (const [name, folder] of SUBJECT_INPUT_TYPES) {
-      const directory = path.join(apiPackage(module), folder);
-      const lines = inputDeclarations([name])[name](goSources(directory));
-      if (lines.length !== 1 || !inputSignatures([name])[name].test(lines[0].code)) {
-        throw new NoGlueForm(
-          `dispatch-blocks.go does not build against ${module} at ${commit}: ${apiPackage(module)} declares none of ${ROOT_INPUT_TYPES.join(", ")}, and ${directory} does not declare ${name} as one struct: ${lines.map(({ text }) => text).join("; ") || "it declares none"}`
-        );
-      }
-    }
-  }
-  return SPLIT_ROOT_GLUE.forms[root].source;
+  return SPLIT_HANDLER;
 }
 
 export const INPUT_GLUE = {
@@ -954,7 +923,6 @@ const CHOSEN_GLUES: readonly Glue[] = [
 
 export type ParserBuildForms = {
   glue: ParserGlue;
-  splitInputGlue: SplitInputGlue | null;
   docsGlue: ParserDocsGlue;
   versionBlocksGlue: VersionBlocksGlue;
   roleNameGlue: RoleNameGlue;
@@ -997,7 +965,6 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
   return {
     forms: {
       glue,
-      splitInputGlue: split ? splitInputGlue(module, commit, code.api, code["api/core"]) : null,
       docsGlue: docsGlueForm(module, commit, code.docs),
       versionBlocksGlue: versionBlocksGlue(module, commit, code.docs),
       roleNameGlue: roleNameGlue(declares),
@@ -1044,9 +1011,6 @@ export function parserOverlay(
       ? [
           placed(SPLIT_ROOT_GLUE.placed, SPLIT_API_SOURCE),
           placed(SPLIT_CORE_GLUE.placed, SPLIT_CORE_SOURCE),
-          ...(forms.splitInputGlue === SPLIT_SUBJECT_INPUTS_SOURCE
-            ? [placed(SPLIT_SUBJECT_INPUTS_PLACED, SPLIT_SUBJECT_INPUTS_SOURCE)]
-            : []),
         ]
       : [
           placed(HANDLER_ERROR_GLUE.placed, HANDLER_ERROR_GLUE.forms[forms.glue].source),

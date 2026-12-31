@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -118,9 +118,9 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
 			checkClock := clocktest.New(time.Now())
-			startOverdueCheck(t, checkClock, platform.OwedIndexBuildReadsForTest(database), time.Hour, 6*time.Hour)
+			startOverdueCheck(t, checkClock, api.OwedIndexBuildReadsForTest(database), time.Hour, 6*time.Hour)
 			checkClock.AwaitArmed(t, "the overdue check's wait after its first read", 1)
-			lines := linesFor(apitest.LinesOf(records, slog.LevelError, platform.IndexBuildOverdueLineForTest), "public.t_k")
+			lines := linesFor(apitest.LinesOf(records, slog.LevelError, api.IndexBuildOverdueLineForTest), "public.t_k")
 			if len(lines) != 1 {
 				t.Fatalf("while the %s runs the check wrote %d overdue lines for public.t_k; want 1", row.name, len(lines))
 			}

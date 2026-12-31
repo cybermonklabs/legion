@@ -2,9 +2,7 @@
 
 package api
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 func renderOpenAPIHooks() ([]OpenAPIFile, error) { return nil, nil }
 

@@ -19,9 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -89,11 +87,11 @@ func (p *searchWorkerProcess) start(t *testing.T, run func(context.Context, *sto
 }
 
 func runUnwokenSearchItemsWorker(ctx context.Context, database *store.Store) {
-	search.RunSearchItemsWorker(ctx, database, nil)
+	api.RunSearchItemsWorker(ctx, database, nil)
 }
 
 func runOneSearchItemsDrain(ctx context.Context, database *store.Store) {
-	search.DrainSearchItemsQueueForTest(ctx, database)
+	api.DrainSearchItemsQueueForTest(ctx, database)
 }
 
 func blockedSearchWorkerBackend(t *testing.T, database *store.Store, application string, holder int32) int32 {
@@ -276,12 +274,12 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return search.SearchItemsWorkerForTest(database, make(chan struct{}), fake)
+		return api.SearchItemsWorkerForTest(database, make(chan struct{}), fake)
 	})
 	run.Next(t, "the worker's wait before its boot pass")
 	for pass := int64(1); pass <= 3; pass++ {
 		wait := run.Next(t, "the worker's wait after a refused pass")
-		if want := fake.Now().Add(core.SearchItemsWorkerRetryForTest); !wait.OK || !wait.At.Equal(want) || wait.Passes != pass {
+		if want := fake.Now().Add(api.SearchItemsWorkerRetryForTest); !wait.OK || !wait.At.Equal(want) || wait.Passes != pass {
 			t.Fatalf("after refused pass %d the worker waits %+v, want a timer at %v", pass, wait, want)
 		}
 		if pass == 3 {
@@ -289,7 +287,7 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 				t.Fatalf("let the worker's lease go: %v", err)
 			}
 		}
-		fake.Advance(core.SearchItemsWorkerRetryForTest)
+		fake.Advance(api.SearchItemsWorkerRetryForTest)
 	}
 	if rest := run.Next(t, "the worker's wait after the lease went"); rest.OK || rest.Passes != 4 {
 		t.Fatalf("after the lease went the worker waits %+v, want a rest after its fourth pass", rest)
@@ -316,7 +314,7 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 	})
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return search.SearchItemsWorkerForTest(database, make(chan struct{}), fake)
+		return api.SearchItemsWorkerForTest(database, make(chan struct{}), fake)
 	})
 	run.Next(t, "the worker's wait before its boot pass")
 	requireWait := func(after string, want time.Duration) {
@@ -325,7 +323,7 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 			t.Fatalf("after %s the worker waits %+v at %v, want %v", after, wait, fake.Now(), want)
 		}
 	}
-	requireWait("a failed pass", core.SearchItemsWorkerRetryForTest)
+	requireWait("a failed pass", api.SearchItemsWorkerRetryForTest)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -334,13 +332,13 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 	if took, err := duty.TryTransactionLease(ctx, holder, "search-items-worker"); err != nil || !took {
 		t.Fatalf("take the worker's lease: took %v, %v", took, err)
 	}
-	fake.Advance(core.SearchItemsWorkerRetryForTest)
-	requireWait("a refused pass", core.SearchItemsWorkerRetryForTest)
+	fake.Advance(api.SearchItemsWorkerRetryForTest)
+	requireWait("a refused pass", api.SearchItemsWorkerRetryForTest)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fake.Advance(core.SearchItemsWorkerRetryForTest)
-	requireWait("a second failed pass", 2*core.SearchItemsWorkerRetryForTest)
+	fake.Advance(api.SearchItemsWorkerRetryForTest)
+	requireWait("a second failed pass", 2*api.SearchItemsWorkerRetryForTest)
 }
 
 // A batch whose process stops in the middle of it costs the queue no more than another process's
@@ -440,14 +438,14 @@ func TestASearchWorkerPassDrainsPastAFullBatch(t *testing.T) {
 		t.Fatalf("the fixture queued %d rows; want more than two full batches", queued)
 	}
 
-	search.DrainSearchItemsQueueForTest(ctx, database)
+	api.DrainSearchItemsQueueForTest(ctx, database)
 	if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); queued != 0 {
 		t.Errorf("one worker pass left %d queue rows; want none", queued)
 	}
 	if stored := apitest.CountRows(t, database, `select count(*) from search_items where kind = 'comment'`); stored != comments {
 		t.Errorf("one worker pass wrote %d comments; want %d", stored, comments)
 	}
-	search.DrainSearchItemsQueueForTest(ctx, database)
+	api.DrainSearchItemsQueueForTest(ctx, database)
 	if err := poolguard.Check(ctx); err != nil {
 		t.Errorf("a completed pass or an empty pass kept its pool mark: %v", err)
 	}
@@ -468,8 +466,8 @@ func TestASearchWorkerPassSendsNoBatchOverAnEmptyQueue(t *testing.T) {
 	searchItemsCommit(t, database, "queue one comment", []searchItemsStatement{insertSearchComment(key.id, "The only comment queued.")})
 	worker := newSearchWorkerProcess(t, database, "search-worker")
 
-	if drain := search.DrainSearchItemsQueueForTest(ctx, worker.database); drain != search.SearchItemsDrainedForTest {
-		t.Fatalf("the pass over one queued comment ended %d, want it drained (%d)", drain, search.SearchItemsDrainedForTest)
+	if drain := api.DrainSearchItemsQueueForTest(ctx, worker.database); drain != api.SearchItemsDrainedForTest {
+		t.Fatalf("the pass over one queued comment ended %d, want it drained (%d)", drain, api.SearchItemsDrainedForTest)
 	}
 	if tries := worker.statements.tries.Load(); tries != 1 {
 		t.Errorf("the pass over one queued comment tried for the worker's lease %d times; want once, for its one batch", tries)
@@ -529,7 +527,7 @@ func TestASearchWorkerPassDrainsWhatCameInDuringItsBatch(t *testing.T) {
 	searchItemsCommit(t, database, "queue the first batch's own comment", []searchItemsStatement{insertSearchComment(first.id, "The batch's own comment.")})
 	during.armed = true
 
-	search.DrainSearchItemsQueueForTest(ctx, worker)
+	api.DrainSearchItemsQueueForTest(ctx, worker)
 	if during.batches != 2 {
 		t.Fatalf("the pass made %d batches that wrote search_items while a comment came in during each; want 2, its first and one more", during.batches)
 	}
@@ -811,7 +809,7 @@ func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(sql stri
 		ids = append(ids, key.id)
 	}
 
-	bound := idle + core.SearchItemsWorkerRetryForTest + time.Second
+	bound := idle + api.SearchItemsWorkerRetryForTest + time.Second
 	type reading struct {
 		complete bool
 		missing  []string

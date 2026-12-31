@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,7 +20,7 @@ import (
 
 var CheckStatesTestSchedule = *core.NewCheckStatesScheduleForTest(core.CheckStatesScheduleFieldsForTest{
 	MinGap: 50 * time.Millisecond, Retry: 30 * time.Second, RetryMax: 10 * time.Minute,
-	Batch: 20, Rounds: 5, Part: (*core.CheckStatesSchedulePartForTest(&delivery.CheckStatesProductionForTest)),
+	Batch: 20, Rounds: 5, Part: (*core.CheckStatesSchedulePartForTest(&api.CheckStatesProductionForTest)),
 })
 
 func NewSettlerServer(t *testing.T, database *store.Store) (*api.ServerForTest, *apitest.GitHubTrap) {
@@ -49,7 +48,7 @@ type CheckStatesRig struct {
 	Issue        string
 	Verification string
 	Callers      *store.LeaseCallers
-	Settler      *delivery.CheckStatesSettlerForTest
+	Settler      *api.CheckStatesSettlerForTest
 }
 
 func NewCheckStatesRig(t *testing.T, verification string) *CheckStatesRig {
@@ -80,21 +79,21 @@ func NewCheckStatesRigOf(t *testing.T, verification string, options apitest.Chec
 	return r
 }
 
-func (r *CheckStatesRig) NewSettler(t *testing.T, caller string) *delivery.CheckStatesSettlerForTest {
+func (r *CheckStatesRig) NewSettler(t *testing.T, caller string) *api.CheckStatesSettlerForTest {
 	t.Helper()
 	return r.SettlerOf(t, (*api.ServerDepsForTest(r.Served)), caller, core.CheckStatesHooksForTest{})
 }
 
-func (r *CheckStatesRig) SettlerOf(t *testing.T, deps core.Deps, caller string, hooks core.CheckStatesHooksForTest) *delivery.CheckStatesSettlerForTest {
+func (r *CheckStatesRig) SettlerOf(t *testing.T, deps core.Deps, caller string, hooks core.CheckStatesHooksForTest) *api.CheckStatesSettlerForTest {
 	t.Helper()
 	leases, err := r.Callers.For(caller)
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	return delivery.NewCheckStatesSettlerForTest(deps, leases, CheckStatesTestSchedule, hooks)
+	return api.NewCheckStatesSettlerForTest(deps, leases, CheckStatesTestSchedule, hooks)
 }
 
-func (r *CheckStatesRig) CountedSettler(t *testing.T, caller string) (*delivery.CheckStatesSettlerForTest, *apitest.StatementCounter) {
+func (r *CheckStatesRig) CountedSettler(t *testing.T, caller string) (*api.CheckStatesSettlerForTest, *apitest.StatementCounter) {
 	t.Helper()
 	counter := &apitest.StatementCounter{}
 	var options apitest.SettlerServerOptions
@@ -139,7 +138,7 @@ func SettleOwed(t *testing.T, rig *CheckStatesRig) []apitest.CheckStatesEvent {
 	return SettleOwedBy(t, rig.Database, rig.Settler)
 }
 
-func SettleOwedBy(t *testing.T, database *store.Store, settler *delivery.CheckStatesSettlerForTest) []apitest.CheckStatesEvent {
+func SettleOwedBy(t *testing.T, database *store.Store, settler *api.CheckStatesSettlerForTest) []apitest.CheckStatesEvent {
 	t.Helper()
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	after := apitest.LastEventID(t, database)
@@ -148,7 +147,7 @@ func SettleOwedBy(t *testing.T, database *store.Store, settler *delivery.CheckSt
 			t.Errorf("20 passes of the settler left %d marks due", apitest.DueCheckStateMarks(t, database))
 			break
 		}
-		delivery.CheckStatesSettlerPassForTest(settler, ctx)
+		api.CheckStatesSettlerPassForTest(settler, ctx)
 	}
 	return apitest.CheckStateEventsAfter(t, database, after)
 }

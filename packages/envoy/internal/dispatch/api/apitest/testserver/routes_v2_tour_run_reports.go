@@ -10,8 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -72,7 +71,7 @@ func runReportTourSteps() []TourStep {
 				case operation.method == http.MethodGet:
 					return TourRequest{Path: names, As: worker}
 				case operation.pattern == run+"/report-returns/{receipt}":
-					return TourRequest{Path: names, As: daemon, Body: issues.RunReportReturnInputForTest{Reason: "The supplied head is no longer current"}}
+					return TourRequest{Path: names, As: daemon, Body: api.RunReportReturnInputForTest{Reason: "The supplied head is no longer current"}}
 				default:
 					return TourRequest{Path: names, As: daemon}
 				}

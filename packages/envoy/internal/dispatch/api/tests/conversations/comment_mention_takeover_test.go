@@ -16,8 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -51,7 +50,7 @@ func takeOverServer(t *testing.T) (*apitest.TakeOverListener, *takeOverTries, ht
 	}))
 	testcleanup.Add(t, front.Close)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: front.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		EnvoyURL: front.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest,
 	})
 	return listener, tries, handler, database
 }
@@ -207,7 +206,7 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	}))
 	defer listener.Close()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ended sessions", "before")
 
@@ -254,11 +253,11 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	if len(tries) > 0 {
 		took = tries[len(tries)-1].Sub(tries[0])
 	}
-	if took > conversations.ListenerTakeoverWindowForTest {
+	if took > api.ListenerTakeoverWindowForTest {
 		t.Fatalf("the comment mentioning %d ended sessions had its mentions make their listener tries over %v, want within %v: "+
 			"each mention waited out its own %v take-over window one after another, so the wait grows with every "+
 			"mention and the dispatch CLI's %v abort fires after the comment committed",
-			len(ended), took, conversations.ListenerTakeoverWindowForTest, conversations.ListenerTakeoverWindowForTest, clientAbort)
+			len(ended), took, api.ListenerTakeoverWindowForTest, api.ListenerTakeoverWindowForTest, clientAbort)
 	}
 }
 
@@ -431,7 +430,7 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 	}))
 	defer listener.Close()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Refused sends", "before")
 

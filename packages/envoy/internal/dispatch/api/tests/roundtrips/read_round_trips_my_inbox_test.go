@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 )
 
@@ -27,7 +27,7 @@ func TestMyInboxTakesAsManyRoundTripsForAThousandItemsAsForOne(t *testing.T) {
 			})
 			response, read := rig.Request(t, target, true)
 			apitest.RequireTaken(t, "read my Inbox", response, http.StatusOK)
-			body := apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, response)
+			body := apitest.DecodeBody[api.MeInboxForTest](t, response)
 			if len(body.Items) < n || body.Total == nil || *body.Total != len(body.Items) {
 				t.Fatalf("GET %s listed %d items of the total %v, want all of at least %d", target, len(body.Items), body.Total, n)
 			}

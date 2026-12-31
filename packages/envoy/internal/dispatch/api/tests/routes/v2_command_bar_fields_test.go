@@ -10,8 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -116,7 +115,7 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 			t.Fatalf("search %q: status=%d body=%s", row.query, response.Code, response.Body.String())
 		}
 		var hit *displaymodel.SearchResult
-		for _, result := range apitest.DecodeBody[search.SearchResultsV2ForTest](t, response).Items {
+		for _, result := range apitest.DecodeBody[api.SearchResultsV2ForTest](t, response).Items {
 			if result.Kind == row.kind && result.ID == row.id {
 				hit = &result
 			}

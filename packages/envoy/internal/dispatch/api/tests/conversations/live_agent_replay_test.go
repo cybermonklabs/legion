@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -180,10 +179,10 @@ func (r *replayRig) endByDrop(t *testing.T) {
 	r.session.Answer(`{"v":1,"kind":"replay","n":1}`)
 	first := r.Open(t)
 	close(first.Gate)
-	agentFrameOf(t, first, access.AgentEventResponderForTest)
-	agentFrameOf(t, first, access.AgentEventReplayForTest)
+	agentFrameOf(t, first, api.AgentEventResponderForTest)
+	agentFrameOf(t, first, api.AgentEventReplayForTest)
 	r.proxy.Cut()
-	if reason := testserver.EndedReasonOf(t, first.Next(t, "the end of the view the drop ended"), "agent"); reason != access.LiveEndedBehindForTest {
+	if reason := testserver.EndedReasonOf(t, first.Next(t, "the end of the view the drop ended"), "agent"); reason != api.LiveEndedBehindForTest {
 		t.Fatalf("the view open when Dispatch's NATS connection dropped ended %q, want behind", reason)
 	}
 	r.proxy.Restore()
@@ -203,7 +202,7 @@ func (r *replayRig) endByOverflow(t *testing.T) {
 	r.session.Answer(`{"v":1,"kind":"replay","n":1}`)
 	first := r.Open(t)
 	const size = 512 << 10
-	frames := int64(access.AgentStreamBufferBytesForTest/size + 1)
+	frames := int64(api.AgentStreamBufferBytesForTest/size + 1)
 	count := r.source.newest()
 	for index := range frames {
 		r.session.Publish(t, paddedFrame(int(index), size))
@@ -220,7 +219,7 @@ func (r *replayRig) endByOverflow(t *testing.T) {
 			continue
 		}
 		requireLife()
-		if reason := testserver.EndedReasonOf(t, frame, "agent"); reason != access.LiveEndedBehindForTest {
+		if reason := testserver.EndedReasonOf(t, frame, "agent"); reason != api.LiveEndedBehindForTest {
 			t.Fatalf("the view that fell past its budget ended %q, want behind", reason)
 		}
 		return
@@ -268,11 +267,11 @@ func openHeld(t *testing.T, rig *replayRig) (*testserver.GatedStream, time.Time)
 	rig.session.Hold()
 	view := rig.Open(t)
 	close(view.Gate)
-	rig.fake.Set(rig.fake.Now().Add(access.AgentStreamReplayTimeoutForTest))
-	if data := agentFrameOf(t, view, access.AgentEventResponderForTest); data != `{"v":1,"responding":true}` {
+	rig.fake.Set(rig.fake.Now().Add(api.AgentStreamReplayTimeoutForTest))
+	if data := agentFrameOf(t, view, api.AgentEventResponderForTest); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the view's first frame has data %s, want the responder verdict of a session that answers", data)
 	}
-	return view, rig.fake.Now().Add(access.AgentStreamWatchIntervalForTest)
+	return view, rig.fake.Now().Add(api.AgentStreamWatchIntervalForTest)
 }
 
 func noReplayInTime(t *testing.T, rig *replayRig) {
@@ -285,24 +284,24 @@ func noReplayInTime(t *testing.T, rig *replayRig) {
 	rig.fake.AwaitArmedAt(t, "the view's next re-arm of the session", rearm)
 	rig.fake.Set(rearm)
 	switch first := view.Next(t, "the view's frame after its responder").(type) {
-	case access.LiveEnded:
+	case api.LiveEnded:
 		if first.Sub != "agent" {
 			t.Fatalf("ended = %+v, want the end of agent", first)
 		}
 		again := rig.Open(t)
 		close(again.Gate)
-		agentFrameOf(t, again, access.AgentEventResponderForTest)
-		if data := agentFrameOf(t, again, access.AgentEventReplayForTest); data != replay {
+		agentFrameOf(t, again, api.AgentEventResponderForTest)
+		if data := agentFrameOf(t, again, api.AgentEventReplayForTest); data != replay {
 			t.Fatalf("the view opened again after the relay ended the held one got the replay %s, want %s", data, replay)
 		}
 	case core.LiveAgentFrame:
-		if first.Sub != "agent" || first.Event != access.AgentEventReplayForTest {
+		if first.Sub != "agent" || first.Event != api.AgentEventReplayForTest {
 			t.Fatalf("the view got the session's %s %s with no replay before it", first.Event, first.Data)
 		}
 		if string(first.Data) != replay {
 			t.Fatalf("the view's replay has data %s, want %s", first.Data, replay)
 		}
-		if data := agentFrameOf(t, view, access.AgentEventFrameForTest); data != frame {
+		if data := agentFrameOf(t, view, api.AgentEventFrameForTest); data != frame {
 			t.Fatalf("the frame after the replay has data %s, want the frame the session published while its replay was held", data)
 		}
 	default:
@@ -317,16 +316,16 @@ func emptyHistory(t *testing.T, rig *replayRig) {
 	rig.session.Answer("")
 	view := rig.Open(t)
 	close(view.Gate)
-	if data := agentFrameOf(t, view, access.AgentEventResponderForTest); data != `{"v":1,"responding":true}` {
+	if data := agentFrameOf(t, view, api.AgentEventResponderForTest); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the view's first frame has data %s, want the responder verdict of a session that answers", data)
 	}
 	rig.session.Publish(t, agentstream.Frame(first))
-	if data := agentFrameOf(t, view, access.AgentEventFrameForTest); data != first {
+	if data := agentFrameOf(t, view, api.AgentEventFrameForTest); data != first {
 		t.Fatalf("the view's frame after the empty history has data %s, want the session's first frame", data)
 	}
-	rig.fake.Set(rig.fake.Now().Add(access.AgentStreamReplayTimeoutForTest))
+	rig.fake.Set(rig.fake.Now().Add(api.AgentStreamReplayTimeoutForTest))
 	rig.session.Publish(t, agentstream.Frame(second))
-	if data := agentFrameOf(t, view, access.AgentEventFrameForTest); data != second {
+	if data := agentFrameOf(t, view, api.AgentEventFrameForTest); data != second {
 		t.Fatalf("the view's frame after agentStreamReplayTimeout has data %s, want the session's second frame", data)
 	}
 }
@@ -337,7 +336,7 @@ func sessionLeaves(t *testing.T, rig *replayRig) {
 	rig.publishHeld(t, agentstream.Frame(`{"v":1,"kind":"message","seq":1}`))
 	rig.session.leave(t)
 	rig.fake.AwaitArmedAt(t, "the view's next re-arm of the session", rearm)
-	next := rearm.Add(access.AgentStreamWatchIntervalForTest)
+	next := rearm.Add(api.AgentStreamWatchIntervalForTest)
 	before := armedCountAt(rig.fake, next)
 	rig.fake.Set(rearm)
 	first := testwait.Until(t, "the view's frame after the re-arm that found nobody listening, or its next re-arm armed",
@@ -356,13 +355,13 @@ func sessionLeaves(t *testing.T, rig *replayRig) {
 			t.Fatalf("the held view was not ended at the re-arm that found nobody listening on the session's control subject")
 		}
 	}
-	ended, ok := first.(access.LiveEnded)
+	ended, ok := first.(api.LiveEnded)
 	if !ok || ended.Sub != "agent" {
 		t.Fatalf("frame = %+v, want the end of agent", first)
 	}
 	again := rig.start(t)
 	close(again.Gate)
-	if data := agentFrameOf(t, again, access.AgentEventResponderForTest); data != `{"v":1,"responding":false}` {
+	if data := agentFrameOf(t, again, api.AgentEventResponderForTest); data != `{"v":1,"responding":false}` {
 		t.Fatalf("the view opened again after the session left has data %s, want the responder answer of false", data)
 	}
 }

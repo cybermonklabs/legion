@@ -289,7 +289,7 @@ func (m *structuralMethods) allocate() map[types.Object]string {
 	slices.SortFunc(seeds, func(a, b *types.Func) int { return cmp.Compare(a.Pos(), b.Pos()) })
 	seen := make(map[*types.Func]bool)
 	used := make(map[string]bool)
-	if m.serverMethods() {
+	if m.movingServer() {
 		used["Server"] = true
 	}
 	names := make(map[types.Object]string)

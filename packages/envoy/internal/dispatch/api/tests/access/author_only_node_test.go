@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -114,9 +112,9 @@ func (c *credentialReads) edges(direction, address string) []string {
 	return apitest.EdgeEnds(apitest.DecodeBody[model.GraphReferences](c.t, response).Edges)
 }
 
-func (c *credentialReads) Lenses(on string) graph.NodeLensesForTest {
+func (c *credentialReads) Lenses(on string) api.NodeLensesForTest {
 	c.t.Helper()
-	return apitest.DecodeBody[graph.NodeLensesForTest](c.t, c.ok("/api/v1/lenses?on="+url.QueryEscape(on)))
+	return apitest.DecodeBody[api.NodeLensesForTest](c.t, c.ok("/api/v1/lenses?on="+url.QueryEscape(on)))
 }
 
 func (c *credentialReads) node(address string) model.GraphNode {
@@ -180,9 +178,9 @@ func requireSamePage(t *testing.T, what string, got, want keptPage) {
 	}
 }
 
-func lensReadLines(read graph.NodeLensesForTest) []string {
+func lensReadLines(read api.NodeLensesForTest) []string {
 	lines := []string{"on " + read.On.Kind + " " + read.On.Address + " " + read.On.State + "/" + read.On.Visibility}
-	lens := func(prefix string, held graph.LensReadForTest) {
+	lens := func(prefix string, held api.LensReadForTest) {
 		kind, on := "none", "none"
 		if held.Kind != nil {
 			kind = held.Kind.ID
@@ -217,7 +215,7 @@ func lensReadLines(read graph.NodeLensesForTest) []string {
 	return lines
 }
 
-func findingAddresses(findings []graph.LensFindingReadForTest) []string {
+func findingAddresses(findings []api.LensFindingReadForTest) []string {
 	addresses := make([]string, len(findings))
 	for index, finding := range findings {
 		addresses[index] = finding.Address
@@ -225,7 +223,7 @@ func findingAddresses(findings []graph.LensFindingReadForTest) []string {
 	return addresses
 }
 
-func riskAddresses(lenses []graph.LensReadForTest) []string {
+func riskAddresses(lenses []api.LensReadForTest) []string {
 	var addresses []string
 	for _, lens := range lenses {
 		for _, risk := range lens.Risks {
@@ -308,7 +306,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		t.Fatalf("the project lens answers %+v, want one project finding", project)
 	}
 	projectFinding := project.Findings[0]
-	projectRisk := apitest.DecodeBody[issues.RiskWrittenForTest](t, created("the project risk", rig.Post("/risks", map[string]any{
+	projectRisk := apitest.DecodeBody[api.RiskWrittenForTest](t, created("the project risk", rig.Post("/risks", map[string]any{
 		"lens": project.Address, "heading": "The migration locks the table.", "early_warning": "Writes queue.",
 		"prevention": "Build the index concurrently.",
 	}, alice), http.StatusCreated))
@@ -318,7 +316,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	if chained.Visibility != graphstore.VisibilityProject || chained.TriggeredBy == nil || *chained.TriggeredBy != project.Address {
 		t.Fatalf("the second project lens answers %+v, want a project lens triggered by %s", chained, project.Address)
 	}
-	projectConstraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, created("the project constraint", rig.Post("/constraints",
+	projectConstraint := apitest.DecodeBody[api.ConstraintReadForTest](t, created("the project constraint", rig.Post("/constraints",
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, alice), http.StatusCreated))
 	created("the requirement's constrained_by to the project constraint", rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
 		"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": projectConstraint.Address,
@@ -335,7 +333,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	read := func(reads *credentialReads) keptPage {
 		t.Helper()
 		page := keptPage{references: map[string][]string{}, counts: map[string]int{}}
-		for _, row := range apitest.DecodeBody[issues.IssueConstraintsForTest](t, reads.ok("/api/v1/issues/"+rig.Issue+"/constraints")).Constraints {
+		for _, row := range apitest.DecodeBody[api.IssueConstraintsForTest](t, reads.ok("/api/v1/issues/"+rig.Issue+"/constraints")).Constraints {
 			page.constraints = append(page.constraints, row.Address)
 		}
 		page.specLines = lensReadLines(reads.Lenses(rig.Spec))
@@ -367,13 +365,13 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		"verdict": hiddenLensVerdict, "triggered_by": project.Address, "visibility": graphstore.VisibilityAuthor,
 	})
 	t.Logf("alice's cookie writes her lens: %+v", hiddenLens)
-	hiddenFinding := apitest.DecodeBody[issues.LensFindingForTest](t, created("her finding", rig.Post(apitest.NodePath(graphstore.KindLens+"/"+project.ID, "findings"),
+	hiddenFinding := apitest.DecodeBody[api.LensFindingForTest](t, created("her finding", rig.Post(apitest.NodePath(graphstore.KindLens+"/"+project.ID, "findings"),
 		map[string]any{"text": hiddenFindingText, "visibility": graphstore.VisibilityAuthor}, alice), http.StatusCreated))
-	hiddenRisk := apitest.DecodeBody[issues.RiskWrittenForTest](t, created("her risk", rig.Post("/risks", map[string]any{
+	hiddenRisk := apitest.DecodeBody[api.RiskWrittenForTest](t, created("her risk", rig.Post("/risks", map[string]any{
 		"lens": hiddenLens.Address, "heading": hiddenRiskHeading, "early_warning": "The disk alarm fires.",
 		"prevention": "Cap the cache.", "visibility": graphstore.VisibilityAuthor,
 	}, alice), http.StatusCreated))
-	hiddenConstraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, created("her constraint", rig.Post("/constraints", map[string]any{
+	hiddenConstraint := apitest.DecodeBody[api.ConstraintReadForTest](t, created("her constraint", rig.Post("/constraints", map[string]any{
 		"standard": hiddenConstraintRule, "reference": "Her own notes, page two.", "visibility": graphstore.VisibilityAuthor,
 	}, alice), http.StatusCreated))
 	for name, visibility := range map[string]string{
@@ -384,7 +382,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 			t.Fatalf("%s answers visibility %q, want author", name, visibility)
 		}
 	}
-	pointed := apitest.DecodeBody[issues.PointerWrittenForTest](t, created("the requirement's constrained_by to her constraint",
+	pointed := apitest.DecodeBody[api.PointerWrittenForTest](t, created("the requirement's constrained_by to her constraint",
 		rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
 			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": hiddenConstraint.Address,
 		}, alice), http.StatusOK))
@@ -463,7 +461,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	if aliceFindings == nil {
 		t.Fatalf("alice's lens read of the project lens answers no lens")
 	}
-	for name, findings := range map[string][]graph.LensFindingReadForTest{
+	for name, findings := range map[string][]api.LensFindingReadForTest{
 		"of the spec": aliceProject.Findings, "of the project lens": aliceFindings.Findings,
 	} {
 		if got, want := findingAddresses(findings), []string{projectFinding.Address, hiddenFinding.Address}; !slices.Equal(got, want) {
@@ -553,13 +551,13 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}
 	}
 
-	trailing := apitest.DecodeBody[issues.LensFindingForTest](t, created("a second project finding, after hers", rig.Post(apitest.NodePath(graphstore.KindLens+"/"+project.ID, "findings"),
+	trailing := apitest.DecodeBody[api.LensFindingForTest](t, created("a second project finding, after hers", rig.Post(apitest.NodePath(graphstore.KindLens+"/"+project.ID, "findings"),
 		map[string]any{"text": trailingFindingText}, alice), http.StatusCreated))
 	if trailing.Visibility != graphstore.VisibilityProject {
 		t.Fatalf("the second project finding answers %+v, want it project-visible", trailing)
 	}
 	keyed := map[string]int64{}
-	for _, finding := range []issues.LensFindingForTest{projectFinding, hiddenFinding, trailing} {
+	for _, finding := range []api.LensFindingForTest{projectFinding, hiddenFinding, trailing} {
 		var key int64
 		if err := rig.Database.Pool.QueryRow(ctx, `
 			select max(seq) from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
@@ -568,13 +566,13 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}
 		keyed[finding.Address] = key
 	}
-	findingsOf := func(reads *credentialReads) map[string][]graph.LensFindingReadForTest {
+	findingsOf := func(reads *credentialReads) map[string][]api.LensFindingReadForTest {
 		t.Helper()
 		onLens := reads.Lenses(project.Address).Lens
 		if onLens == nil {
 			t.Fatalf("%s's lens read of the project lens answers no lens", reads.name)
 		}
-		return map[string][]graph.LensFindingReadForTest{
+		return map[string][]api.LensFindingReadForTest{
 			"of the spec":         testserver.LensNamed(t, reads.Lenses(rig.Spec).Lenses, project.Address).Findings,
 			"of the project lens": onLens.Findings,
 		}

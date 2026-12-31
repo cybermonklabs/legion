@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,7 +39,7 @@ import (
 
 func publishedBy(t *testing.T, deps core.Deps) []contracts.Envelope {
 	t.Helper()
-	recorder, ok := deps.AgentPublisher.(*conversations.AgentPublishRecorder)
+	recorder, ok := deps.AgentPublisher.(*api.AgentPublishRecorder)
 	if !ok {
 		t.Fatalf("the test server publishes through %T, not a recorder", deps.AgentPublisher)
 	}
@@ -121,8 +120,8 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 		"body": "Can you pick up the deploy?", "delivery": "steer",
 	}, "alice")
 	message := requireCreatedMessage(t, response)
-	if err := testserver.RelayOnce(t, exiting, database, message.ID); !errors.Is(err, conversations.ErrQueuedPublishNotStartedAtExitForTest) {
-		t.Fatalf("the exiting process's relay answered %v, want the exit cutoff %v", err, conversations.ErrQueuedPublishNotStartedAtExitForTest)
+	if err := testserver.RelayOnce(t, exiting, database, message.ID); !errors.Is(err, api.ErrQueuedPublishNotStartedAtExitForTest) {
+		t.Fatalf("the exiting process's relay answered %v, want the exit cutoff %v", err, api.ErrQueuedPublishNotStartedAtExitForTest)
 	}
 	if got := testserver.MessageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
 		got[0].State != model.DeliveryStatePending || got[0].SessionID != "ghost" || got[0].Error != nil ||

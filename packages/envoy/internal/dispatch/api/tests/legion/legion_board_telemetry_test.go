@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -600,7 +599,7 @@ func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 	hub.PassQuiet(t)
 	requireTelemetryAlone(t, alice, "INFRA became public again", public)
 	hub.Settle(t)
-	bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	bob.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
 	bob.Refusal(t, "", "INVALID_FRAME")
 }
 
@@ -794,7 +793,7 @@ func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testi
 	hub.PassQuiet(t)
 	alice.Delta(t, "board")
 	hub.Settle(t)
-	bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	bob.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
 	bob.Refusal(t, "", "INVALID_FRAME")
 }
 

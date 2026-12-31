@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -105,7 +104,7 @@ func deliveryWriteRoutes() map[string]string {
 		name := route.Method + " " + route.Pattern
 		var why []string
 		for _, request := range routeRequestTypes(route) {
-			if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[conversations.EditCommentInputForTest]() {
+			if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[api.EditCommentInputForTest]() {
 				why = append(why, "its request is "+request.Name())
 			}
 			for _, member := range deliveryMembersOf(request) {

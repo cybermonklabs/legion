@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -55,7 +54,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 				started <- running
 				return running, nil
 			}})
-			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{TestHooks: true, LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: bound}}, nil)
+			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{TestHooks: true, LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: bound}}, nil)
 			testcleanup.Add(t, func() { close(release) })
 			client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 			client.Send(t, testserver.LiveSubscribe("e", testserver.EventsView(), ""))

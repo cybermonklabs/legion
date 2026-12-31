@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -37,7 +37,7 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("list admission blocks: %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeStrict[apiMoveLegion.LegionAdmissionBlocksResponseForTest](t, response)
+	answer := apitest.DecodeStrict[api.LegionAdmissionBlocksResponseForTest](t, response)
 	want := []string{apitest.BrokerTestProject, "EMPTY", apitest.PrivateTestProject}
 	if len(answer.Projects) != len(want) {
 		t.Fatalf("admission projects: %s", response.Body.String())
@@ -99,7 +99,7 @@ func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 	if !strings.Contains(inside.Body.String(), hidden) {
 		t.Fatalf("owner admission control lacks %s: %s", hidden, inside.Body)
 	}
-	whole := apitest.DecodeBody[apiMoveLegion.LegionAdmissionBlocksResponseForTest](t, inside).Projects
+	whole := apitest.DecodeBody[api.LegionAdmissionBlocksResponseForTest](t, inside).Projects
 	if len(whole) != 2 {
 		t.Fatalf("the owner of both projects gets %d admission blocks, want 2: %s", len(whole), inside.Body)
 	}
@@ -114,7 +114,7 @@ func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 		strings.Contains(outside.Body.String(), `"project":"`+apitest.PrivateTestProject+`"`) {
 		t.Errorf("admission blocks expose a hidden project or lose visible work: %s", outside.Body)
 	}
-	held := apitest.DecodeBody[apiMoveLegion.LegionAdmissionBlocksResponseForTest](t, outside).Projects
+	held := apitest.DecodeBody[api.LegionAdmissionBlocksResponseForTest](t, outside).Projects
 	if len(held) != 1 || held[0].Admission == nil || held[0].Admission.P0Holders == nil || *held[0].Admission.P0Holders != 1 || held[0].ObservedAt != nil {
 		t.Errorf("want one admission block with one P0 holder and no time: %s", outside.Body)
 	}

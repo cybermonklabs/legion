@@ -11,10 +11,10 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -70,7 +70,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 		t.Fatal("the head's write marked nothing, want the issue owed")
 	}
 
-	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 	if !ran || failed || owed {
 		t.Fatalf("the refused settle answered ran=%v failed=%v owed=%v, want ran, no failure and nothing owed", ran, failed, owed)
 	}
@@ -83,21 +83,21 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 	if holdsPublishedSet(t, rig.Database, rig.Issue, apitest.CiJobRepository, refusedHead) {
 		t.Fatal("the refused settle stored a set of checks, want nothing stored")
 	}
-	delivery.CheckStatesSettlerPassForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()))
+	api.CheckStatesSettlerPassForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()))
 	if left := apitest.MarksOf(t, rig.Database, rig.Issue); left != 0 {
 		t.Fatalf("%d marks of %s are left after the next pass, want none", left, rig.Issue)
 	}
 
 	rig.Owe(t, rig.Issue)
 	wroteAfter := false
-	(*core.CheckStatesHooksAfterMarksForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
+	(*core.CheckStatesHooksAfterMarksForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
 		if !wroteAfter {
 			wroteAfter = true
 			rig.Owe(t, issue)
 		}
 	}
-	more, err := delivery.CheckStatesSettlerSettleRoundForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
-	(*core.CheckStatesHooksAfterMarksForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
+	more, err := api.CheckStatesSettlerSettleRoundForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	(*core.CheckStatesHooksAfterMarksForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
 	if err != nil || !more {
 		t.Fatalf("the refused round answered more=%v, %v; want the mark written after its read left due", more, err)
 	}
@@ -135,7 +135,7 @@ func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 				t.Fatal("the head's write marked nothing, want the issue owed")
 			}
 
-			ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), bare)
+			ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), bare)
 			left := apitest.MarksOf(t, rig.Database, bare)
 			switch {
 			case !ran || owed:
@@ -179,19 +179,19 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	}
 
 	for range 3 {
-		delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
+		api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	}
 	if got := refusals(); got != 1 {
 		t.Fatalf("three passes over an issue whose unpublished states Postgres refuses made %d refused writes, want 1", got)
 	}
-	owed, err := delivery.CheckStatesSettlerOwedIssuesForTest(rig.Settler, ctx)
+	owed, err := api.CheckStatesSettlerOwedIssuesForTest(rig.Settler, ctx)
 	if err != nil {
 		t.Fatalf("read the owed issues: %v", err)
 	}
 	if slices.Contains(owed, rig.Issue) {
 		t.Fatalf("owedIssues names the refused %s with no mark of it (%v), want it left out", rig.Issue, owed)
 	}
-	if ran, failed, _ := delivery.CheckStatesSettlerSettleForTest(rig.Settler, ctx, rig.Issue); !ran || failed {
+	if ran, failed, _ := api.CheckStatesSettlerSettleForTest(rig.Settler, ctx, rig.Issue); !ran || failed {
 		t.Fatalf("a settle of the held %s with no mark answered ran=%v failed=%v, want one that ran and did not fail", rig.Issue, ran, failed)
 	}
 	if got := refusals(); got != 1 {
@@ -199,7 +199,7 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	}
 
 	rig.Owe(t, rig.Issue)
-	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
+	api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	if got := refusals(); got != 2 {
 		t.Fatalf("a pass after a new mark of %s made %d refused writes in all, want 2: a mark settles a refused issue again", rig.Issue, got)
 	}
@@ -228,20 +228,20 @@ func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
 		end $$`)
 	rig.Exec(t, `create trigger refuse_check_states before insert or update on check_states
 		for each row execute function refuse_check_states()`)
-	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
-	if !delivery.RefusedIssuesHoldsForTest(delivery.CheckStatesSettlerRefusedForTest(rig.Settler), rig.Issue) {
+	api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
+	if !api.RefusedIssuesHoldsForTest(api.CheckStatesSettlerRefusedForTest(rig.Settler), rig.Issue) {
 		t.Fatalf("a settle refused for good left %s unheld, want it held as refused", rig.Issue)
 	}
 
 	rig.Exec(t, `drop trigger refuse_check_states on check_states`)
 	rig.Owe(t, rig.Issue)
-	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
+	api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	if n := unpublished(); n != 0 {
 		t.Fatalf("a marked settle once Postgres takes the rows left %d unpublished states of %s, want 0", n, rig.Issue)
 	}
 
 	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.Issue)
-	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
+	api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	if n := unpublished(); n != 0 {
 		t.Fatalf("a pass with no mark after %s's settle stored left %d unpublished states, want 0: the store did not release it", rig.Issue, n)
 	}

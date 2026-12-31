@@ -9,8 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +26,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			for _, sent := range identifierForms("turn-plain") {
 				message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 				apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: sent}, "alice")
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: sent}, "alice")
 				apitest.WantStatus(t, "interrupt", response, http.StatusOK)
 				if got := apitest.StoredText(t, database, "the withdrawal's turn", `select payload->>'turn_id' from events where type = 'message.withdrawn' and payload->>'message_id' = $1`, message.ID); got != sent {
 					t.Errorf("turn = %q, want %q", got, sent)

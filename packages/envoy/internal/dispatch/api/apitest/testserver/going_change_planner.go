@@ -7,24 +7,24 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func (w CommandWitness) Ask(t *testing.T, input going.GoingRunInputForTest) string {
+func (w CommandWitness) Ask(t *testing.T, input api.GoingRunInputForTest) string {
 	t.Helper()
 	res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, input, "")
 	apitest.RequireCommandStatus(t, "start a command-bar run", res, http.StatusCreated)
 	return apitest.CommandBarRuns + "/" + apitest.DecodeBody[struct{ ID string }](t, res).ID
 }
 
-func (w CommandWitness) Reaches(t *testing.T, path, state string) going.GoingRunWithPlanForTest {
+func (w CommandWitness) Reaches(t *testing.T, path, state string) api.GoingRunWithPlanForTest {
 	t.Helper()
-	return testwait.Until(t, "the run to be "+state, func() (going.GoingRunWithPlanForTest, bool) {
+	return testwait.Until(t, "the run to be "+state, func() (api.GoingRunWithPlanForTest, bool) {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-		run := apitest.DecodeBody[going.GoingRunWithPlanForTest](t, res)
+		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
 		if run.State == "failed" && state != "failed" {
 			t.Fatalf("the run failed: %s", res.Body)
 		}
@@ -52,7 +52,7 @@ func (w CommandWitness) Approve(t *testing.T, path string) {
 	apitest.RequireCommandStatus(t, "approve the plan", w.Review(t, path, *plan, ticks...), http.StatusOK)
 }
 
-func (w CommandWitness) RequireRowsDone(t *testing.T, run going.GoingRunWithPlanForTest, count int) {
+func (w CommandWitness) RequireRowsDone(t *testing.T, run api.GoingRunWithPlanForTest, count int) {
 	t.Helper()
 	if len(run.Plan.Rows) != count {
 		t.Fatalf("plan = %+v, want %d rows", run.Plan, count)

@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -123,8 +123,8 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 		}
 	}
 	report, err := convertPremortem(ctx, database, *issue, *artifact, entries, *dryRun)
-	var refusedMap *documents.PremortemMapError
-	var refusedDocument *documents.PremortemDocumentError
+	var refusedMap *api.PremortemMapError
+	var refusedDocument *api.PremortemDocumentError
 	switch {
 	case errors.As(err, &refusedMap) && refusedMap.Entry == 0:
 		fmt.Fprintf(errOut, "premortem-convert: %s: risk %d has no line: %s\n", *mapFile, refusedMap.Risk, refusedMap.Problem)
@@ -148,18 +148,18 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 	return 0
 }
 
-func convertPremortem(ctx context.Context, database *store.Store, issue, artifact string, entries []documents.PremortemEntry, dryRun bool) (documents.PremortemReport, error) {
-	var report documents.PremortemReport
+func convertPremortem(ctx context.Context, database *store.Store, issue, artifact string, entries []api.PremortemEntry, dryRun bool) (api.PremortemReport, error) {
+	var report api.PremortemReport
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		report, _, err = documents.ConvertPremortem(ctx, tx, documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, issue, artifact, entries, dryRun)
+		report, _, err = api.ConvertPremortem(ctx, tx, api.PremortemConverter, api.PremortemConverter, model.ServerReader, issue, artifact, entries, dryRun)
 		return err
 	})
 	return report, err
 }
 
-func parsePreventedBy(text string) ([]documents.PremortemEntry, []int, error) {
-	var entries []documents.PremortemEntry
+func parsePreventedBy(text string) ([]api.PremortemEntry, []int, error) {
+	var entries []api.PremortemEntry
 	var lines []int
 	for index, line := range strings.Split(text, "\n") {
 		number := index + 1
@@ -193,7 +193,7 @@ func parsePreventedBy(text string) ([]documents.PremortemEntry, []int, error) {
 		if strings.TrimSpace(fields[2]) == "" {
 			return nil, nil, fmt.Errorf("%d: the reason is blank: the third field says why the checks prevent the risk, or why none does", number)
 		}
-		entries = append(entries, documents.PremortemEntry{Risk: risk, Checks: checks, Reason: fields[2]})
+		entries = append(entries, api.PremortemEntry{Risk: risk, Checks: checks, Reason: fields[2]})
 		lines = append(lines, number)
 	}
 	return entries, lines, nil

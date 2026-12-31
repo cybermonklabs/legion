@@ -15,10 +15,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -77,11 +77,11 @@ func TestPreparedPullCheckRoute(t *testing.T) {
 		if status != http.StatusOK {
 			return
 		}
-		answer := apitest.DecodeBody[legion.PreparedPullCheckResultForTest](t, response)
+		answer := apitest.DecodeBody[api.PreparedPullCheckResultForTest](t, response)
 		if answer.Reason != reason || (answer.Pull != nil) != (reason == "prepared") {
 			t.Errorf("prepared pull answer = %s, want reason %q and pull only on success", response.Body, reason)
 		}
-		if answer.Pull != nil && *answer.Pull != (legion.PreparedPullForTest{Repository: apitest.PreparedFixtureRepo, Number: 47, Branch: branch, Head: preparedFixtureHead, BaseRef: "main"}) {
+		if answer.Pull != nil && *answer.Pull != (api.PreparedPullForTest{Repository: apitest.PreparedFixtureRepo, Number: 47, Branch: branch, Head: preparedFixtureHead, BaseRef: "main"}) {
 			t.Fatalf("prepared pull = %+v, want acme/widgets#47 at %s on %s targeting main", answer.Pull, preparedFixtureHead, branch)
 		}
 	}

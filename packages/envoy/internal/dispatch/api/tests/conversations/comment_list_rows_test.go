@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -121,7 +120,7 @@ func claimCommentDelivery(t *testing.T, served *api.ServerForTest, issue, commen
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := conversations.OpenCommentDeliveryAttemptForTest(ctx, tx, model.Comment{ID: comment, IssueKey: &issue}, conversations.ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
+	if _, err := api.OpenCommentDeliveryAttemptForTest(ctx, tx, model.Comment{ID: comment, IssueKey: &issue}, api.ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
 		t.Fatalf("claim the delivery attempt: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1012,7 +1011,7 @@ func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
 	request := strings.Repeat("x", 1<<20)
 	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: request[10:20], Filter: request[30:40]})
 	kept := core.NewCommentListForTest(core.CommentListStampForTest{}, time.Time{}, nil, nil)
-	cache := conversations.NewCommentListCacheForTest(1 << 20)
+	cache := api.NewCommentListCacheForTest(1 << 20)
 	core.CommentListCachePutForTest(cache, key, kept)
 	entry := core.CommentListCacheOrderForTest(cache).Front().Value.(*core.CommentListEntryForTest)
 	for name, stored := range map[string]string{"owner": core.CommentListKeyOwnerForTest(core.CommentListEntryKeyForTest(entry)), "filter": core.CommentListKeyFilterForTest(core.CommentListEntryKeyForTest(entry))} {
@@ -1105,7 +1104,7 @@ func TestACommentListsCompressedAnswerInflatesToItsPlainAnswer(t *testing.T) {
 func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T) {
 	t.Parallel()
 	const limit = 1 << 20
-	cache := conversations.NewCommentListCacheForTest(limit)
+	cache := api.NewCommentListCacheForTest(limit)
 
 	encoded := append(make([]byte, 0, 64<<10), `{"id":"00000000-0000-0000-0000-000000000001"}`...)
 	row := core.NewCommentListRowForTest(core.CommentListRowFieldsForTest{Id: "00000000-0000-0000-0000-000000000001", Encoded: encoded})

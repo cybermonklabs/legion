@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
@@ -255,7 +255,7 @@ func TestStalePushRegistrationDoesNotReplaceNewerSession(t *testing.T) {
 	requireGeneration("alice", 8)
 	if err := pushstore.Put(t.Context(), database.Pool, pushstore.Subscription{
 		Endpoint: apitest.PushTestEndpoint, Login: "alice", SessionGeneration: 7, Origin: apitest.TestServerURL,
-	}, apitest.TestServerURL, nil, platform.PushWaitingIDsForTest); err != nil {
+	}, apitest.TestServerURL, nil, api.PushWaitingIDsForTest); err != nil {
 		t.Fatal(err)
 	}
 	requireGeneration("alice", 8)
@@ -277,7 +277,7 @@ func TestPushSubscriptionStorageErrorsDoNotDiscloseDeviceCredentials(t *testing.
 		Endpoint: "https://fcm.googleapis.com/push/error-test", Login: "alice",
 		P256dh: "test-public-key", Auth: "test-auth-secret", Origin: apitest.TestServerURL,
 	}
-	err := pushstore.Put(t.Context(), database.Pool, subscription, apitest.TestServerURL, nil, platform.PushWaitingIDsForTest)
+	err := pushstore.Put(t.Context(), database.Pool, subscription, apitest.TestServerURL, nil, api.PushWaitingIDsForTest)
 	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
 		t.Fatalf("expected the test trigger's error with SQLSTATE %s", pgerrcode.RaiseException)
 	}

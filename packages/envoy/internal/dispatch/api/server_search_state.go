@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func registerSearchState(s *server, deps core.Deps) {
@@ -16,10 +15,10 @@ func registerSearchState(s *server, deps core.Deps) {
 	// computed once here; it reads the build's commit, the identities of the embedder and of the
 	// hedge deployment, and the keep-warm's interval and the identity of the deployment it calls,
 	// and nothing else of Deps (searchPipelineInputsOf).
-	s.SearchPipeline = search.SearchPipelineVersion(search.SearchPipelineInputsOf(deps))
+	s.SearchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 }
 
 func registerSearchMetrics(s *server, deps core.Deps) {
-	s.SearchRecordFailures = search.RegisterSearchRecordFailures(deps.Metrics)
-	s.SearchDegraded = search.RegisterSearchDegraded(deps.Metrics)
+	s.SearchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.SearchDegraded = registerSearchDegraded(deps.Metrics)
 }

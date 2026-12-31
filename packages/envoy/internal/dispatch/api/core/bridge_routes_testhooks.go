@@ -282,10 +282,3 @@ func WriteEventCaptureIdsForTest(v *writeEventCapture) []int64 { return v.ids }
 func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { return v.observe }
 
 type ActorInputForTest = ActorInput
-
-// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-const MaintenanceSweepBatchForTest = MaintenanceSweepBatch
-
-var RequestKeyLoginForTest = RequestKeyLogin

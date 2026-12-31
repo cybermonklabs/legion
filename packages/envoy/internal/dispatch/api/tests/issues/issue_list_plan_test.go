@@ -14,10 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -33,10 +31,10 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 	keys := fixture.keys[:limit]
 	most := limit
 	if err := api.ServerInReadSnapshotForTest(fixture.server, t.Context(), func(tx pgx.Tx) error {
-		run, batch := issues.NewIssueRunForTest(keys), &pgx.Batch{}
-		issues.IssueRunQueueForTest(&run, batch)
+		run, batch := api.NewIssueRunForTest(keys), &pgx.Batch{}
+		api.IssueRunQueueForTest(&run, batch)
 		err := tx.SendBatch(t.Context(), batch).Close()
-		for _, part := range issues.IssueRunPartsForTest(&run) {
+		for _, part := range api.IssueRunPartsForTest(&run) {
 			for _, facts := range part {
 				most = max(most, len(core.IssueFactRowsRowsForTest(&facts)))
 			}
@@ -50,8 +48,8 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 		arguments       []any
 		joins, rows     int
 	}{
-		{"a run", issues.IssueFactsQueryForTest, []any{keys}, 6, most},
-		{"a block", issues.IssueRowsQueryForTest, []any{keys, false}, 1, limit},
+		{"a run", api.IssueFactsQueryForTest, []any{keys}, 6, most},
+		{"a block", api.IssueRowsQueryForTest, []any{keys, false}, 1, limit},
 	} {
 		plan, text := apitest.AnalyzePlan(t, fixture.database, read.statement, read.arguments...)
 		joins := 0
@@ -78,7 +76,7 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 func TestABlockReadsEachResolvedTableOnce(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	plan, text := apitest.AnalyzePlan(t, fixture.database, issues.IssueFactsQueryForTest, fixture.keys)
+	plan, text := apitest.AnalyzePlan(t, fixture.database, api.IssueFactsQueryForTest, fixture.keys)
 	for _, relation := range []string{"issue_resolved", "issue_links", "issue_components", "projects"} {
 		read := 0
 		for _, node := range plan.EveryNode() {
@@ -100,7 +98,7 @@ func TestABlockReadsEachResolvedTableOnce(t *testing.T) {
 func TestABlockReadsOpenAsksThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	plan := apitest.PlanWithoutSeqScans(t, fixture.database, issues.IssueFactsQueryForTest, fixture.keys)
+	plan := apitest.PlanWithoutSeqScans(t, fixture.database, api.IssueFactsQueryForTest, fixture.keys)
 	if explaintest.SeqScansRelation(t, plan, "asks") {
 		t.Fatalf("a run scans asks sequentially; want a search of asks_open:\n%s", plan)
 	}
@@ -111,7 +109,7 @@ func TestABlockReadsOpenAsksThroughTheirIndex(t *testing.T) {
 func TestABlockReadsCancelledClosesThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	plan := apitest.PlanWithoutSeqScans(t, fixture.database, issues.IssueFactsQueryForTest, fixture.keys)
+	plan := apitest.PlanWithoutSeqScans(t, fixture.database, api.IssueFactsQueryForTest, fixture.keys)
 	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan, "events_cancelled_close", "a run", explaintest.CondOptional)
 }
 
@@ -139,10 +137,10 @@ func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 		var text string
 		arguments := []any{fixture.keys, block.moved}
 		if block.generic {
-			reading := generic.explainPlanted(t, apitest.SpeedStatement{Sql: issues.IssueRowsQueryForTest, Arguments: arguments})
+			reading := generic.explainPlanted(t, apitest.SpeedStatement{Sql: api.IssueRowsQueryForTest, Arguments: arguments})
 			plan, text = reading.top, reading.plan
 		} else {
-			plan, text = apitest.AnalyzePlan(t, fixture.database, issues.IssueRowsQueryForTest, arguments...)
+			plan, text = apitest.AnalyzePlan(t, fixture.database, api.IssueRowsQueryForTest, arguments...)
 		}
 		reads, loops := 0, 0.0
 		for _, node := range plan.EveryNode() {
@@ -186,7 +184,7 @@ func TestAnAdvancesListingAtACutStepsIntoChildrenOncePerLevel(t *testing.T) {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 
-	bound, err := asof.Bind(issues.ListingTextsAtCutForTest(&issues.ListingTextsV1ForTest), cut)
+	bound, err := asof.Bind(api.ListingTextsAtCutForTest(&api.ListingTextsV1ForTest), cut)
 	if err != nil {
 		t.Fatalf("bind the listing to the cut %s: %v", cut, err)
 	}
@@ -224,7 +222,7 @@ func TestTheProjectListRunsNoSubqueryPerProject(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
 	viewer := model.Viewer{Open: true, Sees: []string{"LIST", "OTHER"}}
-	plan, text := apitest.AnalyzePlan(t, fixture.database, apiMoveAccess.ProjectListQueryForTest, access.VisibilityArgument(viewer))
+	plan, text := apitest.AnalyzePlan(t, fixture.database, api.ProjectListQueryForTest, access.VisibilityArgument(viewer))
 	for _, node := range plan.EveryNode() {
 		if node.Relationship == "SubPlan" {
 			t.Errorf("the project list runs %s as a subplan, want one grouped read for every project:\n%s", node.Name(), text)

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,9 +159,9 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	reply := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "attempt": 1, "body": "It can ship."}
 	followedThread := remark(t)
 	const threadFollower, askFollowerV1, askFollowerV2 = "session-probe-thread", "session-probe-follows-v1", "session-probe-follows-v2"
-	risks := make([]documents.PremortemEntry, 0, 11)
+	risks := make([]api.PremortemEntry, 0, 11)
 	for risk := range 11 {
-		risks = append(risks, documents.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
+		risks = append(risks, api.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
 	}
 	snoozedUntil := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
 

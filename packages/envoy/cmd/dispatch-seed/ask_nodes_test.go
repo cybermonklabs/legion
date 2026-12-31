@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -163,7 +163,7 @@ func resolutionText(t *testing.T, resolution model.AskResolution) string {
 func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	closedWithOpen, openWithWithdrawn, err := usecases.IssueAsksOwed(ctx, database)
+	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, database)
 	if err != nil {
 		t.Fatalf("ask api.IssueAsksOwed over the seeded database: %v", err)
 	}

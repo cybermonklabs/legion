@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -77,7 +76,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			if name == apitest.IntrospectionDocument && response.Code != http.StatusOK {
 				t.Errorf("%s: %s answered %d %s, want 200", token.Name, name, response.Code, response.Body.String())
 			}
-			if name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest {
+			if name == api.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest {
 				wantCut := "null"
 				if token.Cut != "" {
 					wantCut = `"` + token.Cut + `"`

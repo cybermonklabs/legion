@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -145,7 +144,7 @@ func (f ProjectAccessFixture) Search(t *testing.T, target, login string) apitest
 	var answer apitest.ProjectAccessAnswer
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, "/api/v2/") {
-		page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
 		results, answer.Total, answer.Reachable, answer.Degraded = page.Items, page.Total, page.Reachable, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)

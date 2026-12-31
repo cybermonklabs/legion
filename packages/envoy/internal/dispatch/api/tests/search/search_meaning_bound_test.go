@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -901,7 +900,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	checked := core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer)
 	var healthy *displaymodel.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
-		healthy = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		healthy = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	})
 	if healthy.Search != "meaning_and_keywords" || healthy.SearchNote != "" {
 		t.Fatalf("suggestions = %+v before the bound was shortened, want found by meaning and keywords", healthy)
@@ -911,7 +910,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	release := apitest.HoldMeaningStatements(t, database)
 	var suggestions *displaymodel.Suggestions
 	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
-		suggestions = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		suggestions = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	})
 	release()
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
@@ -1023,7 +1022,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	apitest.ProcessAllPending(t, database, embedder)
-	apiMoveSearch.RefreshEverySearchTermStats(context.Background(), database.Pool)
+	api.RefreshEverySearchTermStats(context.Background(), database.Pool)
 
 	sets := len((*core.SearchStatementsByKindsForTest))
 	texts, keywordTexts := map[string]string{}, map[string]bool{}

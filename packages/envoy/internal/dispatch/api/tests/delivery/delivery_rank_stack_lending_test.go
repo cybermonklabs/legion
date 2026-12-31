@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
@@ -44,7 +44,7 @@ func TestDeliveryRankOrderAnswersTheStackLendingTheCallerReads(t *testing.T) {
 	fromH := deliveryrank.StackLending{Issue: b1, PullRequest: deliveryrank.PullRequestRef{Repository: "acme/widgets", Number: 6},
 		Lender: h, LenderPullRequest: deliveryrank.PullRequestRef{Repository: "acme/widgets", Number: 3},
 		Stack: deliveryrank.StackRef{Repository: "acme/widgets", Number: 7, Trunk: "main"}, PassAt: passAt}
-	request := issues.DeliveryRankOrderRequestForTest{Issues: []string{b2, b1}}
+	request := api.DeliveryRankOrderRequestForTest{Issues: []string{b2, b1}}
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/delivery-rank"
 		for _, caller := range []struct {
@@ -81,7 +81,7 @@ func TestDeliveryRankOrderAnswersTheStackLendingTheCallerReads(t *testing.T) {
 			})
 		}
 		t.Run(version+"/an unread answer holds no stack_lending", func(t *testing.T) {
-			response := rig.AsPerson(t, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{b1, apitest.MissingIssue}})
+			response := rig.AsPerson(t, http.MethodPost, path, api.DeliveryRankOrderRequestForTest{Issues: []string{b1, apitest.MissingIssue}})
 			var members map[string]json.RawMessage
 			if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil {
 				t.Fatal(err)

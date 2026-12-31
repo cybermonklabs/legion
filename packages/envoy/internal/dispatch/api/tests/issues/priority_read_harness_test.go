@@ -17,9 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -31,9 +31,9 @@ type prioritiesReadForm struct {
 
 func storedPrioritiesText(summary bool) string {
 	if summary {
-		return issues.PrioritySummaryQueryForTest
+		return api.PrioritySummaryQueryForTest
 	}
-	return issues.PriorityReadQueryForTest
+	return api.PriorityReadQueryForTest
 }
 
 func readStoredPriorities(t *testing.T, reader http.Handler, trace *testserver.SpeedTrace, target string, summary bool) []byte {
@@ -186,9 +186,9 @@ func prioritiesReadStatements(sent []apitest.SpeedStatement) []prioritiesReadSta
 		switch {
 		case apitest.IsViewerResolve(statement.Sql):
 			name = "the sight gate's resolve of what the caller sees (access.Resolve)"
-		case statement.Sql == issues.PriorityReadQueryForTest:
+		case statement.Sql == api.PriorityReadQueryForTest:
 			name = "the full statement"
-		case statement.Sql == issues.PrioritySummaryQueryForTest:
+		case statement.Sql == api.PrioritySummaryQueryForTest:
 			name = "the summary statement"
 		case own == 0 && strings.Contains(statement.Sql, "from priority_nodes"):
 			name = "the live priorities"

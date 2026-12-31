@@ -14,10 +14,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -52,7 +52,7 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 		t.Fatalf("the issue mark written answered %+v", pinned)
 	}
 	stale := tour.Send(t, patch, testserver.TourRequest{Path: map[string]string{"kind": "issue", "id": issue}, Body: map[string]any{"pinned": false, "seq": 5}, As: alice}, "")
-	refusal := apitest.DecodeBody[inbox.MarkStaleV2ForTest](t, stale)
+	refusal := apitest.DecodeBody[api.MarkStaleV2ForTest](t, stale)
 	if stale.Code != http.StatusConflict || refusal.Code != "STATE_STALE" || refusal.State.Seq == nil || *refusal.State.Seq != 5 || !*refusal.State.Pinned {
 		t.Fatalf("an issue mark at a seq not above the stored one: %d %s, want 409 STATE_STALE with the stored mark", stale.Code, stale.Body.String())
 	}
@@ -146,7 +146,7 @@ func TestV2BulkMarksWriteAllOrNothing(t *testing.T) {
 				t.Fatalf("the refused bulk write appended %d events, want none", after-events)
 			}
 			written := tour.Send(t, bulk, testserver.TourRequest{Body: map[string]any{"items": []map[string]any{first, refused.taken(t)}}, As: alice}, "")
-			if updated := apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, written); written.Code != http.StatusOK || updated.Updated != 2 || !pinnedNow(t, issue) {
+			if updated := apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, written); written.Code != http.StatusOK || updated.Updated != 2 || !pinnedNow(t, issue) {
 				t.Fatalf("the same bulk write with a second item the database takes: %d %s, want 200 {updated: 2} and the issue pinned",
 					written.Code, written.Body.String())
 			}

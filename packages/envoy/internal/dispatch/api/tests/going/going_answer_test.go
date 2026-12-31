@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -284,7 +283,7 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 		!strings.Contains(asked, frame) || strings.Contains(asked, href) {
 		t.Fatalf("the model was asked %q, want the question and the issue named as reference 1 (%q), with no href", asked, frame)
 	}
-	stored, _, err := apiMoveGoing.GoingItemTextForTest(context.Background(),
+	stored, _, err := api.GoingItemTextForTest(context.Background(),
 		rig.Database.Pool, goingTestViewer, []going.Hit{{Kind: "issue", ID: issueKey}}, contracts.GoingHitRuneMax)
 	if err != nil {
 		t.Fatalf("read the issue's stored text: %v", err)
@@ -527,7 +526,7 @@ func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
 		t.Fatalf("begin the run's ending: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = ending.Rollback(context.Background()) })
-	if _, err := apiMoveGoing.EndGoingRunForTest(t.Context(), ending, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+	if _, err := api.EndGoingRunForTest(t.Context(), ending, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
 		t.Fatalf("end the run under its answer: %v", err)
 	}
 	close(hold)

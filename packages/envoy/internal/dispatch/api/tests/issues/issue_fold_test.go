@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -181,7 +180,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			}
 			refoldClose := rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+child+"/close", nil)
 			apitest.RequireTaken(t, "read the second committed close", refoldClose, http.StatusOK)
-			refold := apitest.DecodeBody[issues.IssueCloseStateForTest](t, refoldClose)
+			refold := apitest.DecodeBody[api.IssueCloseStateForTest](t, refoldClose)
 			if refold.CloseSequence <= int64(closeSeq) || refold.CloseSequence >= refold.Revision ||
 				proof.Events(t, "issue.closed") != 2 || proof.CloseRecords(t) != 0 {
 				t.Fatalf("second fold receipt %+v, want one newer cancellation before the claim release and no verified close request", refold)

@@ -10,8 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -19,7 +19,7 @@ import (
 type LensReader struct {
 	Login string
 	As    apitest.Sender
-	Lens  issues.LensInvokedForTest
+	Lens  api.LensInvokedForTest
 }
 
 func RequireReadsAsALensNobodyWrote(t *testing.T, failure func(read, status, login string) string, readers ...LensReader) {

@@ -32,14 +32,11 @@ func (f *file) stem() string { return strings.TrimSuffix(f.name, "_test.go") }
 // pkg is one type-checked package: the library with its inside tests, or the outside tests.
 type pkg struct {
 	path  string
-	dir   string // absolute directory of the package, where known
 	types *types.Package
 	info  *types.Info
 	files []*file
 	decls []*decl // in file and source order
 	byPos []*decl
-	// leftOut names the files of the directory that the build tags leave out.
-	leftOut []string
 }
 
 // loader reads one package directory of a checkout and type-checks it against the export data of

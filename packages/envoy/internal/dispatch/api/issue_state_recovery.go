@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 )
 
@@ -16,5 +15,5 @@ func (s *server) replayIssueState(w http.ResponseWriter, r *http.Request, point 
 		}
 		s.SweepClosedIssueAsks(core.OutlivingTheClient(r), sweep.Issue, withdrawn, sweep.Actor)
 	}
-	(&apiissues.Server{Server: s.Server}).WriteStatusChangeAnswer(w, r, point.Answer)
+	s.writeStatusChangeAnswer(w, r, point.Answer)
 }

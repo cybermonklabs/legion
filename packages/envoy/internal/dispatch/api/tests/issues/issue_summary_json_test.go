@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -52,15 +52,15 @@ func TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encoding/json: %v", err)
 			}
-			written := *apiMoveIssues.NewEntryJSONForTest(apiMoveIssues.EntryJSONFieldsForTest{Out: []byte{'['}})
+			written := *api.NewEntryJSONForTest(api.EntryJSONFieldsForTest{Out: []byte{'['}})
 			for index := range row.issues {
 				if index > 0 {
-					(*apiMoveIssues.EntryJSONOutForTest(&written)) = append((*apiMoveIssues.EntryJSONOutForTest(&written)), ',')
+					(*api.EntryJSONOutForTest(&written)) = append((*api.EntryJSONOutForTest(&written)), ',')
 				}
-				apiMoveIssues.WriteIssueSummaryJSONForTest(&written, &row.issues[index])
+				api.WriteIssueSummaryJSONForTest(&written, &row.issues[index])
 			}
-			if got := append((*apiMoveIssues.EntryJSONOutForTest(&written)), ']'); apiMoveIssues.EntryJSONErrForTest(&written) != nil || !bytes.Equal(got, want) {
-				t.Errorf("writeIssueSummaryJSON = %q (%v), want encoding/json's %q", got, apiMoveIssues.EntryJSONErrForTest(&written), want)
+			if got := append((*api.EntryJSONOutForTest(&written)), ']'); api.EntryJSONErrForTest(&written) != nil || !bytes.Equal(got, want) {
+				t.Errorf("writeIssueSummaryJSON = %q (%v), want encoding/json's %q", got, api.EntryJSONErrForTest(&written), want)
 			}
 		})
 	}
@@ -88,7 +88,7 @@ func TestActorsAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encoding/json: %v", err)
 			}
-			if got := apiMoveIssues.AppendActorJSONForTest(nil, row.actor); !bytes.Equal(got, want) {
+			if got := api.AppendActorJSONForTest(nil, row.actor); !bytes.Equal(got, want) {
 				t.Errorf("appendActorJSON = %q, want encoding/json's %q", got, want)
 			}
 		})

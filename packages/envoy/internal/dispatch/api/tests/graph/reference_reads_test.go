@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -99,7 +98,7 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 				t.Errorf("%s: the answer holds %q, the text of a deleted post", version, withdrawn)
 			}
 		}
-		answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response)
 		if answer.Total != len(reads) || len(answer.Items) != len(reads) {
 			t.Fatalf("%s: the answer holds %d of %d members, want one per read: %s", version, len(answer.Items), answer.Total, response.Body.String())
 		}
@@ -138,7 +137,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("the read answered status=%d body=%s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response)
 	if len(answer.Items) != len(refused)+1 {
 		t.Fatalf("the answer holds %d members, want %d: %s", len(answer.Items), len(refused)+1, response.Body.String())
 	}
@@ -226,7 +225,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+	row.Query, row.List = api.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		decoded, err := api.DecodeV2RequestForTest(r, route)
@@ -247,7 +246,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	if closed, failures := apitest.HandlerErrorLines(logged); len(failures) != 0 || len(closed) == 0 {
 		t.Errorf("logged %q and %q, want no ERROR line and a debug line for a request its client closed", failures, closed)
 	}
-	answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response)
 	if len(answer.Items) != 2 {
 		t.Fatalf("answered %s, want both members", response.Body.String())
 	}
@@ -319,7 +318,7 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 				version, got.Status, apitest.AbbreviateAnswer(got.Body))
 			continue
 		}
-		var answer core.PageForTest[graph.ReferenceReadForTest]
+		var answer core.PageForTest[api.ReferenceReadForTest]
 		if err := json.Unmarshal(got.Body, &answer); err != nil || len(answer.Items) != len(reads) {
 			t.Fatalf("%s: the answer %s holds no member per read (%v)", version, apitest.AbbreviateAnswer(got.Body), err)
 		}
@@ -346,7 +345,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		{panicked: "the member's read broke"},
 		{panicked: http.ErrAbortHandler},
 		{panicked: wrapped},
-		{panicked: "the member's read broke", aborts: graph.ReferenceReadsAtOnceForTest},
+		{panicked: "the member's read broke", aborts: api.ReferenceReadsAtOnceForTest},
 	} {
 		panicked := c.panicked
 		s := &api.ServerForTest{Server: &core.Server{}}
@@ -366,7 +365,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		})
 		(*api.ServerReferenceReadsForTest(s)) = mux
 		row := testserver.MadeUpRow()
-		row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+		row.Query, row.List = api.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 		route := testserver.MadeUpV2Route(row)
 		handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 			decoded, err := api.DecodeV2RequestForTest(r, route)
@@ -395,8 +394,8 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 				t.Errorf("a member that aborted raised %v on the request's goroutine, want http.ErrAbortHandler", recovered)
 			}
 		} else {
-			member, ok := recovered.(*graph.MemberPanicForTest)
-			if !ok || graph.MemberPanicPathForTest(member) != "/api/v1/comments/panics" || graph.MemberPanicValueForTest(member) != panicked {
+			member, ok := recovered.(*api.MemberPanicForTest)
+			if !ok || api.MemberPanicPathForTest(member) != "/api/v1/comments/panics" || api.MemberPanicValueForTest(member) != panicked {
 				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", c.aborts, recovered)
 			}
 			message := member.Error()
@@ -418,28 +417,28 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 
 func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
 	t.Parallel()
-	abort := graph.NewMemberPanicForTest(graph.MemberPanicFieldsForTest{Path: "/api/v1/comments/aborts", Value: http.ErrAbortHandler})
-	secondAbort := graph.NewMemberPanicForTest(graph.MemberPanicFieldsForTest{Path: "/api/v1/comments/aborts-too", Value: http.ErrAbortHandler})
-	broke := graph.NewMemberPanicForTest(graph.MemberPanicFieldsForTest{Path: "/api/v1/comments/broke", Value: "the member's read broke"})
-	alsoBroke := graph.NewMemberPanicForTest(graph.MemberPanicFieldsForTest{Path: "/api/v1/comments/also-broke", Value: "another member's read broke"})
-	wrapped := graph.NewMemberPanicForTest(graph.MemberPanicFieldsForTest{Path: "/api/v1/comments/gave-up", Value: fmt.Errorf("the member's read gave up: %w", http.ErrAbortHandler)})
+	abort := api.NewMemberPanicForTest(api.MemberPanicFieldsForTest{Path: "/api/v1/comments/aborts", Value: http.ErrAbortHandler})
+	secondAbort := api.NewMemberPanicForTest(api.MemberPanicFieldsForTest{Path: "/api/v1/comments/aborts-too", Value: http.ErrAbortHandler})
+	broke := api.NewMemberPanicForTest(api.MemberPanicFieldsForTest{Path: "/api/v1/comments/broke", Value: "the member's read broke"})
+	alsoBroke := api.NewMemberPanicForTest(api.MemberPanicFieldsForTest{Path: "/api/v1/comments/also-broke", Value: "another member's read broke"})
+	wrapped := api.NewMemberPanicForTest(api.MemberPanicFieldsForTest{Path: "/api/v1/comments/gave-up", Value: fmt.Errorf("the member's read gave up: %w", http.ErrAbortHandler)})
 	for _, c := range []struct {
 		name  string
-		order []*graph.MemberPanicForTest
-		want  *graph.MemberPanicForTest
+		order []*api.MemberPanicForTest
+		want  *api.MemberPanicForTest
 	}{
-		{"an abort, then a panic", []*graph.MemberPanicForTest{abort, broke}, broke},
-		{"an abort, then an error that wraps the abort", []*graph.MemberPanicForTest{abort, wrapped}, wrapped},
-		{"a panic, then an abort", []*graph.MemberPanicForTest{broke, abort}, broke},
-		{"two panics", []*graph.MemberPanicForTest{broke, alsoBroke}, broke},
-		{"two aborts", []*graph.MemberPanicForTest{abort, secondAbort}, abort},
+		{"an abort, then a panic", []*api.MemberPanicForTest{abort, broke}, broke},
+		{"an abort, then an error that wraps the abort", []*api.MemberPanicForTest{abort, wrapped}, wrapped},
+		{"a panic, then an abort", []*api.MemberPanicForTest{broke, abort}, broke},
+		{"two panics", []*api.MemberPanicForTest{broke, alsoBroke}, broke},
+		{"two aborts", []*api.MemberPanicForTest{abort, secondAbort}, abort},
 	} {
-		var held atomic.Pointer[graph.MemberPanicForTest]
+		var held atomic.Pointer[api.MemberPanicForTest]
 		for _, p := range c.order {
-			graph.MemberPanicHoldInForTest(p, &held)
+			api.MemberPanicHoldInForTest(p, &held)
 		}
 		if got := held.Load(); got != c.want {
-			t.Errorf("%s: held the panic of %s, want that of %s", c.name, graph.MemberPanicPathForTest(got), graph.MemberPanicPathForTest(c.want))
+			t.Errorf("%s: held the panic of %s, want that of %s", c.name, api.MemberPanicPathForTest(got), api.MemberPanicPathForTest(c.want))
 		}
 	}
 }
@@ -463,7 +462,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+	row.Query, row.List = api.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-of-the-reads")

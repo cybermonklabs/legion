@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 )
 
@@ -28,7 +28,7 @@ func TestThePremortemMapFileIsRefusedNamingTheLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse a well-formed map: %v", err)
 	}
-	want := []documents.PremortemEntry{
+	want := []api.PremortemEntry{
 		{Risk: 0, Checks: []string{}, Reason: "No check covers a slice that ships nothing visible."},
 		{Risk: 8, Checks: []string{check, other}, Reason: "The kind census fails a kind with no predicate."},
 		{Risk: 3, Checks: []string{}, Reason: "A reason\twith a tab in it."},

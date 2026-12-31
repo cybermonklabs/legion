@@ -22,8 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -227,7 +226,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			t.Fatalf("%s: unsupported search kind %q", fixture.Name, fixture.Kind)
 		}
 		target := "/api/v1/search/results?" + url.Values{
-			"q": {fixture.Query}, "project": {project}, "keywords_only": {"true"}, "limit": {strconv.Itoa(search.SearchMaxLimitForTest)},
+			"q": {fixture.Query}, "project": {project}, "keywords_only": {"true"}, "limit": {strconv.Itoa(api.SearchMaxLimitForTest)},
 		}.Encode()
 		if record.AsOf != "" {
 			target += "&as_of=" + url.QueryEscape(record.AsOf)

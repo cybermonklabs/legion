@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -514,7 +513,7 @@ func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 	cache := api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
 	const ownerBytes = 1 << 20
 	body := make(core.ListAnswerBytesForTest, 3, 4096)
-	key := *core.NewListAnswerKeyForTest(core.ListAnswerKeyFieldsForTest{Route: issues.EventFeedRouteForTest, Owner: strings.Repeat("k", ownerBytes), Etag: `"a validator"`})
+	key := *core.NewListAnswerKeyForTest(core.ListAnswerKeyFieldsForTest{Route: api.EventFeedRouteForTest, Owner: strings.Repeat("k", ownerBytes), Etag: `"a validator"`})
 
 	core.ListAnswerCacheKeepForTest(cache, key, body)
 	want := int64(cap(body)+ownerBytes+len(core.ListAnswerKeyRouteForTest(&key))+len(core.ListAnswerKeyEtagForTest(&key))) + core.ListAnswerEntryBytesForTest

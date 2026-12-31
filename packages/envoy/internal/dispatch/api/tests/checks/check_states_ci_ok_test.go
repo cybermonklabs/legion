@@ -10,8 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -141,7 +140,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 		}
 		checks := []displaymodel.CheckBlock{apitest.StateCheckBlock("k-ci", row.runs[0].job)}
 		head := *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: repo, Sha: sha, Checks: checks, PullRequests: prs})
-		answers, err := delivery.CheckStatesCIAtForTest(t.Context(), reader, cievents.DispatchChecks{}, head)
+		answers, err := api.CheckStatesCIAtForTest(t.Context(), reader, cievents.DispatchChecks{}, head)
 		if err != nil {
 			t.Fatalf("%s: the read answered %v", row.name, err)
 		}
@@ -241,7 +240,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOnInLegacyMode(t *
 		}
 		checks := []displaymodel.CheckBlock{apitest.StateCheckBlock("k-ci", row.runs[0].job)}
 		head := *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: owner + "/" + repo, Sha: sha, Checks: checks, PullRequests: prs})
-		answers, _, _, err := delivery.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
+		answers, _, _, err := api.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
 		if err != nil {
 			t.Fatalf("%s: the read answered %v", row.name, err)
 		}

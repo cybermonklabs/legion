@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -409,14 +408,14 @@ func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 	alicesAgent := model.Actor{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{Session: "ses_tree_writer02", SessionProven: true}}
 	alicesToken := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{TokenID: "tok_alice01"}}
 	alicesRun := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Agent: "pi", Run: "run_alice01"}}
-	proposal := issues.NodeSnapshotFieldsForTest{State: graphstore.StateProposed, Text: "Writes keep their order.", UnderKind: graphstore.KindMessage, UnderID: "m-1", Revision: "1", Author: agent}
+	proposal := api.NodeSnapshotFieldsForTest{State: graphstore.StateProposed, Text: "Writes keep their order.", UnderKind: graphstore.KindMessage, UnderID: "m-1", Revision: "1", Author: agent}
 	agentsOfAlice := proposal
 	agentsOfAlice.Author = alicesAgent
 	alicesOwn := proposal
 	alicesOwn.State, alicesOwn.Author = graphstore.StateSettled, alice
 	settledProposal := proposal
 	settledProposal.State = graphstore.StateSettled
-	with := func(change func(*issues.NodeSnapshotFieldsForTest)) issues.NodeSnapshotFieldsForTest {
+	with := func(change func(*api.NodeSnapshotFieldsForTest)) api.NodeSnapshotFieldsForTest {
 		node := proposal
 		node.Revision = "2"
 		change(&node)
@@ -424,41 +423,41 @@ func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name   string
-		was    *issues.NodeSnapshotFieldsForTest
-		now    issues.NodeSnapshotFieldsForTest
+		was    *api.NodeSnapshotFieldsForTest
+		now    api.NodeSnapshotFieldsForTest
 		writer model.Actor
 		want   string
 	}{
 		{"an agent's new node", nil, proposal, agent, model.NodeActProposed},
-		{"a person's new node", nil, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, model.NodeActAccepted},
-		{"a node created and deleted in one write", nil, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), agent, ""},
+		{"a person's new node", nil, with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, model.NodeActAccepted},
+		{"a node created and deleted in one write", nil, with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), agent, ""},
 		{"a write that left the node as it was", &proposal, proposal, alice, ""},
-		{"an agent's delete of its own proposal", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), agent, model.NodeActWithdrawn},
-		{"a person's delete of an agent's proposal", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), alice, model.NodeActRejected},
-		{"a person's delete at the browser of what an agent wrote with her token", &agentsOfAlice, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesAgent }), alice, model.NodeActRejected},
-		{"a person's delete at the browser of what she wrote at the browser", &alicesOwn, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alice }), alice, model.NodeActWithdrawn},
-		{"a person's delete with her token of what she wrote at the browser", &alicesOwn, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alice }), alicesToken, model.NodeActRejected},
-		{"a run of her command bar deleting what that run wrote", &alicesOwn, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesRun }), alicesRun, model.NodeActRejected},
-		{"that agent's delete of its own proposal", &agentsOfAlice, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesAgent }), alicesAgent, model.NodeActWithdrawn},
-		{"a person's accept", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, model.NodeActAccepted},
-		{"a new parent", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.UnderKind, n.UnderID = graphstore.KindComment, "c-1" }), agent, model.NodeActMoved},
-		{"a new place among its siblings alone", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.Place = "a0" }), agent, model.NodeActMoved},
-		{"a settled node's new place alone", &settledProposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Place = graphstore.StateSettled, "a0" }), alice, model.NodeActMoved},
-		{"new words and a new parent", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.Text, n.UnderID = "Reads see writes.", "m-2" }), agent, model.NodeActEdited},
-		{"a change of fields alone", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.Fields = map[string]string{"when": "after_merge"} }), agent, model.NodeActEdited},
-		{"a change of serves alone", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.Serves = []string{"r-1"} }), agent, model.NodeActEdited},
-		{"a new revision alone, as a change of informed_by writes", &proposal, with(func(*issues.NodeSnapshotFieldsForTest) {}), agent, model.NodeActEdited},
+		{"an agent's delete of its own proposal", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), agent, model.NodeActWithdrawn},
+		{"a person's delete of an agent's proposal", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), alice, model.NodeActRejected},
+		{"a person's delete at the browser of what an agent wrote with her token", &agentsOfAlice, with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesAgent }), alice, model.NodeActRejected},
+		{"a person's delete at the browser of what she wrote at the browser", &alicesOwn, with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alice }), alice, model.NodeActWithdrawn},
+		{"a person's delete with her token of what she wrote at the browser", &alicesOwn, with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alice }), alicesToken, model.NodeActRejected},
+		{"a run of her command bar deleting what that run wrote", &alicesOwn, with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesRun }), alicesRun, model.NodeActRejected},
+		{"that agent's delete of its own proposal", &agentsOfAlice, with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesAgent }), alicesAgent, model.NodeActWithdrawn},
+		{"a person's accept", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, model.NodeActAccepted},
+		{"a new parent", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.UnderKind, n.UnderID = graphstore.KindComment, "c-1" }), agent, model.NodeActMoved},
+		{"a new place among its siblings alone", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.Place = "a0" }), agent, model.NodeActMoved},
+		{"a settled node's new place alone", &settledProposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Place = graphstore.StateSettled, "a0" }), alice, model.NodeActMoved},
+		{"new words and a new parent", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.Text, n.UnderID = "Reads see writes.", "m-2" }), agent, model.NodeActEdited},
+		{"a change of fields alone", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.Fields = map[string]string{"when": "after_merge"} }), agent, model.NodeActEdited},
+		{"a change of serves alone", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.Serves = []string{"r-1"} }), agent, model.NodeActEdited},
+		{"a new revision alone, as a change of informed_by writes", &proposal, with(func(*api.NodeSnapshotFieldsForTest) {}), agent, model.NodeActEdited},
 	} {
-		if got := issues.NodeActForTest(tc.was, tc.now, tc.writer); got != tc.want {
+		if got := api.NodeActForTest(tc.was, tc.now, tc.writer); got != tc.want {
 			t.Errorf("%s: act %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	settled := with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled })
-	gone := with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone })
-	if got := issues.NodeActForTest(&settled, with(func(*issues.NodeSnapshotFieldsForTest) {}), alice); got != model.NodeActProposed {
+	settled := with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled })
+	gone := with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone })
+	if got := api.NodeActForTest(&settled, with(func(*api.NodeSnapshotFieldsForTest) {}), alice); got != model.NodeActProposed {
 		t.Errorf("an undo of an accept: act %q, want proposed", got)
 	}
-	if got := issues.NodeActForTest(&gone, settled, alice); got != model.NodeActRestored {
+	if got := api.NodeActForTest(&gone, settled, alice); got != model.NodeActRestored {
 		t.Errorf("an undo of a delete: act %q, want restored", got)
 	}
 }

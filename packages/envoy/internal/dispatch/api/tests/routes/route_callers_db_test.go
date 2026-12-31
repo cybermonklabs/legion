@@ -16,11 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -94,7 +92,7 @@ func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capture
 	asked := kind.present(t, w, built.send.rekeyed(), built.target)
 	credential.unread = w.leavesTheCallerUnread(mount, asked)
 	if credential.unread == "" {
-		credential.named = api.CallerHeaderValueForTest(access.MeOfForTest(asked, call.actor, call.human))
+		credential.named = api.CallerHeaderValueForTest(api.MeOfForTest(asked, call.actor, call.human))
 	}
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
@@ -454,7 +452,7 @@ func (w *callerWorld) Probe(t *testing.T, mount callerMount, request *http.Reque
 	case mount.pattern == core.LiveSocketPatternForTest:
 		mux.Handle(mount.Name(), api.ServerLiveSocketHandlerForTest(w.served, counter))
 	default:
-		mux.Handle(mount.Name(), api.ServerDocumentSocketHandlerForTest(w.served, callerProbedDocuments{DocumentSocketForTest: w.deps.Docs.(documents.DocumentSocketForTest), serve: counter}))
+		mux.Handle(mount.Name(), api.ServerDocumentSocketHandlerForTest(w.served, callerProbedDocuments{DocumentSocketForTest: w.deps.Docs.(api.DocumentSocketForTest), serve: counter}))
 	}
 	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
 	response := httptest.NewRecorder()
@@ -480,7 +478,7 @@ func (w *callerWorld) noRequestKeyRow(t *testing.T, key string) bool {
 }
 
 type callerProbedDocuments struct {
-	documents.DocumentSocketForTest
+	api.DocumentSocketForTest
 	serve http.HandlerFunc
 }
 

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
 
 type otherKindInput struct {
@@ -168,7 +167,7 @@ func aSlugPathOfItsOwnKindReachesItsDocument(t *testing.T, routes []core.ApiRout
 		{rig.Public, []apitest.DocumentCaller{browser(apitest.BrokerTestPerson), browser(apitest.ListedPerson), browser(apitest.UnlistedPerson), byToken}, []apitest.DocumentCaller{browser(apitest.UnlistedPerson)}, specID(rig.Public)},
 	}
 	for _, route := range routes {
-		if route.DocumentOwner == api.DocumentOwnerNoneForTest || !strings.Contains(route.Pattern, "{slug}") || route.Method+" "+route.Pattern == documents.PremortemConvertRouteForTest {
+		if route.DocumentOwner == api.DocumentOwnerNoneForTest || !strings.Contains(route.Pattern, "{slug}") || route.Method+" "+route.Pattern == api.PremortemConvertRouteForTest {
 			continue
 		}
 		name := route.Method + " " + route.Pattern

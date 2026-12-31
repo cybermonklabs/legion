@@ -17,13 +17,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -89,9 +86,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	`, claim.Login, claim.Key).Scan(&claim.CreatedAt); err != nil {
 		t.Fatalf("write a request's key: %v", err)
 	}
-	removed := func(ctx context.Context, tx pgx.Tx) error {
-		return documents.LockRemovedDocumentForTest(ctx, tx, document)
-	}
+	removed := func(ctx context.Context, tx pgx.Tx) error { return api.LockRemovedDocumentForTest(ctx, tx, document) }
 	requestKey := func(ctx context.Context, tx pgx.Tx) error {
 		return core.HoldRequestKeyUntilBound(context.WithValue(ctx, core.RequestKeyClaimKey{}, claim), tx)
 	}
@@ -103,29 +98,25 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	issueTree := func(ctx context.Context, tx pgx.Tx) error { return core.LockIssueTreeForTest(ctx, tx, "WAIT-1") }
 	specTerms := func(ctx context.Context, tx pgx.Tx) error { return core.LockSpecTermsForTest(ctx, tx, "WAIT-1") }
-	delivered := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockDeliveredMessageForTest(ctx, tx, message)
-	}
+	delivered := func(ctx context.Context, tx pgx.Tx) error { return api.LockDeliveredMessageForTest(ctx, tx, message) }
 	withdrawn := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockWithdrawnMessagesForTest(ctx, tx, []string{message})
+		return api.LockWithdrawnMessagesForTest(ctx, tx, []string{message})
 	}
-	replyParent := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockReplyParentMessageForTest(ctx, tx, message)
-	}
+	replyParent := func(ctx context.Context, tx pgx.Tx) error { return api.LockReplyParentMessageForTest(ctx, tx, message) }
 	messageAttempt := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockMessageAttemptTxForTest(ctx, tx, message, 1)
+		return api.LockMessageAttemptTxForTest(ctx, tx, message, 1)
 	}
 	commentAttempt := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockCommentAttemptTxForTest(ctx, tx, comment, "role:reviewer", 1)
+		return api.LockCommentAttemptTxForTest(ctx, tx, comment, "role:reviewer", 1)
 	}
 	agentRoots := func(ctx context.Context, tx pgx.Tx) error {
-		return inbox.LockInboxAgentRootsForTest(ctx, tx, []string{message})
+		return api.LockInboxAgentRootsForTest(ctx, tx, []string{message})
 	}
 	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
-		return inbox.LockInboxAgentThreadsForTest(ctx, tx, login, []string{message})
+		return api.LockInboxAgentThreadsForTest(ctx, tx, login, []string{message})
 	}
 	threads := func(ctx context.Context, tx pgx.Tx) error {
-		return inbox.LockInboxThreadsForTest(ctx, tx, login, []string{message})
+		return api.LockInboxThreadsForTest(ctx, tx, login, []string{message})
 	}
 	agentRoot := func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -134,12 +125,12 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		})
 	}
 	sessionMoves := func(ctx context.Context, tx pgx.Tx) error {
-		return access.LockSessionMovesForTest(ctx, tx, "ses_lock_waits")
+		return api.LockSessionMovesForTest(ctx, tx, "ses_lock_waits")
 	}
 	externalCreate := func(ctx context.Context, tx pgx.Tx) error {
 		return core.LockExternalIssueCreationForTest(ctx, tx, "acme/widgets#47")
 	}
-	provenSessions := func(ctx context.Context, tx pgx.Tx) error { return access.LockProvenSessionsForTest(ctx, tx, "WAIT") }
+	provenSessions := func(ctx context.Context, tx pgx.Tx) error { return api.LockProvenSessionsForTest(ctx, tx, "WAIT") }
 	provenSessionsShared := func(ctx context.Context, tx pgx.Tx) error {
 		return core.LockProvenSessionsSharedForTest(ctx, tx, "WAIT")
 	}
@@ -201,7 +192,7 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 		testdb.Warm(t, connection, statements)
 		return connection
 	}
-	holding := acquire("holder", func(ctx context.Context, tx pgx.Tx) error { return access.LockSessionMovesForTest(ctx, tx, session) })
+	holding := acquire("holder", func(ctx context.Context, tx pgx.Tx) error { return api.LockSessionMovesForTest(ctx, tx, session) })
 	connection := acquire("waiter", func(ctx context.Context, tx pgx.Tx) error {
 		storetest.StatementTimeoutIn(t, tx, "in the waiter's warm-up")
 		_, err := tx.Exec(ctx, plainLock, session)
@@ -212,7 +203,7 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 		t.Fatalf("begin the holder's transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if err := access.LockSessionMovesForTest(ctx, holder, session); err != nil {
+	if err := api.LockSessionMovesForTest(ctx, holder, session); err != nil {
 		t.Fatalf("hold the session's moves lock: %v", err)
 	}
 	waiter, err := connection.Begin(ctx)
@@ -272,7 +263,7 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		elapsed := time.Since(began)
 		logText := logged.String()
 		if response.Code != http.StatusInternalServerError ||
-			!strings.Contains(logText, "error.sqlstate="+pgerrcode.QueryCanceled) || !strings.Contains(logText, "site=inbox.(*Server).markInboxReadUnder:") {
+			!strings.Contains(logText, "error.sqlstate="+pgerrcode.QueryCanceled) || !strings.Contains(logText, "site=api.(*server).markInboxReadUnder:") {
 			t.Fatalf("mark-all answered %d %s after %s, want 500 from SQLSTATE %s at its own %s bound:\n%s",
 				response.Code, response.Body.String(), elapsed, pgerrcode.QueryCanceled, shortBound, logText)
 		}

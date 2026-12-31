@@ -36,11 +36,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -269,7 +267,7 @@ func requireEveryMemberAnswered(t *testing.T, target string, response *httptest.
 	if err != nil {
 		t.Fatalf("GET %s: parse the query: %v", target, err)
 	}
-	answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response)
 	if len(answer.Items) != len(query["read"]) {
 		t.Errorf("GET %s: answered %d members, want one per read it names, %d: %s", target, len(answer.Items), len(query["read"]), response.Body.String())
 	}
@@ -386,7 +384,7 @@ func shotLiveViews(issue string) map[string]core.LiveView {
 		core.DeliveryLiveMeasuresForTest: {DeliveryLiveView: testserver.MeasuresRange(from, to, "")},
 		core.DeliveryLivePipelineForTest: {DeliveryLiveView: testserver.LivePipelineView(&at)},
 		core.LegionIssueViewForTest:      {DeliveryLiveView: core.DeliveryLiveView{Kind: core.LegionIssueViewForTest, Issue: apitest.IssueMember(issue)}},
-		access.LiveEventsViewForTest:     testserver.EventsView(),
+		api.LiveEventsViewForTest:        testserver.EventsView(),
 	}
 }
 
@@ -412,7 +410,7 @@ func liveAnswer(t *testing.T, client *testserver.SocketClient, sub string) {
 			if frame.Sub == sub {
 				return
 			}
-		case access.LiveEventsStart:
+		case api.LiveEventsStart:
 			if frame.Sub == sub {
 				return
 			}
@@ -566,7 +564,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			continue
 		}
 		statements.Watch()
-		client.Send(t, access.LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
+		client.Send(t, api.LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
 		liveAnswer(t, client, kind)
 		testwait.Returns(t, "the work the live view "+kind+" detached to end", api.ServerDetachedForTest(served).Wait)
 		ran := statements.stop()
@@ -578,7 +576,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		runsRead = runsRead || slices.ContainsFunc(ran, func(statement string) bool {
 			return strings.Contains(statement, "delivery_runs")
 		})
-		client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: kind})
+		client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: kind})
 	}
 	if !runsRead {
 		t.Error("no live view read delivery_runs: the tracer saw none of the delivery views' work")

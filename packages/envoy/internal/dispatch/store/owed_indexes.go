@@ -102,7 +102,7 @@ const indexBuildFailedLine = "dispatch: an index build failed"
 // Report writes the failure's line, "dispatch: an index build failed", at ERROR, with its index,
 // its table, its SQLSTATE, empty where it carries none, and its error: the contract with the
 // deployment's alert, whose policy selects the line by its level and message alone. The job's loop
-// (platform.RunOwedIndexBuild) reports each failure BuildOwedIndexes answers, and BuildOwedIndexes
+// (api.RunOwedIndexBuild) reports each failure BuildOwedIndexes answers, and BuildOwedIndexes
 // reports the failure of a build that ran on past ctx's end itself.
 func (f *IndexBuildFailure) Report() {
 	var sqlstate string

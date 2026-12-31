@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -104,7 +103,7 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 	}
 }
 
-func newCICaseGateRig(t *testing.T) (*apiMoveDelivery.GateReader, string, *mergewindowtest.Harness) {
+func newCICaseGateRig(t *testing.T) (*api.GateReader, string, *mergewindowtest.Harness) {
 	t.Helper()
 	github := newCIEachHeadGitHub()
 	handler, database, served := resultsGitHubOfHeads(t, map[string]bool{mergewindowtest.Repo: true}, github)
@@ -117,5 +116,5 @@ func newCICaseGateRig(t *testing.T) (*apiMoveDelivery.GateReader, string, *merge
 	deps := (*api.ServerDepsForTest(served))
 	deps.GitHub = h.GitHubClient()
 	deps.CIEvidence = h.CI
-	return apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker), issue.Key, h
+	return api.NewGateReader(deps, h.Evaluator.Worker), issue.Key, h
 }

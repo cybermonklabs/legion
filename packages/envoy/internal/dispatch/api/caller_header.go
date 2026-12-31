@@ -8,7 +8,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -21,7 +20,7 @@ func callerHeaderOf(r *http.Request, held *core.HeldCaller) (string, bool) {
 	if !resolved {
 		return "", false
 	}
-	return callerHeaderValue(apiaccess.MeOf(r, actor, human)), true
+	return callerHeaderValue(meOf(r, actor, human)), true
 }
 
 func callerAllowsNotModified(r *http.Request) bool {
@@ -156,7 +155,7 @@ func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // connection's deadlines reaches it through this wrapper.
 func (w *callerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func callerHeaderValue(me apiaccess.MeV2) string {
+func callerHeaderValue(me meV2) string {
 	field := appendSFText(append(make([]byte, 0, 160), "kind="...), me.Kind)
 	for _, member := range [...]struct {
 		key   string

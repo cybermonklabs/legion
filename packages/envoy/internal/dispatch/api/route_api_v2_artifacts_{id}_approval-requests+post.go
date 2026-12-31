@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -29,17 +28,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"400 SUMMARY_INPUT for a blank summary, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).requestArtifactApprovalV2,
 		Resource: "approval-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: documents.ApprovalRequestInput{}, Optional: true},
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: approvalRequestInput{}, Optional: true},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: documents.ApprovalRequestV2{},
-			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: documents.ApprovalRequestV2{}}},
+			Status: http.StatusCreated, Response: approvalRequestV2{},
+			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: approvalRequestV2{}}},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs: core.V2DocumentIDs(),
+		IDs: v2DocumentIDs(),
 		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
-			core.ValuePastBoundRefusal, documents.NoSettledVersionRefusal,
+			core.ValuePastBoundRefusal, noSettledVersionRefusal,
 			{Condition: apicode.ApprovalWaitsOnPerson, Code: apicode.ApprovalWaitsOnHuman},
 			{Condition: apicode.NotTheSpec, Code: apicode.NotSpecDocument},
 			{Condition: apicode.VerificationDocumentMissing, Code: apicode.NoVerificationDocument},

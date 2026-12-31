@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -285,9 +284,9 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 		"a CI job's results token": {model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{ResultsOnly: true, CI: run}},
 			false, "ci-run:example-org/example-repo#97"},
 		"a service token":        {model.Actor{Service: &service}, false, "service:" + service},
-		"the shared agent token": {model.Actor{}, false, core.RequestKeyAgentTokenForTest},
+		"the shared agent token": {model.Actor{}, false, api.RequestKeyAgentTokenForTest},
 	} {
-		if got := core.RequestKeyLoginForTest(test.actor, test.human); got != test.want {
+		if got := api.RequestKeyLoginForTest(test.actor, test.human); got != test.want {
 			t.Errorf("%s's keys belong to %q, want %q", name, got, test.want)
 		}
 	}
@@ -306,7 +305,7 @@ func TestAKeyPastItsWindowIsUnusedAgain(t *testing.T) {
 		}
 	}
 	age("old")
-	if err := platform.SweepRequestKeysForTest(context.Background(), rig.Database.Pool); err != nil {
+	if err := api.SweepRequestKeysForTest(context.Background(), rig.Database.Pool); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	var kept []string

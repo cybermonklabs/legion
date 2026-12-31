@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -66,7 +65,7 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AsOf = core.AsOfMemberReadsForTest }, want: "asOfMemberReads"},
 			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(entry *core.ReadEntryForTest) { entry.AtACut = "" }, want: "AtACut"},
 			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
-			{name: "the caller row with an AtACut", row: access.AsOfCallerRowForTest, change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
+			{name: "the caller row with an AtACut", row: api.AsOfCallerRowForTest, change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				refusal := plantedRefusal(t, routeChange{row.row, func(route *core.RouteDeclForTest) { row.change(&route.Read) }})

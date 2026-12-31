@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -276,7 +276,7 @@ func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	}
 	counted := func(want int, after string) {
 		t.Helper()
-		if sample, line := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), fmt.Sprintf("%s %d", documents.UnguardedReplacementsMetricForTest, want); sample != line {
+		if sample, line := apitest.CounterSampleLine(t, registry, dispatchapi.UnguardedReplacementsMetricForTest), fmt.Sprintf("%s %d", dispatchapi.UnguardedReplacementsMetricForTest, want); sample != line {
 			t.Errorf("after %s the counter reads %q, want %q", after, sample, line)
 		}
 	}

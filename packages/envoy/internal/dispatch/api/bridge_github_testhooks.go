@@ -12,6 +12,8 @@ import (
 // What the tests of github alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var SameRoleHoldersForTest = sameRoleHolders
+
 func ServerGithubSnippetsForTest(v *server) *core.GitHubSnippetFiles { return &v.GithubSnippets }
 
 var ServerRunGitHubSnippetEvictionsForTest = func(apiMoveServer *server, arg0 context.Context, arg1 <-chan struct{}) {

@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -137,7 +137,7 @@ func TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem(t *te
 	w := newConditionWorld(t, "CONDWORDS", 3)
 	ctx := context.Background()
 	writeLanternComments(t, ctx, w, 5000)
-	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
 	every, ofComments := conditionSearch(conditionPhrase), conditionSearch(conditionPhrase)
 	(*core.SearchParametersKindsForTest(&ofComments)) = comments
 	for _, parameters := range []core.SearchParametersForTest{every, ofComments} {

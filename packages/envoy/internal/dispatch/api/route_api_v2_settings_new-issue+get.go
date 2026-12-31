@@ -1,0 +1,30 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/settings/new-issue", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:      core.SightFilteredForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsNewIssueSettings},
+		Read:       s.DeclaredRead("GET /api/v1/settings/new-issue"),
+		Description: "What the dashboard's search bar files a person's unmatched typed words as: " +
+			"the label and session set by PUT /api/v2/settings/new-issue. Until a pair is stored, " +
+			"DISPATCH_NEW_ISSUE_LABEL and DISPATCH_NEW_ISSUE_SESSION supply the values; unset fields are empty, " +
+			"and so is the session for a caller who may not see it. " +
+			"Each upgraded process reads the stored pair, which survives a restart. An older server reads only its environment; " +
+			"wait until all processes are upgraded before writing the pair. Rolling back to an older server reads its environment " +
+			"but leaves the stored pair for a later upgrade.",
+		Handler:  (&server{Server: s}).getNewIssueSettings,
+		Resource: "new-issue", Kind: core.KindSingletonForAPI,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.NewIssueSettings{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
+		RefusalForm: core.RefusalProblem,
+	}
+})

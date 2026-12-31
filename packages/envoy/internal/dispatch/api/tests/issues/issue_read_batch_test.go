@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -196,13 +195,13 @@ func issueRowReadPath(key string) string {
 
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
-		core.IssueExternalLinksStatementForTest:  "issueExternalLinksStatement",
-		core.IssueArtifactsStatementForTest:      "issueArtifactsStatement",
-		issues.IssueBlocksStatementForTest:       "issueBlocksStatement",
-		issues.IssueGatedStepsStatementForTest:   "issueGatedStepsStatement",
-		issues.IssueChildrenStatementForTest:     "issueChildrenStatement",
-		core.ArtifactVersionsStatementForTest:    "artifactVersionsStatement",
-		issues.IssueCommentCountStatementForTest: "issueCommentCountStatement",
+		core.IssueExternalLinksStatementForTest: "issueExternalLinksStatement",
+		core.IssueArtifactsStatementForTest:     "issueArtifactsStatement",
+		api.IssueBlocksStatementForTest:         "issueBlocksStatement",
+		api.IssueGatedStepsStatementForTest:     "issueGatedStepsStatement",
+		api.IssueChildrenStatementForTest:       "issueChildrenStatement",
+		core.ArtifactVersionsStatementForTest:   "artifactVersionsStatement",
+		api.IssueCommentCountStatementForTest:   "issueCommentCountStatement",
 	}
 	known[core.IssueRowStatements[core.IssueRowForm{Progress: true}]] = "issueRowStatements"
 	names := make([]string, len(statements))
@@ -440,7 +439,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	served := testserver.DirectServer(deps)
 	ctx := context.Background()
 
-	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, fixture.Key, false, issues.EveryIssueReadPartForTest); err != nil {
+	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, fixture.Key, false, api.EveryIssueReadPartForTest); err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}
 	prepared := preparedStatementNames(t, deps.Store)
@@ -448,7 +447,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 		t.Fatal("the read prepared no statement, so a deallocation would not show here")
 	}
 
-	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, "NOPE-1", false, issues.EveryIssueReadPartForTest); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, "NOPE-1", false, api.EveryIssueReadPartForTest); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a missing issue: %v, want pgx.ErrNoRows", err)
 	}
 	after := preparedStatementNames(t, deps.Store)
@@ -457,7 +456,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 			t.Fatalf("the missing key's read left %s deallocated: %v are prepared, %v were", name, after, prepared)
 		}
 	}
-	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, fixture.Key, false, issues.EveryIssueReadPartForTest); err != nil {
+	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, fixture.Key, false, api.EveryIssueReadPartForTest); err != nil {
 		t.Fatalf("read the issue after the missing key: %v", err)
 	}
 	if again := preparedStatementNames(t, deps.Store); len(again) != len(after) {

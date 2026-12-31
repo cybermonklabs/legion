@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -147,9 +146,9 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	asked := func(version, login string) (*httptest.ResponseRecorder, platform.RequestKeyReceivedForTest) {
+	asked := func(version, login string) (*httptest.ResponseRecorder, api.RequestKeyReceivedForTest) {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/request-keys/arriving-upload/received", nil, login)
-		var answer platform.RequestKeyReceivedForTest
+		var answer api.RequestKeyReceivedForTest
 		if response.Code == http.StatusOK {
 			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 				t.Fatalf("the answer %s: %v", response.Body.String(), err)
@@ -161,7 +160,7 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 	if _, err := writer.Write(whole[:half]); err != nil {
 		t.Fatal(err)
 	}
-	answer := testwait.Until(t, "the route to answer the half of the body the pipe took", func() (platform.RequestKeyReceivedForTest, bool) {
+	answer := testwait.Until(t, "the route to answer the half of the body the pipe took", func() (api.RequestKeyReceivedForTest, bool) {
 		response, answer := asked("v1", "alice")
 		return answer, response.Code == http.StatusOK && answer.Received == int64(half)
 	})

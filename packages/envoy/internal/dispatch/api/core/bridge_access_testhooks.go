@@ -215,8 +215,3 @@ var WithoutAuthTimeForTest = WithoutAuthTime
 var WriteBlockedByForTest = writeBlockedBy
 
 type WriteScopeForTest = writeScope
-
-// What the tests of access alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-type DefineInputForTest = DefineInput

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -77,7 +76,7 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 		t.Fatalf("a reopen that carried the expired assertion again was refused %d, want 401", status)
 	}
 	reopened := rig.DialBuild(t, "dev", iap.Assertion(t, judged.Now().Add(9*time.Minute)))
-	reopened.Send(t, access.LiveUnsubscribe{Type: "unsubscribe"})
+	reopened.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
 	reopened.Refusal(t, "", "INVALID_FRAME")
 }
 

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -154,7 +153,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				entry := testserver.DeclaredClass(route)
 				recorder := &apitest.CutRecorder{}
 				route.Handler = recorder.Handler
-				callerRow := name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest
+				callerRow := name == api.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest
 				memberReadsRow := name == api.AsOfMemberReadsRowForTest || name == api.AsOfMemberReadsV2RowForTest
 				if callerRow {
 					own := api.ServerWhoamiFuncForTest(rig.Served)

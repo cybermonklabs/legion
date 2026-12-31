@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -19,7 +18,7 @@ import (
 )
 
 func CrossProjectInput(project string) core.RelatedInputForTest {
-	return *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: project, Text: apitest.CrossProjectQuestion, Title: apitest.CrossProjectQuestion, Question: true, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)})
+	return *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: project, Text: apitest.CrossProjectQuestion, Title: apitest.CrossProjectQuestion, Question: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)})
 }
 
 func CrossProjectCheckOnTheSide(ctx context.Context, srv *api.ServerForTest, project string) <-chan *displaymodel.Suggestions {

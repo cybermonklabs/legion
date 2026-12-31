@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,6 +40,6 @@ func StartFileTextExtractor(t *testing.T, database *store.Store, objects files.S
 	t.Helper()
 	wakes := hubtest.Wakes(t, database, events.EventsChannel, events.EventsChannel, processes.MembershipChannel)
 	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
-		documents.RunFileTextExtractor(ctx, database, objects, "", documents.FileTextWakes{Fresh: wakes[0], Backlog: wakes[1], Membership: wakes[2]})
+		api.RunFileTextExtractor(ctx, database, objects, "", api.FileTextWakes{Fresh: wakes[0], Backlog: wakes[1], Membership: wakes[2]})
 	})
 }

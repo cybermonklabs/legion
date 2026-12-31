@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -161,7 +160,7 @@ func TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass(t *testing.T) 
 	t.Parallel()
 	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	rig := testserver.SweepRig{T: t, Database: database}
-	const backlog = going.GoingGoneBatchForTest + 50
+	const backlog = api.GoingGoneBatchForTest + 50
 	rig.Exec(seedGoingRunsPastTheHour, backlog)
 	var batches []int64
 	trace := &apitest.SweepQueryTrace{
@@ -171,15 +170,15 @@ func TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass(t *testing.T) 
 		},
 	}
 	api.MaintenancePassForTest(context.Background(), storetest.Traced(t, database.Pool, trace, nil))
-	if len(batches) != going.GoingGoneBatchForTest {
-		t.Errorf("the pass ran %d deletes of going_requests, want %d, one a run of its batch", len(batches), going.GoingGoneBatchForTest)
+	if len(batches) != api.GoingGoneBatchForTest {
+		t.Errorf("the pass ran %d deletes of going_requests, want %d, one a run of its batch", len(batches), api.GoingGoneBatchForTest)
 	}
 	for index, rows := range batches {
 		if rows != 1 {
 			t.Errorf("delete %d of going_requests removed %d rows, want the 1 of its run", index+1, rows)
 		}
 	}
-	if left := rig.Count("select count(*) from going_requests"); left != backlog-going.GoingGoneBatchForTest {
-		t.Errorf("runs left after one pass: %d, want %d", left, backlog-going.GoingGoneBatchForTest)
+	if left := rig.Count("select count(*) from going_requests"); left != backlog-api.GoingGoneBatchForTest {
+		t.Errorf("runs left after one pass: %d, want %d", left, backlog-api.GoingGoneBatchForTest)
 	}
 }

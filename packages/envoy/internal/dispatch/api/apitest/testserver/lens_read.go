@@ -9,9 +9,8 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -20,18 +19,18 @@ func (r ReasoningRig) LensesResponse(on, login string) *httptest.ResponseRecorde
 	return apitest.DispatchRequest(r.t, r.Handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(on), nil, login)
 }
 
-func (r ReasoningRig) Lenses(on, login string) graph.NodeLensesForTest {
+func (r ReasoningRig) Lenses(on, login string) api.NodeLensesForTest {
 	r.t.Helper()
 	response := r.LensesResponse(on, login)
 	if response.Code != http.StatusOK {
 		r.t.Fatalf("read the lenses on %s as %s: status=%d body=%s", on, login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[graph.NodeLensesForTest](r.t, response)
+	return apitest.DecodeBody[api.NodeLensesForTest](r.t, response)
 }
 
-func (r ReasoningRig) InvokeChain(on string, n int, stacked bool) []issues.LensInvokedForTest {
+func (r ReasoningRig) InvokeChain(on string, n int, stacked bool) []api.LensInvokedForTest {
 	r.t.Helper()
-	chain := make([]issues.LensInvokedForTest, 0, n)
+	chain := make([]api.LensInvokedForTest, 0, n)
 	for index := range n {
 		at, extra := on, map[string]any(nil)
 		if index > 0 {
@@ -46,7 +45,7 @@ func (r ReasoningRig) InvokeChain(on string, n int, stacked bool) []issues.LensI
 	return chain
 }
 
-func ReadAddresses(lenses []graph.LensReadForTest) []string {
+func ReadAddresses(lenses []api.LensReadForTest) []string {
 	addresses := make([]string, len(lenses))
 	for index, lens := range lenses {
 		addresses[index] = lens.Address
@@ -54,7 +53,7 @@ func ReadAddresses(lenses []graph.LensReadForTest) []string {
 	return addresses
 }
 
-func LensNamed(t *testing.T, lenses []graph.LensReadForTest, address string) graph.LensReadForTest {
+func LensNamed(t *testing.T, lenses []api.LensReadForTest, address string) api.LensReadForTest {
 	t.Helper()
 	for _, lens := range lenses {
 		if lens.Address == address {
@@ -62,7 +61,7 @@ func LensNamed(t *testing.T, lenses []graph.LensReadForTest, address string) gra
 		}
 	}
 	t.Fatalf("no lens of %v is %s", ReadAddresses(lenses), address)
-	return graph.LensReadForTest{}
+	return api.LensReadForTest{}
 }
 
 func LensKindWords(t *testing.T, rig ReasoningRig, id string) string {

@@ -57,7 +57,7 @@ type IssueProgress struct {
 // above it. Every read answers entries rather than bare ids, because the two cannot be told
 // apart by an id alone and only an own relation is a write's to retract. A write carries the
 // other shape, a bare list of priority ids, which states the issue's own relations and nothing
-// else (internal/dispatch/api/core/issue_advances.go).
+// else (internal/dispatch/api/issue_advances.go).
 type IssueAdvance struct {
 	ID        string `json:"id"`
 	Inherited bool   `json:"inherited"`

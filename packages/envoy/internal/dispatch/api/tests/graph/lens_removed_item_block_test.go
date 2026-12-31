@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -85,11 +85,11 @@ func requireLensOnRemovedItemBlock(t *testing.T, rig testserver.ReasoningRig, le
 		fail(fmt.Sprintf("nothing in GET /api/v1/lenses?on=%s, which answers %d %s", pinned, listing.Code, listing.Body.String()))
 		return
 	}
-	onPinned := apitest.DecodeBody[graph.NodeLensesForTest](t, listing)
+	onPinned := apitest.DecodeBody[api.NodeLensesForTest](t, listing)
 	listed := "nothing"
 	for _, each := range onPinned.Lenses {
 		if each.Address == lens {
-			listed = testserver.LensOn(graph.NodeLensesForTest{Lens: &each})
+			listed = testserver.LensOn(api.NodeLensesForTest{Lens: &each})
 		}
 	}
 	if onPinned.On.Address != pinned || listed != pinned {

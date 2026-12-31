@@ -2,14 +2,12 @@ package api
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func registerCheckStatesState(s *server) {
-	s.CheckStatesSchedule = apidelivery.CheckStatesProduction
+	s.CheckStatesSchedule = checkStatesProduction
 }
 
 func registerResultsMetrics(s *server, deps core.Deps) {
-	s.ResultRolesNamed = apiissues.RegisterResultRolesNamed(deps.Metrics)
+	s.ResultRolesNamed = registerResultRolesNamed(deps.Metrics)
 }

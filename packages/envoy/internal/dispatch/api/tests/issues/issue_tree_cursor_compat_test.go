@@ -16,10 +16,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -350,7 +350,7 @@ func TestTreePrecursorReadsCompactDocumentBranch(t *testing.T) {
 					"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "trade-off",
 				}, "alice")
 				apitest.RequireTaken(t, "invoke a lens on the long document", created, http.StatusCreated)
-				want = append(want, apitest.DecodeBody[issues.LensInvokedForTest](t, created).ID)
+				want = append(want, apitest.DecodeBody[api.LensInvokedForTest](t, created).ID)
 			}
 			slices.Sort(want)
 			apitest.SeedExec(t, database, "tie document child timestamps", `

@@ -11,8 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -144,10 +143,10 @@ func (rig *LegionStatusRig) ProvenSession(t *testing.T, session string) apitest.
 	return rig.BrokerCredential(t, "the broker token of "+session, func(answer *ciphertoken.Introspection) { answer.Session = session })
 }
 
-func (rig *LegionStatusRig) PublishRoles(t *testing.T, issue string, holders ...issues.IssueRoleHolderForTest) {
+func (rig *LegionStatusRig) PublishRoles(t *testing.T, issue string, holders ...api.IssueRoleHolderForTest) {
 	t.Helper()
 	if holders == nil {
-		holders = []issues.IssueRoleHolderForTest{}
+		holders = []api.IssueRoleHolderForTest{}
 	}
 	published := rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders", map[string]any{"holders": holders})
 	if published.Code != http.StatusOK {
@@ -155,16 +154,16 @@ func (rig *LegionStatusRig) PublishRoles(t *testing.T, issue string, holders ...
 	}
 }
 
-func ArchitectOf(session string) issues.IssueRoleHolderForTest {
-	return issues.IssueRoleHolderForTest{Role: "architect", Session: session}
+func ArchitectOf(session string) api.IssueRoleHolderForTest {
+	return api.IssueRoleHolderForTest{Role: "architect", Session: session}
 }
 
 func (rig *LegionStatusRig) ManagedTree(t *testing.T, shape apitest.TreeShape) apitest.ManagedTree {
 	t.Helper()
 	tree := apitest.ManagedTree{Root: rig.Issue(t, []string{"legion"}, "", "in_progress")}
-	rootHolders := []issues.IssueRoleHolderForTest{ArchitectOf(apitest.ChildStatusArchitect)}
+	rootHolders := []api.IssueRoleHolderForTest{ArchitectOf(apitest.ChildStatusArchitect)}
 	if shape.Whole {
-		rootHolders = append(rootHolders, issues.IssueRoleHolderForTest{Role: "implementer", Session: apitest.ImplementerOfTheRoot})
+		rootHolders = append(rootHolders, api.IssueRoleHolderForTest{Role: "implementer", Session: apitest.ImplementerOfTheRoot})
 	}
 	rig.PublishRoles(t, tree.Root, rootHolders...)
 	if shape.Child != "" {

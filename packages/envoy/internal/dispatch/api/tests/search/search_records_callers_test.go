@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
@@ -111,7 +110,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
 	want[keyword.ID] = expected{accesslog.KindAnonymous, "Python-urllib/3.12", true, true}
 
-	to := from.Add(search.SearchRecordsWindowMaxForTest)
+	to := from.Add(api.SearchRecordsWindowMaxForTest)
 	read := func(t *testing.T, realCallers bool) map[string]searchRecordAnswer {
 		t.Helper()
 		query := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}, "limit": {"500"}}

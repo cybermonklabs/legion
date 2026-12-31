@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -83,7 +82,7 @@ func TestInvocationExpiryKeepsALateHolderAndItsPhysicalKey(t *testing.T) {
 	if _, err := rig.Database.Pool.Exec(t.Context(), `update request_invocations set created_at = now() - interval '25 hours' where invocation_id = 'late-call'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := platform.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
+	if err := api.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
 		t.Fatal(err)
 	}
 	if apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, oldPhysical) != 1 {

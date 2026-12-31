@@ -469,10 +469,3 @@ func WriteEnvoyRefilling(w http.ResponseWriter, r *http.Request, retryAfter stri
 	w.Header().Set("Retry-After", cmp.Or(retryAfter, EnvoyRefillingRetryAfter))
 	WriteError(w, r, apicode.EnvoyRefilling, "The agent list is refilling. Try again in a moment.")
 }
-
-func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own Owner, subjects ...EventSubject) ([]Subscriber, bool) {
-	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
-		visibility, err := s.AgentRosterVisibility(ctx, ids, false)
-		return visibility.Seen, err
-	}, subjects...)
-}

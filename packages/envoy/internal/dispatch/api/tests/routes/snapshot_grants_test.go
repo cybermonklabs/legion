@@ -17,11 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -50,9 +48,9 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			path string
 			body func(blocked string) any
 		}{
-			{"across", "/delivery-rank", func(blocked string) any { return issues.DeliveryRankOrderRequestForTest{Issues: []string{blocked}} }},
+			{"across", "/delivery-rank", func(blocked string) any { return api.DeliveryRankOrderRequestForTest{Issues: []string{blocked}} }},
 			{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", func(blocked string) any {
-				return issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{blocked}}
+				return api.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{blocked}}
 			}},
 		} {
 			t.Run(version+"/"+route.name, func(t *testing.T) {
@@ -163,7 +161,7 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 			t.Fatalf("the gate's read of %s: %v", apitest.SnapshotReader, err)
 		}
 		if hold {
-			apiMoveAccess.HoldListedProjectForTest(ctx, gate, apitest.PrivateTestProject)
+			api.HoldListedProjectForTest(ctx, gate, apitest.PrivateTestProject)
 		}
 		ctx, own, err := core.SnapshotViewerOfForTest(ctx, rig.Database.Pool)
 		if err != nil {

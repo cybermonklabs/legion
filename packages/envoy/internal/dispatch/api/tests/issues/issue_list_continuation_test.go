@@ -2508,7 +2508,7 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 		requireListRefusal(t, "another service", byReaderService(t, target), http.StatusBadRequest, apicode.PageTokenCaller)
 	})
 	t.Run("two callers of the shared agent token read one continuation", func(t *testing.T) {
-		reads(t, "the second caller", bySharedSecond, begin(t, bySharedFirst, core.RequestKeyAgentTokenForTest))
+		reads(t, "the second caller", bySharedSecond, begin(t, bySharedFirst, api.RequestKeyAgentTokenForTest))
 	})
 }
 

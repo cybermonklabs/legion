@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -98,7 +97,7 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	notices.Run(t)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "OPEN")
 	since := apitest.EventHead(t, database)
-	apitest.SeedEvents(t, database, issue, apiMoveAccess.MaxLiveReplayForTest, 0)
+	apitest.SeedEvents(t, database, issue, api.MaxLiveReplayForTest, 0)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("bob"))
 	socket := rig.Sockets(t, 1)[0]
 	held.Hold(t)
@@ -115,7 +114,7 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	held.Release()
 
 	if start := testserver.EventsStart(t, client, "events"); !start.ReplayComplete {
-		t.Fatalf("replay of exactly %d events is incomplete", apiMoveAccess.MaxLiveReplayForTest)
+		t.Fatalf("replay of exactly %d events is incomplete", api.MaxLiveReplayForTest)
 	}
 	for id := since + 1; id <= tail; id++ {
 		if got := testserver.NextEventID(t, client, "events"); got != id {
@@ -177,11 +176,11 @@ func TestSocketReplayRefusesResetBetweenChecks(t *testing.T) {
 	}
 	release()
 	switch frame := testserver.EventFeedFrame(t, client, "the replay decision after the event log reset").(type) {
-	case apiMoveAccess.LiveEnded:
-		if frame.Sub != "events" || frame.Reason != apiMoveAccess.LiveEndedBehindForTest {
+	case api.LiveEnded:
+		if frame.Sub != "events" || frame.Reason != api.LiveEndedBehindForTest {
 			t.Fatalf("reset at %s ended with %+v, want events behind", point, frame)
 		}
-	case apiMoveAccess.LiveEventsStart:
+	case api.LiveEventsStart:
 		var ids []int64
 		for range 5 {
 			ids = append(ids, testserver.NextEventID(t, client, "events"))

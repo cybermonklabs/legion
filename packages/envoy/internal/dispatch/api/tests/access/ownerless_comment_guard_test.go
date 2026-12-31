@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -688,7 +687,7 @@ func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
 			step := "the read of several records on /api/" + version + " as " + reader.name
 			several := readTreesAs(thread.handler, apitest.ReferenceReadsOf(version, reads...), reader.request)
 			requireNoOwnerlessText(t, step, several)
-			members := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, several).Items
+			members := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, several).Items
 			statuses := make([]int, len(members))
 			for index, member := range members {
 				statuses[index] = member.Status

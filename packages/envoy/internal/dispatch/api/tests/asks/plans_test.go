@@ -20,8 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -617,11 +616,11 @@ func TestTheReadOfPlansRefusesALimitOutOfItsRange(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	testserver.CreateTestIssue(t, handler, "LEG", "A run of steps")
 
-	for _, limit := range []string{"0", "-1", strconv.Itoa(legion.ProjectPlansLimitMaxForTest + 1), "many", "2.5"} {
+	for _, limit := range []string{"0", "-1", strconv.Itoa(api.ProjectPlansLimitMaxForTest + 1), "many", "2.5"} {
 		refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans?planned_or_rated=true&limit="+limit, nil, "alice")
 		apitest.ExpectRefusal(t, "the plans of LEG with limit "+limit, refused, http.StatusBadRequest, "INVALID_QUERY", "limit")
 	}
-	for _, limit := range []int{1, legion.ProjectPlansLimitMaxForTest} {
+	for _, limit := range []int{1, api.ProjectPlansLimitMaxForTest} {
 		apitest.ReadPlans(t, handler, "LEG", "?planned_or_rated=true&limit="+strconv.Itoa(limit))
 	}
 }

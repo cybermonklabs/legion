@@ -10,8 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -142,7 +141,7 @@ func SeedDocumentSearchFixture(t *testing.T, sheetMarkdown string) DocumentSearc
 func (f DocumentSearchFixture) Statements(t *testing.T) []documentSearchStatement {
 	t.Helper()
 	word := apitest.DocumentSearchWord
-	mainSearchArguments := []any{word, f.Project, core.SearchDefaultLimitForTest, apiMoveSearch.FirstTermForTest(word), core.HeadlineOptionsForTest,
+	mainSearchArguments := []any{word, f.Project, core.SearchDefaultLimitForTest, api.FirstTermForTest(word), core.HeadlineOptionsForTest,
 		0, contracts.SearchKindDepth, core.SearchFusionKForTest}
 	subject := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: word, Project: f.Project, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 	ctx := context.Background()

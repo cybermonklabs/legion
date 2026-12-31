@@ -15,8 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -212,7 +211,7 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 		last = max(last, event.Id)
 	}
 	if last > 0 {
-		for range access.MaxLiveReplayForTest {
+		for range api.MaxLiveReplayForTest {
 			_, event := testserver.NextEvent(t, client, "feed")
 			carried[event.ID] = true
 			if event.ID >= last {

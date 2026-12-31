@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -50,8 +49,8 @@ func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 			if v1.Code != http.StatusOK || v2.Code != http.StatusOK {
 				t.Fatalf("%s's conversation reads: v1=%d %s v2=%d %s", login, v1.Code, v1.Body, v2.Code, v2.Body)
 			}
-			old := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, v1)
-			current := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, v2)
+			old := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, v1)
+			current := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, v2)
 			if len(old) != 1 || len(current.Items) != 1 || old[0].Message.ID != message.ID || current.Items[0].ID != message.ID {
 				t.Fatalf("%s's reads do not show the invocation send: v1=%s v2=%s", login, v1.Body, v2.Body)
 			}

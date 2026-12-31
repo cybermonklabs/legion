@@ -11,8 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -223,7 +222,7 @@ func TestTheFormJudgesEachBlockThatTheApplicationLists(t *testing.T) {
 			if len(specRead.Findings)+len(checksRead.Findings) != len(wantStatements)+len(wantChecks) {
 				t.Errorf("the form found %d and %d, want one finding of each block: %#v %#v", len(specRead.Findings), len(checksRead.Findings), specRead.Findings, checksRead.Findings)
 			}
-			for _, read := range []documents.SpecFormReadForTest{specRead, checksRead} {
+			for _, read := range []api.SpecFormReadForTest{specRead, checksRead} {
 				markdown := apitest.VersionText(t, tree.Database, read.ArtifactID, read.Version)
 				for _, finding := range read.Findings {
 					if shown := pageText(markdown, finding.Node); strings.ReplaceAll(finding.Excerpt, "`", "") != shown || !strings.Contains(finding.Excerpt, "`") {
@@ -258,7 +257,7 @@ func pageText(markdown, id string) string {
 	return strings.Join(lines, "\n")
 }
 
-func judgedNodes(read documents.SpecFormReadForTest, kind specform.Kind, rule specform.Rule) []string {
+func judgedNodes(read api.SpecFormReadForTest, kind specform.Kind, rule specform.Rule) []string {
 	var nodes []string
 	for _, finding := range read.Findings {
 		if finding.Kind == kind && finding.Rule == rule {

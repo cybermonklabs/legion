@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -176,17 +174,17 @@ func (s *server) claimInvocationStep(ctx context.Context, owner string, input *i
 }
 
 func sweepRequestInvocations(ctx context.Context, pool *store.Pool) error {
-	if err := platform.DeleteSweepBatches(ctx, pool, `
+	if err := deleteSweepBatches(ctx, pool, `
 		delete from request_invocation_steps where ctid = any(array(
 			select step.ctid from request_invocation_steps step
 			join request_invocations invocation using (login, generation)
 			where invocation.created_at < now() - make_interval(secs => $1)
 			limit $2 for update of invocation skip locked
 		))
-	`, contracts.IdempotencyKeyTTL.Seconds(), apiMoveCore.MaintenanceSweepBatch); err != nil {
+	`, contracts.IdempotencyKeyTTL.Seconds(), maintenanceSweepBatch); err != nil {
 		return err
 	}
-	return platform.DeleteSweepBatches(ctx, pool, `
+	return deleteSweepBatches(ctx, pool, `
 		delete from request_invocations where ctid in (
 			select ctid from request_invocations invocation
 			where created_at < now() - make_interval(secs => $1)
@@ -195,5 +193,5 @@ func sweepRequestInvocations(ctx context.Context, pool *store.Pool) error {
 				where step.login = invocation.login and step.generation = invocation.generation
 			) limit $2
 		)
-	`, contracts.IdempotencyKeyTTL.Seconds(), apiMoveCore.MaintenanceSweepBatch)
+	`, contracts.IdempotencyKeyTTL.Seconds(), maintenanceSweepBatch)
 }

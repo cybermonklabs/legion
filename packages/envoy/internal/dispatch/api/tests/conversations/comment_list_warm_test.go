@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -37,7 +36,7 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 		t.Fatalf("age the quiet issue's newest event: %v", err)
 	}
 
-	api.ServerWarmCommentListsForTest(served, t.Context(), *conversations.NewCommentListWarmPlanForTest(conversations.CommentListWarmPlanFieldsForTest{Active: time.Hour, MinComments: 2, Lists: 10}))
+	api.ServerWarmCommentListsForTest(served, t.Context(), *api.NewCommentListWarmPlanForTest(api.CommentListWarmPlanFieldsForTest{Active: time.Hour, MinComments: 2, Lists: 10}))
 	for key, want := range map[string]bool{large: true, small: false, quiet: false} {
 		kept := core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: key, Trees: true})) != nil
 		if kept != want {

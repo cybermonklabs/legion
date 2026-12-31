@@ -318,7 +318,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 }
 
 // A read beside the API route table that decides about its request's caller is in that request's one
-// observation: the GitHub proxy's read of what kind of member its caller is (access.RestrictedMember),
+// observation: the GitHub proxy's read of what kind of member its caller is (api.RestrictedMember),
 // and whoami's read of whether the browser's sign-in still stands (core.TimePrincipal). Each read
 // waits for as long as the test holds the table it reads. The sign-in is a stub that reads nothing:
 // production's reads people too, so its own wait there would be observed whether or not the read is.

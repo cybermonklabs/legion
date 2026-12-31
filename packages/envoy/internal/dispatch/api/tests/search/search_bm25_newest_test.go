@@ -13,8 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -49,8 +48,8 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 		t.Fatalf("read the comments the rule names: %v", err)
 	}
 
-	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
-	issuesAndComments, _ := search.ParseSearchKindsForTest([]string{"issue", "comment"})
+	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	issuesAndComments, _ := api.ParseSearchKindsForTest([]string{"issue", "comment"})
 	for _, parameters := range []core.SearchParametersForTest{
 		*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "the -ferry", Limit: core.SearchDefaultLimitForTest}),
 		*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "-ferry", Kinds: comments, Limit: core.SearchDefaultLimitForTest}),

@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -190,7 +190,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		}
 		return id, node
 	}
-	invoke := func(issue, on string, findings ...string) issues.LensInvokedForTest {
+	invoke := func(issue, on string, findings ...string) api.LensInvokedForTest {
 		t.Helper()
 		body := map[string]any{"on": on, "kind": graphstore.LensKindPreMortem}
 		if len(findings) > 0 {
@@ -200,7 +200,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("invoke a lens on %s: status=%d body=%s", on, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[issues.LensInvokedForTest](t, response)
+		return apitest.DecodeBody[api.LensInvokedForTest](t, response)
 	}
 	mention := func(kind, id string) {
 		t.Helper()
@@ -255,7 +255,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("write a risk under %s: status=%d body=%s", onIssue, response.Code, response.Body.String())
 		}
-		mention(graphstore.KindRisk, apitest.DecodeBody[issues.RiskWrittenForTest](t, response).ID)
+		mention(graphstore.KindRisk, apitest.DecodeBody[api.RiskWrittenForTest](t, response).ID)
 	})
 	write("the design notes' later block", func() {
 		blockIDs("design-notes-later")

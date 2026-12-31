@@ -8,10 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -79,7 +78,7 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("GET %s: %d: %s", path, response.Code, response.Body.String())
 				}
-				read := apitest.DecodeBody[checks.IssueChecksV2ForTest](t, response)
+				read := apitest.DecodeBody[api.IssueChecksV2ForTest](t, response)
 				if len(read.Items) != 1 || read.Items[0].BlockID != id {
 					t.Fatalf("GET %s: want only %s, got %+v", path, id, read.Items)
 				}
@@ -217,7 +216,7 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 	rig.Upload(t, rig.Issue, block(wordsMovedBranch))
 	after := apitest.LastEventID(t, rig.Database)
 	ctx := poolguard.WithTransactionTracking(t.Context())
-	marks, _, err := delivery.DueMarksOfForTest(ctx, rig.Database.Pool, rig.Issue)
+	marks, _, err := api.DueMarksOfForTest(ctx, rig.Database.Pool, rig.Issue)
 	if err != nil || len(marks) == 0 {
 		t.Fatalf("the edit left no due mark: %v (%v)", marks, err)
 	}
@@ -227,12 +226,12 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 	if response.Code != http.StatusInternalServerError {
 		t.Errorf("results status = %d, want %d: %s", response.Code, http.StatusInternalServerError, response.Body)
 	}
-	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, ctx, rig.Issue)
+	ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, ctx, rig.Issue)
 	if !ran || !failed || owed {
 		t.Errorf("settle = (%t, %t, %t), want it to fail and retry", ran, failed, owed)
 	}
 	rig.Exec(t, `alter view unavailable_block_history rename to document_block_history`)
-	left, _, err := delivery.DueMarksOfForTest(ctx, rig.Database.Pool, rig.Issue)
+	left, _, err := api.DueMarksOfForTest(ctx, rig.Database.Pool, rig.Issue)
 	if err != nil || !slices.Equal(left, marks) {
 		t.Errorf("failed settle left marks %v (%v), want %v", left, err, marks)
 	}

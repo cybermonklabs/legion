@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -19,7 +19,7 @@ type MarksRig struct {
 	Database *store.Store
 	Document string
 	Result   string
-	Settler  *delivery.CheckStatesSettlerForTest
+	Settler  *api.CheckStatesSettlerForTest
 }
 
 func NewMarksRig(t *testing.T, issues int) *MarksRig {

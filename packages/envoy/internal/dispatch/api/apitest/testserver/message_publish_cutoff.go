@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -16,7 +15,7 @@ import (
 
 func NewTakeOverWindowServer(t testing.TB, options TestServerOptions) (http.Handler, *store.Store, core.Deps) {
 	t.Helper()
-	options.TakeoverWindow = conversations.ListenerTakeoverWindowForTest
+	options.TakeoverWindow = api.ListenerTakeoverWindowForTest
 	return NewTestServer(t, options)
 }
 

@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -199,7 +198,7 @@ func TestASenderThatWaitedOnAClaimLeavesItStanding(t *testing.T) {
 			return false, err
 		}
 		<-checked
-		return platform.AskWaitsOn(ctx, q, askID, login, now)
+		return api.AskWaitsOn(ctx, q, askID, login, now)
 	}
 	sending, release := blockedSends(&first)
 	firstDone, firstErr := f.sendDueIn(first, f.waiting, func() { check(); release() })

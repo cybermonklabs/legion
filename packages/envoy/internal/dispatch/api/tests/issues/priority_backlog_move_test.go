@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -292,8 +292,8 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 		arguments       []any
 		reads           int
 	}{
-		{"the second fault", apiMoveIssues.PriorityReadQueryForTest, priorityBacklogListCTE, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
-		{"a block with ?moved=true", apiMoveIssues.IssueRowsQueryForTest, "", []any{listed, true}, corpus.standingInBacklog()},
+		{"the second fault", api.PriorityReadQueryForTest, priorityBacklogListCTE, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
+		{"a block with ?moved=true", api.IssueRowsQueryForTest, "", []any{listed, true}, corpus.standingInBacklog()},
 	}
 	for statementNumber, statement := range statements {
 		parameters, literals := benchtime.PreparedArguments(t, statement.name, statement.arguments...)
@@ -437,12 +437,12 @@ func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup [
 		}
 	}
 	var answer backlogMoveAnswer
-	var read apiMoveIssues.PriorityReadAnswerForTest
-	if err := tx.QueryRow(ctx, apiMoveIssues.PriorityReadQueryForTest, priorities, []string{}).Scan(apiMoveIssues.PriorityReadAnswerTargetsForTest(&read)...); err != nil {
+	var read api.PriorityReadAnswerForTest
+	if err := tx.QueryRow(ctx, api.PriorityReadQueryForTest, priorities, []string{}).Scan(api.PriorityReadAnswerTargetsForTest(&read)...); err != nil {
 		t.Fatalf("run the priorities read's statement: %v", err)
 	}
-	answer.Count, answer.ByPriority, answer.Backlog = apiMoveIssues.PriorityFaultResolveForTest(apiMoveIssues.PriorityReadAnswerParkedForTest(&read), true)
-	keys, err := apiMoveIssues.ReadIssueKeysForTest(ctx, tx, apiMoveIssues.ListingTextKeysForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))), projectListingArguments(backlogMoveProject, true)...)
+	answer.Count, answer.ByPriority, answer.Backlog = api.PriorityFaultResolveForTest(api.PriorityReadAnswerParkedForTest(&read), true)
+	keys, err := api.ReadIssueKeysForTest(ctx, tx, api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))), projectListingArguments(backlogMoveProject, true)...)
 	if err != nil {
 		t.Fatalf("read the listing's keys: %v", err)
 	}

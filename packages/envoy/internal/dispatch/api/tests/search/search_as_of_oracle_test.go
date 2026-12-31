@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -400,7 +399,7 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 	}
 	controls := c.every == 0 && !c.few
 	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
-		*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
+		*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: api.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
 	if controls {
 		kinds := searchKindsAsked(core.SearchMeaningUnindexedKindsForTest)
 		if crossing {
@@ -421,14 +420,14 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 	if !crossing {
 		status, since := cutReadsFilters(t, database, project, cut)
 		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since", rawByProject,
-			*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Since: &since, Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
+			*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Since: &since, Limit: api.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
 		filtered = []cutSearch{
 			cutSearchAt(t, database, cut, identity, "status_"+status, rawByProject,
-				*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Status: status, Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees})),
+				*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Status: status, Limit: api.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees})),
 			writtenSince,
 		}
 		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project", rawByProject,
-			*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))}, filtered...)
+			*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Limit: api.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))}, filtered...)
 		for at := range others {
 			others[at].routes = newRoutes()
 		}

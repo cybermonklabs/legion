@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -148,7 +148,7 @@ func assertDismissedScaleSeed(t *testing.T, shape *apitest.DismissedScaleShape) 
 		{"?kind=reply,agent&state=inbox", dismissedScaleInboxRows()},
 		{"?kind=reply,agent&state=unread&limit=1", dismissedScaleUnreadRows()},
 		{"?kind=reply,agent&state=dismissed",
-			min(shape.DismissedReplies+shape.DismissedAgents, inbox.MyRepliesDismissedPageForTest)},
+			min(shape.DismissedReplies+shape.DismissedAgents, api.MyRepliesDismissedPageForTest)},
 	} {
 		page := apitest.GetMyReplies(t, shape.Handler, apitest.DismissedScaleLogin, state.query)
 		if page.Total != state.total {

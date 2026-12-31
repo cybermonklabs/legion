@@ -9,10 +9,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -109,7 +109,7 @@ func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 				write.name, nodes, afterNodes, tuples, afterTuples)
 		}
 	}
-	for _, lens := range []issues.LensInvokedForTest{ld, lb} {
+	for _, lens := range []api.LensInvokedForTest{ld, lb} {
 		if state := testserver.StoredNodeOf(t, rig.Database, lens.Address).State; state != graphstore.StateLive {
 			t.Errorf("while D is deleted, %s reads %s, want live: a lens invoked before the delete stays", lens.Address, state)
 		}

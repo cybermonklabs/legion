@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -197,9 +196,9 @@ func TestMergeBotTreeChecksRouteDoesNotExposeDispatchIntent(t *testing.T) {
 func TestMergeBotShadowAStageDayIsNoPrintOnlyDay(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
-		groups := []delivery.MergeBotGroupV2ForTest{{Mode: mode, Members: []delivery.MergeBotMemberV2ForTest{{Number: 7}}}}
-		failures, _ := delivery.ShadowDayStatusForTest("acme/widgets", shadowDay, shadowAt(23, 59), shadowAt(30, 0), groups, nil, nil)
-		got := slices.ContainsFunc(failures, func(f delivery.MergeBotShadowFailureV2ForTest) bool { return f.Kind == "stage_day" })
+		groups := []api.MergeBotGroupV2ForTest{{Mode: mode, Members: []api.MergeBotMemberV2ForTest{{Number: 7}}}}
+		failures, _ := api.ShadowDayStatusForTest("acme/widgets", shadowDay, shadowAt(23, 59), shadowAt(30, 0), groups, nil, nil)
+		got := slices.ContainsFunc(failures, func(f api.MergeBotShadowFailureV2ForTest) bool { return f.Kind == "stage_day" })
 		if got != (mode != mergebot.ModePrint) {
 			t.Errorf("mode %s: stage_day=%t, failures=%+v", mode, got, failures)
 		}
@@ -259,7 +258,7 @@ func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("staging day = %d %s", response.Code, response.Body.String())
 	}
-	var report delivery.MergeBotStagingsV2ForTest
+	var report api.MergeBotStagingsV2ForTest
 	if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
@@ -279,11 +278,11 @@ func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
 		!slices.Equal(row.Pushes[0].BaseRuns, []mergebot.BaseRun{{Run: 17, Attempt: 2}}) ||
 		row.Pushes[1].BaseRuns == nil || len(row.Pushes[1].BaseRuns) != 0 ||
 		row.Pushes[1].N != 2 || row.Pushes[1].SentAt != nil ||
-		!slices.Equal(row.Pushes[1].Retry, []delivery.MergeBotRetryPairV2ForTest{{Target: "//pkg:retry", Key: "input-key"}}) {
+		!slices.Equal(row.Pushes[1].Retry, []api.MergeBotRetryPairV2ForTest{{Target: "//pkg:retry", Key: "input-key"}}) {
 		t.Fatalf("push states lost: %+v", row.Pushes)
 	}
-	if !slices.Equal(row.Cancels, []delivery.MergeBotStagingCancelV2ForTest{{Work: "a-work", Count: 1}, {Work: "z-work", Count: 2}}) ||
-		!slices.Equal(row.Left, []delivery.MergeBotStagingLeftV2ForTest{{Number: 9, Head: "head-nine", Reason: "conflict", Test: "file.go"}}) {
+	if !slices.Equal(row.Cancels, []api.MergeBotStagingCancelV2ForTest{{Work: "a-work", Count: 1}, {Work: "z-work", Count: 2}}) ||
+		!slices.Equal(row.Left, []api.MergeBotStagingLeftV2ForTest{{Number: 9, Head: "head-nine", Reason: "conflict", Test: "file.go"}}) {
 		t.Fatalf("cancel/departure states lost: cancels=%+v left=%+v", row.Cancels, row.Left)
 	}
 }
@@ -300,19 +299,19 @@ func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 	apitest.SeedExec(t, db, "running staging", `update merge_bot_stagings set ended_at=null,verdict=null where id=$1`, running)
 	apitest.SeedExec(t, db, "overnight departure", `insert into merge_bot_staging_left values
 		('acme/widgets',$1,9,'head-nine','','conflict',0,'file.go')`, overnight)
-	read := func(query string) []delivery.MergeBotStagingV2ForTest {
+	read := func(query string) []api.MergeBotStagingV2ForTest {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?"+query, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("staging %s = %d %s", query, response.Code, response.Body.String())
 		}
-		var report delivery.MergeBotStagingsV2ForTest
+		var report api.MergeBotStagingsV2ForTest
 		if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
 			t.Fatal(err)
 		}
 		return report.Stagings
 	}
-	ids := func(stagings []delivery.MergeBotStagingV2ForTest) []string {
+	ids := func(stagings []api.MergeBotStagingV2ForTest) []string {
 		out := make([]string, len(stagings))
 		for i, staging := range stagings {
 			out[i] = staging.ID
@@ -329,7 +328,7 @@ func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 	if got := ids(ended); !slices.Equal(got, []string{overnight.String()}) {
 		t.Fatalf("by=ended = %v; want only the staging that started the day before and ended this day, %s", got, overnight)
 	}
-	if !slices.Equal(ended[0].Left, []delivery.MergeBotStagingLeftV2ForTest{{Number: 9, Head: "head-nine", Reason: "conflict", Test: "file.go"}}) {
+	if !slices.Equal(ended[0].Left, []api.MergeBotStagingLeftV2ForTest{{Number: 9, Head: "head-nine", Reason: "conflict", Test: "file.go"}}) {
 		t.Errorf("by=ended lost the overnight staging's departure: %+v", ended[0].Left)
 	}
 	apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?repo=acme/widgets&day=2026-12-07&by=bogus", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")

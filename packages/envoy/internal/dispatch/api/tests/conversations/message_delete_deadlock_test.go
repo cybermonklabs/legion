@@ -14,13 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -252,7 +252,7 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 				if err := database.Pool.QueryRow(ctx, `select body, deleted_at is not null from messages where id = $1`, messageID).Scan(&body, &marked); err != nil || body != "" || !marked {
 					t.Fatalf("stored deletion: body=%q marked=%t err=%v", body, marked, err)
 				}
-				if err := database.Pool.QueryRow(ctx, `select state, coalesce(error, '') from message_deliveries where message_id = $1 and attempt = 1`, messageID).Scan(&state, &failure); err != nil || state != "failed" || failure != conversations.DeletedPostDeliveryErrorForTest {
+				if err := database.Pool.QueryRow(ctx, `select state, coalesce(error, '') from message_deliveries where message_id = $1 and attempt = 1`, messageID).Scan(&state, &failure); err != nil || state != "failed" || failure != api.DeletedPostDeliveryErrorForTest {
 					t.Fatalf("stored delivery: state=%q failure=%q err=%v", state, failure, err)
 				}
 				if got := apitest.CountRows(t, database, `select count(*) from post_body_history where message_id = $1`, messageID); got != 1 {

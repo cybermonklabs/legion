@@ -17,10 +17,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -186,7 +186,7 @@ func (s stateAt) String() string {
 }
 
 func (s stateAt) same(other stateAt) bool {
-	return s.state == other.state && s.reason == other.reason && s.ciCase == other.ciCase && delivery.SameStringSetForTest(s.roles, other.roles)
+	return s.state == other.state && s.reason == other.reason && s.ciCase == other.ciCase && api.SameStringSetForTest(s.roles, other.roles)
 }
 
 func wantBoth(t *testing.T, what string, rig *testserver.CheckStatesRig, route http.Handler, check, repo, head, ownRepo string, want stateAt) {

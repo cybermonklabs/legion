@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -116,9 +115,9 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		`, comment).Scan(&state, &failure); err != nil {
 			t.Fatalf("read the superseded attempt of this build: %v", err)
 		}
-		if state != "failed" || failure != conversations.PossiblySentSupersededTextForTest {
+		if state != "failed" || failure != api.PossiblySentSupersededTextForTest {
 			t.Errorf("the superseded attempt of this build behind the carried posts reads %s with error %q, want failed with %q: "+
-				"a batch of the later release's superseded attempts held it back", state, failure, conversations.PossiblySentSupersededTextForTest)
+				"a batch of the later release's superseded attempts held it back", state, failure, api.PossiblySentSupersededTextForTest)
 		}
 		if after := storetest.LaterReleaseRows(t, database, carried, laterReleaseReads...); !maps.Equal(after, before) {
 			t.Errorf("the later release's carried posts changed:\n%s", storetest.LaterReleaseDiff(before, after))
@@ -176,9 +175,9 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	`, gone).Scan(&state, &failure); err != nil {
 		t.Fatalf("read the attempt of this build whose mention is gone: %v", err)
 	}
-	if state != "failed" || failure == nil || *failure != conversations.UndeliverableMentionGoneForTest {
+	if state != "failed" || failure == nil || *failure != api.UndeliverableMentionGoneForTest {
 		t.Errorf("the attempt of this build behind the direct posts reads %s with error %v, want failed with %q: "+
-			"a batch of the later release's attempts held it back", state, failure, conversations.UndeliverableMentionGoneForTest)
+			"a batch of the later release's attempts held it back", state, failure, api.UndeliverableMentionGoneForTest)
 	}
 	if after := storetest.LaterReleaseRows(t, database, laterPosts, laterReleaseReads...); !maps.Equal(after, before) {
 		t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))

@@ -14,8 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -100,7 +99,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		t.Fatalf("write the issues: %v", err)
 	}
 	apitest.DrainSearchItems(t, ctx, database)
-	issues, _ := search.ParseSearchKindsForTest([]string{"issue"})
+	issues, _ := api.ParseSearchKindsForTest([]string{"issue"})
 	for _, c := range []struct {
 		q      string
 		titled int

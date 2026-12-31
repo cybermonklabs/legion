@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -245,7 +244,7 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 		name, code string
 		err        error
 	}{
-		{"whoami-event-head-unavailable", "EVENT_HEAD_UNAVAILABLE", access.ErrEventHeadUnproven},
+		{"whoami-event-head-unavailable", "EVENT_HEAD_UNAVAILABLE", api.ErrEventHeadUnproven},
 		{"whoami-event-head-read-failed", "EVENT_HEAD_READ_FAILED", errors.New("event head read failed")},
 	} {
 		copy := *ctx

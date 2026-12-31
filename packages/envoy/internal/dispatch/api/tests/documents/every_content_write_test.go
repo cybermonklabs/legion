@@ -13,8 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -358,7 +357,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 			f.handler.ServeHTTP(response, request)
 			answered <- response
 		}()
-		if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[apiMoveDocuments.WritePauseStateForTest](t, parked).Parked {
+		if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, parked).Parked {
 			t.Fatalf("%s did not park at after-read: %d %s", route.name, parked.Code, parked.Body.String())
 		}
 		f.restore(route.document)
@@ -413,7 +412,7 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 				f.handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[apiMoveDocuments.WritePauseStateForTest](t, parked).Parked {
+			if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, parked).Parked {
 				t.Fatalf("%s from %s did not park at after-read: %d %s", route.name, caller.name, parked.Code, parked.Body.String())
 			}
 			writeDeleteMark(t, f.handler, route.document, "mark")
@@ -473,7 +472,7 @@ func TestAPausedGuardedEditHoldsNoTurnOfItsDocument(t *testing.T) {
 		t.Fatalf("arm the write pause: %d %s", armed.Code, armed.Body.String())
 	}
 	first := serve(guarded("The parked edit."))
-	if parked := apitest.DispatchRequest(t, handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[apiMoveDocuments.WritePauseStateForTest](t, parked).Parked {
+	if parked := apitest.DispatchRequest(t, handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, parked).Parked {
 		t.Fatalf("the first guarded edit did not park: %d %s", parked.Code, parked.Body.String())
 	}
 	if second := testwait.Receive(t, "the second guarded edit, beside the parked one", serve(guarded("The edit beside it."))); second.Code != http.StatusOK {

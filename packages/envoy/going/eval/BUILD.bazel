@@ -21,8 +21,6 @@ go_library(
     deps = [
         "//packages/envoy/going/chips",
         "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/documents",
-        "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",

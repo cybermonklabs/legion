@@ -13,11 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,7 +30,7 @@ import (
 func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 	t.Parallel()
 	capture := apitest.ReadPremortemCapture(t)
-	document, err := documents.ParsePremortemForTest(capture.Document.Markdown)
+	document, err := api.ParsePremortemForTest(capture.Document.Markdown)
 	if err != nil {
 		t.Fatalf("parse the captured pre-mortem: %v", err)
 	}
@@ -82,7 +81,7 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 			{"## What a world-class implementation looks like", []string{"## What a world-class implementation looks like"}},
 			{"- **Prevention:** additive only.", []string{"10", "**Prevention:**"}},
 		} {
-			_, err := documents.ParsePremortemForTest(strings.Replace(capture.Document.Markdown, missing.cut, "Some prose.", 1))
+			_, err := api.ParsePremortemForTest(strings.Replace(capture.Document.Markdown, missing.cut, "Some prose.", 1))
 			if err == nil || !graphstoretest.NamesAsAWord(err.Error(), missing.names...) {
 				t.Errorf("the document without %q is refused %v, want it naming %q", missing.cut, err, missing.names)
 			}
@@ -91,7 +90,7 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 	t.Run("a heading inside a fenced code block is no heading", func(t *testing.T) {
 		fenced := strings.Replace(capture.Document.Markdown, "## The ten ways it goes wrong",
 			"```\n## Risk 11, a heading in code\n```\n\n## The ten ways it goes wrong", 1)
-		read, err := documents.ParsePremortemForTest(fenced)
+		read, err := api.ParsePremortemForTest(fenced)
 		if err != nil || len(core.PremortemRisksForTest(&read)) != 11 {
 			t.Fatalf("the document with a fenced heading reads %d risks (%v), want eleven", len(core.PremortemRisksForTest(&read)), err)
 		}
@@ -111,18 +110,18 @@ func TestTheParserReadsAPremortemBehindAByteOrderMark(t *testing.T) {
 		opensWithVerdict,
 		"```\n## Risk 11, a heading in code\n```\n\n" + opensWithVerdict,
 	} {
-		want, err := documents.ParsePremortemForTest(markdown)
+		want, err := api.ParsePremortemForTest(markdown)
 		if err != nil || len(core.PremortemRisksForTest(&want)) != 11 {
 			t.Fatalf("the document opening with %.40q reads %d risks (%v), want eleven", markdown, len(core.PremortemRisksForTest(&want)), err)
 		}
-		got, err := documents.ParsePremortemForTest("\ufeff" + markdown)
+		got, err := api.ParsePremortemForTest("\ufeff" + markdown)
 		if err != nil || core.PremortemVerdictForTest(&got) != core.PremortemVerdictForTest(&want) || core.PremortemWorldClassForTest(&got) != core.PremortemWorldClassForTest(&want) ||
 			core.PremortemFirstSliceForTest(&got) != core.PremortemFirstSliceForTest(&want) || !slices.Equal(core.PremortemRisksForTest(&got), core.PremortemRisksForTest(&want)) {
 			t.Errorf("the document opening with %.40q behind a byte order mark reads %d risks (%v), want it read as without the mark",
 				markdown, len(core.PremortemRisksForTest(&got)), err)
 		}
 	}
-	if _, err := documents.ParsePremortemForTest("\ufeff\ufeff" + opensWithVerdict); err == nil || !graphstoretest.NamesAsAWord(err.Error(), "## Verdict") {
+	if _, err := api.ParsePremortemForTest("\ufeff\ufeff" + opensWithVerdict); err == nil || !graphstoretest.NamesAsAWord(err.Error(), "## Verdict") {
 		t.Errorf("the document behind two byte order marks is refused %v, want it naming %q", err, "## Verdict")
 	}
 }
@@ -131,52 +130,52 @@ func TestTheParserReadsAPremortemBehindAByteOrderMark(t *testing.T) {
 func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
-	document, err := documents.ParsePremortemForTest(rig.Capture.Document.Markdown)
+	document, err := api.ParsePremortemForTest(rig.Capture.Document.Markdown)
 	if err != nil {
 		t.Fatalf("parse the capture: %v", err)
 	}
 	before := rig.StoreCounts()
 
 	t.Run("each refusal of the map names its entry and writes nothing", func(t *testing.T) {
-		withEntry := func(change func([]documents.PremortemEntry) []documents.PremortemEntry) []documents.PremortemEntry {
+		withEntry := func(change func([]api.PremortemEntry) []api.PremortemEntry) []api.PremortemEntry {
 			return change(rig.PremortemMap())
 		}
 		unheld := "dispatch://" + rig.Issue + "/artifact/verification-md#b-k404"
 		for _, refused := range []struct {
 			name        string
-			entries     []documents.PremortemEntry
+			entries     []api.PremortemEntry
 			entry, risk int
 			names       []string
 		}{
-			{"a risk the document does not hold", withEntry(func(entries []documents.PremortemEntry) []documents.PremortemEntry {
-				return append(entries, documents.PremortemEntry{Risk: 11, Checks: []string{}, Reason: "A risk the document lacks."})
+			{"a risk the document does not hold", withEntry(func(entries []api.PremortemEntry) []api.PremortemEntry {
+				return append(entries, api.PremortemEntry{Risk: 11, Checks: []string{}, Reason: "A risk the document lacks."})
 			}), 12, 11, []string{"11", "0", "10"}},
-			{"a number twice", withEntry(func(entries []documents.PremortemEntry) []documents.PremortemEntry {
-				return append(entries, documents.PremortemEntry{Risk: 4, Checks: []string{}, Reason: "Risk 4 again."})
+			{"a number twice", withEntry(func(entries []api.PremortemEntry) []api.PremortemEntry {
+				return append(entries, api.PremortemEntry{Risk: 4, Checks: []string{}, Reason: "Risk 4 again."})
 			}), 12, 4, []string{"4", "5"}},
-			{"a risk with no entry", withEntry(func(entries []documents.PremortemEntry) []documents.PremortemEntry {
+			{"a risk with no entry", withEntry(func(entries []api.PremortemEntry) []api.PremortemEntry {
 				return slices.Delete(entries, 10, 11)
 			}), 0, 10, nil},
-			{"an address that names no block", withEntry(func(entries []documents.PremortemEntry) []documents.PremortemEntry {
+			{"an address that names no block", withEntry(func(entries []api.PremortemEntry) []api.PremortemEntry {
 				entries[2].Checks = []string{unheld}
 				return entries
 			}), 3, 2, []string{unheld}},
-			{"a block that is no check", withEntry(func(entries []documents.PremortemEntry) []documents.PremortemEntry {
+			{"a block that is no check", withEntry(func(entries []api.PremortemEntry) []api.PremortemEntry {
 				entries[5].Checks = []string{rig.Requirement}
 				return entries
 			}), 6, 5, []string{rig.Requirement}},
-			{"a blank reason", withEntry(func(entries []documents.PremortemEntry) []documents.PremortemEntry {
+			{"a blank reason", withEntry(func(entries []api.PremortemEntry) []api.PremortemEntry {
 				entries[7].Reason = " "
 				return entries
 			}), 8, 7, []string{"reason"}},
-			{"a check named twice", withEntry(func(entries []documents.PremortemEntry) []documents.PremortemEntry {
+			{"a check named twice", withEntry(func(entries []api.PremortemEntry) []api.PremortemEntry {
 				entries[0].Checks = []string{rig.Check, rig.Check}
 				return entries
 			}), 1, 0, []string{rig.Check}},
 		} {
 			_, err := rig.Convert(refused.entries, false)
 			t.Logf("%s: %v", refused.name, err)
-			var mapError *documents.PremortemMapError
+			var mapError *api.PremortemMapError
 			if !errors.As(err, &mapError) || mapError.Entry != refused.entry || mapError.Risk != refused.risk ||
 				!graphstoretest.NamesAsAWord(mapError.Problem, refused.names...) {
 				t.Errorf("%s is refused %v, want entry %d, risk %d, naming %q", refused.name, err, refused.entry, refused.risk, refused.names)
@@ -343,7 +342,7 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
 	before := rig.StoreCounts()
 
-	withRisk11 := append(rig.PremortemMap(), documents.PremortemEntry{Risk: 11, Checks: []string{}, Reason: "A risk the document lacks."})
+	withRisk11 := append(rig.PremortemMap(), api.PremortemEntry{Risk: 11, Checks: []string{}, Reason: "A risk the document lacks."})
 	apitest.RequireRefusedNaming(t, "an entry for risk 11", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 		map[string]any{"prevented_by": withRisk11}, "alice"),
 		http.StatusBadRequest, "ARTIFACT_INPUT", "prevented_by", "12", "11")
@@ -369,7 +368,7 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	if previewed.Code != http.StatusOK {
 		t.Fatalf("the dry run: status=%d body=%s", previewed.Code, previewed.Body.String())
 	}
-	report := apitest.DecodeBody[documents.PremortemReport](t, previewed)
+	report := apitest.DecodeBody[api.PremortemReport](t, previewed)
 	if !report.DryRun || len(report.Risks) != 11 || report.Lens.Address != nil ||
 		!slices.Equal(report.Risks[8].PreventedBy, []string{rig.OtherIssueCheck}) || len(report.Risks[3].PreventedBy) != 0 {
 		t.Errorf("the dry run answers %+v", report)
@@ -403,7 +402,7 @@ func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testi
 	if converted.Code != http.StatusOK {
 		t.Fatalf("the conversion: status=%d body=%s", converted.Code, converted.Body.String())
 	}
-	if report := apitest.DecodeBody[documents.PremortemReport](t, converted); report.DryRun || report.AlreadyConverted || report.Lens.Address == nil {
+	if report := apitest.DecodeBody[api.PremortemReport](t, converted); report.DryRun || report.AlreadyConverted || report.Lens.Address == nil {
 		t.Fatalf("the conversion answers %+v, want the document converted", report)
 	}
 	if rose := apitest.RoomSyncRemovals(t, registry) - before; rose != 1 {
@@ -442,7 +441,7 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 		name := fmt.Sprintf("the conversion with dry run %t", dryRun)
 		_, err := rig.Convert(entries, dryRun)
 		t.Logf("%s: %v", name, err)
-		var mapError *documents.PremortemMapError
+		var mapError *api.PremortemMapError
 		if !errors.As(err, &mapError) || !errors.Is(err, graphstore.ErrInvalidPointer) || mapError.Entry != 6 || mapError.Risk != 5 ||
 			!graphstoretest.NamesAsAWord(err.Error(), names...) {
 			t.Errorf("%s is refused %v, want the store's refusal of entry 6, risk 5, naming %q", name, err, names)
@@ -490,7 +489,7 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 		taken      int
 	}{
 		{"a risk", "/risks", riskBody, http.StatusNotFound, "NOT_FOUND", http.StatusCreated},
-		{"an append", apitest.NodePath(apitest.DecodeBody[issues.RiskWrittenForTest](t, written).Address, "pointers"), func(check string) map[string]any {
+		{"an append", apitest.NodePath(apitest.DecodeBody[api.RiskWrittenForTest](t, written).Address, "pointers"), func(check string) map[string]any {
 			return map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}
 		}, http.StatusNotFound, "NOT_FOUND", http.StatusOK},
 		{"a dry run", convertPath, conversion(true), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},

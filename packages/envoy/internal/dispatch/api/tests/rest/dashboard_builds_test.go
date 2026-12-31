@@ -10,13 +10,13 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
-func getDashboardBuildsAs(t *testing.T, handler http.Handler, credential string) (int, platform.DashboardBuildsForTest, string) {
+func getDashboardBuildsAs(t *testing.T, handler http.Handler, credential string) (int, api.DashboardBuildsForTest, string) {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/builds", nil)
 	switch credential {
@@ -27,7 +27,7 @@ func getDashboardBuildsAs(t *testing.T, handler http.Handler, credential string)
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	var body platform.DashboardBuildsForTest
+	var body api.DashboardBuildsForTest
 	var raw struct {
 		Live json.RawMessage `json:"live"`
 	}

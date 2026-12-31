@@ -7,10 +7,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -51,8 +51,8 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 	if written.Code != http.StatusCreated {
 		t.Fatalf("write the constraint: status=%d body=%s", written.Code, written.Body.String())
 	}
-	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, written)
-	target := *issues.NewStateTargetForTest(core.StateTargetFieldsForTest{Kind: graphstore.KindConstraint, Address: constraint.Address, End: *core.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindConstraint, Id: constraint.ID})})
+	constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, written)
+	target := *api.NewStateTargetForTest(core.StateTargetFieldsForTest{Kind: graphstore.KindConstraint, Address: constraint.Address, End: *core.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindConstraint, Id: constraint.ID})})
 	constrained := testserver.HoldGone(t, rig, "a constrained_by at "+constraint.Address, target, func() *httptest.ResponseRecorder {
 		return rig.Post(apitest.NodePath(rig.Requirement, "pointers"), map[string]any{
 			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint.Address,

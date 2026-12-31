@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -78,9 +78,9 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		{name: "on its proven whole text", excerpt: "- [x] <!-- -->", text: text(apitest.TaskFormTask), hidden: []int{6}},
 		{name: "the weighed element limit, on its proven whole text", excerpt: "- [x] <!-- -->", text: text(weighed), hidden: []int{6}},
 		{name: "words after the comment in its whole text", excerpt: "- [x] <!-- -->", text: text("- [x] <!-- --> words\n  # KEEP\n")},
-		{name: "a gone source", excerpt: "- [x] <!-- -->", gone: true, misses: map[string][]int64{graph.GraphExcerptMissGoneForTest: {1}}},
-		{name: "a text that no longer holds its two tasks", excerpt: "- [x] <!-- -->\n- [ ] <!-- -->", misses: map[string][]int64{graph.GraphExcerptMissNoProofForTest: {2}}},
-		{name: "a whole text the guard stopped", excerpt: "- [x] <!-- -->", text: text(apitest.TaskFormHead + strings.Repeat("a\n", 70_000)), misses: map[string][]int64{graph.GraphExcerptMissGuardForTest: {1}}},
+		{name: "a gone source", excerpt: "- [x] <!-- -->", gone: true, misses: map[string][]int64{api.GraphExcerptMissGoneForTest: {1}}},
+		{name: "a text that no longer holds its two tasks", excerpt: "- [x] <!-- -->\n- [ ] <!-- -->", misses: map[string][]int64{api.GraphExcerptMissNoProofForTest: {2}}},
+		{name: "a whole text the guard stopped", excerpt: "- [x] <!-- -->", text: text(apitest.TaskFormHead + strings.Repeat("a\n", 70_000)), misses: map[string][]int64{api.GraphExcerptMissGuardForTest: {1}}},
 	}
 	var markdown strings.Builder
 	for index := range rows {

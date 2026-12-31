@@ -19,7 +19,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)) — no Docker.
-It proves the answers read by cursor (`ListSessionAnswers` and `listSessionAnswerChanges` in `packages/envoy/internal/dispatch/api/conversations/session_answers.go`, and `sessionanswers.Changes`) on the wire:
+It proves the answers read by cursor (`listSessionAnswers` and `listSessionAnswerChanges` in `packages/envoy/internal/dispatch/api/session_answers.go`, and `sessionanswers.Changes`) on the wire:
 `GET /api/v1/agents/{session_id}/answers` with no `max_chars` answers `{session_id, since, total, items, cursor}`, and with `?after=<cursor>` answers `{session_id, cursor, changed, removed}`, where `changed` holds each item a write since the cursor touched, exactly as a full read renders it then, `removed` names by kind and id each touched item the session reached that the full read no longer renders, and `cursor` is the next read's.
 
 Each item below names an input and its default, then what it means.

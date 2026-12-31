@@ -7,9 +7,9 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 )
 
 func TestAnUnboundPersonalDeployNamesItsProvedAccount(t *testing.T) {
@@ -33,7 +33,7 @@ func TestAnUnboundPersonalDeployNamesItsProvedAccount(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("read the deploys: %d %s", listed.Code, listed.Body)
 	}
-	deploys := apitest.DecodeBody[delivery.DeploysResponseForTest](t, listed).Deploys
+	deploys := apitest.DecodeBody[api.DeploysResponseForTest](t, listed).Deploys
 	if len(deploys) != 1 {
 		t.Fatalf("deploys = %+v, want one recorded build", deploys)
 	}
@@ -60,7 +60,7 @@ func TestADeployKeepsTheCredentialProvedSession(t *testing.T) {
 	if written.Code != http.StatusCreated {
 		t.Fatalf("the session-bound token records a deploy: %d %s", written.Code, written.Body)
 	}
-	writer := apitest.DecodeBody[delivery.DeployResponseForTest](t, written).Deploy.RecordedBy
+	writer := apitest.DecodeBody[api.DeployResponseForTest](t, written).Deploy.RecordedBy
 	if writer.Kind != "session" || writer.ID != apitest.BrokerTestSession || writer.Owner == nil || *writer.Owner != apitest.BrokerTestPerson || !writer.Proven {
 		t.Fatalf("the credential-proved session was rewritten as another writer: %+v", writer)
 	}

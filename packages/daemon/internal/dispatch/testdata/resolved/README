@@ -15,9 +15,9 @@ TestTheDispatchShapeReachesTheRecordFromBytes (internal/admit).
                           each value replaced are in the header of resolved_test.go.
   patch-acme-1549.json    no capture: detail-acme-1549.json with the `advice` key Dispatch's
                           PATCH answer adds after the issue (patchIssue in
-                          packages/envoy/internal/dispatch/api/issues/issue_patch.go writes
-                          core.WithAdvice(core.IssuePatchAnswer{...}, written.Advice), and WithAdvice in
-                          core/write_advice.go appends the key).
+                          packages/envoy/internal/dispatch/api/issue_patch.go writes
+                          withAdvice(written.issue, written.advice), and withAdvice in
+                          write_advice.go appends the key).
 
   listing-resolved-<v>.json
   detail-resolved-<v>.json

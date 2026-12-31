@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,10 +47,10 @@ func markIDs(marks []apitest.CheckStateMark) []int64 {
 	return ids
 }
 
-func settleBy(t *testing.T, rig *testserver.CheckStatesRig, settler *apiMoveDelivery.CheckStatesSettlerForTest) []apitest.CheckStatesEvent {
+func settleBy(t *testing.T, rig *testserver.CheckStatesRig, settler *api.CheckStatesSettlerForTest) []apitest.CheckStatesEvent {
 	t.Helper()
 	after := apitest.LastEventID(t, rig.Database)
-	ran, failed, owed := apiMoveDelivery.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	ran, failed, owed := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 	if !ran || failed || owed {
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.Issue, ran, failed, owed)
 	}
@@ -94,23 +94,23 @@ func holdsPublishedSet(t *testing.T, database *store.Store, issue, repo, head st
 	return held
 }
 
-func computedState(t *testing.T, settler *apiMoveDelivery.CheckStatesSettlerForTest, issue, repo, head, check string) (apiMoveDelivery.CheckStateAtForTest, bool) {
+func computedState(t *testing.T, settler *api.CheckStatesSettlerForTest, issue, repo, head, check string) (api.CheckStateAtForTest, bool) {
 	t.Helper()
-	computed, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(settler, poolguard.WithTransactionTracking(t.Context()), issue)
+	computed, err := api.CheckStatesSettlerComputeForTest(settler, poolguard.WithTransactionTracking(t.Context()), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}
-	for _, at := range apiMoveDelivery.CheckStatesComputedHeadsForTest(&computed) {
-		if apiMoveDelivery.HeadStatesRepoForTest(&at) != repo || apiMoveDelivery.HeadStatesHeadForTest(&at) != head {
+	for _, at := range api.CheckStatesComputedHeadsForTest(&computed) {
+		if api.HeadStatesRepoForTest(&at) != repo || api.HeadStatesHeadForTest(&at) != head {
 			continue
 		}
-		for _, state := range *apiMoveDelivery.HeadStatesStatesForTest(&at) {
-			if (*apiMoveDelivery.CheckStateAtCheckForTest(&state)) == check {
+		for _, state := range *api.HeadStatesStatesForTest(&at) {
+			if (*api.CheckStateAtCheckForTest(&state)) == check {
 				return state, true
 			}
 		}
 	}
-	return apiMoveDelivery.CheckStateAtForTest{}, false
+	return api.CheckStateAtForTest{}, false
 }
 
 func wantPublishedIsComputed(t *testing.T, what string, rig *testserver.CheckStatesRig, check, head string) {
@@ -121,11 +121,11 @@ func wantPublishedIsComputed(t *testing.T, what string, rig *testserver.CheckSta
 	}
 	row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, head, check)
 	if !held {
-		t.Fatalf("%s: no state of %s at %s is published, and Dispatch computes %s/%s", what, check, head, (*apiMoveDelivery.CheckStateAtStateForTest(&computed)), (*apiMoveDelivery.CheckStateAtReasonForTest(&computed)))
+		t.Fatalf("%s: no state of %s at %s is published, and Dispatch computes %s/%s", what, check, head, (*api.CheckStateAtStateForTest(&computed)), (*api.CheckStateAtReasonForTest(&computed)))
 	}
-	if row.State != (*apiMoveDelivery.CheckStateAtStateForTest(&computed)) || row.Reason != (*apiMoveDelivery.CheckStateAtReasonForTest(&computed)) || row.CiCase != apiMoveDelivery.CheckStateAtCiCaseForTest(&computed) || !apiMoveDelivery.SameStringSetForTest(row.Roles, (*apiMoveDelivery.CheckStateAtRolesForTest(&computed))) {
+	if row.State != (*api.CheckStateAtStateForTest(&computed)) || row.Reason != (*api.CheckStateAtReasonForTest(&computed)) || row.CiCase != api.CheckStateAtCiCaseForTest(&computed) || !api.SameStringSetForTest(row.Roles, (*api.CheckStateAtRolesForTest(&computed))) {
 		t.Fatalf("%s: the published state of %s at %s is %s/%s roles %v, and Dispatch computes %s/%s roles %v",
-			what, check, head, row.State, row.Reason, row.Roles, (*apiMoveDelivery.CheckStateAtStateForTest(&computed)), (*apiMoveDelivery.CheckStateAtReasonForTest(&computed)), (*apiMoveDelivery.CheckStateAtRolesForTest(&computed)))
+			what, check, head, row.State, row.Reason, row.Roles, (*api.CheckStateAtStateForTest(&computed)), (*api.CheckStateAtReasonForTest(&computed)), (*api.CheckStateAtRolesForTest(&computed)))
 	}
 	if left := apitest.MarksOf(t, rig.Database, rig.Issue); left != 0 {
 		t.Fatalf("%s: %d marks of %s are left", what, left, rig.Issue)

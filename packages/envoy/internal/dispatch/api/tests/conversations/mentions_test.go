@@ -14,8 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -141,7 +140,7 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		t.Fatalf("inbox.Read threads = %+v, want only %s", page.Threads, thread)
 	}
 	stored := page.Threads[0]
-	row, answered, err := apiMoveInbox.ScanMyReplyRowForTest(t.Context(), stored.Row, apitest.TestOrigins)
+	row, answered, err := api.ScanMyReplyRowForTest(t.Context(), stored.Row, apitest.TestOrigins)
 	if err != nil {
 		t.Fatalf("read inbox.Read's row for %s: %v", thread, err)
 	}
@@ -149,11 +148,11 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		t.Fatalf("inbox.Read for %s: answer flag = %v, answer record held = %v", thread, answered, stored.Answer.Held())
 	}
 	if answered {
-		ask, err := apiMoveInbox.ScanMyReplyAnswerForTest(stored.Answer)
+		ask, err := api.ScanMyReplyAnswerForTest(stored.Answer)
 		if err != nil {
 			t.Fatalf("read inbox.Read's answer for %s: %v", thread, err)
 		}
-		apiMoveInbox.AnswerReplyForTest(&row.Reply, ask, apitest.TestOrigins)
+		api.AnswerReplyForTest(&row.Reply, ask, apitest.TestOrigins)
 	}
 	return row
 }
@@ -648,8 +647,8 @@ func TestARevokedPersonCannotReadTheirMentionedThread(t *testing.T) {
 		v1 := apitest.GetMyReplies(t, handler, login, "?state=unread&limit=1")
 		v2 := f.v2Threads(t, login, "unread")
 		page := f.inbox(t, login, inbox.StateUnread)
-		wire := apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?state=unread", nil, http.StatusOK))
-		counts := apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, http.StatusOK))
+		wire := apitest.DecodeBody[api.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?state=unread", nil, http.StatusOK))
+		counts := apitest.DecodeBody[api.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, http.StatusOK))
 		for _, view := range []struct {
 			name string
 			size int

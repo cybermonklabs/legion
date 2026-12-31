@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -60,7 +60,7 @@ func TestThePullRequestsThatAMergeBotTextNamesChangeNoAnswerAndNoNotice(t *testi
 		if err != nil || len(untold) != 1 {
 			t.Fatalf("the departures to tell are %+v, %v; want one", untold, err)
 		}
-		notice, err := delivery.MergeBotTellBodyForTest(untold[0], mergebot.ModeLand)
+		notice, err := api.MergeBotTellBodyForTest(untold[0], mergebot.ModeLand)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -14,8 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -42,9 +41,9 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	apitest.WantStatus(t, "publish the proven parent architect", parentRig.Call(t, http.MethodPut, "/role-holder-session-set", source.Daemon,
 		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
 
-	read := func() core.IssueWorkflowSnapshotForTest {
+	read := func() api.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source task custody",
+		return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source task custody",
 			source.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
 	}
 	localTeam := testserver.ActivateTaskTeam(t, source)
@@ -120,7 +119,7 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	apitest.WantStatus(t, "the proven parent architect folds the verifying source", source.Call(t, http.MethodPatch, "", architect, map[string]any{
 		"status": "done", "folded_into": parent.Key, "fold_reason": "The parent will finish the local work.", "expected_sequence": before.Revision,
 	}), http.StatusOK)
-	closed := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the actual folded close", source.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
+	closed := apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the actual folded close", source.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
 	if closed.State != "closed" || closed.Disposition == nil || *closed.Disposition != model.IssueCloseCancelled || closed.FoldedInto != parent.Key {
 		t.Fatalf("close receipt = %+v, want a cancellation into %s", closed, parent.Key)
 	}

@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -411,7 +410,7 @@ func searchParametersOf(t *testing.T, served *core.Server, query url.Values) cor
 	if err != nil {
 		t.Fatalf("read the search's ranker and missing indexes: %v", err)
 	}
-	kinds, known := search.ParseSearchKindsForTest(query["kind"])
+	kinds, known := api.ParseSearchKindsForTest(query["kind"])
 	if !known {
 		t.Fatalf("the test's search names an unknown kind: %q", query["kind"])
 	}

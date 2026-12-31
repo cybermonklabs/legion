@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -45,7 +45,7 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the broken document's form: status=%d body=%.300s", response.Code, response.Body.String())
 		}
-		var read documents.SpecFormReadForTest
+		var read api.SpecFormReadForTest
 		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
 			t.Fatal(err)
 		}

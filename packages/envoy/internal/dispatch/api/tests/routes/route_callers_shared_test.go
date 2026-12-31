@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -52,8 +52,8 @@ func (callerDocumentService) ServeHTTP(http.ResponseWriter, *http.Request) {}
 func (callerDocumentService) RefuseHiddenDocument(http.ResponseWriter)     {}
 
 var (
-	_ documents.DocumentSocketForTest = (*docs.Service)(nil)
-	_ documents.DocumentSocketForTest = callerDocumentService{}
+	_ api.DocumentSocketForTest = (*docs.Service)(nil)
+	_ api.DocumentSocketForTest = callerDocumentService{}
 )
 
 func callerMounts(t *testing.T) []callerMount {

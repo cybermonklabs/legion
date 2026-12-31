@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
@@ -46,7 +46,7 @@ func (r *eventReader) ready(head string) bool {
 func (r *eventReader) Take(event apitest.CheckStatesEvent) error {
 	told := event.Payload
 	list, known := r.lists[told.Head]
-	news := !known || !delivery.SameStringSetForTest(list, told.Checks)
+	news := !known || !api.SameStringSetForTest(list, told.Checks)
 	r.lists[told.Head] = told.Checks
 	if r.states[told.Head] == nil {
 		r.states[told.Head] = map[string]toldCheck{}
@@ -99,17 +99,17 @@ func (r *eventReader) takeSettle(events []apitest.CheckStatesEvent) error {
 	return nil
 }
 
-func (r *eventReader) differs(heads []delivery.HeadStatesForTest) []string {
+func (r *eventReader) differs(heads []api.HeadStatesForTest) []string {
 	var differences []string
 	for _, head := range heads {
-		list, told := r.lists[delivery.HeadStatesHeadForTest(&head)]
-		if told && !delivery.SameStringSetForTest(list, (*delivery.HeadStatesChecksForTest(&head))) {
-			differences = append(differences, fmt.Sprintf("head %s has the checks %v, and the reader holds %v", strings.TrimLeft(delivery.HeadStatesHeadForTest(&head), "0"), (*delivery.HeadStatesChecksForTest(&head)), list))
+		list, told := r.lists[api.HeadStatesHeadForTest(&head)]
+		if told && !api.SameStringSetForTest(list, (*api.HeadStatesChecksForTest(&head))) {
+			differences = append(differences, fmt.Sprintf("head %s has the checks %v, and the reader holds %v", strings.TrimLeft(api.HeadStatesHeadForTest(&head), "0"), (*api.HeadStatesChecksForTest(&head)), list))
 		}
-		for _, state := range *delivery.HeadStatesStatesForTest(&head) {
-			want, got := wholeState((*delivery.CheckStateAtStateForTest(&state)), (*delivery.CheckStateAtReasonForTest(&state)), delivery.CheckStateAtCiCaseForTest(&state), (*delivery.CheckStateAtRolesForTest(&state)), delivery.CheckStateAtResultsForTest(&state), delivery.CheckStateAtFailedCIRunIDsForTest(&state)), r.states[delivery.HeadStatesHeadForTest(&head)][(*delivery.CheckStateAtCheckForTest(&state))].whole
-			if !delivery.CheckStateAtDeferredForTest(&state) && got != want {
-				differences = append(differences, fmt.Sprintf("%s at head %s is %s, and the reader holds %s", (*delivery.CheckStateAtCheckForTest(&state)), strings.TrimLeft(delivery.HeadStatesHeadForTest(&head), "0"), want, cmp.Or(got, "nothing")))
+		for _, state := range *api.HeadStatesStatesForTest(&head) {
+			want, got := wholeState((*api.CheckStateAtStateForTest(&state)), (*api.CheckStateAtReasonForTest(&state)), api.CheckStateAtCiCaseForTest(&state), (*api.CheckStateAtRolesForTest(&state)), api.CheckStateAtResultsForTest(&state), api.CheckStateAtFailedCIRunIDsForTest(&state)), r.states[api.HeadStatesHeadForTest(&head)][(*api.CheckStateAtCheckForTest(&state))].whole
+			if !api.CheckStateAtDeferredForTest(&state) && got != want {
+				differences = append(differences, fmt.Sprintf("%s at head %s is %s, and the reader holds %s", (*api.CheckStateAtCheckForTest(&state)), strings.TrimLeft(api.HeadStatesHeadForTest(&head), "0"), want, cmp.Or(got, "nothing")))
 			}
 		}
 	}
@@ -130,7 +130,7 @@ type stopsRun struct {
 	t        *testing.T
 	rig      *testserver.CheckStatesRig
 	random   *rand.Rand
-	settler  *delivery.CheckStatesSettlerForTest
+	settler  *api.CheckStatesSettlerForTest
 	evidence cievents.Reader
 	reader   eventReader
 	steps    []string
@@ -157,15 +157,15 @@ func (s *stopsRun) Fail(what string, details ...string) {
 func (s *stopsRun) nextSettler(part int) {
 	s.settlers++
 	s.settler = startedSettler(s.t, s.rig, fmt.Sprintf("settler %d", s.settlers))
-	(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(s.settler))), (*core.CheckStatesScheduleRoundsForTest(delivery.CheckStatesSettlerScheduleForTest(s.settler))) = part, 1
-	s.evidence = (*delivery.CheckStatesSettlerEvidenceForTest(s.settler))
+	(*core.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler))), (*core.CheckStatesScheduleRoundsForTest(api.CheckStatesSettlerScheduleForTest(s.settler))) = part, 1
+	s.evidence = (*api.CheckStatesSettlerEvidenceForTest(s.settler))
 	s.readCI()
 }
 
 func (s *stopsRun) readCI() {
-	(*delivery.CheckStatesSettlerEvidenceForTest(s.settler)) = s.evidence
+	(*api.CheckStatesSettlerEvidenceForTest(s.settler)) = s.evidence
 	if s.unreadAt != 0 {
-		(*delivery.CheckStatesSettlerEvidenceForTest(s.settler)) = unreadCI{Reader: s.evidence, head: partsHead(s.unreadAt)}
+		(*api.CheckStatesSettlerEvidenceForTest(s.settler)) = unreadCI{Reader: s.evidence, head: partsHead(s.unreadAt)}
 	}
 }
 
@@ -261,7 +261,7 @@ func (s *stopsRun) Settle(stop string, at int) bool {
 	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(s.t.Context()))
 	defer cancel()
 	parts, disturbed := 0, false
-	(*core.CheckStatesHooksAfterPartForTest(delivery.CheckStatesSettlerHooksForTest(s.settler))) = func(string) {
+	(*core.CheckStatesHooksAfterPartForTest(api.CheckStatesSettlerHooksForTest(s.settler))) = func(string) {
 		if parts++; parts != at {
 			return
 		}
@@ -270,11 +270,11 @@ func (s *stopsRun) Settle(stop string, at int) bool {
 		case "is stopped":
 			cancel()
 		case "loses its lease":
-			lease := delivery.CheckStatesLeasePrefixForTest + s.rig.Issue
+			lease := api.CheckStatesLeasePrefixForTest + s.rig.Issue
 			dutytest.LoseLease(s.t, s.rig.Database.Pool, lease)
 			s.settlers++
 			holder := s.rig.NewSettler(s.t, fmt.Sprintf("settler %d", s.settlers))
-			if !duty.ExclusiveFenced(s.t.Context(), nil, delivery.CheckStatesSettlerLeasesForTest(holder), lease, time.Time{}, 0, func(context.Context) {}) {
+			if !duty.ExclusiveFenced(s.t.Context(), nil, api.CheckStatesSettlerLeasesForTest(holder), lease, time.Time{}, 0, func(context.Context) {}) {
 				s.Fail("no other settler could take the lease")
 			}
 		case "meets a change":
@@ -287,12 +287,12 @@ func (s *stopsRun) Settle(stop string, at int) bool {
 			closed = append(closed, head)
 		}
 	}
-	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(s.settler, ctx, s.rig.Issue)
+	ran, failed, owed := api.CheckStatesSettlerSettleForTest(s.settler, ctx, s.rig.Issue)
 	through := ran && !failed && !owed && ctx.Err() == nil
 	if !disturbed {
 		stop = "runs undisturbed"
 	}
-	s.step("a settle in parts of %d %s and gets through: %v; it ended %d parts before its last", (*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(s.settler))), stop, through, parts)
+	s.step("a settle in parts of %d %s and gets through: %v; it ended %d parts before its last", (*core.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler))), stop, through, parts)
 	s.counts[stop]++
 	events := apitest.CheckStateEventsAfter(s.t, s.rig.Database, s.read)
 	for _, event := range events {
@@ -320,11 +320,11 @@ func (s *stopsRun) Settle(stop string, at int) bool {
 
 func (s *stopsRun) Compare() {
 	s.t.Helper()
-	computed, err := delivery.CheckStatesSettlerComputeForTest(s.settler, poolguard.WithTransactionTracking(s.t.Context()), s.rig.Issue)
+	computed, err := api.CheckStatesSettlerComputeForTest(s.settler, poolguard.WithTransactionTracking(s.t.Context()), s.rig.Issue)
 	if err != nil {
 		s.Fail("compute the states: " + err.Error())
 	}
-	if differences := s.reader.differs(delivery.CheckStatesComputedHeadsForTest(&computed)); len(differences) > 0 {
+	if differences := s.reader.differs(api.CheckStatesComputedHeadsForTest(&computed)); len(differences) > 0 {
 		s.Fail("after a settle that got through, a reader of the events alone is wrong", differences...)
 	}
 	s.counts["compared"]++
@@ -379,9 +379,9 @@ func TestAReaderOfTheEventsAloneIsRightWhereverASettleStops(t *testing.T) {
 				for range 1 + s.random.IntN(4) {
 					s.change()
 				}
-				(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(s.settler))) = 1 + s.random.IntN(stopsPart)
+				(*core.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler))) = 1 + s.random.IntN(stopsPart)
 				rarest := slices.MinFunc(stopsKinds, func(a, b string) int { return cmp.Compare(s.counts[a], s.counts[b]) })
-				s.Settle(rarest, 1+s.random.IntN(stopsPart/(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(s.settler)))))
+				s.Settle(rarest, 1+s.random.IntN(stopsPart/(*core.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler)))))
 			}
 
 			s.unreadAt = 0

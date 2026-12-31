@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -150,7 +150,7 @@ func TestEditMessageReadsBackTheNewBodyAndTheTimeOfTheEdit(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the message: status=%d body=%s", response.Code, response.Body.String())
 	}
-	read := apitest.DecodeBody[conversations.MessageReadForTest](t, response)
+	read := apitest.DecodeBody[api.MessageReadForTest](t, response)
 	if read.Message.Body != "the corrected body" {
 		t.Fatalf("the message reads %q, want the corrected body", read.Message.Body)
 	}
@@ -296,8 +296,8 @@ func TestDeleteMessageFailsEachPendingSend(t *testing.T) {
 	`, message.ID).Scan(&state, &failure); err != nil {
 		t.Fatalf("read the attempt after the delete: %v", err)
 	}
-	if state != "failed" || failure != conversations.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the attempt reads %q / %q, want failed with %q", state, failure, conversations.DeletedPostDeliveryErrorForTest)
+	if state != "failed" || failure != api.DeletedPostDeliveryErrorForTest {
+		t.Fatalf("the attempt reads %q / %q, want failed with %q", state, failure, api.DeletedPostDeliveryErrorForTest)
 	}
 
 	receipts := apitest.IssueEventsOfType(t, handler, issue.Key, "message.delivery")
@@ -314,7 +314,7 @@ func TestDeleteMessageFailsEachPendingSend(t *testing.T) {
 		t.Fatalf("decode the message.delivery receipt: %v", err)
 	}
 	if payload.MessageID != message.ID || payload.Attempt != 1 ||
-		payload.State != "failed" || payload.Error != conversations.DeletedPostDeliveryErrorForTest {
+		payload.State != "failed" || payload.Error != api.DeletedPostDeliveryErrorForTest {
 		t.Fatalf("the receipt says %#v, want the failed attempt with its error", payload)
 	}
 }

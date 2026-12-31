@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,7 +25,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		documents := docs.New(docs.Deps{Events: events.NewBroker()})
 		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 		refused := map[string]string{"DISPATCH_SPEC_ROOTS": "acme-1"}
-		if _, err := apiMoveDocuments.NewSpecForm(resolveWith(t, refused).SpecRoots, text.Origins{}, documents); err == nil || !strings.Contains(err.Error(), "DISPATCH_SPEC_ROOTS") {
+		if _, err := api.NewSpecForm(resolveWith(t, refused).SpecRoots, text.Origins{}, documents); err == nil || !strings.Contains(err.Error(), "DISPATCH_SPEC_ROOTS") {
 			t.Errorf("DISPATCH_SPEC_ROOTS=acme-1: build the form of The Spec = %v, want a refusal naming DISPATCH_SPEC_ROOTS", err)
 		}
 		refused["DATABASE_URL"] = storetest.Open(t).Pool.Config().ConnString()

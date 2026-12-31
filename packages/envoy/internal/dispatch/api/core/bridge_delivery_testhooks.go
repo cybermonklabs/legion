@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -233,18 +232,3 @@ type UndeliveredEventForTest = UndeliveredEvent
 var UndeliveredEventNameForTest = UndeliveredEvent.Name
 
 var WriteIssueAdvancesForTest = writeIssueAdvances
-
-// What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-const DeliverySweepBatchForTest = deliverySweepBatch
-
-func SweepCutoffAtForTest(v *SweepCutoff) time.Time { return v.At }
-
-func SweepCutoffClockOfForTest(v SweepCutoff) clock.Clock { return v.Clock }
-
-type SweepCutoffForTest = SweepCutoff
-
-var SweepCutoffFromForTest = SweepCutoffFrom
-
-type SweepCutoffKeyForTest = SweepCutoffKey

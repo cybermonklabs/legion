@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,7 +27,7 @@ var (
 )
 
 func (s *server) judgeCommentEdit(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(conversations.EditCommentInput)
+	input := step.Decoded.Body.(editCommentInput)
 	writer, err := correctionActorOf(ctx, q, caller.Actor, caller.Human, input.Actor, "")
 	if err != nil {
 		return nil, err
@@ -36,7 +35,7 @@ func (s *server) judgeCommentEdit(ctx context.Context, q core.Queryer, caller co
 	input.Body = pmdoc.LineFeeds(input.Body)
 	prose := step.MemberSent("body")
 	if prose {
-		if err := conversations.EditCommentRefusal(input, false); err != nil {
+		if err := editCommentRefusal(input, false); err != nil {
 			return nil, err
 		}
 	}
@@ -52,8 +51,8 @@ func (s *server) judgeCommentEdit(ctx context.Context, q core.Queryer, caller co
 		if err != nil {
 			return nil, err
 		}
-		if _, err := refs.PlanItemIndex(index.Edited(), refs.ItemComment, comment.ID, input.Body, s.Deps.Origins, time.Now(), nil, input.CarriedEdit()); err != nil {
-			return nil, conversations.CarriedBlocksRefusal(err)
+		if _, err := refs.PlanItemIndex(index.Edited(), refs.ItemComment, comment.ID, input.Body, s.Deps.Origins, time.Now(), nil, input.carriedEdit()); err != nil {
+			return nil, carriedBlocksRefusal(err)
 		}
 	}
 	return s.threadMarkAtCall(ctx, q, comment)
@@ -94,21 +93,21 @@ func (s *server) correctedComment(ctx context.Context, q core.Queryer, id string
 	if _, _, err := core.OwnerStatus(ctx, core.OwnerOf(comment.IssueKey, comment.ArtifactID), core.PooledOwnerRead(q), core.ReadsDeleted); err != nil {
 		return model.Comment{}, err
 	}
-	return comment, conversations.CommentCorrectionRefusal(comment, writer, verb)
+	return comment, commentCorrectionRefusal(comment, writer, verb)
 }
 
 func (s *server) judgeCommentState(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	var sent conversations.CommentStateInput
+	var sent commentStateInput
 	var actor model.Actor
 	switch body := step.Decoded.Body.(type) {
-	case conversations.ResolveCommentStateInput:
-		sent = conversations.CommentStateInput(body)
+	case resolveCommentStateInput:
+		sent = commentStateInput(body)
 		writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
 		if err != nil {
 			return nil, err
 		}
 		actor = writer.Actor
-	case conversations.CommentStateInput:
+	case commentStateInput:
 		sent = body
 		var err error
 		if actor, err = correctionActorOf(ctx, q, caller.Actor, caller.Human, body.Actor, ""); err != nil {
@@ -121,10 +120,10 @@ func (s *server) judgeCommentState(ctx context.Context, q core.Queryer, caller c
 	if err != nil {
 		return nil, err
 	}
-	if conversations.CommentStateUnchanged(comment, sent, actor) {
+	if commentStateUnchanged(comment, sent, actor) {
 		return nil, nil
 	}
-	if err := conversations.CommentStateRefusal(comment, sent.State); err != nil {
+	if err := commentStateRefusal(comment, sent.State); err != nil {
 		return nil, err
 	}
 	_, open, err := core.OwnerStatus(ctx, core.OwnerOf(comment.IssueKey, comment.ArtifactID), core.PooledOwnerRead(q), core.ReadsDeleted)
@@ -135,7 +134,7 @@ func (s *server) judgeCommentState(ctx context.Context, q core.Queryer, caller c
 		return nil, err
 	}
 	if sent.State == "open" {
-		if err := conversations.ReopenRefusal(comment); err != nil {
+		if err := reopenRefusal(comment); err != nil {
 			return nil, err
 		}
 	}
@@ -155,7 +154,7 @@ func (s *server) judgeCommentState(ctx context.Context, q core.Queryer, caller c
 		if sent.State == "rejected" {
 			action = "reject"
 		}
-		artifact, err := conversations.SuggestionActionRefusal(ctx, q, comment, action)
+		artifact, err := suggestionActionRefusal(ctx, q, comment, action)
 		if err != nil {
 			return nil, err
 		}

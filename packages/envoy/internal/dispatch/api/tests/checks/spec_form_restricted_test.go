@@ -7,10 +7,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
@@ -34,7 +34,7 @@ func TestARestrictedMembersSpecFormNamesNoUninvitedPerson(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("spec form as %s: %d %s", login, read.Code, read.Body.String())
 		}
-		answer := apitest.DecodeBody[documents.SpecFormReadForTest](t, read)
+		answer := apitest.DecodeBody[api.SpecFormReadForTest](t, read)
 		if got := answer.Texts[specform.KindStatement]; got != 4 {
 			t.Fatalf("spec form as %s read %d statements, want 4", login, got)
 		}
@@ -75,7 +75,7 @@ func TestARestrictedMembersSpecFormDoesNotRecognizeHiddenProjectKeys(t *testing.
 		read := f.Send(t, http.MethodGet, "/api/v1/artifacts/"+id+"/spec-form?version=1", nil, tc.login)
 		apitest.NamedPersonStatus(t, "read reference findings", read, http.StatusOK)
 		var got []string
-		for _, finding := range apitest.DecodeBody[documents.SpecFormReadForTest](t, read).Findings {
+		for _, finding := range apitest.DecodeBody[api.SpecFormReadForTest](t, read).Findings {
 			if finding.Rule == "dispatch-link" {
 				got = append(got, finding.Node)
 			}

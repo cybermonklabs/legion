@@ -9,12 +9,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,7 +36,7 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 	lf := rig.Invoke(f.Address, "trade-off", "alice", nil)
 
 	for _, invoked := range []struct {
-		lens      issues.LensInvokedForTest
+		lens      api.LensInvokedForTest
 		on, wants string
 	}{{lm, aAddress, a.ID}, {lx, aAddress, a.ID}, {lf, f.Address, ""}} {
 		if got := testserver.RecordedArtifactID(t, rig.Database, invoked.lens); got != apitest.RowWords(invoked.wants) {
@@ -46,7 +45,7 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 	}
 
 	for _, moved := range []struct {
-		lens            issues.LensInvokedForTest
+		lens            api.LensInvokedForTest
 		from, onto      string
 		toKind, toID    string
 		caused          bool
@@ -63,7 +62,7 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 		state := testserver.StoredNodeOf(t, rig.Database, moved.lens.Address).State
 		read, on := rig.LensesResponse(moved.lens.Address, "alice"), ""
 		if read.Code == http.StatusOK {
-			on = testserver.LensOn(apitest.DecodeBody[graph.NodeLensesForTest](t, read))
+			on = testserver.LensOn(apitest.DecodeBody[api.NodeLensesForTest](t, read))
 		}
 		if state != graphstore.StateLive || on != moved.wantedOn {
 			t.Errorf("the lens %s moved from %s onto %s reads %s, and GET /api/v1/lenses?on= it answers %d on %q, want live and 200 on %s",
@@ -71,7 +70,7 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 		}
 	}
 
-	requireAfterRemoval := func(removed, parent, want string, lenses ...issues.LensInvokedForTest) {
+	requireAfterRemoval := func(removed, parent, want string, lenses ...api.LensInvokedForTest) {
 		t.Helper()
 		for _, lens := range lenses {
 			if state := testserver.StoredNodeOf(t, rig.Database, lens.Address).State; state != want {
@@ -80,7 +79,7 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 			if want != graphstore.StateGone {
 				read, on := rig.LensesResponse(lens.Address, "alice"), ""
 				if read.Code == http.StatusOK {
-					on = testserver.LensOn(apitest.DecodeBody[graph.NodeLensesForTest](t, read))
+					on = testserver.LensOn(apitest.DecodeBody[api.NodeLensesForTest](t, read))
 				}
 				if read.Code != http.StatusOK || on != parent {
 					t.Errorf("after the removal of %s, GET /api/v1/lenses?on=%s answers %d on %q, want 200 on %s", removed, lens.Address, read.Code, on, parent)
@@ -121,7 +120,7 @@ func TestALensOnABlockRecordsTheRowItsAddressNames(t *testing.T) {
 	}
 	if read := rig.LensesResponse(lk.Address, "alice"); read.Code != http.StatusOK {
 		t.Errorf("after the removal of %s, GET /api/v1/lenses?on=%s answers %d %s, want 200 with its on naming %s", yAddress, lk.Address, read.Code, read.Body.String(), blockAddress)
-	} else if on := testserver.LensOn(apitest.DecodeBody[graph.NodeLensesForTest](t, read)); on != blockAddress {
+	} else if on := testserver.LensOn(apitest.DecodeBody[api.NodeLensesForTest](t, read)); on != blockAddress {
 		t.Errorf("after the removal of %s, GET /api/v1/lenses?on=%s answers its on naming %s, want %s", yAddress, lk.Address, on, blockAddress)
 	}
 }

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -559,7 +558,7 @@ func accessCaseLiveSockets(t *testing.T, handler http.Handler, database *store.S
 func accessCaseFeedThrough(t *testing.T, client *testserver.SocketClient, sub, what string, done func([]byte) bool) []byte {
 	t.Helper()
 	var sent []byte
-	for range apiMoveAccess.MaxLiveReplayForTest {
+	for range api.MaxLiveReplayForTest {
 		frame := testserver.EventFeedEvent(t, client, sub).Event
 		sent = append(sent, frame...)
 		sent = append(sent, '\n')
@@ -567,7 +566,7 @@ func accessCaseFeedThrough(t *testing.T, client *testserver.SocketClient, sub, w
 			return sent
 		}
 	}
-	t.Fatalf("%s did not reach %s within %d events", sub, what, apiMoveAccess.MaxLiveReplayForTest)
+	t.Fatalf("%s did not reach %s within %d events", sub, what, api.MaxLiveReplayForTest)
 	return nil
 }
 

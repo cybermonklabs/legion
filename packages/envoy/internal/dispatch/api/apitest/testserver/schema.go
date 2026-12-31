@@ -8,10 +8,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
-func ReadBlockSchemaRoute(t *testing.T, handler http.Handler) (documents.BlockSchemaReadForTest, []byte) {
+func ReadBlockSchemaRoute(t *testing.T, handler http.Handler) (api.BlockSchemaReadForTest, []byte) {
 	t.Helper()
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/schema/blocks", nil))
@@ -21,7 +21,7 @@ func ReadBlockSchemaRoute(t *testing.T, handler http.Handler) (documents.BlockSc
 	if got := response.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("schema content type = %q, want application/json", got)
 	}
-	var read documents.BlockSchemaReadForTest
+	var read api.BlockSchemaReadForTest
 	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
 		t.Fatalf("decode the schema route's answer: %v", err)
 	}

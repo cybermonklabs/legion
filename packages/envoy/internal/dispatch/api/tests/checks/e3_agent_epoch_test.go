@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -75,7 +74,7 @@ func TestAgentReplayRetryRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 		!slices.Contains(first.Viewer.Sees, priorProject) || slices.Contains(first.Viewer.Sees, addedProject) {
 		t.Fatalf("initial replay reader = %q, viewer = %+v; want %s seeing %s but not %s", first.ID, first.Viewer, login, priorProject, addedProject)
 	}
-	fake.Set(fake.Now().Add(apiMoveAccess.AgentStreamReplayTimeoutForTest))
+	fake.Set(fake.Now().Add(api.AgentStreamReplayTimeoutForTest))
 	if got := client.AgentFrame(t, "agent", "responder"); got != `{"v":1,"responding":true}` {
 		t.Fatalf("responder after unanswered replay = %s, want responding:true", got)
 	}
@@ -99,7 +98,7 @@ func TestAgentReplayRetryRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 		t.Fatal("the access notice did not invalidate the socket access epoch")
 	}
 
-	retryAt := fake.Now().Add(apiMoveAccess.AgentStreamWatchIntervalForTest)
+	retryAt := fake.Now().Add(api.AgentStreamWatchIntervalForTest)
 	fake.AwaitArmedAt(t, "the first agent re-arm", retryAt)
 	close(source.answering)
 	fake.Set(retryAt)

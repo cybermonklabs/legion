@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -77,6 +76,7 @@ func newLongCommentList(t *testing.T, key string) *longCommentList {
 	list.world = &testserver.AsOfThreadWorld{Handler: list.handler, Served: list.served}
 	list.world.Issue = apitest.AsOfIssue(t, list.handler, map[string]any{"project": key, "title": "A long comment list"}).Key
 	list.notes = apitest.UploadDocument(t, list.handler, "/api/v1/issues/"+list.world.Issue, "notes.md", "# Notes\n\nA passage.\n").Artifact.ID
+	testserver.AwaitSettledDocuments(t, list.database)
 	list.target = apitest.CommentListOf(list.world.Issue)
 	return list
 }
@@ -172,7 +172,7 @@ func TestACommentListsWholeBuildReadsLittleMoreForEachComment(t *testing.T) {
 	build := func(n int) int64 {
 		t.Helper()
 		list.grow(t, n)
-		(*api.ServerCommentListsForTest(list.served)) = conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+		(*api.ServerCommentListsForTest(list.served)) = api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
 		(*api.ServerListAnswersForTest(list.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
 		list.recorder.Take()
 		what := fmt.Sprintf("GET %s of %d comments with no list kept", list.target, list.held)

@@ -7,9 +7,9 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func init() { addTourSteps("lenses", lensesTourSteps) }
@@ -52,13 +52,13 @@ func lensesTourSteps() []TourStep {
 				if first.Code != http.StatusCreated {
 					t.Fatalf("seed the first lens of the chain: %d %s", first.Code, first.Body.String())
 				}
-				firstLens := apitest.DecodeBody[issues.LensInvokedForTest](t, first)
+				firstLens := apitest.DecodeBody[api.LensInvokedForTest](t, first)
 				second := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses",
 					map[string]any{"on": spec, "kind": "botec", "triggered_by": firstLens.Address}, "alice")
 				if second.Code != http.StatusCreated {
 					t.Fatalf("seed the second lens of the chain: %d %s", second.Code, second.Body.String())
 				}
-				secondLens := apitest.DecodeBody[issues.LensInvokedForTest](t, second)
+				secondLens := apitest.DecodeBody[api.LensInvokedForTest](t, second)
 				return TourRequest{Query: url.Values{"chain": {secondLens.Address}}, As: alice}
 			},
 		},

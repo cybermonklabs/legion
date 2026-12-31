@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -49,7 +48,7 @@ func newAcceptanceGateRig(t *testing.T, acceptance bool) (gateRig, *mergewindowt
 	apitest.WriteHead(t, database, mergewindowtest.Repo, 70, h.Origin.SHA("p11"), "open", issue.Key)
 	deps := (*api.ServerDepsForTest(served))
 	deps.GitHub = h.GitHubClient()
-	r := gateRig{handler: handler, served: served, gate: delivery.NewGateReader(deps, h.Evaluator.Worker), issue: issue.Key,
+	r := gateRig{handler: handler, served: served, gate: api.NewGateReader(deps, h.Evaluator.Worker), issue: issue.Key,
 		repo: mergewindowtest.Repo, base: h.Origin.SHA("main")}
 	steps := []string{"implementer"}
 	if acceptance {
@@ -220,7 +219,7 @@ func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
 	if err != nil || !found || step.ID != id || !accepted || commit != apitest.HeadCommit {
 		t.Fatalf("per-pull-request acceptance: step=%+v, found=%t, err=%v; want run %s to accept %s", step, found, err, id, apitest.HeadCommit)
 	}
-	passed, err := delivery.GateReaderAcceptanceAtForTest(delivery.NewGateReader(rig.Deps, nil), t.Context(), issue, apitest.HeadCommit, repo, "", number, "")
+	passed, err := api.GateReaderAcceptanceAtForTest(api.NewGateReader(rig.Deps, nil), t.Context(), issue, apitest.HeadCommit, repo, "", number, "")
 	if err != nil || !passed {
 		t.Fatalf("gate acceptance: passed=%t, err=%v; want both readers to accept the planned run by the INFRA daemon", passed, err)
 	}
@@ -543,7 +542,7 @@ func TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker(t *testi
 		}
 	}))
 	testcleanup.Add(t, worker.Close)
-	(*delivery.GateReaderWorkerForTest(r.gate)) = conflicts.NewClient(worker.URL, worker.Client())
+	(*api.GateReaderWorkerForTest(r.gate)) = conflicts.NewClient(worker.URL, worker.Client())
 	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
 	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
 	r.base = base
@@ -713,7 +712,7 @@ func TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken(t *testing.T) {
 		}
 	}))
 	testcleanup.Add(t, worker.Close)
-	(*delivery.GateReaderWorkerForTest(r.gate)) = conflicts.NewClient(worker.URL, worker.Client())
+	(*api.GateReaderWorkerForTest(r.gate)) = conflicts.NewClient(worker.URL, worker.Client())
 	for range 3 {
 		requireAcceptanceReadiness(t, r, head, true)
 	}

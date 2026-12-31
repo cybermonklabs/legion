@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,7 +40,7 @@ func newSettlingMarksRig(t *testing.T, issues int) *testserver.MarksRig {
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
 	}
-	r.Settler = delivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	r.Settler = api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	r.Settle(t)
 	return r
 }
@@ -419,13 +418,13 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 
 func computedPullRequests(t *testing.T, rig *testserver.CheckStatesRig, repo, head string) []int {
 	t.Helper()
-	computed, err := delivery.CheckStatesSettlerComputeForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	computed, err := api.CheckStatesSettlerComputeForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", rig.Issue, err)
 	}
-	for _, at := range delivery.CheckStatesComputedHeadsForTest(&computed) {
-		if delivery.HeadStatesRepoForTest(&at) == repo && delivery.HeadStatesHeadForTest(&at) == head {
-			return (*delivery.HeadStatesPullRequestsForTest(&at))
+	for _, at := range api.CheckStatesComputedHeadsForTest(&computed) {
+		if api.HeadStatesRepoForTest(&at) == repo && api.HeadStatesHeadForTest(&at) == head {
+			return (*api.HeadStatesPullRequestsForTest(&at))
 		}
 	}
 	return nil

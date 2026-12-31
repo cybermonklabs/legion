@@ -8,10 +8,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -28,7 +28,7 @@ func TestTaskDraftKeepsStandingSourceApproval(t *testing.T) {
 			"gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 			"open":  open,
 		}}, "")
-		published := apitest.DecodeBody[issues.IssueDesignGatesForTest](t, apitest.WantStatus(t, "publish the daemon's gate display", rig.Serve(request), http.StatusOK))
+		published := apitest.DecodeBody[api.IssueDesignGatesForTest](t, apitest.WantStatus(t, "publish the daemon's gate display", rig.Serve(request), http.StatusOK))
 		if published.Open == nil || *published.Open != open {
 			t.Fatalf("expected gate display open=%t, got %+v", open, published)
 		}

@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -28,7 +27,7 @@ import (
 func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 	t.Parallel()
 	declared := make(map[apicode.Code]bool)
-	for _, call := range access.BrokerCallsForTest {
+	for _, call := range api.BrokerCallsForTest {
 		type answered struct {
 			status int
 			name   string
@@ -60,7 +59,7 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 	}
 	for _, calls := range testserver.V2BrokerCalls {
 		for _, call := range calls {
-			if !slices.ContainsFunc(access.BrokerCallsForTest, func(listed core.BrokerCallForTest) bool { return slices.Equal(listed.Routes, call.Routes) }) {
+			if !slices.ContainsFunc(api.BrokerCallsForTest, func(listed core.BrokerCallForTest) bool { return slices.Equal(listed.Routes, call.Routes) }) {
 				t.Errorf("brokerCalls does not hold the call of %q", call.Routes)
 			}
 		}
@@ -171,7 +170,7 @@ func TestAMalformedBrokerCodeKeepsItsRichMembersAndLogsItsConversion(t *testing.
 			if version == core.ApiV1ForTest {
 				api.ServerRelayBrokerResponseForTest(served, w, r, nil, refusal)
 			} else {
-				api.ServerRelayBrokerRefusalV2ForTest(served, w, r, refusal, access.BrokerRevokeGrantCallForTest)
+				api.ServerRelayBrokerRefusalV2ForTest(served, w, r, refusal, api.BrokerRevokeGrantCallForTest)
 			}
 		})(response, request)
 		wantCode, wantStatus, wantMessage := "AGENT_SECRETS_UNAVAILABLE", http.StatusConflict, "the secrets broker returned an unreadable error"

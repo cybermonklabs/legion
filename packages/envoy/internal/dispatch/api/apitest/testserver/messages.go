@@ -8,8 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,11 +56,11 @@ func SettledMessageDeliveryOn(
 	return ReadMessageDelivery(t, database, messageID, attempt)
 }
 
-func IssueMessageRows(t *testing.T, handler http.Handler, issueKey string) []conversations.MessageReadForTest {
+func IssueMessageRows(t *testing.T, handler http.Handler, issueKey string) []api.MessageReadForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/messages", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list issue messages: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[[]conversations.MessageReadForTest](t, response)
+	return apitest.DecodeBody[[]api.MessageReadForTest](t, response)
 }

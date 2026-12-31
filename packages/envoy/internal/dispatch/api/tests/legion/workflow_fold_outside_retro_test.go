@@ -11,8 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -81,7 +80,7 @@ func TestFoldedSourceRefusesFirstLaunchOfHeldOutsideGeneratedRetro(t *testing.T)
 				apitest.WantStatus(t, "a person closes the source ordinarily", f.Call(t, http.MethodPatch, "", person,
 					map[string]any{"status": "done"}), http.StatusOK)
 			}
-			state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the real close disposition",
+			state := apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the real close disposition",
 				f.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
 			if state.State != "closed" || state.Disposition == nil || *state.Disposition != tc.disposition {
 				t.Fatalf("close receipt = %+v, want closed with disposition %s", state, tc.disposition)

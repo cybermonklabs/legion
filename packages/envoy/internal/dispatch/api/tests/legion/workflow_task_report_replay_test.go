@@ -10,8 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -68,7 +67,7 @@ func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testin
 			if err != nil || expired.RowsAffected() != 2 {
 				t.Fatalf("expire the task report's original and fresh keys: %v (%d rows)", err, expired.RowsAffected())
 			}
-			if err := platform.SweepRequestKeysForTest(t.Context(), f.Database.Pool); err != nil {
+			if err := api.SweepRequestKeysForTest(t.Context(), f.Database.Pool); err != nil {
 				t.Fatalf("sweep the task report's expired keys: %v", err)
 			}
 			if got := apitest.CountRows(t, f.Database, `select count(*) from request_keys where idempotency_key in ($1, $2)`, key, freshKey); got != 0 {

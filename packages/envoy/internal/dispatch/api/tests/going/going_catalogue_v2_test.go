@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
@@ -127,7 +126,7 @@ func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
 	response := httptest.NewRecorder()
 	rig.Handler.ServeHTTP(response, request)
 	testserver.NewTourContract(t).Hold(t, *api.PlannedStepRouteForTest(&steps[0]), response)
-	stored := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, response)
+	stored := apitest.DecodeBody[api.CheckResultRecordedForTest](t, response)
 	if response.Code != http.StatusCreated || stored.Result.Verdict != "pass" || stored.Result.Session != apitest.CarrySession ||
 		!slices.Equal(stored.Result.Screenshots, []string{screenshot}) {
 		t.Fatalf("carry with actor and screenshots answered %d %+v, want a pass recorded by %s", response.Code, stored, apitest.CarrySession)

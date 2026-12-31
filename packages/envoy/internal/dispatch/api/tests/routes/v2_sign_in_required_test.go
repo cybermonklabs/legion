@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -21,13 +21,13 @@ func TestTheV2MeSaysWhetherTheCredentialMustSignInToWrite(t *testing.T) {
 	rig.Broker.Says(account, apitest.PersonlessAccountToken(caller.Jkt))
 	own := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
 
-	me := func(token string) access.MeV2ForTest {
+	me := func(token string) api.MeV2ForTest {
 		t.Helper()
 		response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v2/me under %s: status=%d body=%s", token, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[access.MeV2ForTest](t, response)
+		return apitest.DecodeBody[api.MeV2ForTest](t, response)
 	}
 	comment := func(token string) (int, string) {
 		t.Helper()
@@ -53,7 +53,7 @@ func TestTheV2MeSaysWhetherTheCredentialMustSignInToWrite(t *testing.T) {
 		t.Errorf("a /api/v2 comment under an account entry's token naming no person answered %d %s, want 201, recorded under the account", status, code)
 	}
 	browser := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me", nil, "alice")
-	if browser.Code != http.StatusOK || apitest.DecodeBody[access.MeV2ForTest](t, browser).SignInRequired {
+	if browser.Code != http.StatusOK || apitest.DecodeBody[api.MeV2ForTest](t, browser).SignInRequired {
 		t.Errorf("GET /api/v2/me for a person at a browser answered %d %s, want sign_in_required false", browser.Code, browser.Body.String())
 	}
 }

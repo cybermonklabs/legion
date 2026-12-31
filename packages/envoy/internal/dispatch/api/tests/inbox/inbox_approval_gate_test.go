@@ -14,10 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -167,7 +167,7 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 		item := seedGateIssue(t, handler, seed, title)
 		key := item.issue.Key
 		seeded[key] = item
-		threads = append(threads, inbox.InboxDismissReplyPrefixForTest+seedGateReply(t, handler, key, kind))
+		threads = append(threads, api.InboxDismissReplyPrefixForTest+seedGateReply(t, handler, key, kind))
 		return key
 	}
 	add(gateSeed{project: "FREE", spec: "approved"}, "An approved spec", "comment")
@@ -466,7 +466,7 @@ func TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates(t *testing.T) {
 		read(path, "unread", map[string]bool{seed.First: false, seed.Second: false, seed.Other: false, seed.Document: false, seed.Agent: false})
 		read(path, "inbox", map[string]bool{seed.First: true, seed.Second: true, seed.Other: true, seed.Document: false, seed.Agent: false})
 	}
-	if n := testserver.DismissRows(t, handler, seed.Database, "alice", inbox.InboxDismissReplyPrefixForTest+seed.First, inbox.InboxDismissReplyPrefixForTest+seed.Document, inbox.InboxDismissAgentPrefixForTest+seed.Agent); n != 3 {
+	if n := testserver.DismissRows(t, handler, seed.Database, "alice", api.InboxDismissReplyPrefixForTest+seed.First, api.InboxDismissReplyPrefixForTest+seed.Document, api.InboxDismissAgentPrefixForTest+seed.Agent); n != 3 {
 		t.Fatalf("dismissed %d threads, want an issue, a project document and an Agent thread", n)
 	}
 	for _, path := range paths {

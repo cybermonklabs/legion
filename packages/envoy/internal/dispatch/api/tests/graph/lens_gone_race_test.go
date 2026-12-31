@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -18,7 +18,7 @@ func TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
 	ctx := context.Background()
-	requireNothingUnder := func(lens issues.LensInvokedForTest) {
+	requireNothingUnder := func(lens api.LensInvokedForTest) {
 		t.Helper()
 		if node, found, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, rig.Database.Pool, graphstore.KindLens, lens.ID); err != nil || !found || node.State != graphstore.StateGone {
 			t.Fatalf("after the gone committed %s reads %+v (found %t, %v), want it gone", lens.Address, node, found, err)

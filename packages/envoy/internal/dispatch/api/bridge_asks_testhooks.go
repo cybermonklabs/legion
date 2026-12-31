@@ -3,23 +3,32 @@
 package api
 
 import (
-	"context"
-
-	pgx "github.com/jackc/pgx/v5"
-
-	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // What the tests of asks alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+func CheckStateAtCiJobNameForTest(v *checkStateAt) *string { return &v.ciJobName }
+
+func CheckStateAtCiLogURLForTest(v *checkStateAt) *string { return &v.ciLogURL }
+
+func CheckStateAtCiResultForTest(v *checkStateAt) *string { return &v.ciResult }
+
+type DecisionDeciderForTest = decisionDecider
+
+type DecisionEntryNodeForTest = decisionEntryNode
+
+var MyRepliesPageArgsForTest = myRepliesPageArgs
+
+const ProjectPlansLimitMaxForTest = projectPlansLimitMax
+
+var QueueMyReplyPageDetailsForTest = queueMyReplyPageDetails
+
 var ServerProjectEventRelationshipsForTest = (*server).ProjectEventRelationships
 
-var ServerScanMyAgentRowsForTest = func(apiMoveServer *server, arg0 pgx.Rows, arg1 bool) ([]displaymodel.MyReplyRow, int, error) {
-	return (&apiinbox.Server{Server: apiMoveServer.Server}).ScanMyAgentRows(arg0, arg1)
-}
+var ServerScanMyAgentRowsForTest = (*server).scanMyAgentRows
 
-var ServerScanMyReplyRowsForTest = func(apiMoveServer *server, arg0 context.Context, arg1 pgx.Rows) ([]displaymodel.MyReplyRow, map[string]struct{}, error) {
-	return (&apiinbox.Server{Server: apiMoveServer.Server}).ScanMyReplyRows(arg0, arg1)
-}
+var ServerScanMyReplyRowsForTest = (*server).scanMyReplyRows
+
+func TaskGateResultSnapshotForTest(v *taskGateResult) *workflowstore.TaskWorkflow { return v.snapshot }

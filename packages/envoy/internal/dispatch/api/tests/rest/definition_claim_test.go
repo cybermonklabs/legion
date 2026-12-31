@@ -187,11 +187,11 @@ func TestAClaimWithNoAnswerEndsAtItsLimitAndCountsNoAttempt(t *testing.T) {
 	claimed := make(chan error, 1)
 	go func() { claimed <- api.ServerResumeDefinitionForTest(served, t.Context(), id, "alice") }()
 	storetest.WaitForLockWaiters(t, holder, 1)
-	limit := fake.Now().Add(core.DefinitionClaimWaitForTest)
+	limit := fake.Now().Add(api.DefinitionClaimWaitForTest)
 	if armed := fake.Armed(); !slices.ContainsFunc(armed, limit.Equal) {
 		t.Fatalf("a claim that waits for the database has the limits %v, want one at %v", armed, limit)
 	}
-	fake.Advance(core.DefinitionClaimWaitForTest)
+	fake.Advance(api.DefinitionClaimWaitForTest)
 	if err := testwait.Receive(t, "the claim to end at its limit", claimed); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the claim at its limit answered %v, want an error that wraps context.DeadlineExceeded", err)
 	}

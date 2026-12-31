@@ -12,8 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -47,7 +46,7 @@ func TestTheRelatedChecksKeywordLegMatchesSearchItemsAndNotTheItemsOwnColumn(t *
 		 where kind = 'issue' and id = $1`, stale, "Harbour lantern rota")
 
 	suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps),
-		*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "SITEMS", Text: word, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "SITEMS", Text: word, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if got := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(got, []string{indexed}) {
 		t.Fatalf("the check of %q offers %v (%+v), want %s alone: its row of search_items holds the word, and %s's own column alone holds it",
 			word, got, suggestions, indexed, stale)

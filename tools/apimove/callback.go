@@ -168,7 +168,7 @@ func (f *fragmentRewrite) ownerOf(expr ast.Expr) *decl {
 }
 
 func (f *fragmentRewrite) adaptArguments(call *ast.CallExpr) {
-	if !f.serverMethods() {
+	if !f.movingServer() {
 		return
 	}
 	callee := f.ownerOf(call.Fun)
@@ -188,54 +188,13 @@ func (f *fragmentRewrite) adaptArguments(call *ast.CallExpr) {
 			continue
 		}
 		if f.hasWrapper(arg, f.pkg) && dest != "api" {
-			f.unwrapServer(arg)
+			f.edit(arg.End(), arg.End(), ".Server")
 		} else if f.pkg == "api" && dest == "api" && !f.hasWrapper(arg, "api") {
 			if f.refuseUpperStateAdapter(callee) {
 				return
 			}
 			f.edit(arg.Pos(), arg.Pos(), "(&server{Server: ")
 			f.edit(arg.End(), arg.End(), "})")
-		}
-	}
-}
-
-// unwrapServer appends .Server to a wrapper value, with the parentheses that an address or an
-// indirection needs.
-func (f *fragmentRewrite) unwrapServer(expr ast.Expr) {
-	switch expr.(type) {
-	case *ast.UnaryExpr, *ast.StarExpr:
-		f.insertLiteralText(expr.Pos(), "(", true)
-		f.insertLiteralText(expr.End(), ").Server", false)
-	default:
-		f.insertLiteralText(expr.End(), ".Server", false)
-	}
-}
-
-// readWrapperReturns records the signature that each return statement of a moved declaration
-// answers to, so that a return of the destination's Server where the api server was returned gives
-// its core.Server.
-func (f *fragmentRewrite) readWrapperReturns() {
-	if !f.wrapper || f.pkg == "api" {
-		return
-	}
-	ast.PreorderStack(f.d.node, nil, func(node ast.Node, parents []ast.Node) bool {
-		if ret, ok := node.(*ast.ReturnStmt); ok {
-			if sig := f.enclosingSignature(parents); sig != nil {
-				f.wrapperReturns[ret] = sig
-			}
-		}
-		return true
-	})
-}
-
-func (f *fragmentRewrite) unwrapReturnedServer(ret *ast.ReturnStmt) {
-	sig := f.wrapperReturns[ret]
-	if sig == nil || len(ret.Results) != sig.Results().Len() {
-		return
-	}
-	for i, result := range ret.Results {
-		if f.serverPointer(types.Unalias(sig.Results().At(i).Type())) && f.hasWrapper(result, f.pkg) {
-			f.unwrapServer(result)
 		}
 	}
 }

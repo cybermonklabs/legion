@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -130,7 +129,7 @@ func TestInvocationRefusalNamesStepsThatWroteOutsideTheDatabase(t *testing.T) {
 	} {
 		stream.err = stop.err
 		stream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(stop.frame))
-		if response := send(http.MethodPost, apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, stop.name); response.Code != stop.status {
+		if response := send(http.MethodPost, apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, stop.name); response.Code != stop.status {
 			t.Fatalf("%s: %d %s, want %d", stop.name, response.Code, response.Body, stop.status)
 		}
 		if !errors.Is(stop.err, agentstream.ErrNoResponder) {
@@ -241,7 +240,7 @@ func TestAStopThatCommittedAndLostItsAnswerReadsAsCommitted(t *testing.T) {
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
 	send := invocationSender(t, handler, "committed-stop")
 	stop := func() *httptest.ResponseRecorder {
-		return send(http.MethodPost, apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, "stop")
+		return send(http.MethodPost, apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, "stop")
 	}
 	apitest.SeedExec(t, database, "lose the stop's answer", `
 		create function lose_answer() returns trigger language plpgsql as 'begin return null; end';
@@ -302,7 +301,7 @@ func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
 		status             int
 	}{
 		{"denial", http.MethodPut, "/credential-requests/" + record + "/state", map[string]any{"state": "denied", "code": "ABCD-EFGH"}, http.StatusForbidden},
-		{"stop", http.MethodPost, apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, http.StatusNotFound},
+		{"stop", http.MethodPost, apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, http.StatusNotFound},
 	} {
 		if response := send(step.method, step.path, step.body, step.name); response.Code != step.status {
 			t.Fatalf("%s: %d %s, want %d", step.name, response.Code, response.Body, step.status)

@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -236,7 +235,7 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 				run := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 				apitest.RequireCommandStatus(t, "the same cookie still reads its own run", run, http.StatusOK)
 				checkNoPrivateData(t, run)
-				owned := apitest.DecodeBody[going.GoingRunWithPlanForTest](t, run)
+				owned := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, run)
 				if owned.Run.ID != plan.Run || owned.Plan != nil {
 					t.Fatalf("the signed-in owner must still see the run without its private plan: %s", run.Body)
 				}

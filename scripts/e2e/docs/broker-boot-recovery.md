@@ -388,7 +388,7 @@ Differences between those counts remain separate causes to explain, never an ass
 `ciphertoken.New` (`packages/envoy/internal/ciphertoken/brokertoken.go`) defaults to a 5 s client timeout and the default HTTP transport: 30 s dial timeout, 10 s TLS handshake timeout and keep-alives enabled.
 The fixture pass-through's upstream (`bootRun.transport`) instead uses a zero-valued dialer, a 30 s TLS handshake timeout and disabled keep-alives.
 `Verifier.introspect` (`packages/envoy/internal/ciphertoken/introspect.go`) maps both a transport failure and any non-200 response, including the pass-through's 502, to `ErrBrokerUnreachable`.
-Dispatch's `BrokerTokenActor` (`packages/envoy/internal/dispatch/api/core/broker_token.go`) maps those failures to `apicode.BrokerUnavailable`, 503 `BROKER_UNAVAILABLE`, rather than answering the two cases differently.
+Dispatch's `brokerTokenActor` (`packages/envoy/internal/dispatch/api/broker_token.go`) maps those failures to `apicode.BrokerUnavailable`, 503 `BROKER_UNAVAILABLE`, rather than answering the two cases differently.
 A proof result that relies on this attribution must quote those sources at the run's commit and state whether the two cases receive different Dispatch answers there.
 
 ## Docker owner and cleanup report

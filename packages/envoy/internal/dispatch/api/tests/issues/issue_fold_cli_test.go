@@ -20,8 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -224,7 +223,7 @@ func (f *issueFoldCLI) ExpireKey(t *testing.T, key string) {
 	if err != nil || changed.RowsAffected() != 1 {
 		t.Fatalf("age the real request key %s: %v, %v; want one row", key, changed, err)
 	}
-	if err := platform.SweepRequestKeysForTest(t.Context(), pool); err != nil {
+	if err := api.SweepRequestKeysForTest(t.Context(), pool); err != nil {
 		t.Fatalf("sweep the expired request key %s: %v", key, err)
 	}
 	var retained int

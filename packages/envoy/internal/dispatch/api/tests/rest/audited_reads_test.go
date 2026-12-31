@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,7 +39,7 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "an issue's root messages",
-		query:      conversations.ListIssueRootMessagesQueryForTest,
+		query:      api.ListIssueRootMessagesQueryForTest,
 		relation:   "messages",
 		index:      "messages_issue_roots",
 		parameters: []string{"text"},
@@ -63,7 +63,7 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "an issue's message thread page",
-		query:      conversations.MessageThreadPageQueryForTest,
+		query:      api.MessageThreadPageQueryForTest,
 		relation:   "messages",
 		index:      "messages_issue_roots",
 		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "text", "text"},

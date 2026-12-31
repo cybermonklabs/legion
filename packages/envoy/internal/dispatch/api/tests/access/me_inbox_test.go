@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -30,8 +29,8 @@ type meInboxAnswer struct {
 		Thread       json.RawMessage `json:"thread"`
 		PriorityRank json.RawMessage `json:"priority_rank"`
 	} `json:"items"`
-	Counts inbox.MeInboxCountsForTest `json:"counts"`
-	Total  *int                       `json:"total"`
+	Counts api.MeInboxCountsForTest `json:"counts"`
+	Total  *int                     `json:"total"`
 }
 
 func seedMeInbox(t *testing.T) http.Handler {
@@ -293,16 +292,16 @@ func TestMeInboxRefusesUnknownKeys(t *testing.T) {
 // tag once one byte of one chunk changes.
 func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 	t.Parallel()
-	total := 3*inbox.MeInboxChunkEntriesForTest + 5
-	body := inbox.MeInboxForTest{Counts: inbox.MeInboxCountsForTest{AsksWaiting: 1, ThreadsUnread: 2, NeedsYou: 3, ByType: map[string]int{"thread": 2, "question": 1}}, Total: &total}
+	total := 3*api.MeInboxChunkEntriesForTest + 5
+	body := api.MeInboxForTest{Counts: api.MeInboxCountsForTest{AsksWaiting: 1, ThreadsUnread: 2, NeedsYou: 3, ByType: map[string]int{"thread": 2, "question": 1}}, Total: &total}
 	for index := range total {
-		body.Items = append(body.Items, inbox.MeInboxEntryForTest{
+		body.Items = append(body.Items, api.MeInboxEntryForTest{
 			Kind: "thread", Type: "thread", At: "2026-12-18T00:00:00Z",
 			Thread:       &displaymodel.MyReplyRow{ThreadID: strconv.Itoa(index), Subject: "a <b> & \"c\" \u2028 " + strconv.Itoa(index)},
-			PriorityRank: map[bool]*inbox.MeInboxPriorityRankForTest{true: {ID: "p", Name: "P", Rank: "a0"}}[index%3 == 0],
+			PriorityRank: map[bool]*api.MeInboxPriorityRankForTest{true: {ID: "p", Name: "P", Rank: "a0"}}[index%3 == 0],
 		})
 	}
-	write := func(body inbox.MeInboxForTest, ifNoneMatch string) *httptest.ResponseRecorder {
+	write := func(body api.MeInboxForTest, ifNoneMatch string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/me/inbox", nil)
 		if ifNoneMatch != "" {
 			request.Header.Set("If-None-Match", ifNoneMatch)
@@ -326,9 +325,9 @@ func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 	}
 	changed := body
 	changed.Items = slices.Clone(body.Items)
-	thread := *changed.Items[2*inbox.MeInboxChunkEntriesForTest+1].Thread
+	thread := *changed.Items[2*api.MeInboxChunkEntriesForTest+1].Thread
 	thread.Subject += "!"
-	changed.Items[2*inbox.MeInboxChunkEntriesForTest+1].Thread = &thread
+	changed.Items[2*api.MeInboxChunkEntriesForTest+1].Thread = &thread
 	if moved := write(changed, tag); moved.Code != http.StatusOK || moved.Header().Get("ETag") == tag {
 		t.Fatalf("an answer with one byte more, read naming the tag before it, answered %d with ETag %q, want 200 and another tag", moved.Code, moved.Header().Get("ETag"))
 	}

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -393,10 +392,10 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 	t.Run("a first try that no send made", func(t *testing.T) {
 		const stamped = `
 			update delivery_intents set last_error = $2, attempt_count = $3 where post_id = $1 and attempt = 1 and state = 'failed'`
-		exec(t, stamped, refusedMessage, fmt.Sprintf(conversations.IntentPastBoundFormatForTest, 72), 0)
+		exec(t, stamped, refusedMessage, fmt.Sprintf(api.IntentPastBoundFormatForTest, 72), 0)
 		_, stop, _ := strings.Cut(intentTimes(t, rig.database, refusedMessage, refuses, 1), ", stop ")
 		requireTimes(t, "the message", world.ReadNow(t, messageAt+refusedMessage), refusedMessage, refuses, 1, "first try left out, stop "+stop)
-		exec(t, stamped, comment, conversations.UntriedSupersededTextForTest, 1)
+		exec(t, stamped, comment, api.UntriedSupersededTextForTest, 1)
 		requireTimes(t, "the comment, which an older build tried once before its Retry was taken", world.ReadNow(t, commentAt+comment), comment, refuses, 1,
 			intentTimes(t, rig.database, comment, refuses, 1))
 	})
@@ -575,7 +574,7 @@ func TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator(t *testing
 				update comment_deliveries
 				set state = 'failed', error = $2, claimed_at = null, requested_by = case when $3 then '5'::jsonb end
 				where comment_id = $1
-			`, comment, conversations.UndeliverableMentionGoneForTest, unreadable); err != nil {
+			`, comment, api.UndeliverableMentionGoneForTest, unreadable); err != nil {
 				t.Fatalf("fail the attempt as the delivery sweep does: %v", err)
 			}
 			target := apitest.CommentListOf(rig.issue)
@@ -973,7 +972,7 @@ func TestAStaleFindingEndsOnlyAnAttemptThisBuildHolds(t *testing.T) {
 				return
 			}
 			attempt, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), rig.database.Pool, message, 1)
-			if err != nil || attempt.State != model.DeliveryStateFailed || core.DerefForTest(attempt.Error) != conversations.ErrStaleFixFindingForTest.Error() {
+			if err != nil || attempt.State != model.DeliveryStateFailed || core.DerefForTest(attempt.Error) != api.ErrStaleFixFindingForTest.Error() {
 				t.Errorf("the stale finding's attempt reads %+v, %v; want it failed as stale", attempt, err)
 			}
 			if ended := testserver.IntentsOf(t, rig.database, message)[0]; ended.State != model.IntentRefused || ended.FirstTriedAt != nil {

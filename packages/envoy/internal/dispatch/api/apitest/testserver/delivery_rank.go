@@ -9,19 +9,19 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func RequireDeliveryRank(t *testing.T, response *httptest.ResponseRecorder, project string, bands []deliveryrank.BandEntries) issues.DeliveryRankDecisionForTest {
+func RequireDeliveryRank(t *testing.T, response *httptest.ResponseRecorder, project string, bands []deliveryrank.BandEntries) api.DeliveryRankDecisionForTest {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("rank decision: %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeStrict[issues.DeliveryRankDecisionForTest](t, response)
+	answer := apitest.DecodeStrict[api.DeliveryRankDecisionForTest](t, response)
 	if answer.Project != project || answer.Setting != deliveryrank.BoardRankAlone || answer.ReadAt.IsZero() || !reflect.DeepEqual(answer.Bands, bands) {
 		t.Fatalf("rank answer %s, want project %s, board_rank_alone, bands %+v and snapshot time", response.Body.String(), project, bands)
 	}
@@ -54,7 +54,7 @@ func RequirePublishedOrder(t *testing.T, handler http.Handler, database *store.S
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the rank order of %s: %d %s", project, response.Code, response.Body.String())
 	}
-	read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, response)
+	read := apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, response)
 	if read.Project != project || read.Revision != newest.Payload.RankOrder.Revision || !slices.Equal(read.Keys, keys) {
 		t.Errorf("after %s, the rank-order read of %s answered %+v, want revision %d and keys %v", what, project, read, newest.Payload.RankOrder.Revision, keys)
 	}

@@ -7,12 +7,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -46,32 +42,32 @@ var (
 )
 
 func (s *server) judgeResultRetraction(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	body := step.Decoded.Body.(checks.RetractResultStateInput)
+	body := step.Decoded.Body.(retractResultStateInput)
 	writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}
 	reasonSent := step.MemberSent("reason")
-	body.Reason = checks.RetractionReason(body.Reason)
+	body.Reason = retractionReason(body.Reason)
 	if reasonSent {
-		if err := checks.RetractionReasonRefusal(body.Reason); err != nil {
+		if err := retractionReasonRefusal(body.Reason); err != nil {
 			return nil, err
 		}
 	}
 	id := step.Path.PathValue("id")
-	result, err := checks.ReadRetractedResult(ctx, q, id)
+	result, err := readRetractedResult(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
-	if err := checks.RefuseRetractionOfUncoveredCheck(ctx, q, caller.Project, result.CheckIssueKey); err != nil {
+	if err := refuseRetractionOfUncoveredCheck(ctx, q, caller.Project, result.CheckIssueKey); err != nil {
 		return nil, err
 	}
-	if err := (&checks.Server{Server: s.Server}).RefuseRetractionBy(ctx, q, writer.Actor, caller.Credential.Holds(model.ScopePerson), result); err != nil {
+	if err := s.refuseRetractionBy(ctx, q, writer.Actor, caller.Credential.Holds(model.ScopePerson), result); err != nil {
 		return nil, err
 	}
 	setter := false
-	unchanged := checks.RetractionUnchangedBy(body, writer.Actor)
-	_, err = checks.RepeatsStandingRetraction(ctx, q, id, func(standing model.CheckResultRetracted) bool {
+	unchanged := retractionUnchangedBy(body, writer.Actor)
+	_, err = repeatsStandingRetraction(ctx, q, id, func(standing model.CheckResultRetracted) bool {
 		if !reasonSent {
 			setter = apiform.IdentityOf(standing.Actor) == apiform.IdentityOf(writer.Actor)
 			return false
@@ -98,22 +94,22 @@ func (s *server) judgeResultRecord(ctx context.Context, q core.Queryer, caller c
 	if checkErr != nil {
 		return resultIndexAtCall(checkErr)
 	}
-	if err := apiissues.RefuseUncoveredCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
+	if err := refuseUncoveredCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
-	if err := apiissues.RefuseHiddenResultCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
+	if err := refuseHiddenResultCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
-	if check.Pin == 0 && check.ApprovedDocumentVersion == 0 {
+	if check.pin == 0 && check.approvedDocumentVersion == 0 {
 		return core.RuleAtCallOf(apicode.CheckProvedByCI,
 			"the ci_check of an unpinned check that no approved Verification version holds is the check block's live attribute, which only the call reads through the document service"), nil
 	}
-	ci, ciErr := apiissues.IsCIResultCheck(ctx, q, check)
+	ci, ciErr := isCIResultCheck(ctx, q, check)
 	if ciErr != nil {
 		return nil, ciErr
 	}
 	if ci {
-		tested, subjectErr := (&apiissues.Server{Server: s.Server}).ResultCISubject(ctx, q, check, input.Commit)
+		tested, subjectErr := s.resultCISubject(ctx, q, check, input.Commit)
 		if subjectErr != nil {
 			return nil, subjectErr
 		}
@@ -125,7 +121,7 @@ func (s *server) judgeResultRecord(ctx context.Context, q core.Queryer, caller c
 			_, _, problem := core.CiRecordReadInput(s.Deps.CIRecords,
 				core.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
 			if problem != "" {
-				if err := (&apiissues.Server{Server: s.Server}).RequireListenerCIAbsence(ctx, q, check, tested, core.HeadCIRecords{Problem: problem}); err != nil {
+				if err := s.requireListenerCIAbsence(ctx, q, check, tested, core.HeadCIRecords{Problem: problem}); err != nil {
 					return nil, err
 				}
 			}
@@ -137,30 +133,30 @@ func (s *server) judgeResultRecord(ctx context.Context, q core.Queryer, caller c
 		if err := s.requireStoredCIAbsence(ctx, q, check, tested); err != nil {
 			return nil, err
 		}
-		if err := apiissues.RefuseSupersededCIResult(ctx, q, check, tested.Repo, input.Commit); err != nil {
+		if err := refuseSupersededCIResult(ctx, q, check, tested.Repo, input.Commit); err != nil {
 			return nil, err
 		}
 	}
 	if !ci {
-		lookup, err := (&apiissues.Server{Server: s.Server}).LookUpResultCommit(ctx, q, check.IssueKey, (&apiissues.Server{Server: s.Server}).ResultCheckRepository(ctx, q, check.IssueKey), input.Commit)
+		lookup, err := s.lookUpResultCommit(ctx, q, check.IssueKey, s.resultCheckRepository(ctx, q, check.IssueKey), input.Commit)
 		if err != nil {
 			return nil, err
 		}
-		if lookup.AsksGitHub {
+		if lookup.asksGitHub {
 			return core.RuleAtCallOf(apicode.ResultCommitUnknown, "GitHub answers whether a repository holds the commit, which only the call asks"), nil
 		}
 	}
-	recordingOpen, checkOpen, openErr := apiissues.IssuesOpenForResult(ctx, q, key, check.IssueKey)
+	recordingOpen, checkOpen, openErr := issuesOpenForResult(ctx, q, key, check.IssueKey)
 	if openErr != nil {
 		return nil, openErr
 	}
-	if err := apiissues.RefuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
+	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
 		return nil, err
 	}
-	if err := apiissues.RefuseMissingNegativeControl(check.BlockID, core.ResultWrite{CheckResultInput: input}); err != nil {
+	if err := refuseMissingNegativeControl(check.BlockID, core.ResultWrite{CheckResultInput: input}); err != nil {
 		return nil, err
 	}
-	return nil, (&apiissues.Server{Server: s.Server}).RefuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
+	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
 }
 
 func (s *server) judgeResultCarry(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
@@ -180,33 +176,33 @@ func (s *server) judgeResultCarry(ctx context.Context, q core.Queryer, caller co
 	if err != nil {
 		return resultIndexAtCall(err)
 	}
-	if err := apiissues.RefuseUncoveredCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
+	if err := refuseUncoveredCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
-	if check.Pin == 0 && check.ApprovedDocumentVersion == 0 {
-		if err := apiissues.RefuseHiddenResultCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
+	if check.pin == 0 && check.approvedDocumentVersion == 0 {
+		if err := refuseHiddenResultCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
 			return nil, err
 		}
 		return core.RuleAtCallOf(apicode.CheckProvedByCI,
 			"the ci_check and subject of an unpinned check that no approved Verification version holds are live attributes, which only the call reads through the document service; they decide CHECK_PROVED_BY_CI and CHECK_CANNOT_BE_CARRIED"), nil
 	}
-	if err := apiissues.RefuseHiddenResultCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
+	if err := refuseHiddenResultCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
-	recordingOpen, checkOpen, err := apiissues.IssuesOpenForResult(ctx, q, key, check.IssueKey)
+	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, q, key, check.IssueKey)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := (&apiissues.Server{Server: s.Server}).PrepareResultCarry(ctx, q, check, &input); err != nil {
+	if _, err := s.prepareResultCarry(ctx, q, check, &input); err != nil {
 		return nil, err
 	}
-	if err := apiissues.RefuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
+	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
 		return nil, err
 	}
-	if err := apiissues.RefuseMissingNegativeControl(check.BlockID, input); err != nil {
+	if err := refuseMissingNegativeControl(check.BlockID, input); err != nil {
 		return nil, err
 	}
-	return nil, (&apiissues.Server{Server: s.Server}).RefuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
+	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
 }
 
 func resultIndexAtCall(err error) (*core.RuleAtCall, error) {
@@ -218,53 +214,53 @@ func resultIndexAtCall(err error) (*core.RuleAtCall, error) {
 	return nil, err
 }
 
-func (s *server) resolveResultCheckForStep(ctx context.Context, q core.Queryer, caller core.RuleCaller, key, value string) (apiissues.ResolvedCheck, error) {
+func (s *server) resolveResultCheckForStep(ctx context.Context, q core.Queryer, caller core.RuleCaller, key, value string) (resolvedCheck, error) {
 	if caller.Project == "" || caller.Viewer.Reads(caller.Project) {
-		return (&apiissues.Server{Server: s.Server}).ResolveCheckRows(ctx, q, key, caller.Project, value)
+		return s.resolveCheckRows(ctx, q, key, caller.Project, value)
 	}
-	read, readErr := (&apiissues.Server{Server: s.Server}).ResolveCheckRows(core.WithHeldViewer(ctx, caller.Viewer), q, key, caller.Project, value)
+	read, readErr := s.resolveCheckRows(core.WithHeldViewer(ctx, caller.Viewer), q, key, caller.Project, value)
 	var readRefusal handlerRefusal
 	if readErr != nil {
 		readRefusal = s.handlerRefusalOf(nil, readErr)
 		if readRefusal.status >= http.StatusInternalServerError {
-			return apiissues.ResolvedCheck{}, readErr
+			return resolvedCheck{}, readErr
 		}
 	}
-	check, err := (&apiissues.Server{Server: s.Server}).ResolveCheckRows(ctx, q, key, caller.Project, value)
-	if readErr == nil && err == nil && read.CheckBlockRef == check.CheckBlockRef {
+	check, err := s.resolveCheckRows(ctx, q, key, caller.Project, value)
+	if readErr == nil && err == nil && read.checkBlockRef == check.checkBlockRef {
 		return check, nil
 	}
 	if err != nil {
 		refusal := s.handlerRefusalOf(nil, err)
 		if refusal.status >= http.StatusInternalServerError {
-			return apiissues.ResolvedCheck{}, err
+			return resolvedCheck{}, err
 		}
 		if readErr != nil && refusal == readRefusal {
-			return apiissues.ResolvedCheck{}, readErr
+			return resolvedCheck{}, readErr
 		}
 	}
-	return apiissues.ResolvedCheck{}, core.ErrStepTargetUnreadable
+	return resolvedCheck{}, core.ErrStepTargetUnreadable
 }
 
 func (s *server) judgeDeploy(_ context.Context, _ core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(apidelivery.DeployInput)
-	repo, err := apidelivery.DeployRepository(input.Repo)
+	input := step.Decoded.Body.(deployInput)
+	repo, err := deployRepository(input.Repo)
 	if err != nil {
 		return nil, err
 	}
-	if err := apidelivery.DeployBuildRefusal(input.Program, input.Commit); err != nil {
+	if err := deployBuildRefusal(input.Program, input.Commit); err != nil {
 		return nil, err
 	}
 	if err := s.Deps.DeployRecorderRows.Refusal(caller.Actor, repo, input.Program); err != nil {
 		return nil, err
 	}
-	if err := apidelivery.DeployProvenanceRefusal(input.Generation, input.ImageDigest); err != nil {
+	if err := deployProvenanceRefusal(input.Generation, input.ImageDigest); err != nil {
 		return nil, err
 	}
-	if err := apidelivery.DeployFingerprintRefusal(input.ConfigFingerprint); err != nil {
+	if err := deployFingerprintRefusal(input.ConfigFingerprint); err != nil {
 		return nil, err
 	}
-	if _, err := apidelivery.DeployTimeOf(input.DeployedAt, s.Clock().Now().UTC()); err != nil {
+	if _, err := deployTimeOf(input.DeployedAt, s.Clock().Now().UTC()); err != nil {
 		return nil, err
 	}
 	return core.RuleAtCallOf(apicode.DeployCommitUnknown,
@@ -272,34 +268,34 @@ func (s *server) judgeDeploy(_ context.Context, _ core.Queryer, caller core.Rule
 }
 
 func (s *server) judgeProjectCreate(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(apiaccess.CreateProjectInput)
+	input := step.Decoded.Body.(createProjectInput)
 	writer, err := core.IssueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
-	input = input.Trimmed()
-	if err := apiaccess.ProjectKeyRefusal(input.Key); err != nil {
+	input = input.trimmed()
+	if err := projectKeyRefusal(input.Key); err != nil {
 		return nil, err
 	}
 	if step.MemberSent("name") {
-		if err := apiaccess.ProjectNameRefusal(input.Name); err != nil {
+		if err := projectNameRefusal(input.Name); err != nil {
 			return nil, err
 		}
 	}
-	candidate, err := apiaccess.ProjectDefaultAssigneeCandidate(writer.Actor, input.DefaultAssignee)
+	candidate, err := projectDefaultAssigneeCandidate(writer.Actor, input.DefaultAssignee)
 	if err != nil {
 		return nil, err
 	}
-	return nil, apiaccess.ProjectCreateRefusal(access.ProjectRefusal(ctx, q, access.NewProject{Key: input.Key, DefaultAssignee: candidate}))
+	return nil, projectCreateRefusal(access.ProjectRefusal(ctx, q, access.NewProject{Key: input.Key, DefaultAssignee: candidate}))
 }
 
 func (s *server) judgeArchitectureSync(ctx context.Context, q core.Queryer, _ core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	key := step.Path.PathValue("key")
-	repos := step.Decoded.Body.(checks.ArchitectureSyncV2Input).Repos
+	repos := step.Decoded.Body.(architectureSyncV2Input).Repos
 	if len(repos) == 0 {
 		return nil, projectSourcesRefusal(ctx, q, key)
 	}
-	_, err := checks.NamedArchitectureSources(ctx, q, key, repos)
+	_, err := namedArchitectureSources(ctx, q, key, repos)
 	return nil, err
 }
 
@@ -307,8 +303,8 @@ func (s *server) judgeIssueHandoff(ctx context.Context, q core.Queryer, caller c
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
 		return nil, err
 	}
-	input := step.Decoded.Body.(apiissues.CreateHandoffV2Input)
-	if err := apiissues.HandoffPhaseRefusal(input.Phase); err != nil {
+	input := step.Decoded.Body.(createHandoffV2Input)
+	if err := handoffPhaseRefusal(input.Phase); err != nil {
 		return nil, err
 	}
 	author, err := core.SessionActorOf(ctx, q, caller.Actor, input.Actor)
@@ -316,11 +312,11 @@ func (s *server) judgeIssueHandoff(ctx context.Context, q core.Queryer, caller c
 		return nil, err
 	}
 	key := step.Path.PathValue("key")
-	if _, err := apiissues.HandoffStepSession(caller.Actor, key, author, input.StepSession); err != nil {
+	if _, err := handoffStepSession(caller.Actor, key, author, input.StepSession); err != nil {
 		return nil, err
 	}
 	if step.MemberSent("body") {
-		if _, err := apiissues.HandoffBodyText(input.Body); err != nil {
+		if _, err := handoffBodyText(input.Body); err != nil {
 			return nil, err
 		}
 	}
@@ -328,34 +324,34 @@ func (s *server) judgeIssueHandoff(ctx context.Context, q core.Queryer, caller c
 }
 
 func (s *server) judgeLensInvocation(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(apiissues.LensInvocationInput)
+	input := step.Decoded.Body.(lensInvocationInput)
 	if _, err := core.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	if err := apiissues.LensInvocationRefusal(input.Kind, input.On, input.Findings, core.ApiV2); err != nil {
+	if err := lensInvocationRefusal(input.Kind, input.On, input.Findings, core.ApiV2); err != nil {
 		return nil, err
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.Actor); err != nil {
 		return nil, err
 	}
 	key, reader := step.Path.PathValue("key"), boundReader(ctx, caller.Actor, caller.Viewer).Reader()
-	invocation, err := apiissues.ReadLensInvocation(ctx, q, reader, key, input)
+	invocation, err := readLensInvocation(ctx, q, reader, key, input)
 	if err != nil {
 		return nil, missingNodeUnreadable(err)
 	}
-	visibility, err := graphstore.VisibilityFor(invocation.Visibility, caller.Actor)
+	visibility, err := graphstore.VisibilityFor(invocation.visibility, caller.Actor)
 	if err != nil {
 		return nil, err
 	}
-	if err := core.ReasoningWriteRefusal(ctx, q, core.ReasoningWrite{Issue: key, Nodes: invocation.Nodes, FarEnds: invocation.FarEnds}); err != nil {
+	if err := core.ReasoningWriteRefusal(ctx, q, core.ReasoningWrite{Issue: key, Nodes: invocation.nodes, FarEnds: invocation.farEnds}); err != nil {
 		return nil, err
 	}
-	for _, tuple := range invocation.Nodes[0].Tuples {
+	for _, tuple := range invocation.nodes[0].Tuples {
 		if err := graphstore.CheckTupleEnds(tuple); err != nil {
 			return nil, err
 		}
 	}
-	if invocation.On.Visibility == graphstore.VisibilityAuthor && visibility != graphstore.VisibilityAuthor {
+	if invocation.on.Visibility == graphstore.VisibilityAuthor && visibility != graphstore.VisibilityAuthor {
 		return core.RuleAtCallOf(apicode.VisibilityWiderThanParent,
 			"the node the lens stands on is reserved for its author, and the store's write refuses a lens wider than it"), nil
 	}

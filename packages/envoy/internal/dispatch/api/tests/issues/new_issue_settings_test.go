@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -71,7 +70,7 @@ func TestNewIssueSettingsRefuseUnavailableDatabase(t *testing.T) {
 			request = request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})))
 			if tc.method == http.MethodPut {
 				request = api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{
-					Body: issues.PutNewIssueSettingsInputForTest{Label: "intake", Session: ""}, BodyRead: true,
+					Body: api.PutNewIssueSettingsInputForTest{Label: "intake", Session: ""}, BodyRead: true,
 					Members: map[string]json.RawMessage{"label": []byte(`"intake"`), "session": []byte(`""`)},
 				}))
 			}
@@ -92,7 +91,7 @@ func TestSettingsWriteHandlersUseDecodedBody(t *testing.T) {
 		body    any
 		handler http.HandlerFunc
 	}{
-		{"new-issue", issues.PutNewIssueSettingsInputForTest{Label: "intake", Session: ""}, api.ServerPutNewIssueSettingsFuncForTest(s)},
+		{"new-issue", api.PutNewIssueSettingsInputForTest{Label: "intake", Session: ""}, api.ServerPutNewIssueSettingsFuncForTest(s)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPut, "/api/v2/settings/test", strings.NewReader("not JSON"))

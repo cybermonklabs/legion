@@ -15,8 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -68,7 +67,7 @@ func TestSessionFollowUpToADirectMessageThreadsUnderItsFirstReply(t *testing.T) 
 		t.Fatalf("a session's own replies were delivered: %#v", (*sent)[sendsAfterRoot:])
 	}
 
-	conversation := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	conversation := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
 	if len(conversation) != 1 || conversation[0].Message.ID != root.ID {
 		t.Fatalf("conversation = %#v, want the one direct message", conversation)
 	}
@@ -124,7 +123,7 @@ func TestAnsweredDeliveryPostsAFollowUpOnlyWhenAskedAndSaysWhenItPostedNothing(t
 		}
 	}
 
-	conversation := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	conversation := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
 	if replies := conversation[0].Replies; len(replies) != 2 || replies[0].ID != first.ID || replies[1].ID != followUp.ID {
 		t.Fatalf("replies = %#v, want only the first answer and the one follow-up", replies)
 	}
@@ -172,7 +171,7 @@ func TestGetMessageReadsTheConversationAMessageBelongsTo(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("GET /api/v1/messages/%s: status=%d body=%s", id, read.Code, read.Body.String())
 		}
-		thread := apitest.DecodeBody[conversations.MessageReadForTest](t, read)
+		thread := apitest.DecodeBody[api.MessageReadForTest](t, read)
 		if thread.Message.ID != root.ID || thread.Message.IssueKey != nil || len(thread.Message.Deliveries) != 1 {
 			t.Fatalf("thread of %s starts at %#v, want the direct message %s with its delivery", id, thread.Message, root.ID)
 		}
@@ -185,7 +184,7 @@ func TestGetMessageReadsTheConversationAMessageBelongsTo(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Issue thread", "before")
 	onIssue := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "On the issue"}, "alice")
 	if read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/messages/"+onIssue.ID, nil, "alice"); read.Code != http.StatusOK ||
-		apitest.DecodeBody[conversations.MessageReadForTest](t, read).Message.ID != onIssue.ID {
+		apitest.DecodeBody[api.MessageReadForTest](t, read).Message.ID != onIssue.ID {
 		t.Fatalf("issue message by id: status=%d body=%s", read.Code, read.Body.String())
 	}
 	if missing := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v1/messages/5a660655-04ad-4ce0-8a9b-93dd03c412b7?session=s1", nil); missing.Code != http.StatusNotFound {
@@ -219,7 +218,7 @@ func TestBearerReadsADirectConversationOnlyAsItsSessionAndAnIssueThreadAsTheIssu
 		t.Fatalf("bearer read naming no session: status=%d body=%s, want 400 SESSION_REQUIRED", unnamed.Code, unnamed.Body.String())
 	}
 	if human := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/messages/"+first.ID, nil, "bob"); human.Code != http.StatusOK ||
-		apitest.DecodeBody[conversations.MessageReadForTest](t, human).Message.ID != root.ID {
+		apitest.DecodeBody[api.MessageReadForTest](t, human).Message.ID != root.ID {
 		t.Fatalf("a human reading the conversation: status=%d body=%s, want 200", human.Code, human.Body.String())
 	}
 
@@ -241,7 +240,7 @@ func TestBearerReadsADirectConversationOnlyAsItsSessionAndAnIssueThreadAsTheIssu
 		if read.Code != http.StatusOK {
 			t.Fatalf("bearer reading the issue thread by id with %q: status=%d body=%s, want 200 as the issue route answers", query, read.Code, read.Body.String())
 		}
-		if thread := apitest.DecodeBody[conversations.MessageReadForTest](t, read); thread.Message.ID != onIssue.ID || len(thread.Replies) != 1 {
+		if thread := apitest.DecodeBody[api.MessageReadForTest](t, read); thread.Message.ID != onIssue.ID || len(thread.Replies) != 1 {
 			t.Fatalf("bearer reading the issue thread by id with %q = %#v, want the issue thread with s2's reply", query, thread)
 		}
 	}
@@ -479,7 +478,7 @@ func TestTheWindowReturnsEveryUnreadConversationBesideTheFiftyMostActive(t *test
 	if got := testserver.UnreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 60 {
 		t.Fatalf("before opening the view: %#v, want 60 unread replies", got)
 	}
-	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	window := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
 	seen := map[string]bool{}
 	unread, busier := 0, 0
 	var newestReply string
@@ -581,7 +580,7 @@ func unreadRepliesShownInWindow(t *testing.T, handler http.Handler, sessionID st
 			watermark = parsed
 		}
 	}
-	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, "ALICE"))
+	window := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, "ALICE"))
 	shown := 0
 	for _, read := range window {
 		if !read.Unread {
@@ -621,7 +620,7 @@ func TestAnOldConversationAnsweredNowIsInsideTheWindow(t *testing.T) {
 		t.Fatalf("%#v, want the reply read, so only the activity order can keep its conversation in the window", got)
 	}
 
-	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	window := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
 	if len(window) != 50 {
 		t.Fatalf("window = %d conversations, want the 50 that moved last", len(window))
 	}
@@ -661,7 +660,7 @@ func TestAConversationMovesOnActivityDeepInItsChain(t *testing.T) {
 	if got := testserver.UnreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 0 {
 		t.Fatalf("%#v, want everything read, so only the activity order can rank these", got)
 	}
-	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	window := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
 	if len(window) != 2 || window[0].Message.ID != root.ID || window[1].Message.ID != newer.ID {
 		ids := []string{}
 		for _, read := range window {
@@ -704,7 +703,7 @@ func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) 
 	if got := states["s1"].UnreadReplies; got != 0 {
 		t.Fatalf("unread_replies = %d, want 0: a delivered-only root is not a direct message this viewer sent", got)
 	}
-	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "ALICE"))
+	window := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "ALICE"))
 	listed := false
 	for _, read := range window {
 		if read.Message.ID == rootID {
@@ -790,7 +789,7 @@ func TestTheWindowsUnreadFlagIsReadAgainstTheMarkNotThePresenceOfAReply(t *testi
 	if state.UnreadReplies != 1 {
 		t.Fatalf("unread_replies = %d, want 1: the follow-up alone", state.UnreadReplies)
 	}
-	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	window := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
 	flags := map[string]bool{}
 	for _, read := range window {
 		flags[read.Message.ID] = read.Unread
@@ -1131,7 +1130,7 @@ func TestARootInBothCandidateBranchesIsListedOnce(t *testing.T) {
 			root.ID, targeted, delivered)
 	}
 
-	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	window := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
 	seen := 0
 	for _, read := range window {
 		if read.Message.ID == root.ID {

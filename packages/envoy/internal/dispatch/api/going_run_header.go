@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -37,15 +36,15 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 		ctx := r.Context()
 		refuse := func() {
 			if !keyed {
-				apigoing.WriteGoingRequestNotFound(w, r)
+				writeGoingRequestNotFound(w, r)
 				return
 			}
 			key, present, err := core.RequestKeyHeader(r)
 			if !present || err != nil {
-				apigoing.WriteGoingRequestNotFound(w, r)
+				writeGoingRequestNotFound(w, r)
 				return
 			}
-			login := core.RequestKeyLogin(actor, human)
+			login := requestKeyLogin(actor, human)
 			invocation, err := parseInvocation(r)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -58,7 +57,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 				return
 			}
 			if !found {
-				apigoing.WriteGoingRequestNotFound(w, r)
+				writeGoingRequestNotFound(w, r)
 				return
 			}
 			answers, failed := s.lookUpRequestKeyAnswers(ctx, w, r, login, storageKey, key)
@@ -66,7 +65,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 				return
 			}
 			if !answers {
-				apigoing.WriteGoingRequestNotFound(w, r)
+				writeGoingRequestNotFound(w, r)
 				return
 			}
 			handler(w, r.WithContext(context.WithValue(ctx, goingRunRefusedKey{}, goingRunRefused{login: login, key: storageKey})))
@@ -76,7 +75,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			refuse()
 			return
 		}
-		author, live, err := (&apigoing.Server{Server: s.Server}).ReadLiveGoingRun(ctx, run)
+		author, live, err := s.readLiveGoingRun(ctx, run)
 		if errors.Is(err, pgx.ErrNoRows) {
 			refuse()
 			return
@@ -85,7 +84,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !live || !apigoing.GoingRunIsTheCallers(author, actor) {
+		if !live || !goingRunIsTheCallers(author, actor) {
 			refuse()
 			return
 		}

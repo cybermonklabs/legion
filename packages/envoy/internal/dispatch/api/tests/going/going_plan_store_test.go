@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,8 +39,8 @@ const (
 
 func e4StartRun(t *testing.T, mux http.Handler, db *store.Store, login string) string {
 	t.Helper()
-	res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{
-		Words: e4PlanWords, Context: &going.GoingContextInputForTest{Path: e4PlanPath, Block: e4PlanBlock},
+	res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{
+		Words: e4PlanWords, Context: &api.GoingContextInputForTest{Path: e4PlanPath, Block: e4PlanBlock},
 	}, login)
 	if res.Code != http.StatusCreated {
 		t.Fatalf("create run as %s: %d %s", login, res.Code, res.Body)
@@ -699,7 +698,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			})
 			first := testserver.CreateTestIssue(t, asAlice, "OPEN", "First public issue")
 			second := testserver.CreateProjectIssue(t, asAlice, "OPEN", "Second public issue", "")
-			created := apitest.DispatchRequest(t, asAlice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: e4PlanWords}, "")
+			created := apitest.DispatchRequest(t, asAlice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: e4PlanWords}, "")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("create run with Alice's sign-in: %d %s", created.Code, created.Body)
 			}

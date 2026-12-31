@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 type IssuesDepsInput struct {
@@ -27,7 +26,7 @@ type IssuesDepsInput struct {
 }
 
 func newIssuesDeps(input IssuesDepsInput) (core.IssuesDeps, error) {
-	newIssue, problem := apiissues.NewIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
+	newIssue, problem := newIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
 	switch problem {
 	case "label":
 		return core.IssuesDeps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_LABEL %q (at most %d characters)", newIssue.Label, contracts.IssueLabelMax)

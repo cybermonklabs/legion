@@ -21,8 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -333,7 +332,7 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 			}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 			{name: "a comment while the broker is down", late: func(_ *testing.T, _ *testserver.BrokerTokenRig, transport *lateBroker) { transport.down = true }, status: http.StatusServiceUnavailable, code: "BROKER_UNAVAILABLE"},
 			{name: "an upload while the broker is slow", upload: true, late: func(_ *testing.T, _ *testserver.BrokerTokenRig, transport *lateBroker) {
-				transport.takes = 2 * access.DefaultCredentialCheckForTest
+				transport.takes = 2 * api.DefaultCredentialCheckForTest
 			}, status: http.StatusCreated},
 		} {
 			t.Run(row.name+" on "+version, func(t *testing.T) {
@@ -618,7 +617,7 @@ func TestAnApprovedCommandChangeWhoseGateIsHeldIsWritten(t *testing.T) {
 	held.When = func(ctx context.Context, _ *pgx.Conn) bool {
 		if core.GoingMutationForTest(ctx) != nil && !moved {
 			moved = true
-			fake.Advance(2 * access.DefaultCredentialCheckForTest)
+			fake.Advance(2 * api.DefaultCredentialCheckForTest)
 		}
 		return false
 	}

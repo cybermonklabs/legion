@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -154,7 +152,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	if lens.Code != http.StatusCreated {
 		t.Fatalf("invoke a pre-mortem on design.md: status=%d body=%s", lens.Code, lens.Body.String())
 	}
-	f.issueDoc.lens = apitest.DecodeBody[issues.LensInvokedForTest](t, lens).Address
+	f.issueDoc.lens = apitest.DecodeBody[api.LensInvokedForTest](t, lens).Address
 	if comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.projDoc.artifact.ID+"/comments",
 		map[string]any{"body": "The notes read well."}, "alice"); comment.Code != http.StatusCreated {
 		t.Fatalf("comment on notes.md: status=%d body=%s", comment.Code, comment.Body.String())
@@ -665,7 +663,7 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 				response := walk.Send(t, route, f, subject)
 				before[route+" "+subject.name] = deletedAnswerOf(response)
 				if route == "GET /api/v2/lenses" {
-					answer := apitest.DecodeBody[graph.NodeLensesForTest](t, response)
+					answer := apitest.DecodeBody[api.NodeLensesForTest](t, response)
 					if response.Code != http.StatusOK || answer.On.Address != subject.ref ||
 						len(answer.Lenses) != 1 || answer.Lenses[0].Address != subject.lens {
 						t.Fatalf("%s before the delete: status=%d body=%s, want 200 listing the pre-delete lens %s on %s",
@@ -980,6 +978,11 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 		return at
 	}
+	var written time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select created_at from artifact_versions where artifact_id = $1 and number = 1`, design.ID).Scan(&written); err != nil {
+		t.Fatal(err)
+	}
+	first := asof.CutAt(written)
 	live := cut()
 	apitest.MarkDeleted(t, database, design.ID, 1)
 	deleted := cut()
@@ -988,7 +991,7 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 		name    string
 		at      asof.Cut
 		deleted bool
-	}{{"before the mark", live, false}, {"after the mark", deleted, true}} {
+	}{{"at its first version", first, false}, {"before the mark", live, false}, {"after the mark", deleted, true}} {
 		for _, target := range []string{"/api/v1/artifacts/" + design.ID, "/api/v1/artifacts/" + design.ID + "/text", owner + "/artifacts/" + design.Slug} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, target, step.at), nil, "alice")
 			if step.deleted {
@@ -1148,7 +1151,7 @@ func TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument(t *testing.T) {
 	apitest.UploadAs(t, handler, issue.Key, "copy.md", deletedCopiedAsk, "alice")
 	copied := apitest.ReadDecisionDocument(t, database, issue.Key, "copy-md")
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, copied, "dispatch://"+issue.Key+"/artifact/copy-md", func() {
-		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry issues.DecisionEntryForTest) bool { return entry.Node.ID == ask }) {
+		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry api.DecisionEntryForTest) bool { return entry.Node.ID == ask }) {
 			t.Errorf("while copy.md is deleted the Decisions read holds no entry of the ask %s, whose own document stands: %#v", ask, view.Entries)
 		}
 	}, "v1 reading "+refs.BlockAddress(copied.RefKey, "g1")+" of "+ask)
@@ -1168,7 +1171,7 @@ func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) 
 	decision, shaped := refs.BlockAddress(deciding.RefKey, "d1"), refs.BlockAddress(targeted.RefKey, "t1")
 	address := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+choices.Slug, "d1")
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, targeted, targetRef, func() {
-		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry issues.DecisionEntryForTest) bool { return entry.Node.ID == decision }) {
+		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry api.DecisionEntryForTest) bool { return entry.Node.ID == decision }) {
 			t.Errorf("while target.md is deleted the Decisions read holds no entry of the decision %s, whose own document stands: %#v", decision, view.Entries)
 		}
 	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address)

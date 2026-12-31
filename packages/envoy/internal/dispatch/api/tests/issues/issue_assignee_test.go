@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -391,7 +390,7 @@ func TestListUsersAnswersEveryCredential(t *testing.T) {
 		if v1.Code != http.StatusOK {
 			t.Fatalf("%s lists users on /api/v1: status=%d body=%s, want 200", reader.name, v1.Code, v1.Body.String())
 		}
-		users := apitest.DecodeBody[access.ListUsersResponseForTest](t, v1).Users
+		users := apitest.DecodeBody[api.ListUsersResponseForTest](t, v1).Users
 		if len(users) != 2 || users[0].Login != "alice" || users[1].Login != "bob" {
 			t.Fatalf("%s lists users on /api/v1: %#v, want alice then bob", reader.name, users)
 		}
@@ -399,7 +398,7 @@ func TestListUsersAnswersEveryCredential(t *testing.T) {
 		if v2.Code != http.StatusOK {
 			t.Fatalf("%s lists users on /api/v2: status=%d body=%s, want 200", reader.name, v2.Code, v2.Body.String())
 		}
-		if got := apitest.DecodeBody[core.PageForTest[access.DispatchUserForTest]](t, v2).Items; !slices.Equal(got, users) {
+		if got := apitest.DecodeBody[core.PageForTest[api.DispatchUserForTest]](t, v2).Items; !slices.Equal(got, users) {
 			t.Fatalf("%s lists users on /api/v2: %#v, want the /api/v1 list %#v", reader.name, got, users)
 		}
 	}

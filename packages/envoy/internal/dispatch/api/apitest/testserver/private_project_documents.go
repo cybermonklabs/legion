@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -92,9 +91,9 @@ func DocumentPathOf(route core.ApiRouteForTest) core.ProjectPathForTest {
 	switch of := api.DocumentRowOfForTest(route); {
 	case of == core.ProjectPathArtifactForTest:
 		return of
-	case access.HoldsSegmentsForTest(route.Pattern, "/issues/{key}/artifacts"):
+	case api.HoldsSegmentsForTest(route.Pattern, "/issues/{key}/artifacts"):
 		return core.ProjectPathIssueForTest
-	case access.HoldsSegmentsForTest(route.Pattern, "/projects/{key}/artifacts"):
+	case api.HoldsSegmentsForTest(route.Pattern, "/projects/{key}/artifacts"):
 		return core.ProjectPathProjectForTest
 	default:
 		return of

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
@@ -37,7 +37,7 @@ func TestCommitIDFormsPreparedPullCommit(t *testing.T) {
 		{name: "zero 40", sha: strings.Repeat("0", 40)},
 		{name: "zero 64", sha: strings.Repeat("0", 64)},
 	} {
-		if got := legion.PreparedPullCommitForTest(tc.sha); got != tc.want {
+		if got := api.PreparedPullCommitForTest(tc.sha); got != tc.want {
 			t.Errorf("%s: preparedPullCommit(%d digits %q) = %t, want %t", tc.name, len(tc.sha), tc.sha, got, tc.want)
 		}
 	}
@@ -66,10 +66,10 @@ func TestCommitIDFormsPreparedPullCheckInputValidate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			head, attempt := tc.head, 1
-			input := legion.PreparedPullCheckInputForTest{Repository: "acme/widgets", Branch: "legion/ACME-1.d", Head: &head, Task: "d",
+			input := api.PreparedPullCheckInputForTest{Repository: "acme/widgets", Branch: "legion/ACME-1.d", Head: &head, Task: "d",
 				Generation: 1, Attempt: &attempt, Inputs: map[string]string{"r": tc.input}}
 			members := map[string]json.RawMessage{"head": json.RawMessage(`"` + tc.head + `"`)}
-			err := legion.PreparedPullCheckInputValidateForTest(input, members)
+			err := api.PreparedPullCheckInputValidateForTest(input, members)
 			if tc.refusal == "" {
 				if err != nil {
 					t.Fatalf("validate(head %d, input %d digits) = %v, want it taken", len(tc.head), len(tc.input), err)
@@ -123,15 +123,15 @@ func TestCommitIDFormsReadPreparedOpenPull(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, reason := legion.ReadPreparedOpenPullForTest(t.Context(), client, "acme", "widgets", "ghs_forms", branch)
+			got, reason := api.ReadPreparedOpenPullForTest(t.Context(), client, "acme", "widgets", "ghs_forms", branch)
 			if reason != tc.reason {
 				t.Fatalf("readPreparedOpenPull(head %d digits %q) = %+v, reason %q; want reason %q", len(tc.head), tc.head, got, reason, tc.reason)
 			}
 			if tc.reason != "" {
 				return
 			}
-			want := legion.PreparedPullForTest{Repository: "acme/widgets", Number: 47, Branch: branch, Head: tc.head, BaseRef: "main"}
-			if legion.PreparedPullObservationPreparedPullForTest(&got) != want || !legion.PreparedPullObservationUpdatedAtForTest(&got).Equal(updated) {
+			want := api.PreparedPullForTest{Repository: "acme/widgets", Number: 47, Branch: branch, Head: tc.head, BaseRef: "main"}
+			if api.PreparedPullObservationPreparedPullForTest(&got) != want || !api.PreparedPullObservationUpdatedAtForTest(&got).Equal(updated) {
 				t.Fatalf("readPreparedOpenPull(head %d digits) = %+v, want %+v at %s", len(tc.head), got, want, updated)
 			}
 		})
@@ -155,11 +155,11 @@ func TestCommitIDFormsPreparedPullConflictsWithRecorded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			basis := *legion.NewPreparedPullBasisForTest(legion.PreparedPullBasisFieldsForTest{Heads: []delivery.AttributedHead{{Repo: "Acme/Widgets", Number: 47, HeadSHA: tc.recorded,
+			basis := *api.NewPreparedPullBasisForTest(api.PreparedPullBasisFieldsForTest{Heads: []delivery.AttributedHead{{Repo: "Acme/Widgets", Number: 47, HeadSHA: tc.recorded,
 				HeadRef: branch, BaseRef: "main", InRepo: true, Open: true}}})
-			observed := *legion.NewPreparedPullObservationForTest(legion.PreparedPullObservationFieldsForTest{PreparedPull: legion.PreparedPullForTest{Repository: "acme/widgets", Number: 47, Branch: branch,
+			observed := *api.NewPreparedPullObservationForTest(api.PreparedPullObservationFieldsForTest{PreparedPull: api.PreparedPullForTest{Repository: "acme/widgets", Number: 47, Branch: branch,
 				Head: tc.observed, BaseRef: "main"}})
-			if got := legion.PreparedPullBasisConflictsWithRecordedForTest(basis, observed); got != tc.conflicts {
+			if got := api.PreparedPullBasisConflictsWithRecordedForTest(basis, observed); got != tc.conflicts {
 				t.Fatalf("conflictsWithRecorded(recorded %d digits, observed %d digits) = %t, want %t", len(tc.recorded), len(tc.observed), got, tc.conflicts)
 			}
 		})

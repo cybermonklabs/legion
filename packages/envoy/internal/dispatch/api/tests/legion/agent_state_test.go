@@ -9,8 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -96,7 +95,7 @@ func TestPerUserAgentStateRejectsMalformedAndFutureCutoffs(t *testing.T) {
 	for name, body := range map[string]map[string]any{
 		"missing":    {},
 		"not a time": {"cleared_before": "yesterday"},
-		"future":     {"cleared_before": fake.Now().Add(inbox.AgentStateCutoffSkewForTest + time.Microsecond).Format(time.RFC3339Nano)},
+		"future":     {"cleared_before": fake.Now().Add(api.AgentStateCutoffSkewForTest + time.Microsecond).Format(time.RFC3339Nano)},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", body, "alice")
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {

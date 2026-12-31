@@ -1,6 +1,6 @@
 # A test that reads `GET /api/v1/references?since=` waits for the horizon
 
-A since read answers only the edges at or below the event log's safe horizon (`getReferences` in `packages/envoy/internal/dispatch/api/graph/references.go`, and `SinceHorizon` in `packages/envoy/internal/dispatch/api/core/references.go`), and waits at most `ReferencesSinceWait`, one second on the server's clock (`s.clock()`), for a horizon above the events committed before the read.
+A since read answers only the edges at or below the event log's safe horizon (`getReferences` and `sinceHorizon` in `packages/envoy/internal/dispatch/api/references.go`), and waits at most `referencesSinceWait`, one second on the server's clock (`s.clock()`), for a horizon above the events committed before the read.
 Past that wait it answers at the horizon it has and leaves the rest to a later read: the route defers, it never loses an edge.
 Only an event write of Dispatch's own database holds the horizon back (`packages/envoy/internal/dispatch/events/horizon.go`, "Costs"):
 a transaction in another database on the server, or one of Dispatch's database that writes no event, holds nothing.

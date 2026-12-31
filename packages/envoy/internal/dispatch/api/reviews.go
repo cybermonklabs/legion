@@ -1,0 +1,570 @@
+package api
+
+import (
+	"context"
+
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
+)
+
+func (s *server) loadReviews(ctx context.Context, q core.Queryer, artifactID string) ([]model.ArtifactReview, error) {
+	rows, err := q.Query(ctx, `select `+docs.ReviewColumns+` from artifact_reviews where artifact_id = $1 order by `+docs.ReviewOrder, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	reviews, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArtifactReview, error) { return docs.ScanReview(row) })
+	if err != nil {
+		return nil, err
+	}
+	if reviews == nil {
+		reviews = []model.ArtifactReview{}
+	}
+	return reviews, nil
+}
+
+func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
+	artifact, err := s.LoadArtifact(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reviews, err := s.loadReviews(r.Context(), s.Deps.Store.Pool, artifact.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reads := artifactReviewReads(reviews, reader)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, reads)
+}
+
+type createArtifactReviewInput struct {
+	Actor  *model.Actor `json:"actor"`
+	State  string       `json:"state" required:"true"`
+	Reason *string      `json:"reason"`
+}
+
+func (s *server) createArtifactReview(w http.ResponseWriter, r *http.Request) {
+	s.recordArtifactReview(w, r, false)
+}
+
+func (s *server) createArtifactVersionReview(w http.ResponseWriter, r *http.Request) {
+	s.recordArtifactReview(w, r, true)
+}
+
+func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, versioned bool) {
+	var input createArtifactReviewInput
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return
+	}
+	actor, ok = s.ActSessionFromBody(w, r, actor, input.Actor)
+	if !ok {
+		return
+	}
+	var readVersion *int
+	if versioned {
+		number, err := strconv.Atoi(r.PathValue("number"))
+		if err != nil || number < 1 {
+			core.WriteError(w, r, apicode.InvalidReview, "version must name a version of the document, 1 or more")
+			return
+		}
+		readVersion = &number
+	}
+	s.recordReview(w, r, actor, input, readVersion)
+}
+
+func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
+	state := strings.TrimSpace(input.State)
+	if state != "approved" && state != "changes_requested" {
+		core.WriteError(w, r, apicode.InvalidReview, "state must be approved or changes_requested")
+		return
+	}
+	var reason *string
+	if input.Reason != nil {
+		if trimmed := strings.TrimSpace(pmdoc.LineFeeds(*input.Reason)); trimmed != "" {
+			reason = &trimmed
+		}
+	}
+	if state == "changes_requested" && reason == nil {
+		core.WriteError(w, r, apicode.ReasonRequired, "requesting changes requires a reason")
+		return
+	}
+	if reason != nil {
+		if length := text.Units16(*reason); length > contracts.DispatchEventBodyMax {
+			core.CapExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
+			return
+		}
+	}
+	var artifact model.Artifact
+	var lock store.OwnerLock
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if artifact, err = s.LoadArtifactForRequest(ctx, tx, r); err != nil {
+			return err
+		}
+		if artifact.Kind != "doc" {
+			return core.Errorf(apicode.NotDocument, "only documents are reviewed")
+		}
+		lock, _, err = core.HoldOwnerForWrite(ctx, tx, core.OwnerForArtifact(artifact), core.RefusedWhenClosed)
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
+	defer ledger.Discard()
+	version, err := core.SettledVersionNumber(r.Context(), tx, artifact.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if version == 0 {
+		core.WriteError(w, r, apicode.NoVersion, "the document has no settled version to review yet")
+		return
+	}
+	open, err := asks.OpenRequest(r.Context(), ledger.Asks, lock, artifact.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reviewed := model.AskApprovalDocument{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}
+	var request *model.AskApproval
+	if open != nil {
+		request = open.Approval
+		entry := request.Document(artifact.ID)
+		if entry == nil {
+			s.WriteHandlerError(w, r, fmt.Errorf("the open approval request %s names no entry for the document %s it was found by", open.ID, artifact.ID))
+			return
+		}
+		reviewed = *entry
+	}
+	recorded := reviewed.Version
+	if readVersion != nil && *readVersion != recorded {
+		core.WriteError(w, r, apicode.ReviewVersionMoved, fmt.Sprintf(
+			"the review would record version %d of %s, not version %d: read version %d and review it",
+			recorded, artifact.Name, *readVersion, recorded))
+		return
+	}
+	appended := []*model.Event{}
+	var askID *string
+	if open != nil {
+		selected := docs.ApprovalOptionApprove
+		if state == "changes_requested" {
+			selected = docs.ApprovalOptionRequestChanges
+		}
+		answered, event, err := s.AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		appended = append(appended, event)
+		askID = &answered.ID
+	}
+	review, reviewEvents, err := s.QueueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	appended = append(appended, reviewEvents...)
+	if err := ledger.Commit(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(r.Context(), core.AppendedEvents(appended...)...)
+	if reason != nil {
+		s.StoreDisplayTrees(r.Context(), artifact.ID, *reason)
+	}
+	core.WriteJSON(w, http.StatusCreated, *review)
+}
+
+type approvalRequestInput struct {
+	Actor               *model.Actor `json:"actor"`
+	Summary             *string      `json:"summary" description:"The summary, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
+	IncludeVerification bool         `json:"include_verification"`
+}
+
+type approvalRequestResponse struct {
+	Ask            *displaymodel.ShapedAsk               `json:"ask"`
+	ArtifactID     string                                `json:"artifact_id"`
+	Version        int                                   `json:"version"`
+	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
+	Coverage       []string                              `json:"coverage"`
+	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
+	SpecForm       *core.SpecFormSummary                 `json:"spec_form,omitempty"`
+}
+
+func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request) {
+	var input approvalRequestInput
+	if !s.DecodeOptionalJSON(w, r, &input) {
+		return
+	}
+	if status, answer, ok := s.requestApproval(w, r, input, nil); ok {
+		core.WriteJSON(w, status, answer)
+	}
+}
+
+func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack asking.ReadBack) (
+	status int, answer approvalRequestResponse, answered bool,
+) {
+	summary, err := approvalSummaryOf(input.Summary)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	actor, ok := s.RequireActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, actor, r.PathValue("id"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+
+	var held requestedDocuments
+	var waitingOnPerson string
+	var formSummary *core.SpecFormSummary
+	requesting, err := s.AskUses().RequestApproval(r.Context(), asking.ApprovalRequest{
+		Summary: summary,
+		Hold: func(ctx context.Context, tx pgx.Tx) (_ asking.Requested, err error) {
+			held, err = s.holdRequestedDocuments(ctx, tx, r, input.IncludeVerification, summary)
+			return held.Requested, err
+		},
+		Judge: func(ctx context.Context, tx pgx.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error) {
+			var err error
+			formSummary, err = docs.UnderWriteSchema(ctx, func() (*core.SpecFormSummary, error) {
+				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, core.TermsUnheld(), documents, specform.ActRequest)
+				if err != nil || readBack != nil {
+					return nil, err
+				}
+				return form.SummaryFor(ctx, tx, held.artifact.ID)
+			})
+			if err != nil {
+				return "", err
+			}
+			if open == nil {
+				on := core.OwnerForArtifact(held.artifact)
+				waitingOnPerson, err = asks.WaitsOn(ctx, tx, asks.Ask{IssueKey: on.IssueKey, ArtifactID: on.ArtifactID})
+				return "", err
+			}
+			if waitingOnPerson, err = asks.WaitsOn(ctx, tx, *open); err != nil {
+				return "", err
+			}
+			facts, err := asks.FactsUnchecked(ctx, tx, open.ID)
+			return facts.Turn, err
+		},
+		Changed: func(ctx context.Context, tx pgx.Tx, previous, current []model.AskApprovalDocument) error {
+			if !held.taskSlots {
+				return nil
+			}
+			return taskApprovalRequestChanged(ctx, tx, previous, current)
+		},
+	}, actor, readBack)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	trees, artifact := texttrees.Wanted(r), held.artifact
+	answer = approvalRequestResponse{ArtifactID: artifact.ID, Version: held.Documents[0].Version, Coverage: coverage, CoverageUnread: coverageUnread, SpecForm: formSummary}
+	if requesting.Ask == nil {
+		answer.Approval = newArtifactApprovalRead(*artifact.Approval, trees)
+		return http.StatusOK, answer, true
+	}
+	ask := *requesting.Ask
+	ask.WaitingOnPerson = waitingOnPerson
+	s.Publish(r.Context(), requesting.Events...)
+	s.StoreDisplayTrees(r.Context(), ask.ID, ask.Question)
+	status = http.StatusOK
+	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
+		status = http.StatusCreated
+	}
+	read := texttrees.NewShapedAsk(ask.Wire(), trees)
+	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
+	return status, answer, true
+}
+
+type requestedDocuments struct {
+	asking.Requested
+	artifact model.Artifact
+	// taskSlots says whether the document's issue holds a task slot. A request moves only the
+	// readiness of task slots (taskApprovalRequestChanged, through workflowstore.TaskReadinessChanged),
+	// so for an issue that never selected a task-form workflow the request reads nothing more.
+	taskSlots bool
+}
+
+func (s *server) holdRequestedDocuments(
+	ctx context.Context, tx pgx.Tx, r *http.Request, withVerification bool, summary string,
+) (requestedDocuments, error) {
+	refused := func(err error) (requestedDocuments, error) { return requestedDocuments{}, err }
+	artifact, err := s.LoadArtifactForRequest(ctx, tx, r)
+	if err != nil {
+		return refused(err)
+	}
+	if err := approvedDocumentRefusal(artifact); err != nil {
+		return refused(err)
+	}
+	owner := core.OwnerForArtifact(artifact)
+	lock, _, err := core.HoldOwnerForWrite(ctx, tx, owner, core.RefusedWhenClosed)
+	if err != nil {
+		return refused(err)
+	}
+	documents, err := s.approvalRequestDocuments(ctx, tx, artifact, withVerification, core.RequestAPIVersion(r))
+	if err != nil {
+		return refused(err)
+	}
+	if err := refuseLongSummary(documents, summary); err != nil {
+		return refused(err)
+	}
+	requested := requestedDocuments{artifact: artifact, Requested: asking.Requested{
+		Lock: lock, Owner: asking.Owner{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, Documents: documents,
+		Project: artifact.Project,
+	}}
+	var spec *string
+	batch := &pgx.Batch{}
+	applyApproval := core.QueueApprovals(ctx, batch, []*model.Artifact{&requested.artifact}, core.NewestListedVersion)
+	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`)+`, exists (select 1 from workflow_task_slots where issue_key = $1::text)`,
+		owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&requested.At, &spec, &requested.taskSlots) })
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return refused(err)
+	}
+	applyApproval()
+	requested.Spec = core.Deref(spec)
+	requested.Approved, err = approvalRequestSettled(ctx, tx, documents, requested.artifact)
+	return requested, err
+}
+
+func approvalSummaryOf(sent *string) (string, error) {
+	if sent == nil {
+		return "", nil
+	}
+	if err := asking.RefuseOverlong(*sent, "summary"); err != nil {
+		return "", err
+	}
+	summary := strings.TrimSpace(pmdoc.LineFeeds(*sent))
+	if summary == "" {
+		return "", core.Errorf(apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
+	}
+	return summary, nil
+}
+
+func approvedDocumentRefusal(artifact model.Artifact) error {
+	if artifact.Kind != "doc" {
+		return core.Errorf(apicode.NotDocument, "only documents can be approved")
+	}
+	return nil
+}
+
+func (s *server) approvalRequestDocuments(ctx context.Context, q core.Queryer, artifact model.Artifact, includeVerification bool, version core.ApiVersion) ([]model.AskApprovalDocument, error) {
+	if core.DocumentPlays(artifact, model.ArtifactRolePlan) {
+		return nil, core.Errorf(apicode.PlanApprovedByReview,
+			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
+			core.VersionPrefix(version))
+	}
+	if includeVerification && !core.IsSpecDocument(artifact) {
+		return nil, core.Errorf(apicode.NotSpecDocument,
+			"include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone")
+	}
+	settled, err := core.SettledVersionNumber(ctx, q, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	if settled == 0 {
+		return nil, core.Errorf(apicode.NoVersion, "the document has no settled version to approve yet")
+	}
+	documents := []model.AskApprovalDocument{
+		{ArtifactID: artifact.ID, Name: artifact.Name, Version: settled, RequestedVersion: settled},
+	}
+	if includeVerification {
+		verification, err := s.verificationDocumentFor(ctx, q, *artifact.IssueKey)
+		if err != nil {
+			return nil, err
+		}
+		documents = append(documents, verification)
+	}
+	return documents, nil
+}
+
+func approvalAfterRequest(approval model.ArtifactApproval, ask asks.Ask) model.ArtifactApproval {
+	requester := ask.Author
+	id := ask.ID
+	approval.State = "awaiting"
+	approval.RequestedBy = &requester
+	approval.AskID = &id
+	approval.WaitingOn = "human"
+	if asks.AwaitsHandBack(ask.Approval.Documents) {
+		approval.WaitingOn = "agent"
+	}
+	if len(ask.Approval.Documents) > 1 {
+		approval.Documents = ask.Approval.Documents
+	}
+	return approval
+}
+
+func approvalRequestSettled(ctx context.Context, q core.Queryer, documents []model.AskApprovalDocument, artifact model.Artifact) (bool, error) {
+	return docs.NamedDocumentsApproved(ctx, q, documents, artifact.ID,
+		artifact.Approval != nil && artifact.Approval.State == "approved" && artifact.Approval.Kind == docs.ReviewKindPerson)
+}
+
+const maxApprovalVersion = 9_999_999_999
+
+func refuseLongSummary(documents []model.AskApprovalDocument, summary string) error {
+	if summary == "" {
+		return nil
+	}
+	longest := slices.Clone(documents)
+	for index := range longest {
+		longest[index].Version = maxApprovalVersion
+	}
+	fixed := asks.WordingUnits(asks.ApprovalQuestion(longest, ""), asking.ApprovalOptions)
+	left := max(0, contracts.DispatchEventBodyMax-fixed-1)
+	if length := text.Units16(summary); length > left {
+		return apiform.CapExceeded("summary", length, left)
+	}
+	return nil
+}
+
+func (s *server) verificationDocumentFor(ctx context.Context, q core.Queryer, issueKey string) (model.AskApprovalDocument, error) {
+	const noVerification = "the issue has no Verification document to approve beside this one; write verification.md first, or request approval of this document alone"
+	verification, held, err := s.VerificationDocument(ctx, q, issueKey, "")
+	if err != nil {
+		return model.AskApprovalDocument{}, fmt.Errorf("read the issue's Verification document: %w", err)
+	}
+	if !held {
+		return model.AskApprovalDocument{}, core.Errorf(apicode.NoVerificationDocument, "%s", noVerification)
+	}
+	version, err := core.SettledVersionNumber(ctx, q, verification.ID)
+	if err != nil {
+		return model.AskApprovalDocument{}, err
+	}
+	if version == 0 {
+		return model.AskApprovalDocument{}, core.Errorf(apicode.NoVersion,
+			"%s has no settled version to approve yet", verification.Name)
+	}
+	return model.AskApprovalDocument{
+		ArtifactID: verification.ID, Name: verification.Name, Version: version, RequestedVersion: version,
+	}, nil
+}
+
+type createPlanReviewInput struct {
+	Actor   *model.Actor `json:"actor"`
+	Version int          `json:"version" required:"true"`
+}
+
+func (s *server) createArtifactPlanReview(w http.ResponseWriter, r *http.Request) {
+	var input createPlanReviewInput
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.recordPlanReview(w, r, input)
+}
+
+func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input createPlanReviewInput) {
+	actor, ok := s.RequireActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	var artifact model.Artifact
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if artifact, err = s.LoadArtifactForRequest(ctx, tx, r); err != nil {
+			return err
+		}
+		if err := planReviewDocumentRefusal(artifact); err != nil {
+			return err
+		}
+		return s.RequireOpenOwner(ctx, tx, core.OwnerForArtifact(artifact))
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	_, ledger := s.Deps.Docs.Join(r.Context(), tx)
+	defer ledger.Discard()
+	if err := planReviewVersionRefusal(r.Context(), tx, artifact.ID, input.Version); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	var review model.ArtifactReview
+	reviewEvent := new(model.Event)
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		return ledger.QueueReview(b, s.Deps.Events, artifact, input.Version, "approved", docs.ReviewKindPlanReview,
+			actor, nil, nil, func(written model.ArtifactReview, event model.Event) {
+				review, *reviewEvent = written, event
+			})
+	}); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := ledger.Commit(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(r.Context(), *reviewEvent)
+	core.WriteJSON(w, http.StatusCreated, review)
+}
+
+func planReviewDocumentRefusal(artifact model.Artifact) error {
+	if !core.DocumentPlays(artifact, model.ArtifactRolePlan) {
+		return core.Errorf(apicode.NotPlanDocument, "only an issue's plan document (plan.md) is approved by a plan review")
+	}
+	if artifact.Kind != "doc" {
+		stored := "a file"
+		if artifact.Kind == "image" {
+			stored = "an image"
+		}
+		return core.Errorf(apicode.NotPlanDocument,
+			"%s (%s) is %s, not a document: a plan review approves a version of a document; upload its Markdown under %s to make it one",
+			artifact.Name, artifact.Slug, stored, artifact.Name)
+	}
+	return nil
+}
+
+func planReviewVersionRefusal(ctx context.Context, q core.Queryer, artifactID string, version int) error {
+	latest, err := core.SettledVersionNumber(ctx, q, artifactID)
+	if err != nil {
+		return err
+	}
+	if latest == 0 {
+		return core.Errorf(apicode.NoVersion, "the document has no settled version to review yet")
+	}
+	if version < 1 || version > latest {
+		return core.InputErrorf("version", apicode.InvalidReview, "version must name a settled version of the plan, between 1 and %d", latest)
+	}
+	return nil
+}

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -32,7 +32,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 	if written.Code != http.StatusCreated {
 		t.Fatalf("write the risk: status=%d body=%s", written.Code, written.Body.String())
 	}
-	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, written)
+	risk := apitest.DecodeBody[api.RiskWrittenForTest](t, written)
 
 	tx, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {

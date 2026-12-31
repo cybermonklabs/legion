@@ -1,5 +1,5 @@
---- a/packages/envoy/internal/dispatch/api/issues/issue_create.go
-+++ b/packages/envoy/internal/dispatch/api/issues/issue_create.go
+--- a/packages/envoy/internal/dispatch/api/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/issue_create.go
 @@ -12,5 +12,5 @@
  		s.WriteHandlerError(w, r, err)
  		return
@@ -35,8 +35,8 @@
  		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
  		s.WriteHandlerError(w, r, err)
  		return
---- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues+post.go
-+++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues+post.go
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_issues+post.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_issues+post.go
 @@ -13,6 +13,6 @@
  var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
  	return core.RouteRow{

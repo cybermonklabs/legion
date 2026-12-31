@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -205,7 +204,7 @@ func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
 			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{
 				Envoy: envoy.New(listener.URL, envoy.WithSessionCopyForm(form), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL))),
 			}})
-			if err := core.ServerSendSystemFrameForTest(s.Server, context.Background(), core.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
+			if err := api.ServerSendSystemFrameForTest(s, context.Background(), api.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
 				t.Fatalf("send the question: %v", err)
 			}
 			requireSentProject(t, sends(), form, "_")
@@ -251,7 +250,7 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 				if attempt := testserver.SettledMessageDelivery(t, database, message.ID, 2); attempt.State != model.DeliveryStateQueued {
 					t.Fatalf("the Retry's attempt settled %#v, want it queued", attempt)
 				}
-				stored := conversations.AgentPublishRecorderStoredForTest(recorder)
+				stored := api.AgentPublishRecorderStoredForTest(recorder)
 				if len(stored) != 2 {
 					t.Fatalf("the queue holds %+v, want one copy of each attempt", stored)
 				}

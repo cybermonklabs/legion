@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,7 +28,7 @@ func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("known sessions for %s: %d %s", session, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[access.KnownSessionsForTest](t, response).Sessions
+		return apitest.DecodeBody[api.KnownSessionsForTest](t, response).Sessions
 	}
 	for _, tc := range []struct {
 		name     string

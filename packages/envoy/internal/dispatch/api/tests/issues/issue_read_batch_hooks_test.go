@@ -9,10 +9,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func countedIssueRead(t *testing.T, handler http.Handler, key string) *httptest.ResponseRecorder {
@@ -37,7 +37,7 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	if len(trips) != 2 {
 		t.Fatalf("the read made %d round trips, want 2: %v", len(trips), trips)
 	}
-	steps, versions := slices.Index(batched, issues.IssueGatedStepsStatementForTest), slices.Index(batched, core.ArtifactVersionsStatementForTest)
+	steps, versions := slices.Index(batched, api.IssueGatedStepsStatementForTest), slices.Index(batched, core.ArtifactVersionsStatementForTest)
 	if steps < 0 || versions < 0 || steps >= versions {
 		t.Errorf("the project steps must be batched before the artifact details: %v", issueReadStatementNames(batched))
 	}

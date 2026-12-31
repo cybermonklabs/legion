@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -44,13 +44,13 @@ func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
 	}
 
 	query := dismissedNarrowingQuery
-	for start := 0; start <= len(want); start += inbox.MyRepliesDismissedPageForTest {
+	for start := 0; start <= len(want); start += api.MyRepliesDismissedPageForTest {
 		page := apitest.GetMyReplies(t, shape.Handler, apitest.DismissedScaleLogin, query)
-		number := start/inbox.MyRepliesDismissedPageForTest + 1
-		end := min(start+inbox.MyRepliesDismissedPageForTest, len(want))
-		if page.Limit != inbox.MyRepliesDismissedPageForTest || page.Total != end-start || len(page.Rows) != end-start {
+		number := start/api.MyRepliesDismissedPageForTest + 1
+		end := min(start+api.MyRepliesDismissedPageForTest, len(want))
+		if page.Limit != api.MyRepliesDismissedPageForTest || page.Total != end-start || len(page.Rows) != end-start {
 			t.Fatalf("page %d answers %d rows, total %d and limit %d; want %d rows and total with limit %d",
-				number, len(page.Rows), page.Total, page.Limit, end-start, inbox.MyRepliesDismissedPageForTest)
+				number, len(page.Rows), page.Total, page.Limit, end-start, api.MyRepliesDismissedPageForTest)
 		}
 		got := make([]string, len(page.Rows))
 		for i, row := range page.Rows {
@@ -166,8 +166,8 @@ func explainDismissedNarrowing(t *testing.T, shape *apitest.DismissedScaleShape,
 
 	var rows float64
 	for _, arm := range []struct{ name, sql string }{
-		{"Reply", inbox.MyRepliesDismissedPageQueryForTest},
-		{"Agent", inbox.MyAgentDismissedRowsQueryForTest},
+		{"Reply", api.MyRepliesDismissedPageQueryForTest},
+		{"Agent", api.MyAgentDismissedRowsQueryForTest},
 	} {
 		index := slices.IndexFunc(sent, func(statement apitest.DismissedScaleSent) bool { return statement.Sql == arm.sql })
 		if index == -1 {

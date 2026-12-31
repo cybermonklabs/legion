@@ -2,7 +2,6 @@ package api
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -16,7 +15,7 @@ type DocumentsDepsInput struct {
 func newDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents docs.API) (core.DocumentsDeps, error) {
 	specForm := input.SpecForm
 	if specForm == nil {
-		built, err := apiMoveDocuments.NewSpecForm("", origins, documents)
+		built, err := NewSpecForm("", origins, documents)
 		if err != nil {
 			return core.DocumentsDeps{}, err
 		}

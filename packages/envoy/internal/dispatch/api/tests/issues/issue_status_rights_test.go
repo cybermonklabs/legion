@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -170,7 +169,7 @@ func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
-	rig.PublishRoles(t, root, issues.IssueRoleHolderForTest{Role: "reviewer", Session: apitest.ChildStatusArchitect})
+	rig.PublishRoles(t, root, api.IssueRoleHolderForTest{Role: "reviewer", Session: apitest.ChildStatusArchitect})
 	tag, err := rig.Database.Pool.Exec(t.Context(), `update issue_role_holders set role = 'architect', daemon_proven = true
 		where issue_key = $1 and session = $2 and role = 'reviewer'`, root, apitest.ChildStatusArchitect)
 	if err != nil || tag.RowsAffected() != 1 {

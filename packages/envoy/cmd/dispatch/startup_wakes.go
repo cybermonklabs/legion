@@ -1,8 +1,7 @@
 package main
 
 import (
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -41,7 +40,7 @@ func (state *startupState) configureWakes() {
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
 	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.EventsChannel)
-	checkStatesWake := wakeFor(jobCheckStates, apiMoveDelivery.CheckStatesOwedChannel)
+	checkStatesWake := wakeFor(jobCheckStates, api.CheckStatesOwedChannel)
 	factsEventsWake := wakeFor(jobLegionFacts, events.EventsChannel)
 	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
 	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
@@ -96,7 +95,7 @@ func (state *startupState) configureWakes() {
 		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
 	}
 	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, events.EventsChannel)
-	fileTextWakes := documents.FileTextWakes{
+	fileTextWakes := api.FileTextWakes{
 		Fresh:   wakeFor(jobFileTextExtractor, events.EventsChannel),
 		Backlog: wakeFor(jobFileTextExtractor, events.EventsChannel),
 		// kept for one release: file-search-roll-repair

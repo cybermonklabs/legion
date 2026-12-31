@@ -12,8 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -378,18 +377,18 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 		t.Fatalf("the refused rename left a title of %d characters, want the %d it had", len(got.Title), contracts.IssueTitleMax)
 	}
 
-	if atBound := strings.Repeat("b", issues.PriorityIDMaxForTest); apitest.CreateTestPriority(t, handler,
+	if atBound := strings.Repeat("b", api.PriorityIDMaxForTest); apitest.CreateTestPriority(t, handler,
 		map[string]any{"id": atBound, "title": "At the bound"}, "alice").ID != atBound {
-		t.Fatalf("the id of %d characters was not written as it was sent", issues.PriorityIDMaxForTest)
+		t.Fatalf("the id of %d characters was not written as it was sent", api.PriorityIDMaxForTest)
 	}
 	refuse("a create whose id is one past the bound", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
-		map[string]any{"id": strings.Repeat("c", issues.PriorityIDMaxForTest+1), "title": "One past"}, "alice"))
+		map[string]any{"id": strings.Repeat("c", api.PriorityIDMaxForTest+1), "title": "One past"}, "alice"))
 	refuse("a create whose id is past the btree's bound", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
 		map[string]any{"id": strings.Repeat("d", 3000), "title": "Far past"}, "alice"))
-	pastBound := strings.Repeat("e", issues.PriorityIDMaxForTest+1)
-	cut := strings.Repeat("e", issues.PriorityIDMaxForTest)
+	pastBound := strings.Repeat("e", api.PriorityIDMaxForTest+1)
+	cut := strings.Repeat("e", api.PriorityIDMaxForTest)
 	if derived := apitest.CreateTestPriority(t, handler, map[string]any{"title": pastBound}, "alice"); derived.ID != cut {
-		t.Fatalf("a title of %d letters derives an id of %d characters, want its first %d", len(pastBound), len(derived.ID), issues.PriorityIDMaxForTest)
+		t.Fatalf("a title of %d letters derives an id of %d characters, want its first %d", len(pastBound), len(derived.ID), api.PriorityIDMaxForTest)
 	}
 	if got := apitest.ReadTestPriority(t, handler, cut); got.Title != pastBound {
 		t.Fatalf("the priority under the cut id has a title of %d characters, want the %d it was sent", len(got.Title), len(pastBound))

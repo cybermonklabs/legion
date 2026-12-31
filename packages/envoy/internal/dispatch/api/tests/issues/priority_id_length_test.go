@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -21,7 +21,7 @@ func TestAPriorityIDIsMeasuredInCharacters(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			if got := issues.PriorityIDRefusalForTest(row.id); !strings.Contains(got, row.want) {
+			if got := api.PriorityIDRefusalForTest(row.id); !strings.Contains(got, row.want) {
 				t.Fatalf("priorityIDRefusal of %d characters (%d bytes) = %q, want it to say %q",
 					len([]rune(row.id)), len(row.id), got, row.want)
 			}

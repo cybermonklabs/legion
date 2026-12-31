@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -243,18 +242,18 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	resolved := api.ServerResolveDeliveryTargetForTest(served,
 		context.Background(), model.Route{Kind: "role", ID: "reviewer"}, "steer",
 	)
-	if conversations.DeliveryTargetResolveErrorForTest(&resolved) != "" {
-		t.Fatalf("a role whose holder is unresponsive: refused %q, want it delivered and stored for that holder", conversations.DeliveryTargetResolveErrorForTest(&resolved))
+	if api.DeliveryTargetResolveErrorForTest(&resolved) != "" {
+		t.Fatalf("a role whose holder is unresponsive: refused %q, want it delivered and stored for that holder", api.DeliveryTargetResolveErrorForTest(&resolved))
 	}
-	if conversations.DeliveryTargetSessionIDForTest(&resolved) != "s1" || conversations.DeliveryTargetTitleForTest(&resolved) != "reviewer" {
-		t.Fatalf("resolved %q (%q), want the unresponsive holder s1", conversations.DeliveryTargetSessionIDForTest(&resolved), conversations.DeliveryTargetTitleForTest(&resolved))
+	if api.DeliveryTargetSessionIDForTest(&resolved) != "s1" || api.DeliveryTargetTitleForTest(&resolved) != "reviewer" {
+		t.Fatalf("resolved %q (%q), want the unresponsive holder s1", api.DeliveryTargetSessionIDForTest(&resolved), api.DeliveryTargetTitleForTest(&resolved))
 	}
 
 	gone := api.ServerResolveDeliveryTargetForTest(served,
 		context.Background(), model.Route{Kind: "session", ID: "s2"}, "steer",
 	)
-	if conversations.DeliveryTargetSessionIDForTest(&gone) != "s2" || conversations.DeliveryTargetResolveErrorForTest(&gone) != contracts.NoLiveSession+" s2" {
-		t.Fatalf("a session the registry calls gone resolved %q with %q, want it refused as no live session", conversations.DeliveryTargetSessionIDForTest(&gone), conversations.DeliveryTargetResolveErrorForTest(&gone))
+	if api.DeliveryTargetSessionIDForTest(&gone) != "s2" || api.DeliveryTargetResolveErrorForTest(&gone) != contracts.NoLiveSession+" s2" {
+		t.Fatalf("a session the registry calls gone resolved %q with %q, want it refused as no live session", api.DeliveryTargetSessionIDForTest(&gone), api.DeliveryTargetResolveErrorForTest(&gone))
 	}
 }
 

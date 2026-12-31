@@ -14,8 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -118,7 +117,7 @@ func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []core.
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %v: status=%d body=%s", ids, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[access.KnownSessionsForTest](t, response).Sessions
+	return apitest.DecodeBody[api.KnownSessionsForTest](t, response).Sessions
 }
 
 // One request carries every id a page holds, and the answer lists exactly those Dispatch holds a
@@ -217,7 +216,7 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %d sessions: status=%d body=%s", len(ids), response.Code, response.Body.String())
 	}
-	if got := apitest.DecodeBody[access.KnownSessionsForTest](t, response).Sessions; len(got) != 4 {
+	if got := apitest.DecodeBody[api.KnownSessionsForTest](t, response).Sessions; len(got) != 4 {
 		t.Fatalf("known sessions = %s, want the four with a record", knownSessionsText(got))
 	}
 	if len(counted) != 1 {
@@ -267,7 +266,7 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 		t.Fatalf("known sessions = %.400s, want none for an unheld id at the longest", knownSessionsText(got))
 	}
 	acting := apitest.DispatchRequest(t, handler, http.MethodGet, knownSessionsPath(knownTitled)+"&session=s-acting", nil, "alice")
-	if acting.Code != http.StatusOK || len(apitest.DecodeBody[access.KnownSessionsForTest](t, acting).Sessions) != 1 {
+	if acting.Code != http.StatusOK || len(apitest.DecodeBody[api.KnownSessionsForTest](t, acting).Sessions) != 1 {
 		t.Fatalf("ask with the acting session named: status=%d body=%s, want 200 and the one session", acting.Code, acting.Body.String())
 	}
 }

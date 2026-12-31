@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -155,10 +154,10 @@ func replayedBrokerRefusal(form apirefusal.Form, codes []apicode.Code, status in
 		})
 		return answer.Body.Bytes(), true
 	}
-	if _, brokers := apiaccess.BrokerMessageOnWire(status, parsed.Code); parsed.AnswerID == "" && !brokers && answersItself(form, codes, status, parsed.Code) {
+	if _, brokers := brokerMessageOnWire(status, parsed.Code); parsed.AnswerID == "" && !brokers && answersItself(form, codes, status, parsed.Code) {
 		return nil, false
 	}
-	code, refusal := apiaccess.BrokerRefusalOnV1(&cipher.Error{Status: status, Code: parsed.Code, Body: stored})
+	code, refusal := brokerRefusalOnV1(&cipher.Error{Status: status, Code: parsed.Code, Body: stored})
 	apirefusal.WriteBody(answer, nil, form, code, 0, func(string) any { return refusal })
 	return answer.Body.Bytes(), true
 }
@@ -173,7 +172,7 @@ func answersItself(form apirefusal.Form, codes []apicode.Code, status int, name 
 }
 
 func replayedDeclaredBrokerRefusal(status int, name, text string) (apicode.Code, string, bool) {
-	code, message, declared := apiaccess.BrokerFixedCode(status, name)
+	code, message, declared := brokerFixedCode(status, name)
 	if !declared {
 		if undeclared := apicode.AgentSecretsRefusalUndeclared; name == undeclared.Name() && status == undeclared.Status() {
 			return undeclared, replayedUndeclaredMessage(text), true
