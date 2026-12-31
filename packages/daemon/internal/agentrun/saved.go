@@ -297,7 +297,7 @@ func (r *runner) dropSaved() {
 		report, _ := request.request.(launcherwire.SavedReport)
 		stays := (request.receipt == lateReceipt || request.refused) && !counts[report.Attempt] &&
 			(launch.Attempt == "" || report.Attempt == "" || launch.Attempt == report.Attempt)
-		if stays || !request.answered || r.unheard(request) || !r.journal.Given(request.key) {
+		if stays || !request.answered || r.unheard(request, counts) || !r.journal.Given(request.key) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix

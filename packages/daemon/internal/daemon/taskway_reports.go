@@ -139,7 +139,7 @@ func refusalReason(role claim.Token, issue string, file json.RawMessage, status 
 			what = reportName(saved)
 		}
 	}
-	return fmt.Sprintf("%s that the %s of %s saved was refused, so it does not count. The agent hears of it too. The answer has the status %d: %s",
+	return fmt.Sprintf("%s that the %s of %s saved was refused, so it does not count. If its agent does not go on by itself, tell it the reason. The answer has the status %d: %s",
 		what, slot, issue, status, storetext.FarSideError(body))
 }
 
