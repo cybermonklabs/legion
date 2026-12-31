@@ -144,7 +144,7 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		err = s.refuseKept(r, names, held)
 	}
 	switch {
-	case err == nil && names == keptMarks:
+	case err == nil && names == keptMarks && held.Succeeded():
 		return (&apiinbox.Server{Server: s.Server}).SeesMarked(repeatedRefusal{w}, r)
 	case err == nil:
 		return true
