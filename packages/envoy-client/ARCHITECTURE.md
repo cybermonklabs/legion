@@ -167,8 +167,26 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   That notice goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
   A host needs no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
 
+- Each follow and each removal of a topic takes the next number of its process (`createTopicTurns` in `src/host/removals.ts`), and both spellings of an issue's topic share one.
+  An answer of the listener ends a saved unfollow, and a request ends a follow, only where the topic was not followed again since that removal, and the check and the change are one step.
+  A change takes its number when it is asked for, not when its turn comes.
+  So a follow that still waits is not carried out where the topic was unfollowed after it, and its answer says so.
+  The numbers are in memory only: a restart gives each saved follow its saved time, and sends each unfollow again that the listener has not confirmed.
+  A host names exact topics to the listener, in an unsubscribe and in a registration.
+  `removalTopics` makes the list of an unsubscribe once, with the base of a wildcard and both spellings, and `removeTopics` leaves out what is followed again and sends nothing where nothing is left.
+  A list that the client widened would take off a base that is still followed beside its wildcard, or bring one back that was unfollowed.
+  A removal that the listener has not confirmed is a debt, and each host says for each kind of removal where that debt is saved or why it has none.
+  The saved list of owed unfollows also names the topics that only a running task subagent follows, since a crash would leave them at the listener.
+  In memory the delivery ledger keeps the two apart (`relayedSubjects`), so the end of a subagent clears no unfollow that the session still owes.
+  A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
+  The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
+  A list without a follow has no mark, and so has one that was saved while the row could not be read, so the next start asks the row again.
+  An older plugin that runs in between keeps the mark, so a follow that it could not save is lost at the next start of the newer one.
+
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
   A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
+  A follow counts as later where the host made it after Dispatch's `created_at` of the request, with `FOLLOW_CLOCK_ALLOWANCE_MS` for the difference of the two clocks.
+  Where the event names no time that can be read, the time at which its frame was stored counts.
   A removal event without an id ends no follow, and the log names its topics.
   It ends only follows of topics under `notifications.dispatch.`, and `X.>` also ends `X`, since a follow of `X.>` registers both.
   The topic of an issue has two spellings, with its project and without it, and the listener holds them as one interest.
@@ -357,6 +375,18 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Such a claim can also reach the listener after the client gave it up, so a client gives the role back again and again for `LATE_ROLE_CLAIM_MS`.
   That is five minutes, the listener's live window: Linux stops sending the data of a closed connection after about two minutes, and the listener works on a claim for less than five seconds.
 
+- A host gives a role back through `createRoleHandBacks` (`src/host/removals.ts`), and names in `holder_epochs` the number that the listener gave with the claim, where it gave one.
+  The listener refuses a hand-back whose number is lower than that of the claim that stands, so a late one leaves a newer claim of the same session and process.
+  A claim over a standing one keeps its number, so a hand-back without an answer could still end the claim that the host makes next.
+  Before a host asks for a role again, `settle` therefore waits for an open hand-back of that role and session, and sends each one without an answer once more, under the same number.
+  Any answer below 500 lets the claim go, also a refusal.
+  Without one the claim is not sent and fails as one that reached nothing, and the next try begins with the repeat.
+  A hand-back that never left needs no repeat.
+  The calls for one role and session go one after another, and each has the bounds of an unsubscribe, so a waiting one begins once each call ahead of it has been answered or given up.
+  Once the stop has begun, a waiting one is refused without a call, and the stop itself sends each hand-back that is still on its way once more, without a wait.
+  These debts are in memory, one for each role, session and process, since the listener frees a claim only for the session and process that the hand-back names.
+  A claim that got no answer has no number that the host knows, so its hand-back names none, and a late one can end a newer claim until the next heartbeat takes the role again.
+
 - A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
   So the outcome the lane reads last is always that of the newest registration, and the retry it keeps never has to work out which of several overlapping registrations an outcome belongs to.
   The retry it owes is one registration, never a heartbeat tick, so it does not depend on a tick having started or on the steps a tick takes before it registers.
@@ -366,6 +396,15 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A heartbeat's settlement drops only the extra-tick debt it began with, not a debt created later by a send already in flight.
   A host that waits before sending checks the lane's visit, DELETE fence and remaining send demand again after that wait.
   Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
+
+- A session's subscribes and unsubscribes go to the listener one after another, in the order in which the host asked for them (`src/interest-turns.ts`).
+  A call leaves once the one before it is answered, refused or given up, its second try included, so a slow subscribe cannot reach the listener after a newer unsubscribe of its topic.
+  A task subagent's calls stand in its parent session's order.
+  Clients that send through one `fetch` function share a session's order, and a client with a `fetch` of its own keeps its own.
+  The wait and the call have separate bounds: a call waits for at most one whole call and one more try, 15.25 s by default, and has both of its own tries after that.
+  A call whose wait ends first is not sent and fails with `EnvoyUnreachedError`, so the host still owes it.
+  The stop gate and `fenced` are read when a call leaves, and its body is fixed when the host asks for it.
+  The stop's hand-back, the session's DELETE and a role claim do not wait.
 
 - Which token a session presents to the hub after each refusal, admission or end without an answer is one rule for this client and the Go one (`packages/envoy/natscred`), and `packages/envoy/natscred/testdata/refusals.json` holds both to it.
   A path-selecting host is the exception: "Transport selection" and "Credentials" above say which token it does not present again, and when it presents an admitted one again.
@@ -1098,6 +1137,10 @@ Run the suite through the package's `test` script, which sets the guard; the pac
 The tests of what a session follows run the real Pi and Claude hosts in simulated processes, against a model of the listener (`test/listener-model.ts`).
 One scheduler (`test/harness-scheduler.ts`) decides the order of each call, frame, timer and crash on virtual time, so a schedule plays the same way again.
 The model follows the Go listener: a change to how the listener applies a subscribe, an unsubscribe or a role claim changes the model in the same pull request.
+A plugin can meet a listener of either age, so the model has both rules for an unfollow that names an ordinary topic.
+The newer listener applies it for 3.5 seconds after it arrived and not once its caller has hung up; the older one applies it for 12 seconds, also after a hang-up.
+Every other unsubscribe has the 12 seconds under both.
+`createListenerModel({ age })` sets the rule for one row, and `HARNESS_LISTENER=older` sets it for each row and search that names none.
 The judge (`test/harness-invariants.ts`) sees what the user did, the listener's row, what each host shows and what it saved, and nothing of how a host orders its calls.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.

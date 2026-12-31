@@ -104,7 +104,7 @@ async function unfollowed(
   const identities = topics.map(topicIdentity)
   const followed = session.topics().some((each) => identities.includes(topicIdentity(each)))
   const { removed, registrationError } = await session.unfollow([topic])
-  if (!followed || !removed.some((each) => topics.includes(each))) return "failed"
+  if (!followed || !removed.some((each) => identities.includes(topicIdentity(each)))) return "failed"
   return registrationError === undefined ? "removed" : "owed"
 }
 

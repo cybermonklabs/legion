@@ -1,16 +1,29 @@
 import { describe, expect, test } from "bun:test";
 import { DispatchServiceError, type UnsubscribeRequest } from "../dispatch-http";
-import { EnvoyApiError } from "../transport";
+import {
+  EnvoyApiError,
+  EnvoyNoAnswerError,
+  EnvoyStoppingError,
+  EnvoyUnansweredError,
+  EnvoyUnreachedError,
+  roleClaimMayLand,
+  type UnsubscribeInput,
+} from "../transport";
 import { type HostRecord, hostRecord, projectRecords, type RecordView } from "./records";
 import { BINDING, T0 } from "./records-test-fixtures";
 import {
   createRemovals,
+  createRoleHandBacks,
+  createTopicTurns,
   REMOVAL_PAGE,
   type Removal,
   type RemovalHost,
   removalClaim,
   removalRequest,
+  removalTopics,
+  removeTopics,
   savedRemovals,
+  type TopicTurns,
   type UnfollowAnswer,
   unfollowRefusal,
 } from "./removals";
@@ -24,11 +37,14 @@ const OTHER_ISSUE = "notifications.dispatch.issue.CORE.CORE-2";
 const OTHER_TOPIC = `${OTHER_ISSUE}.>`;
 const UNFOLLOW = `unfollow ${ISSUE} ${TOPIC} ${OTHER_ISSUE} ${OTHER_TOPIC}`;
 const HOUR_MS = 60 * 60_000;
+const REQUESTED_AT = "2026-12-30T12:00:00Z";
+const ASKED = Date.parse(REQUESTED_AT);
+const MINUTE_MS = 60_000;
 
 const row = (event_id: string, topics: readonly string[] = [TOPIC]): UnsubscribeRequest => ({
   event_id,
   topics,
-  requested_at: "2026-12-30T12:00:00Z",
+  requested_at: REQUESTED_AT,
 });
 const refusal = (status: number, code: string) => new DispatchServiceError(code, status, code);
 
@@ -51,6 +67,8 @@ function removalHost(
   const steps: string[] = [];
   const store = new Map(saved);
   const followed = new Set<string>();
+  const turns = createTopicTurns();
+  const owed = new Set<string>();
   const pauses: { readonly ms: number; readonly end: () => void }[] = [];
   const stopping = new AbortController();
   const answers = {
@@ -79,7 +97,12 @@ function removalHost(
         await answers.report();
       },
     }),
+    turns,
     isFollowed: (topic) => followed.has(topic),
+    isFollowedAfter: (topic, askedAt) => turns.isFollowedAfter(topic, askedAt),
+    async cleared(topics) {
+      for (const topic of topics) owed.delete(topic);
+    },
     async claim(removal) {
       const claim = removalClaim(BINDING, removal, T0);
       const view = viewOf(records);
@@ -116,11 +139,25 @@ function removalHost(
     now: () => clock.now,
     random: () => 0,
   };
-  const follow = (topic: string): void => {
+  const follow = (topic: string, at = 0): void => {
     followed.add(topic);
+    turns.follow([topic], at);
     records.push(followRecord([topic]));
   };
-  return { host, steps, store, records, followed, follow, pauses, answers, clock, stopping };
+  return {
+    host,
+    steps,
+    store,
+    records,
+    followed,
+    follow,
+    turns,
+    owed,
+    pauses,
+    answers,
+    clock,
+    stopping,
+  };
 }
 
 const settled = async (): Promise<void> => {
@@ -295,6 +332,83 @@ describe("an unsubscribe request", () => {
       expect(reports(f.steps)).toEqual(["report dispatch-7"]);
     }
   );
+
+  test.each(["as a message", "in Dispatch's list"] as const)(
+    "that comes %s after its topic was followed again ends only what was followed before it",
+    async (how) => {
+      const f = removalHost();
+      f.follow(TOPIC, ASKED - 10 * MINUTE_MS);
+      f.follow(ISSUE, ASKED + 10 * MINUTE_MS);
+      const removals = createRemovals(f.host);
+      if (how === "as a message") await removals.carryOut({ ...REQUEST, askedAt: ASKED });
+      else {
+        f.answers.open = async () => [row(REQUEST.eventId)];
+        removals.start();
+      }
+      await settled();
+      expect([...f.followed]).toEqual([ISSUE]);
+      expect(savedFollows(viewOf(f.records)).state?.topics).toEqual([ISSUE]);
+      expect(f.store.get(REQUEST.eventId)?.topics).toEqual([TOPIC, OTHER_TOPIC]);
+      expect(f.steps.filter((step) => step.startsWith("unfollow"))).toEqual([
+        `unfollow ${TOPIC} ${OTHER_TOPIC}`,
+      ]);
+      expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+    }
+  );
+
+  test("whose topics were all followed after it is reported, and the listener is not asked", async () => {
+    const f = removalHost();
+    for (const topic of [ISSUE, TOPIC]) f.follow(topic, ASKED + 10 * MINUTE_MS);
+    await createRemovals(f.host).carryOut({ ...REQUEST, askedAt: ASKED });
+    await settled();
+    expect([...f.followed]).toEqual([ISSUE, TOPIC]);
+    expect(savedFollows(viewOf(f.records)).state?.topics).toEqual([ISSUE, TOPIC]);
+    expect(f.steps).toEqual([
+      "dispatch-7 taken-out",
+      "dispatch-7 committed",
+      "report dispatch-7",
+      "dispatch-7 reported",
+    ]);
+  });
+
+  test("leaves a follow that was made while its save waited", async () => {
+    const f = removalHost();
+    const { claim } = f.host;
+    const saved = Promise.withResolvers<void>();
+    f.follow(TOPIC);
+    const carried = createRemovals({
+      ...f.host,
+      claim: async (removal) => {
+        const earlier = await claim(removal);
+        await saved.promise;
+        return earlier;
+      },
+    }).carryOut(REQUEST);
+    await settled();
+    f.follow(TOPIC);
+    saved.resolve();
+    await carried;
+    await settled();
+    expect([...f.followed]).toEqual([TOPIC]);
+    expect(savedFollows(viewOf(f.records)).state?.topics).toEqual([TOPIC]);
+  });
+
+  test("whose answer comes late clears no debt that a newer unfollow left", async () => {
+    const f = removalHost();
+    const answer = Promise.withResolvers<UnfollowAnswer>();
+    f.answers.unfollow = () => answer.promise;
+    f.follow(TOPIC);
+    await createRemovals(f.host).carryOut(REQUEST);
+    await settled();
+    f.follow(TOPIC);
+    f.turns.remove([TOPIC]);
+    f.followed.delete(TOPIC);
+    f.owed.add(TOPIC);
+    answer.resolve("committed");
+    await settled();
+    expect([...f.owed]).toEqual([TOPIC]);
+    expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+  });
 
   test("waits until the start has brought the follows back, and the question for requests does not", async () => {
     const other = "notifications.dispatch.issue.CORE-3.message";
@@ -569,8 +683,8 @@ test("a removal event that is itself the report, or has no id, is no request, an
     });
   const logged: string[] = [];
   const requestIn = (raw: string, sessionID: string = BINDING.sessionId) =>
-    removalRequest(raw, sessionID, (line) => logged.push(line));
-  expect(requestIn(event({}))).toEqual(REQUEST);
+    removalRequest({ data: raw, storedAtMs: ASKED }, sessionID, (line) => logged.push(line));
+  expect(requestIn(event({}))).toEqual({ ...REQUEST, askedAt: ASKED });
   expect(requestIn(event({ reported: true }))).toBeUndefined();
   expect(requestIn(event({}), "another session")).toBeUndefined();
   expect(logged).toEqual([]);
@@ -578,6 +692,157 @@ test("a removal event that is itself the report, or has no id, is no request, an
   const { event_id: _, ...unnamed } = JSON.parse(event({}));
   expect(requestIn(JSON.stringify(unnamed))).toBeUndefined();
   expect(logged).toEqual([expect.stringContaining(TOPIC)]);
+});
+
+test.each([
+  ["Dispatch's own time", "2026-12-30T11:00:00.250Z", ASKED - HOUR_MS + 250],
+  ["the frame's stored time where Dispatch names none", undefined, ASKED],
+  ["the frame's stored time where Dispatch's cannot be read", "yesterday", ASKED],
+] as const)("a removal event was asked at %s", (_, created_at, askedAt) => {
+  const data = JSON.stringify({
+    event_id: "dispatch-7",
+    source: "dispatch",
+    payload: JSON.stringify({
+      type: "subscription.removed",
+      issue_key: "CORE-2",
+      created_at,
+      actor: { kind: "user", id: "alice" },
+      payload: {
+        session_id: BINDING.sessionId,
+        by: { kind: "user", id: "alice" },
+        topics: [TOPIC],
+      },
+    }),
+  });
+  const request = removalRequest({ data, storedAtMs: ASKED }, BINDING.sessionId, () => undefined);
+  expect(request).toEqual({ ...REQUEST, askedAt });
+});
+
+test("the topics of a removal are named once each, with the base of a wildcard and both spellings", () => {
+  expect(removalTopics(["dispatch.issue.CORE-2.>", OTHER_ISSUE])).toEqual([
+    ISSUE,
+    TOPIC,
+    OTHER_ISSUE,
+    OTHER_TOPIC,
+  ]);
+  expect(removalTopics([TEAM])).toEqual([TEAM]);
+  expect(removalTopics([])).toEqual([]);
+});
+
+describe("a session's own removal", () => {
+  function ownRemoval(turns: TopicTurns, topics: readonly string[]) {
+    const followed = new Set<string>();
+    const sent: (readonly string[])[] = [];
+    const cleared: (readonly string[])[] = [];
+    const answer = Promise.withResolvers<UnfollowAnswer>();
+    const ask = (shortKeys?: readonly string[]) =>
+      removeTopics(turns, {
+        topics,
+        turn: turns.remove(topics),
+        ...(shortKeys === undefined ? {} : { shortKeys }),
+        isFollowed: (topic) => followed.has(topic),
+        send: (left) => {
+          sent.push(left);
+          return answer.promise;
+        },
+        cleared: async (left) => {
+          cleared.push(left);
+        },
+      });
+    return { followed, sent, cleared, answer, ask };
+  }
+
+  test("sends exactly what is not followed, says what went and what stayed, and clears its debt", async () => {
+    const f = ownRemoval(createTopicTurns(), [ISSUE, TOPIC, TEAM]);
+    f.followed.add(OTHER_ISSUE);
+    const removing = f.ask();
+    expect(f.sent).toEqual([[TOPIC, TEAM]]);
+    expect(f.cleared).toEqual([]);
+    f.answer.resolve("committed");
+    expect(await removing).toEqual({ went: [TOPIC, TEAM], stayed: [ISSUE], answer: "committed" });
+    expect(f.cleared).toEqual([[TOPIC, TEAM]]);
+  });
+
+  test("with nothing left sends nothing, and one that names a raw key of the row does", async () => {
+    const f = ownRemoval(createTopicTurns(), [TEAM]);
+    f.followed.add(TEAM);
+    f.answer.resolve("committed");
+    expect(await f.ask()).toEqual({ went: [], stayed: [TEAM], answer: "committed" });
+    expect(f.sent).toEqual([]);
+    await f.ask(["team.alpha"]);
+    expect(f.sent).toEqual([[]]);
+  });
+
+  test.each([
+    ["unanswered", async () => "unanswered" as const],
+    ["refused", async () => ({ refused: "the topic is locked" })],
+  ])("that the listener left %s keeps its debt", async (_, answered) => {
+    const f = ownRemoval(createTopicTurns(), [TEAM]);
+    f.answer.resolve(await answered());
+    expect((await f.ask()).answer).toEqual(await answered());
+    expect(f.cleared).toEqual([]);
+  });
+
+  test.each([
+    ["followed again", (turns: TopicTurns) => turns.follow([OTHER_ISSUE])],
+    [
+      "followed and removed again",
+      (turns: TopicTurns) => {
+        turns.follow([ISSUE]);
+        turns.remove([OTHER_ISSUE]);
+      },
+    ],
+  ] as const)("clears nothing of a topic that was %s before its answer", async (_, newer) => {
+    const turns = createTopicTurns();
+    const f = ownRemoval(turns, [ISSUE, TEAM]);
+    const removing = f.ask();
+    newer(turns);
+    f.answer.resolve("committed");
+    await removing;
+    expect(f.cleared).toEqual([[TEAM]]);
+  });
+
+  test("clears its debt though the same topic was removed once more before its answer", async () => {
+    const turns = createTopicTurns();
+    const f = ownRemoval(turns, [ISSUE, TEAM]);
+    const removing = f.ask();
+    turns.remove([OTHER_ISSUE]);
+    f.answer.resolve("committed");
+    await removing;
+    expect(f.cleared).toEqual([[ISSUE, TEAM]]);
+  });
+});
+
+test.each([
+  [ISSUE, OTHER_ISSUE],
+  [OTHER_ISSUE, ISSUE],
+])("a follow in one spelling is the newest wish for the other one: %s", (follow, other) => {
+  const turns = createTopicTurns();
+  const removal = turns.remove([other]);
+  expect(turns.isFollowedSince(follow, removal)).toBe(false);
+  turns.follow([follow], ASKED);
+  expect(turns.isFollowedSince(other, removal)).toBe(true);
+  expect(turns.isFollowedAfter(other, ASKED - MINUTE_MS)).toBe(true);
+  expect(turns.isFollowedAfter(other, ASKED)).toBe(false);
+  turns.remove([follow]);
+  expect(turns.isFollowedSince(other, removal)).toBe(true);
+  expect(turns.isFollowedAfter(other, ASKED - MINUTE_MS)).toBe(false);
+});
+
+test("a follow that waits for its turn counts from when it was asked, is overtaken by a newer removal, and leaves nothing behind", () => {
+  const turns = createTopicTurns();
+  const removal = turns.remove([ISSUE]);
+  const waiting = turns.wait([ISSUE], ASKED);
+  const seen = () => [
+    turns.isFollowedSince(OTHER_ISSUE, removal),
+    turns.isFollowedAfter(OTHER_ISSUE, ASKED - MINUTE_MS),
+    waiting.isOvertaken(OTHER_ISSUE),
+  ];
+  expect(seen()).toEqual([true, true, false]);
+  turns.remove([OTHER_ISSUE]);
+  expect(seen()).toEqual([true, false, true]);
+  waiting.end();
+  expect(seen()).toEqual([false, false, true]);
 });
 
 describe("the save of a request", () => {
@@ -609,4 +874,132 @@ test.each([404, 503, 401])("the listener's %d to an unfollow confirms nothing", 
 test("the listener's 400 to an unfollow is a refusal for good", () => {
   const details = { method: "POST", url: "http://listener/v1", status: 400, responseBody: "" };
   expect(unfollowRefusal(new EnvoyApiError(details))).toHaveProperty("refused");
+});
+
+describe("a role's hand-back", () => {
+  const HELD = { role: "CORE.reviewer", sessionID: "ses_a", leftBy: "process-1", epoch: 7 };
+  const CALL: UnsubscribeInput = {
+    sessionID: "ses_a",
+    topics: ["notifications.role.CORE.reviewer"],
+    clientInstanceID: "process-1",
+    holderEpochs: { "CORE.reviewer": 7 },
+  };
+  const answered = (status: number) =>
+    new EnvoyApiError({ method: "POST", url: "http://listener/v1", status, responseBody: "" });
+  const timedOut = () => new EnvoyUnansweredError("the listener did not answer");
+
+  function listener(...answers: (Error | undefined)[]) {
+    const calls: UnsubscribeInput[] = [];
+    const handBacks = createRoleHandBacks(async (input) => {
+      calls.push(input);
+      const answer = answers.shift();
+      if (answer !== undefined) throw answer;
+    });
+    const send = (handBack = HELD) => handBacks.send(handBack).catch((error: unknown) => error);
+    return { calls, handBacks, send };
+  }
+
+  test("that got no answer is sent once more, as it was, before the role is claimed again", async () => {
+    const lost = timedOut();
+    const { calls, handBacks, send } = listener(lost);
+    expect(await send()).toBe(lost);
+    expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(true);
+    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(true);
+    expect(calls).toEqual([CALL, CALL]);
+    expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(false);
+    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(false);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("whose claim the listener gave no epoch names none", async () => {
+    const { calls, send } = listener();
+    const { epoch: _, ...unnumbered } = HELD;
+    await send(unnumbered as typeof HELD);
+    expect(calls).toEqual([
+      { sessionID: "ses_a", topics: CALL.topics, clientInstanceID: "process-1" },
+    ]);
+  });
+
+  test.each([
+    ["no answer", timedOut()],
+    ["a 503", answered(503)],
+    ["a call that was not sent", new EnvoyNoAnswerError("it waited past its deadline")],
+  ])("whose repeat meets %s stays owed, and the claim that waits for it did not land", async (_, answer) => {
+    const { calls, handBacks, send } = listener(timedOut(), answer);
+    await send();
+    const failure = await handBacks.settle("CORE.reviewer", "ses_a").catch((error) => error);
+    expect(failure).toBeInstanceOf(EnvoyUnreachedError);
+    expect(failure.message).toContain("CORE.reviewer");
+    expect(failure.message).toContain(answer.message);
+    expect(roleClaimMayLand(failure)).toBe(false);
+    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(true);
+    expect(calls).toEqual([CALL, CALL, CALL]);
+  });
+
+  test("whose repeat the listener refuses holds no claim up", async () => {
+    const { handBacks, send } = listener(timedOut(), answered(400));
+    await send();
+    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(true);
+    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(false);
+  });
+
+  test("whose repeat a stop cuts off ends the claim as the stop does", async () => {
+    const stopping = new EnvoyStoppingError("unsubscribe", "POST", "http://listener/v1");
+    const { handBacks, send } = listener(timedOut(), stopping);
+    await send();
+    const settling = handBacks.settle("CORE.reviewer", "ses_a").catch((error: unknown) => error);
+    expect(await settling).toBe(stopping);
+  });
+
+  test.each([
+    ["was answered", undefined],
+    ["never reached the listener", new EnvoyUnreachedError("connection refused")],
+    ["was refused", answered(400)],
+  ])("that %s needs no repeat", async (_, answer) => {
+    const { calls, handBacks, send } = listener(answer);
+    await send();
+    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("holds up only the claims of its own role and session, in either spelling of the role", async () => {
+    const { calls, handBacks, send } = listener(timedOut());
+    await send({ ...HELD, role: "_.reviewer" });
+    expect(await handBacks.settle("reviewer", "ses_b")).toBe(false);
+    expect(await handBacks.settle("merger", "ses_a")).toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(await handBacks.settle("reviewer", "ses_a")).toBe(true);
+  });
+
+  test.each([
+    ["an answer", undefined, 1],
+    ["no answer", timedOut(), 2],
+  ])("that is still open holds the claim up until it has %s", async (_, answer, sent) => {
+    const open = Promise.withResolvers<void>();
+    const calls: UnsubscribeInput[] = [];
+    const handBacks = createRoleHandBacks((input) => {
+      calls.push(input);
+      return calls.length === 1 ? open.promise : Promise.resolve();
+    });
+    const sending = handBacks.send(HELD).catch((error: unknown) => error);
+    let isSettled = false;
+    const settling = handBacks.settle("CORE.reviewer", "ses_a").then(() => {
+      isSettled = true;
+    });
+    await Bun.sleep(1);
+    expect(isSettled).toBe(false);
+    expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(true);
+    if (answer === undefined) open.resolve();
+    else open.reject(answer);
+    await Promise.all([sending, settling]);
+    expect(calls).toHaveLength(sent);
+    expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(false);
+  });
+
+  test("that is answered later settles the one before it", async () => {
+    const { handBacks, send } = listener(timedOut());
+    await send();
+    await send();
+    expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(false);
+  });
 });

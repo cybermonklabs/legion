@@ -118,6 +118,7 @@ export type LegacyTakeoverInput = {
         readonly topics: readonly string[];
         readonly unfollowed?: readonly string[];
         readonly unreleasedShortKeys?: readonly string[];
+        readonly rowTaken?: true | undefined;
       }
     | { readonly kind: "retain" }
     | { readonly kind: "unavailable"; readonly reason: string };
@@ -198,6 +199,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
         ...(input.follows.unreleasedShortKeys === undefined
           ? {}
           : { unreleasedShortKeys: [...new Set(input.follows.unreleasedShortKeys)] }),
+        ...(input.follows.rowTaken ? { rowTaken: true } : {}),
       })
     );
   const priorSources = new Map(

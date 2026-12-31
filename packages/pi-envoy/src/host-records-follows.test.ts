@@ -1273,6 +1273,7 @@ describe("a change of what is followed while the records do not answer", () => {
         payload: JSON.stringify({
           issue_key: "LEGION-1",
           type: "subscription.removed",
+          created_at: new Date().toISOString(),
           actor: by,
           notify: true,
           payload: { session_id: RECORDED_SESSION, by, topics: [topic] },

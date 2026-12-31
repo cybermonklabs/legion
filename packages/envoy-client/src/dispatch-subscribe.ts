@@ -7,6 +7,7 @@ import {
 import { commandLine } from "./dispatch-command";
 import { documentTopicOf, issueTopic, type OwnerTopic } from "./dispatch-owner";
 import { parseFrameJSON } from "./frame-json";
+import { rfc3339Millis } from "./rfc3339";
 
 export function followedAsk(
   details: unknown
@@ -55,10 +56,15 @@ export function subscriptionCovers(topic: string, owner: OwnerTopic): boolean {
   });
 }
 
-export function subscriptionRemovedTopics(
+export interface SubscriptionRemoval {
+  readonly topics: readonly string[];
+  readonly askedAt: number | undefined;
+}
+
+export function subscriptionRemoval(
   raw: string,
   sessionID: string
-): readonly string[] | undefined {
+): SubscriptionRemoval | undefined {
   let envelope: unknown;
   try {
     envelope = JSON.parse(raw);
@@ -80,5 +86,8 @@ export function subscriptionRemovedTopics(
   const parsedPayload = SubscriptionRemovedEventPayloadSchema.safeParse(parsedEvent.data.payload);
   if (!parsedPayload.success || parsedPayload.data.session_id !== sessionID) return undefined;
   if (parsedPayload.data.reported === true) return undefined;
-  return parsedPayload.data.topics ?? [];
+  return {
+    topics: parsedPayload.data.topics ?? [],
+    askedAt: rfc3339Millis(parsedEvent.data.created_at ?? ""),
+  };
 }

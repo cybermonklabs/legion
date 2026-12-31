@@ -26,6 +26,9 @@ claude-envoy is the same design for Claude Code.
   A cancelled claim may have landed, so its role is recorded as a hold that a later pass confirms or hands back.
   A pass hands back a role that the process gave up under a session it has left once: after a failure it only watches that hold, and a later pass claims the role once the listener has freed it.
   A claim that the listener refuses for such a session hands the role back itself and asks once more.
+  A hold keeps the number that the listener gave its claim, and each hand-back names it, also at a stop (`src/hand-back-ledger.ts`).
+  The stop hands back every role that the process still holds or owes, also one whose hand-back is on its way.
+  A hold whose hand-back got no answer is not taken back without a call: the pass claims the role again, and that claim first repeats the hand-back.
   Each hand-back names the process that gave the role up, and the listener frees only that process's claim, so a session id that another process has resumed keeps its role and the refusal stands.
   Registration and delivery state belong to the open session, which may change during any `await`.
   In a reconcile pass or a branch that spends a person's delivery attempt, read `sessionOpen` again after each `await` (`src/registration-state.ts`).
@@ -34,8 +37,10 @@ claude-envoy is the same design for Claude Code.
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
-  A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
-  The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
+  A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted or the tool answers that its own one failed; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
+  The session's records name a new follow before its registration is sent, so neither a crash nor a failed registration loses it.
+  A change of session saves the list without the topics that are still tagged, so returning to a session restores only a topic that the tool's answer named.
+  An unfollow that the agent makes while the session opens is saved as a change of the saved list before its call, since the session does not follow those topics yet.
   A change that the agent makes to its followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
   Oh My Pi writes only into the session that it has open, so a change that waits for an earlier save is handed over before a switch, before a branch and at the end of the process (`leave` of the delivery ledger), and each of the three waits at most `SHUTDOWN_SETTLE_MS` for it.
   Where the records of the session never opened, nothing is saved, and the answer says the same.
@@ -43,11 +48,25 @@ claude-envoy is the same design for Claude Code.
   A change of a topic first waits for the change of it that is ahead in the same queue, so its answer can take longer than that limit.
   A Stop ends this wait too: the tool then answers that it changed nothing.
   The session's follows have one queue; its unfollows, a person's unsubscribe and each change of a task subagent share the other.
+  A follow by the agent after an unfollow starts anew, also while the listener has not confirmed that unfollow, so it shows no message from the time between them.
   A person's unsubscribe and the registrations wait for each other at the listener, since a registration that was sent first can still name the topic.
   A task subagent whose follow it ends gets a notice in its own conversation, since only the process knows that follow.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
+
+- A topic leaves the listener's row by one path, `releaseFollows` in `extensions/envoy.ts`, and what is owed until the listener confirms it lies in a place of its own for each kind of removal.
+  The agent's unsubscribe and the end of a task subagent's follow are owed in the session's records, as `unfollowed`, and each resume asks for them again.
+  A person's unsubscribe is owed in its own `removal` record, and the session asks for it again and again while it runs.
+  A role's topics that end with the role are owed nowhere, since they are never among the saved follows and so the next resume takes them out.
+  A notice topic can be the role's and the agent's own at once: the agent's follow is saved and stays when the role ends, and an unsubscribe ends only the agent's part while the role is held.
+  Those of an earlier session are owed nowhere either: its records are closed, and its own next resume takes them out.
+  What a resume itself could not take out, the next one does.
+- A resume trusts the follows that the session has saved once their list has the mark `rowTaken` (`packages/envoy-client/ARCHITECTURE.md`).
+  It follows those, and in one unsubscribe it takes every other topic out of the listener's row, together with the unfollows that are still owed.
+  Private addresses and role lanes stay, since no saved follow names them.
+  Where the list has no mark, as an older plugin saved it, or no follow was ever saved, the session also follows what its row holds, so that no follow is lost.
+  A session that never saved a follow therefore keeps a closed role's topic whose removal got no answer, and gets that topic's messages.
 
 - Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role, the time and the role that the session leaves for it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
   Any answer settles the note with an entry that asks for no role, and a granted role does so only after its topics are registered; a Stop does not settle it, and neither does a move to another session, whose file is not the note's.

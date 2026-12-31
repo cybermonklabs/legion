@@ -1,5 +1,4 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts";
 import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
 import { relayPosition } from "@legion/envoy-client/host/saved-follows";
 import {
@@ -12,7 +11,6 @@ import {
   type Arrival,
   createListenerModel,
   type ListenerModel,
-  UNFOLLOW_APPLIED_WITHIN_MS,
 } from "@legion/envoy-client/test/listener-model";
 import type { EnvoyModule } from "../test/envoy-module";
 import { useExtensionHarness } from "../test/extension-harness";
@@ -117,7 +115,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     return host;
   };
 
-  test.failing("a Dispatch removal of a wildcard, stored before its base topic was followed again, removes only the wildcard, here and at the listener", async () => {
+  test("a Dispatch removal of a wildcard, stored before its base topic was followed again, removes only the wildcard, here and at the listener", async () => {
     const sessionID = "ses_rows_stale_wildcard";
     const listener = createListenerModel();
     const processes = useSimProcesses(listener, entry, { seed: 43 });
@@ -135,7 +133,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("a crash while the listener holds a Dispatch removal of a wildcard, stored before its base topic was followed again, leaves the base followed after the restart", async () => {
+  test("a crash while the listener holds a Dispatch removal of a wildcard, stored before its base topic was followed again, leaves the base followed after the restart", async () => {
     const sessionID = "ses_rows_stale_wildcard_crash";
     const listener = createListenerModel();
     const processes = useSimProcesses(listener, entry, { seed: 43 });
@@ -166,7 +164,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("a topic followed again after its unfollow failed stays followed after a restart, though the registration of that follow was cut off", async () => {
+  test("a topic followed again after its unfollow failed stays followed after a restart, though the registration of that follow was cut off", async () => {
     const sessionID = "ses_rows_followed_again";
     const topic = "notifications.team.rows-followed-again";
     const listener = createListenerModel();
@@ -248,7 +246,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("a topic that the user unfollows while its wildcard stays followed stays gone, here and at the listener, before and after a restart", async () => {
+  test("a topic that the user unfollows while its wildcard stays followed stays gone, here and at the listener, before and after a restart", async () => {
     const sessionID = "ses_rows_wildcard_only";
     const listener = createListenerModel();
     const processes = useSimProcesses(listener, entry, { seed: 50 });
@@ -292,7 +290,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("an unfollow of a Dispatch topic in one spelling ends a follow in the other one, here and at the listener", async () => {
+  test("an unfollow of a Dispatch topic in one spelling ends a follow in the other one, here and at the listener", async () => {
     const sessionID = "ses_rows_two_spellings";
     const qualified = "notifications.dispatch.issue.INFRA.INFRA-41";
     const listener = createListenerModel();
@@ -323,7 +321,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("a follow that the listener applies after the user unfollowed the topic does not put the topic back on the listener's row", async () => {
+  test("a follow that the listener applies after the user unfollowed the topic does not put the topic back on the listener's row", async () => {
     const sessionID = "ses_rows_late_follow";
     const topic = "notifications.team.rows-late-follow";
     const listener = createListenerModel();
@@ -360,7 +358,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("a topic followed again while two unfollows of it are open stays followed, here and at the listener", async () => {
+  test("a topic followed again while two unfollows of it are open stays followed, here and at the listener", async () => {
     const sessionID = "ses_rows_two_unfollows";
     const topic = "notifications.team.rows-two-unfollows";
     const listener = createListenerModel();
@@ -397,7 +395,129 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("an unfollow made while the session opens is saved before its call, so a crash does not forget it", async () => {
+  test("a follow that still waits behind another one does not bring a topic back that was unfollowed after it", async () => {
+    const sessionID = "ses_rows_waiting_follow";
+    const topic = "notifications.team.rows-waiting-follow";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 71 });
+    const { scheduler } = processes;
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries: [],
+    });
+    const follow = () => host.tool("envoy_subscribe", { topics: [topic] });
+    const held = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(topic),
+      "before-apply"
+    );
+    try {
+      const { pending: first } = await act(scheduler, host, "follow", follow);
+      await held.reached;
+      const { pending: waiting } = await act(scheduler, host, "follow-again", follow);
+      const { pending: removing } = await act(scheduler, host, "unfollow", () =>
+        host.tool("envoy_unsubscribe", { topics: [topic] })
+      );
+      held.release();
+      const [, late, removal] = await scheduler.settled(
+        "p1's calls",
+        Promise.all([first, waiting, removing])
+      );
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p1");
+      const followed = await scheduler.settled("p1's followed topics", host.followed());
+
+      expect({ late: late.details, removal: removal.details }).toEqual({
+        late: { added: [], already: [], warnings: [expect.stringContaining(topic)] },
+        removal: { removed: [topic] },
+      });
+      expect({
+        followed: followed.includes(topic),
+        registered: registered(listener, sessionID, topic),
+      }).toEqual({ followed: false, registered: false });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test("an unfollow that is answered while a second one of the same topic waits leaves no debt in the records", async () => {
+    const sessionID = "ses_rows_settled_debt";
+    const topic = "notifications.team.rows-settled-debt";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 72 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const unfollow = () => host.tool("envoy_unsubscribe", { topics: [topic] });
+    try {
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      const held = listener.holdNext(removes(topic), "before-apply");
+      const { pending: first } = await act(scheduler, host, "unfollow", unfollow);
+      await held.reached;
+      const owed = savedIn(entries).state?.unfollowed;
+      const { pending: second } = await act(scheduler, host, "unfollow-again", unfollow);
+      held.release();
+      await scheduler.settled("p1's calls", Promise.all([first, second]));
+
+      expect({ owed, after: savedIn(entries).state?.unfollowed }).toEqual({
+        owed: [topic],
+        after: undefined,
+      });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test("a follow made while the unfollow before it has no answer starts anew, so a message stored between the two does not reach the agent", async () => {
+    const sessionID = "ses_rows_anew";
+    const topic = "notifications.team.rows-anew";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 73 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      const unanswered = listener.holdNext(removes(topic), "after-apply");
+      const { pending: removing } = await act(scheduler, host, "unfollow", () =>
+        host.tool("envoy_unsubscribe", { topics: [topic] })
+      );
+      await unanswered.reached;
+      const between = host.process.now();
+      await scheduler.advance(4_000);
+      const followedAt = host.process.now();
+      const { pending: following } = await act(scheduler, host, "follow-again", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      unanswered.release();
+      await scheduler.settled("p1's calls", Promise.all([removing, following]));
+      mail(host, "rows-anew-between", 1, between, topic);
+      await takeFrame(scheduler, host);
+      mail(host, "rows-anew-after", 2, followedAt, topic);
+      await takeFrame(scheduler, host);
+      const shown = (label: string): boolean =>
+        host.fixture.deliveries.some((delivery) => JSON.stringify(delivery).includes(label));
+
+      expect({
+        saved: (savedIn(entries).position?.follows[topic] ?? 0) >= followedAt,
+        between: shown("rows-anew-between"),
+        after: shown("rows-anew-after"),
+      }).toEqual({ saved: true, between: false, after: true });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test("an unfollow made while the session opens is saved before its call, so a crash does not forget it", async () => {
     const sessionID = "ses_rows_opening";
     const topic = "notifications.team.rows-opening";
     const listener = createListenerModel();
@@ -442,7 +562,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
   test("an unfollow that the listener applies after the client gave it up and the topic was followed again takes the topic off the row only until the next heartbeat", async () => {
     const sessionID = "ses_rows_late_unfollow";
     const topic = "notifications.team.rows-late-unfollow";
-    const listener = createListenerModel();
+    const listener = createListenerModel({ age: "older" });
     const processes = useSimProcesses(listener, entry, { seed: 56 });
     const { scheduler } = processes;
     let toHold = 1;
@@ -479,7 +599,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
           .map(({ end }) => end),
       }).toEqual({ removed: [topic], ends: ["aborted", "answered"] });
       expect({ onTheRow, followed: followed.includes(topic) }).toEqual({
-        onTheRow: [true, UNFOLLOW_APPLIED_WITHIN_MS < LISTENER_CALL_TIMEOUT_MS, true],
+        onTheRow: [true, false, true],
         followed: true,
       });
     } finally {
@@ -615,5 +735,157 @@ describe("a role that a Pi session holds", () => {
     await onItsClock(scheduler, host, "stop", stopping);
 
     expect({ claimed, freedAfterMs }).toEqual({ claimed: true, freedAfterMs: 0 });
+  });
+
+  const leftWithoutAnswer = async (sessionID: string, seed: number, silences: number) => {
+    let silent = silences;
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed });
+    const { scheduler } = processes;
+    scheduler.hold((arrival) => removes(ROLE_TOPIC)(arrival) && silent-- > 0, "before-apply");
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries: [],
+    });
+    await acted(scheduler, host, "claim", () => host.tool("envoy_role_set", { role: ROLE }));
+    const { pending: leaving } = await act(scheduler, host, "leave", () =>
+      host.visit(`${sessionID}_b`, "new")
+    );
+    await onItsClock(scheduler, host, "leave", leaving);
+    return {
+      listener,
+      processes,
+      host,
+      comeBack: () => act(scheduler, host, "return", () => host.visit(sessionID, "resume")),
+      roleCalls: () =>
+        listener
+          .log()
+          .filter((arrival) => arrival.op === "claim" || removes(ROLE_TOPIC)(arrival))
+          .map(
+            ({ process, op, appliedAt, status }) =>
+              `${process} ${op === "claim" ? "claim" : "hand-back"} ${appliedAt === undefined ? (status ?? "open") : "applied"}`
+          ),
+    };
+  };
+
+  const letIn = async (scheduler: Scheduler, wanted: number): Promise<number> => {
+    const late = scheduler
+      .choices()
+      .filter(({ id }) => /^call:p1:\d+:release$/.test(id))
+      .slice(0, wanted);
+    for (const { id } of late) await scheduler.take(id);
+    return late.length;
+  };
+
+  test("a hand-back that the listener applies after the client gave it up leaves the claim that the same session made since", async () => {
+    const sessionID = "ses_rows_late_hand_back";
+    const { listener, processes, host, comeBack, roleCalls } = await leftWithoutAnswer(
+      sessionID,
+      61,
+      2
+    );
+    const { scheduler } = processes;
+    const { pending: returning } = await comeBack();
+    await onItsClock(scheduler, host, "return", returning);
+    const before = roleCalls();
+    const cameLate = await letIn(scheduler, 2);
+
+    expect({ before, cameLate, holder: listener.roleClaim(ROLE)?.holder }).toEqual({
+      before: [
+        "p1 claim applied",
+        "p1 hand-back open",
+        "p1 hand-back open",
+        "p1 hand-back applied",
+        "p1 claim applied",
+      ],
+      cameLate: 2,
+      holder: sessionID,
+    });
+  });
+
+  test("a role whose repeated hand-back gets no answer is not claimed, until the next heartbeat's repeat is answered", async () => {
+    const sessionID = "ses_rows_repeat_unanswered";
+    const { listener, processes, host, comeBack, roleCalls } = await leftWithoutAnswer(
+      sessionID,
+      62,
+      4
+    );
+    const { scheduler } = processes;
+    const { pending: returning } = await comeBack();
+    await onItsClock(scheduler, host, "return", returning);
+    const silent = roleCalls();
+    await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+    await takeDueTimers(scheduler, "p1");
+
+    expect({
+      silent,
+      afterTheHeartbeat: roleCalls().slice(silent.length),
+      holder: listener.roleClaim(ROLE)?.holder,
+    }).toEqual({
+      silent: ["p1 claim applied", ...Array(4).fill("p1 hand-back open")],
+      afterTheHeartbeat: ["p1 hand-back applied", "p1 claim applied"],
+      holder: sessionID,
+    });
+  });
+
+  test("a session that takes the role between the repeated hand-back and the next claim keeps it, also after the late hand-backs and the other one's stop", async () => {
+    const sessionID = "ses_rows_role_gap";
+    const other = `${sessionID}_other`;
+    const { listener, processes, host, comeBack, roleCalls } = await leftWithoutAnswer(
+      sessionID,
+      63,
+      2
+    );
+    const { scheduler } = processes;
+    const claimsAgain = listener.holdNext(({ op }) => op === "claim", "before-apply");
+    const { pending: returning } = await comeBack();
+    await claimsAgain.reached;
+    await opened(processes, processes.start("p2", { offset: 1_000 }), {
+      sessionID: other,
+      entries: [{ type: "custom", customType: "envoy-role-claim", data: { role: ROLE } }],
+    });
+    claimsAgain.release();
+    await onItsClock(scheduler, host, "return", returning);
+    const calls = roleCalls();
+    const cameLate = await letIn(scheduler, 2);
+    const afterLate = listener.roleClaim(ROLE)?.holder;
+    await onItsClock(scheduler, host, "stop", host.shutdown());
+
+    expect({ calls, cameLate, afterLate, afterStop: listener.roleClaim(ROLE)?.holder }).toEqual({
+      calls: [
+        "p1 claim applied",
+        "p1 hand-back open",
+        "p1 hand-back open",
+        "p1 hand-back applied",
+        "p1 claim 409",
+        "p2 claim applied",
+      ],
+      cameLate: 2,
+      afterLate: other,
+      afterStop: other,
+    });
+  });
+
+  test("a stop sends a role's hand-back again that is still on its way, so the role is free though the first one never arrives", async () => {
+    const sessionID = "ses_rows_stop_in_hand_back";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 64 });
+    const { scheduler } = processes;
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries: [],
+    });
+    await acted(scheduler, host, "claim", () => host.tool("envoy_role_set", { role: ROLE }));
+    const lost = listener.holdNext(removes(ROLE_TOPIC), "before-apply");
+    await act(scheduler, host, "leave", () => host.visit(`${sessionID}_b`, "new"));
+    await lost.reached;
+    const heldBeforeTheStop = listener.roleClaim(ROLE)?.holder;
+    const { pending: stopping } = await act(scheduler, host, "stop", host.shutdown);
+    await onItsClock(scheduler, host, "stop", stopping);
+
+    expect({ heldBeforeTheStop, afterTheStop: listener.roleClaim(ROLE) }).toEqual({
+      heldBeforeTheStop: sessionID,
+      afterTheStop: undefined,
+    });
   });
 });

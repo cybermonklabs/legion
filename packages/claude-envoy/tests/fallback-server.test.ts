@@ -24,7 +24,9 @@ import {
   type StandInFrame,
   startRelaySocketStandIn,
 } from "../../envoy-client/test/relay-socket-stand-in"
+import { consumerDelivery } from "../../envoy-client/test/subscribe-answer"
 import {
+  createEnvoyClient,
   createFallbackReader,
   createFallbackServer,
   createTopicTracker,
@@ -1715,6 +1717,84 @@ describe("executeFallbackTool state on failure", () => {
     expect(calls).toBe(2)
     expect(result.removed).toContain("notifications.topic.alpha")
     expect(tracker.topics()).toHaveLength(0)
+  })
+
+  const ALPHA = "notifications.topic.alpha"
+  const BETA = "notifications.topic.beta"
+  const GAMMA = "notifications.topic.gamma"
+
+  const sessionFollowing = (topics: readonly string[], unsubscribeStatus = 200) => {
+    const identity = { id: "test-session", directory: "/work" }
+    const tracker = createTopicTracker()
+    tracker.add(topics)
+    const registered = new Set(topics)
+    const subscribed: (readonly string[])[] = []
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (input, init) => {
+        const body = JSON.parse(String(init?.body)) as { readonly topics: readonly string[] }
+        if (String(input).endsWith("/v1/interests/subscribe")) {
+          subscribed.push(body.topics)
+          for (const topic of body.topics) registered.add(topic)
+        } else if (unsubscribeStatus === 200) {
+          for (const topic of body.topics) registered.delete(topic)
+        } else {
+          return Response.json({ error: "refused" }, { status: unsubscribeStatus })
+        }
+        return Response.json({
+          session_id: identity.id,
+          machine_id: "host-a",
+          dir: identity.directory,
+          topics: [...registered],
+          delivery: consumerDelivery(identity.id),
+        })
+      },
+    })
+    return {
+      tracker,
+      registered,
+      subscribed,
+      tool: (name: string, topics: readonly string[]) =>
+        executeFallbackTool(identity, client, tracker, name, { topics }),
+    }
+  }
+
+  test("a subscribe asked for while an unsubscribe waits brings back only the removed topics that it names itself", async () => {
+    const session = sessionFollowing([ALPHA, BETA])
+
+    await Promise.all([
+      session.tool("envoy_unsubscribe", [ALPHA, BETA]),
+      session.tool("envoy_subscribe", [BETA, GAMMA]),
+    ])
+
+    expect([...session.registered]).toEqual([BETA, GAMMA])
+    expect(session.tracker.topics()).toEqual([BETA, GAMMA])
+  })
+
+  test("a removed wildcard takes its base along, and a base removed alone leaves the wildcard", async () => {
+    const issue = "notifications.dispatch.issue.DSP-1"
+    const session = sessionFollowing([])
+    await session.tool("envoy_subscribe", [`${issue}.>`])
+    expect([...session.registered]).toEqual([issue, `${issue}.>`])
+
+    await session.tool("envoy_unsubscribe", [issue])
+    await session.tool("envoy_subscribe", [ALPHA])
+    expect([...session.registered]).toEqual([`${issue}.>`, ALPHA])
+
+    await session.tool("envoy_subscribe", [issue])
+    await session.tool("envoy_unsubscribe", ["dispatch.issue.DSP.DSP-1.>"])
+    expect([...session.registered]).toEqual([ALPHA])
+    expect(session.tracker.topics()).toEqual([ALPHA])
+  })
+
+  test("an unsubscribe that fails leaves the list as it was, and the next subscribe names its topics again", async () => {
+    const session = sessionFollowing([ALPHA, BETA], 403)
+
+    await expect(session.tool("envoy_unsubscribe", [ALPHA])).rejects.toThrow("refused")
+    expect([...session.tracker.topics()].sort()).toEqual([ALPHA, BETA])
+
+    await session.tool("envoy_subscribe", [GAMMA])
+    expect(session.subscribed.map((topics) => [...topics].sort())).toEqual([[ALPHA, BETA, GAMMA]])
   })
 })
 

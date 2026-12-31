@@ -1,6 +1,7 @@
 import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { z } from "zod"
 import { renderInbound } from "../../envoy-client/src/delivery"
+import { removalTopics } from "../../envoy-client/src/host/removals"
 import type {
   InboundConnection,
   InboundSubscription,
@@ -34,6 +35,7 @@ import {
   createEnvoyClient,
   type EnvoyClient,
   type EnvoyClientConfig,
+  expandSubscriptionTopics,
   mergeInterestSources,
 } from "../../envoy-client/src/transport"
 import { realZodSchemaApi } from "../../envoy-client/src/zod-schema-api"
@@ -450,12 +452,13 @@ export async function executeFallbackTool(
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
       const { named, refusals } = refusingEmptyTopics(args.topics)
-      const added = topicTracker.add(named)
+      const added = topicTracker.add(expandSubscriptionTopics(named))
       const allTopics = topicTracker.topics() as string[]
       try {
         const result = await client.subscribe({
           sessionID: identity.id,
           topics: allTopics,
+          exactTopics: true,
           directory: identity.directory,
           port: 0,
           title: "envoy-fallback",
@@ -473,19 +476,22 @@ export async function executeFallbackTool(
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      const toRemove = (args.topics as string[] | undefined)?.filter((t: string) =>
-        (topicTracker.topics() as string[]).includes(t),
-      ) ?? [...topicTracker.topics()]
-      if (toRemove.length > 0) {
-        await client.unsubscribe({
-          sessionID: identity.id,
-          topics: toRemove,
-          exactTopics: true,
-        })
+      const removed = topicTracker.remove(
+        args.topics === undefined ? undefined : removalTopics(args.topics),
+      )
+      if (removed.length > 0) {
+        try {
+          await client.unsubscribe({
+            sessionID: identity.id,
+            topics: removed,
+            exactTopics: true,
+          })
+        } catch (error) {
+          topicTracker.add(removed)
+          throw error
+        }
       }
-      const removed = topicTracker.remove(toRemove)
-      const remaining = topicTracker.topics() as string[]
-      return { removed, kept: remaining }
+      return { removed, kept: topicTracker.topics() }
     }
     case EnvoyToolOperation.listInterests: {
       parseArguments(spec, input)

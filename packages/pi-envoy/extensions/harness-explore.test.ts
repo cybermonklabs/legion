@@ -10,6 +10,7 @@ import {
   recordStep,
   removable,
   type ScheduleEntry,
+  topicIdentity,
   unsettled,
 } from "@legion/envoy-client/test/harness-invariants";
 import {
@@ -77,7 +78,8 @@ type Act = Extract<ScheduleEntry, { readonly kind: "follow" | "unfollow" }>;
 const SCHEDULER_CHOICE = /^(call|frame|timer|advance|lag|kill):/;
 
 function names(list: unknown, topics: readonly string[]): boolean {
-  return Array.isArray(list) && topics.some((topic) => list.includes(topic));
+  const identities = topics.map(topicIdentity);
+  return Array.isArray(list) && list.some((each) => identities.includes(topicIdentity(each)));
 }
 
 function outcomeOf(

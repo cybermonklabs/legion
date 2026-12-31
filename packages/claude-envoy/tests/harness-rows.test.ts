@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 import { basename } from "node:path"
-import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
 import {
   mockScheduledFileSystem,
   mockScheduledFileWatch,
@@ -9,7 +8,6 @@ import {
 import {
   type Arrival,
   createListenerModel,
-  UNFOLLOW_APPLIED_WITHIN_MS,
 } from "@legion/envoy-client/test/listener-model"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { FakeNotifier, useScratchState } from "./channel-session-harness"
@@ -110,7 +108,43 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a heartbeat that releases a wildcard the session does not follow leaves the base topic it follows on the listener's row", async () => {
+  test("a topic that a killed process's late registration puts back on the row, after the next process left it, is not followed by the process after that", async () => {
+    const sessionID = "ses_rows_late_registration"
+    const topic = "notifications.team.rows-late-registration"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill } = scheduledClaude(listener, { seed: 70, product })
+    const registered = () => listener.row(sessionID)?.topics.includes(topic)
+    const first = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, first, stateDirectory, sessionID)
+    await acted(scheduler, first, "follow", () => session.follow([topic]))
+    const heartbeat = listener.holdNext(({ op }) => op === "subscribe", "before-apply")
+    await scheduler.advance(HEARTBEAT_MS)
+    await takeDueTimers(scheduler, "p1")
+    await heartbeat.reached
+    kill(first)
+    const second = start("p2", { offset: 2_000 })
+    const resumed = await started(scheduler, second, stateDirectory, sessionID)
+    await acted(scheduler, second, "unfollow", () => resumed.unfollow([topic]))
+    const onTheRow = [registered()]
+    heartbeat.release()
+    await scheduler.settle()
+    onTheRow.push(registered())
+    kill(second)
+    const third = start("p3", { offset: 3_000 })
+    const last = await started(scheduler, third, stateDirectory, sessionID)
+    try {
+      onTheRow.push(registered())
+      expect({ onTheRow, followed: last.topics().includes(topic) }).toEqual({
+        onTheRow: [false, true, false],
+        followed: false,
+      })
+    } finally {
+      await stopped(scheduler, third, last)
+    }
+  })
+
+  test("a heartbeat that releases a wildcard the session does not follow leaves the base topic it follows on the listener's row", async () => {
     const sessionID = "ses_rows_heartbeat_wildcard"
     const base = "notifications.dispatch.issue.INFRA-31"
     const wildcard = "notifications.dispatch.issue.INFRA.INFRA-31.>"
@@ -140,7 +174,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a Dispatch removal of a topic and its wildcard, stored before the topic was followed again, removes only the wildcard, here and at the listener", async () => {
+  test("a Dispatch removal of a topic and its wildcard, stored before the topic was followed again, removes only the wildcard, here and at the listener", async () => {
     const sessionID = "ses_rows_stale_wildcard"
     const base = "notifications.dispatch.issue.INFRA-32"
     const wildcard = `${base}.>`
@@ -173,7 +207,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a topic followed again while its removal waits at the listener stays followed, though an older Dispatch removal of it arrives in between", async () => {
+  test("a topic followed again while its removal waits at the listener stays followed, though an older Dispatch removal of it arrives in between", async () => {
     const sessionID = "ses_rows_held_refollow"
     const topic = "notifications.dispatch.issue.INFRA-33"
     const listener = createListenerModel()
@@ -221,7 +255,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
   test("an unfollow that the listener applies after the client gave it up and the topic was followed again takes the topic off the row only until the next heartbeat", async () => {
     const sessionID = "ses_rows_late_unfollow"
     const topic = "notifications.team.rows-late-unfollow"
-    const listener = createListenerModel()
+    const listener = createListenerModel({ age: "older" })
     const { scheduler, start } = scheduledClaude(listener, { seed: 65, product })
     const claude = start("p1", { offset: 1_000 })
     const session = await started(scheduler, claude, scratchState(), sessionID)
@@ -252,7 +286,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
           .map(({ end }) => end),
       }).toEqual({ removed: { removed: [topic] }, ends: ["aborted", "answered"] })
       expect({ registered, followed: session.topics().includes(topic) }).toEqual({
-        registered: [true, UNFOLLOW_APPLIED_WITHIN_MS < LISTENER_CALL_TIMEOUT_MS, true],
+        registered: [true, false, true],
         followed: true,
       })
     } finally {
@@ -326,7 +360,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a topic that the user unfollows while its wildcard stays followed stays gone, here and at the listener, before and after a restart", async () => {
+  test("a topic that the user unfollows while its wildcard stays followed stays gone, here and at the listener, before and after a restart", async () => {
     const sessionID = "ses_rows_wildcard_only"
     const base = "notifications.dispatch.issue.INFRA-34"
     const wildcard = `${base}.>`
@@ -363,7 +397,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("an unfollow of a Dispatch topic in one spelling ends a follow in the other one, here and at the listener", async () => {
+  test("an unfollow of a Dispatch topic in one spelling ends a follow in the other one, here and at the listener", async () => {
     const sessionID = "ses_rows_two_spellings"
     const legacy = "notifications.dispatch.issue.INFRA-35"
     const qualified = "notifications.dispatch.issue.INFRA.INFRA-35"
@@ -388,7 +422,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a topic unfollowed in one spelling and followed again in the other one stays on the listener's row through a heartbeat, while its wildcard is followed", async () => {
+  test("a topic unfollowed in one spelling and followed again in the other one stays on the listener's row through a heartbeat, while its wildcard is followed", async () => {
     const sessionID = "ses_rows_followed_in_twin"
     const legacy = "notifications.dispatch.issue.INFRA-36"
     const qualified = "notifications.dispatch.issue.INFRA.INFRA-36"

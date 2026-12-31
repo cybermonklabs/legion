@@ -1,10 +1,26 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { DISPATCH_TOPIC_PREFIX, normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
+import {
+  DISPATCH_TOPIC_PREFIX,
+  legacyTwin,
+  normalizeSubscriptionTopic,
+  ROLE_TOPIC_PREFIX,
+  topicForms,
+} from "@legion/contracts";
 import type { LedgerState } from "../delivery-ledger";
 import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
-import { subscriptionRemovedTopics } from "../dispatch-subscribe";
+import { subscriptionRemoval } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
-import { EnvoyApiError, expandSubscriptionTopics } from "../transport";
+import { rfc3339Millis } from "../rfc3339";
+import {
+  EnvoyApiError,
+  EnvoyStoppingError,
+  EnvoyUnreachedError,
+  expandSubscriptionTopics,
+  listenerRoleKey,
+  roleClaimMayLand,
+  type UnsubscribeInput,
+} from "../transport";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
   type Binding,
   type FollowPayload,
@@ -18,7 +34,9 @@ import { followChange, followsAfter, savedFollows, unfollowChange } from "./save
 
 export type Removal = HostRecordPayloads["removal"];
 
-export type RemovalRequest = Pick<Removal, "eventId" | "topics">;
+export type RemovalRequest = Pick<Removal, "eventId" | "topics"> & {
+  readonly askedAt?: number | undefined;
+};
 
 export type UnfollowAnswer = "committed" | "unanswered" | { readonly refused: string };
 
@@ -32,12 +50,15 @@ export interface RemovalHost {
   readonly signal: AbortSignal;
   readonly followsBack?: Promise<void>;
   dispatch(timeoutMs: number): Promise<RemovalDispatch | undefined>;
+  readonly turns: TopicTurns;
   isFollowed(topic: string): boolean;
+  isFollowedAfter(topic: string, askedAt: number): boolean;
   claim(removal: Removal): Promise<RecordView | undefined>;
   takeOut(topics: readonly string[]): Promise<void>;
   save(removal: Removal): Promise<void>;
   inTurn<T>(topics: readonly string[], ask: () => Promise<T>): Promise<T>;
   unfollow(topics: readonly string[]): Promise<UnfollowAnswer>;
+  cleared(topics: readonly string[]): Promise<unknown>;
   tell(text: string, eventId: string): Promise<void>;
   log(text: string): void;
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -45,8 +66,31 @@ export interface RemovalHost {
   readonly random?: () => number;
 }
 
-interface ListenerAnswer {
-  readonly left: readonly string[];
+export interface WaitingFollow {
+  isOvertaken(topic: string): boolean;
+  end(): void;
+}
+
+export interface TopicTurns {
+  follow(topics: readonly string[], at?: number): void;
+  wait(topics: readonly string[], at: number): WaitingFollow;
+  remove(topics: readonly string[]): number;
+  isFollowedSince(topic: string, turn: number): boolean;
+  isFollowedAfter(topic: string, askedAt: number): boolean;
+}
+
+export interface OwnRemoval {
+  readonly topics: readonly string[];
+  readonly shortKeys?: readonly string[];
+  readonly turn?: number;
+  isFollowed(topic: string): boolean;
+  send(topics: readonly string[]): Promise<UnfollowAnswer>;
+  cleared(topics: readonly string[]): Promise<unknown>;
+}
+
+export interface RemovalResult {
+  readonly went: readonly string[];
+  readonly stayed: readonly string[];
   readonly answer: UnfollowAnswer;
 }
 
@@ -94,6 +138,172 @@ export function removalClaim(binding: Binding, removal: Removal, now: number): R
           record.payload.eventId === removal.eventId &&
           record.id !== own.id
       ),
+  };
+}
+
+interface TopicWish {
+  readonly followed: number;
+  readonly removed: number;
+  readonly followedAt?: number;
+}
+
+interface AskedFollow {
+  readonly interests: readonly string[];
+  readonly turn: number;
+  readonly at: number;
+}
+
+export function createTopicTurns(now: () => number = Date.now): TopicTurns {
+  const wishes = new Map<string, TopicWish>();
+  const waiting = new Set<AskedFollow>();
+  let turn = 0;
+  const interestOf = (topic: string): string => {
+    const name = normalizeSubscriptionTopic(topic);
+    return legacyTwin(name) ?? name;
+  };
+  const wishFor = (topic: string): TopicWish =>
+    wishes.get(interestOf(topic)) ?? { followed: 0, removed: 0 };
+  const waitingFor = (topic: string): readonly AskedFollow[] =>
+    [...waiting].filter(({ interests }) => interests.includes(interestOf(topic)));
+  return {
+    follow(topics, at = now()) {
+      turn += 1;
+      for (const topic of topics) {
+        const { removed } = wishFor(topic);
+        wishes.set(interestOf(topic), { followed: turn, removed, followedAt: at });
+      }
+    },
+    wait(topics, at) {
+      turn += 1;
+      const asked: AskedFollow = { interests: topics.map(interestOf), turn, at };
+      waiting.add(asked);
+      return {
+        isOvertaken: (topic) => wishFor(topic).removed > asked.turn,
+        end: () => waiting.delete(asked),
+      };
+    },
+    remove(topics) {
+      turn += 1;
+      for (const topic of topics) {
+        const { followed } = wishFor(topic);
+        wishes.set(interestOf(topic), { followed, removed: turn });
+      }
+      return turn;
+    },
+    isFollowedSince: (topic, asked) =>
+      Math.max(wishFor(topic).followed, ...waitingFor(topic).map((follow) => follow.turn)) > asked,
+    isFollowedAfter(topic, askedAt) {
+      const { removed, followedAt = Number.NEGATIVE_INFINITY } = wishFor(topic);
+      const standing = waitingFor(topic).filter((follow) => follow.turn > removed);
+      const newest = Math.max(followedAt, ...standing.map(({ at }) => at));
+      return askedAt < newest - FOLLOW_CLOCK_ALLOWANCE_MS;
+    },
+  };
+}
+
+export const removalTopics = (topics: readonly string[]): readonly string[] =>
+  expandSubscriptionTopics(topics.map(normalizeSubscriptionTopic).flatMap(topicForms));
+
+export async function removeTopics(
+  turns: TopicTurns,
+  { topics, shortKeys = [], turn, isFollowed, send, cleared }: OwnRemoval
+): Promise<RemovalResult> {
+  const went = unfollowedIn(topics, isFollowed);
+  const stayed = topics.filter((topic) => !went.includes(topic));
+  if (went.length === 0 && shortKeys.length === 0) return { went, stayed, answer: "committed" };
+  const asked = turn ?? turns.remove(went);
+  const answer = await send(went);
+  if (answer === "committed") {
+    await cleared(went.filter((topic) => !turns.isFollowedSince(topic, asked)));
+  }
+  return { went, stayed, answer };
+}
+
+export interface RoleHandBack {
+  readonly role: string;
+  readonly sessionID: string;
+  readonly leftBy: string;
+  readonly epoch?: number | undefined;
+}
+
+export interface RoleHandBacks {
+  send(handBack: RoleHandBack): Promise<void>;
+  isUnanswered(role: string, sessionID: string): boolean;
+  settle(role: string, sessionID: string): Promise<boolean>;
+}
+
+export const roleRelease = ({
+  role,
+  sessionID,
+  leftBy,
+  epoch,
+}: RoleHandBack): UnsubscribeInput => ({
+  sessionID,
+  topics: [ROLE_TOPIC_PREFIX + role],
+  clientInstanceID: leftBy,
+  ...(epoch === undefined ? {} : { holderEpochs: { [role]: epoch } }),
+});
+
+export function createRoleHandBacks(
+  unsubscribe: (release: UnsubscribeInput) => Promise<void>
+): RoleHandBacks {
+  const unanswered = new Map<string, RoleHandBack>();
+  const open = new Map<string, Promise<unknown>>();
+  const claimOf = (role: string, sessionID: string): string =>
+    `${listenerRoleKey(role)}@${sessionID}`;
+  const keyOf = ({ role, sessionID, leftBy }: RoleHandBack): string =>
+    `${claimOf(role, sessionID)}@${leftBy}`;
+  const unansweredOf = (claim: string): readonly RoleHandBack[] =>
+    [...unanswered.values()].filter(({ role, sessionID }) => claimOf(role, sessionID) === claim);
+
+  const oneAtATime = <T>(claim: string, call: () => Promise<T>): Promise<T> => {
+    const answer = (open.get(claim) ?? Promise.resolve()).then(call).finally(() => {
+      if (open.get(claim) === ended) open.delete(claim);
+    });
+    const ended = answer.catch(() => undefined);
+    open.set(claim, ended);
+    return answer;
+  };
+
+  const send = async (handBack: RoleHandBack): Promise<void> => {
+    try {
+      await unsubscribe(roleRelease(handBack));
+    } catch (error) {
+      if (roleClaimMayLand(error)) unanswered.set(keyOf(handBack), handBack);
+      throw error;
+    }
+    unanswered.delete(keyOf(handBack));
+  };
+
+  const repeat = async (handBack: RoleHandBack): Promise<void> => {
+    try {
+      await send(handBack);
+    } catch (error) {
+      if (error instanceof EnvoyStoppingError) throw error;
+      if (!(error instanceof EnvoyApiError) || error.details.status >= 500) {
+        throw new EnvoyUnreachedError(
+          `role ${handBack.role} was not asked for: session ${handBack.sessionID} gave it back before, and the listener has not answered that: ${messageFor(error)}`
+        );
+      }
+      unanswered.delete(keyOf(handBack));
+    }
+  };
+
+  return {
+    send: (handBack) =>
+      oneAtATime(claimOf(handBack.role, handBack.sessionID), () => send(handBack)),
+    isUnanswered(role, sessionID) {
+      const claim = claimOf(role, sessionID);
+      return open.has(claim) || unansweredOf(claim).length > 0;
+    },
+    settle(role, sessionID) {
+      const claim = claimOf(role, sessionID);
+      return oneAtATime(claim, async () => {
+        const owed = unansweredOf(claim);
+        for (const handBack of owed) await repeat(handBack);
+        return owed.length > 0;
+      });
+    },
   };
 }
 
@@ -171,14 +381,14 @@ const isDispatchTopic = (topic: string): boolean =>
   normalizeSubscriptionTopic(topic).startsWith(DISPATCH_TOPIC_PREFIX);
 
 export function removalRequest(
-  raw: string,
+  { data, storedAtMs }: { readonly data: string; readonly storedAtMs: number },
   sessionID: string,
   log: (text: string) => void
 ): RemovalRequest | undefined {
-  const topics = subscriptionRemovedTopics(raw, sessionID);
-  if (topics === undefined || topics.length === 0) return undefined;
-  const { event_id: eventId } = JSON.parse(raw) as { readonly event_id?: unknown };
-  if (typeof eventId === "string" && eventId !== "") return { eventId, topics };
+  const { topics = [], askedAt = storedAtMs } = subscriptionRemoval(data, sessionID) ?? {};
+  if (topics.length === 0) return undefined;
+  const { event_id: eventId } = JSON.parse(data) as { readonly event_id?: unknown };
+  if (typeof eventId === "string" && eventId !== "") return { eventId, topics, askedAt };
   log(`a removal of ${topics.join(", ")} has no event id, so it changes nothing`);
   return undefined;
 }
@@ -229,21 +439,25 @@ export function createRemovals(
     known.set(removal.eventId, removal);
   };
 
-  const askListener = (topics: readonly string[]): Promise<ListenerAnswer> =>
+  const askListener = (topics: readonly string[]): Promise<RemovalResult> =>
     host.inTurn(topics, async () => {
       host.signal.throwIfAborted();
-      const left = unfollowedIn(topics, (topic) => host.isFollowed(topic));
-      return { left, answer: left.length === 0 ? "committed" : await host.unfollow(left) };
+      return await removeTopics(host.turns, {
+        topics,
+        isFollowed: (topic) => host.isFollowed(topic),
+        send: (left) => host.unfollow(left),
+        cleared: (left) => host.cleared(left),
+      });
     });
 
   const isEnded = async (removal: Removal): Promise<boolean> => {
     await host.followsBack;
     for (let wait = UNFOLLOW_WAIT_MS; ; wait = Math.min(wait * 2, UNFOLLOW_WAIT_MAX_MS)) {
-      const { left, answer } = await askListener(removal.topics);
+      const { went, answer } = await askListener(removal.topics);
       host.signal.throwIfAborted();
       if (answer === "committed") return true;
       if (answer !== "unanswered") {
-        const topics = left.join(", ");
+        const topics = went.join(", ");
         host.log(`the listener refused to end the subscription to ${topics}: ${answer.refused}`);
         if (removal.state === "refused") return false;
         await host.tell(
@@ -298,19 +512,27 @@ export function createRemovals(
     inBackground(settle(removal).finally(() => running.delete(removal.eventId)));
   };
 
-  const takeOut = async (removal: Removal): Promise<void> => {
+  const takeOut = async (asked: Removal, askedAt: number | undefined): Promise<void> => {
     await host.followsBack;
     host.signal.throwIfAborted();
+    const topics =
+      askedAt === undefined
+        ? asked.topics
+        : asked.topics.filter((topic) => !host.isFollowedAfter(topic, askedAt));
+    const removal = { ...asked, topics };
+    const turn = host.turns.remove(topics);
     const records = await host.claim(removal);
     host.signal.throwIfAborted();
     const claimed = records === undefined ? removal : claimedBefore(records, removal);
     known.set(claimed.eventId, claimed);
-    const dropped = host.takeOut(claimed.topics);
+    const dropped = host.takeOut(
+      claimed.topics.filter((topic) => !host.turns.isFollowedSince(topic, turn))
+    );
     if (claimed.state !== "reported") run(claimed);
     await dropped;
   };
 
-  const carryOut = async ({ eventId, topics }: RemovalRequest): Promise<void> => {
+  const carryOut = async ({ eventId, topics, askedAt }: RemovalRequest): Promise<void> => {
     const named = topics.filter(isDispatchTopic);
     const foreign = topics.filter((topic) => topic !== "" && !isDispatchTopic(topic));
     if (foreign.length > 0) {
@@ -320,10 +542,10 @@ export function createRemovals(
     if (!known.has(eventId) && !takenOut.has(eventId)) {
       const removal: Removal = {
         eventId,
-        topics: expandSubscriptionTopics(named.map(normalizeSubscriptionTopic).flatMap(topicForms)),
+        topics: removalTopics(named),
         state: "taken-out",
       };
-      takenOut.set(eventId, takeOut(removal));
+      takenOut.set(eventId, takeOut(removal, askedAt));
     }
     try {
       await takenOut.get(eventId);
@@ -345,7 +567,13 @@ export function createRemovals(
           limit: REMOVAL_PAGE,
           offset: requests.length,
         });
-        requests.push(...page.map(({ event_id: eventId, topics }) => ({ eventId, topics })));
+        requests.push(
+          ...page.map(({ event_id: eventId, topics, requested_at }) => ({
+            eventId,
+            topics,
+            askedAt: rfc3339Millis(requested_at),
+          }))
+        );
         if (page.length < REMOVAL_PAGE) return requests;
       }
     } catch (error) {
