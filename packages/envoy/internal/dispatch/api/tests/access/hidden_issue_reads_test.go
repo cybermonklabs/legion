@@ -1,0 +1,204 @@
+//go:build testhooks
+
+package access_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const hiddenReadsPriority = "hidden-reads"
+
+type hiddenIssueReads struct {
+	*testserver.SightFixture
+	belowHidden, belowHiddenLeaf, belowHiddenChild, waitingChild string
+}
+
+func newHiddenIssueReads(t *testing.T) *hiddenIssueReads {
+	t.Helper()
+	reads := &hiddenIssueReads{}
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	reads.SightFixture = testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+		file := func(title string, fields map[string]any) string {
+			body := map[string]any{"project": apitest.SightSeen, "title": title, "force": true}
+			for name, value := range fields {
+				body[name] = value
+			}
+			return apitest.CreatedIssue(t, title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
+		}
+		apitest.CreateTestPriority(t, rig.Handler, map[string]any{"id": hiddenReadsPriority, "title": "Hidden reads", "owner": "alice"}, "alice")
+		apitest.RequireTaken(t, "give HIDDEN's issue a priority", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+f.Hidden.Issue,
+			map[string]any{"priority": 1, "advances": []string{hiddenReadsPriority}}), http.StatusOK)
+		reads.belowHidden = file("Below a hidden parent", map[string]any{"parent": f.Hidden.Issue})
+		reads.belowHiddenLeaf = file("Two below a hidden parent", map[string]any{"parent": reads.belowHidden})
+		reads.belowHiddenChild = file("Below a hidden child", map[string]any{"parent": f.HiddenChild})
+		reads.waitingChild = file("A child that waits", map[string]any{"parent": f.Seen.Issue, "blocked_by": []string{f.Hidden.Issue, reads.belowHidden}})
+		for _, key := range []string{f.Seen.Issue, f.Hidden.Issue} {
+			for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+				apitest.RequireTaken(t, "pin "+key, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v1/me/issues/"+key+"/state",
+					map[string]bool{"pinned": true}, login), http.StatusOK)
+			}
+		}
+	})
+	return reads
+}
+
+func (reads *hiddenIssueReads) read(t *testing.T, target, login string) string {
+	t.Helper()
+	response := apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodGet, target, nil, login)
+	apitest.RequireTaken(t, "read "+target+" as "+login, response, http.StatusOK)
+	return response.Body.String()
+}
+
+func (reads *hiddenIssueReads) requireNothingHidden(t *testing.T, target, body string) {
+	t.Helper()
+	if fields := apitest.LeakedFields(body, reads.HiddenMarkers(), apitest.SightCall{Target: target}); len(fields) != 0 {
+		t.Errorf("GET %s names HIDDEN to somebody who does not see it, in %v: %.900s", target, fields, body)
+	}
+}
+
+func TestTheIssueMapEndsAtAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	for _, version := range []string{"v1", "v2"} {
+		target := "/api/" + version + "/issues/" + reads.Seen.Issue + "/map"
+		if every := reads.read(t, target, apitest.SightControl); !strings.Contains(every, reads.HiddenChild) || !strings.Contains(every, reads.belowHiddenChild) ||
+			!strings.Contains(every, `"`+reads.Hidden.Issue+`"`) {
+			t.Fatalf("GET %s answers a member of HIDDEN without the hidden child, what is below it, or the hidden blocker: %s", target, every)
+		}
+		body := reads.read(t, target, apitest.SightOutsider)
+		reads.requireNothingHidden(t, target, body)
+		if strings.Contains(body, reads.belowHiddenChild) {
+			t.Errorf("GET %s draws %s, which an outsider reaches through a hidden issue alone: %s", target, reads.belowHiddenChild, body)
+		}
+		if !strings.Contains(body, reads.waitingChild) {
+			t.Errorf("GET %s leaves out %s, a child that an outsider sees: %s", target, reads.waitingChild, body)
+		}
+
+		inherited := "/api/" + version + "/issues/" + reads.belowHidden + "/map"
+		if every := reads.read(t, inherited, apitest.SightControl); !strings.Contains(every, `"priority_from":"`+reads.Hidden.Issue+`"`) {
+			t.Fatalf("GET %s names no hidden source of a priority to a member of HIDDEN: %s", inherited, every)
+		}
+		body = reads.read(t, inherited, apitest.SightOutsider)
+		reads.requireNothingHidden(t, inherited, body)
+		if !strings.Contains(body, reads.belowHiddenLeaf) || !strings.Contains(body, `"resolved_priority":1`) {
+			t.Errorf("GET %s loses the child or the priority that it inherits: %s", inherited, body)
+		}
+	}
+}
+
+func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	for _, target := range []string{
+		"/api/v1/issues/" + reads.Seen.Issue,
+		"/api/v1/issues/" + reads.Seen.Issue + "?" + past,
+		"/api/v2/issues/" + reads.Seen.Issue + "?include=children",
+	} {
+		type issue struct {
+			Children []model.IssueChild `json:"children"`
+		}
+		childOf := func(read issue, key string) *model.IssueChild {
+			at := slices.IndexFunc(read.Children, func(child model.IssueChild) bool { return child.Key == key })
+			if at < 0 {
+				return nil
+			}
+			return &read.Children[at]
+		}
+		every := apitest.DecodeAnswer[issue](t, []byte(reads.read(t, target, apitest.SightControl)))
+		if waiting := childOf(every, reads.waitingChild); childOf(every, reads.HiddenChild) == nil || waiting == nil || len(waiting.Blockers) != 2 {
+			t.Fatalf("GET %s answers a member of HIDDEN the children %+v, want the hidden one, and one with two blockers", target, every.Children)
+		}
+		body := reads.read(t, target, apitest.SightOutsider)
+		reads.requireNothingHidden(t, target, body)
+		waiting := childOf(apitest.DecodeAnswer[issue](t, []byte(body)), reads.waitingChild)
+		if waiting == nil || len(waiting.Blockers) != 1 || waiting.Blockers[0].Key != reads.belowHidden {
+			t.Errorf("GET %s answers an outsider the child %+v, want it with the blocker %s alone", target, waiting, reads.belowHidden)
+		}
+	}
+}
+
+func TestAWriteOfTheBlockersKeepsTheOnesItsWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	type blockers struct {
+		BlockedBy []string `json:"blocked_by"`
+		Needs     []string `json:"needs"`
+	}
+	for _, version := range []string{"v1", "v2"} {
+		target := "/api/" + version + "/issues/" + reads.waitingChild
+		read := func(login string) []string {
+			answer := apitest.DecodeAnswer[blockers](t, []byte(reads.read(t, target, login)))
+			if !slices.Equal(answer.BlockedBy, answer.Needs) {
+				t.Errorf("GET %s answers blocked_by %v and needs %v, want one list", target, answer.BlockedBy, answer.Needs)
+			}
+			return answer.BlockedBy
+		}
+		for _, write := range []struct {
+			what   string
+			fields func(seen []string) map[string]any
+			seen   []string
+		}{
+			{"the list it read, sent back", func(seen []string) map[string]any { return map[string]any{"blocked_by": seen} }, []string{reads.belowHidden}},
+			{"one more in the list it read", func(seen []string) map[string]any {
+				return map[string]any{"needs": append(slices.Clone(seen), reads.belowHiddenLeaf)}
+			}, []string{reads.belowHidden, reads.belowHiddenLeaf}},
+			{"one taken away by name", func([]string) map[string]any {
+				return map[string]any{"needs_remove": []string{reads.belowHiddenLeaf}}
+			}, []string{reads.belowHidden}},
+			{"the hidden one taken away by name", func([]string) map[string]any {
+				return map[string]any{"needs_remove": []string{reads.Hidden.Issue}}
+			}, []string{reads.belowHidden}},
+			{"an empty list", func([]string) map[string]any { return map[string]any{"blocked_by": []string{}} }, []string{}},
+			{"one added to a list that reads empty", func([]string) map[string]any {
+				return map[string]any{"needs_add": []string{reads.belowHidden}}
+			}, []string{reads.belowHidden}},
+		} {
+			written := apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, target, write.fields(read(apitest.SightOutsider)), apitest.SightOutsider)
+			apitest.RequireTaken(t, "an outsider's write of "+write.what, written, http.StatusOK)
+			answer := written.Body.String()
+			if strings.Contains(answer, reads.Hidden.Issue) {
+				t.Errorf("PATCH %s with %s names %s to an outsider: %.900s", target, write.what, reads.Hidden.Issue, answer)
+			}
+			if got := apitest.DecodeAnswer[blockers](t, []byte(answer)); !slices.Equal(got.BlockedBy, write.seen) || !slices.Equal(got.Needs, write.seen) {
+				t.Errorf("PATCH %s with %s answers blocked_by %v and needs %v, want %v", target, write.what, got.BlockedBy, got.Needs, write.seen)
+			}
+			if got := read(apitest.SightOutsider); !slices.Equal(got, write.seen) {
+				t.Errorf("after %s an outsider reads %v at %s, want %v", write.what, got, target, write.seen)
+			}
+			whole := append([]string{reads.Hidden.Issue}, write.seen...)
+			slices.Sort(whole)
+			if got := read(apitest.SightControl); !slices.Equal(got, whole) {
+				t.Errorf("after an outsider wrote %s a member of HIDDEN reads the blockers %v at %s, want %v", write.what, got, target, whole)
+			}
+		}
+
+		missing := apitest.SightHidden + "-1999999999"
+		named := func(key, login string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, target, map[string]any{"needs_add": []string{key}}, login)
+		}
+		hidden, absent := named(reads.Hidden.Issue, apitest.SightOutsider), named(missing, apitest.SightOutsider)
+		if hidden.Code != http.StatusBadRequest || absent.Code != hidden.Code ||
+			strings.ReplaceAll(hidden.Body.String(), reads.Hidden.Issue, missing) != absent.Body.String() {
+			t.Errorf("PATCH %s with a hidden blocker answers %d %s, want what a missing one gets: %d %s", target,
+				hidden.Code, hidden.Body, absent.Code, absent.Body)
+		}
+
+		apitest.RequireTaken(t, "a member of HIDDEN takes the hidden blocker away", apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch,
+			target, map[string]any{"needs": []string{reads.belowHidden}}, apitest.SightControl), http.StatusOK)
+		if got := read(apitest.SightControl); !slices.Equal(got, []string{reads.belowHidden}) {
+			t.Errorf("after a member of HIDDEN took the hidden blocker away it reads %v at %s, want %s alone", got, target, reads.belowHidden)
+		}
+		apitest.RequireTaken(t, "a member of HIDDEN puts the hidden blocker back", named(reads.Hidden.Issue, apitest.SightControl), http.StatusOK)
+	}
+}

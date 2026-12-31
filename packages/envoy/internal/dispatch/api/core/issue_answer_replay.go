@@ -178,14 +178,16 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	issue := func(object []byte, offset int) {
 		nullable(object, offset, "parent")
 		nullable(object, offset, "priority_from")
-		start, end, found := TopLevelMember(object, "unmet_blockers")
-		if !found {
-			return
-		}
-		var blockers []string
-		if json.Unmarshal(object[start:end], &blockers) == nil && len(blockers) > 0 {
-			lists = append(lists, keyList{start: offset + start, end: offset + end, keys: blockers})
-			keys = append(keys, blockers...)
+		for _, field := range []string{"unmet_blockers", "blocked_by", "needs"} {
+			start, end, found := TopLevelMember(object, field)
+			if !found {
+				continue
+			}
+			var blockers []string
+			if json.Unmarshal(object[start:end], &blockers) == nil && len(blockers) > 0 {
+				lists = append(lists, keyList{start: offset + start, end: offset + end, keys: blockers})
+				keys = append(keys, blockers...)
+			}
 		}
 	}
 	issueMember := func(object []byte, offset int) {

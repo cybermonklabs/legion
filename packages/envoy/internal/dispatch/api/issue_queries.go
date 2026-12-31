@@ -57,6 +57,14 @@ type listingTexts struct {
 
 var listingTextsV1 = listingTextsOf(issueListProjectFilter, core.IssueListOrder, func(filters string) string { return filters })
 
+func textsForViewer[T any](ctx context.Context, everyRow, limited T) (texts T, viewerArgument []any) {
+	viewer, held := core.ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return everyRow, nil
+	}
+	return limited, []any{string(access.VisibilityArgument(viewer))}
+}
+
 func listingTextsOf(projectFilter, order string, pageFilters func(filters string) string) listingTexts {
 	in := func(filters string) string { return strings.Replace(filters, issueListProjectFilter, projectFilter, 1) }
 	filters, filtersAtCut := in(issueListStoredFilters), in(issueListFiltersAtCut)
@@ -1071,7 +1079,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
-	if err := core.HideUnseenIssueKeys(ctx, s.Deps.Store.Pool, []*[]string{&read.issue.UnmetBlockers, &read.blocks}); err != nil {
+	projection := core.IssueKeyProjection{
+		Lists:    []*[]string{&read.issue.BlockedBy, &read.issue.Needs, &read.issue.UnmetBlockers, &read.blocks},
+		Children: &read.children,
+	}
+	if err := projection.Apply(ctx, s.Deps.Store.Pool, false); err != nil {
 		return issueRead{}, err
 	}
 	if err := withoutUnseenPlanNeeds(ctx, s.Deps.Store.Pool, read.planNeeds, read.planNeededBy); err != nil {
