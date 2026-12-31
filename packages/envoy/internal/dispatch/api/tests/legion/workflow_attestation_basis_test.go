@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
@@ -69,19 +71,72 @@ func TestJoinedCheckKeepsItsLaunchBasis(t *testing.T) {
 	}
 }
 
-func TestReviewWaitsForChecksOnTheJoinListedInNeeds(t *testing.T) {
+func TestJoinedCheckUsesTheRepositoryOfItsCapturedProducers(t *testing.T) {
+	const joinedRepo = "acme/other"
 	r := newJoinedInputRig(t)
-	const joinedPull = 70
+	r.ServeRepositoryRead(joinedRepo)
+	r.SetPlan(t,
+		map[string]any{"id": "left", "role": "implementer", "repository": joinedRepo, "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "repository": joinedRepo, "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "repository": joinedRepo, "needs": []string{"left", "right"}, "merges": false},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"left", "right"}, "needs": []string{"join"}})
+
+	for _, task := range []struct{ name, head string }{
+		{"left", apitest.LifecycleNextHead},
+		{"right", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+		{"join", apitest.TaskWorkflowHead},
+	} {
+		attempt := r.Take(t, task.name, r.Team)
+		worker := r.Worker(t, "session-alternate-"+task.name)
+		binding := report.Binding{Session: worker.Token, TeamRun: r.Team, BindingID: uuid.NewString(),
+			ReadinessRevision: r.LaunchRevision(t, attempt), Repository: joinedRepo, Revision: task.head}
+		apitest.WantStatus(t, "confirm "+task.name+" in its assigned repository", r.Call(t, http.MethodPut,
+			"/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, r.Daemon, binding), http.StatusOK)
+		r.ReportFor(t, attempt, binding.BindingID, worker, report.Facts{Summary: "Finished " + task.name, Commit: task.head, Body: "{}"})
+	}
+
+	attempt := r.Take(t, "review", r.Team)
+	worker := r.Worker(t, "session-alternate-review")
+	path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
+	binding := report.Binding{Session: worker.Token, TeamRun: r.Team, BindingID: uuid.NewString(),
+		ReadinessRevision: r.LaunchRevision(t, attempt), Repository: mergewindowtest.Repo, Revision: apitest.LifecycleNextHead}
+	apitest.RequireRefused(t, r.Call(t, http.MethodPut, path, r.Daemon, binding), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	refused := apitest.TaskAttemptIn(t, r.Workflow(t), attempt)
+	if launch := refused.LatestLaunch(); launch != nil {
+		t.Fatalf("the issue repository substituted for the captured producers: %+v", launch)
+	}
+	binding.Repository = joinedRepo
+	response := r.Call(t, http.MethodPut, path, r.Daemon, binding)
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm on the captured join", response, http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.Repository != joinedRepo || p.Revision != apitest.TaskWorkflowHead {
+		t.Fatalf("the confirmation did not bind the captured join: %+v", p)
+	}
+}
+
+func TestReviewWaitsForChecksOnTheJoinListedInNeeds(t *testing.T) {
+	t.Run("only the selected joining pull", func(t *testing.T) { checkReviewOnJoiningPull(t, false) })
+	t.Run("another pull merges one input", func(t *testing.T) { checkReviewOnJoiningPull(t, true) })
+}
+
+func checkReviewOnJoiningPull(t *testing.T, partialMerge bool) {
+	t.Helper()
+	r := newJoinedInputRig(t)
+	const joinedPull, partialPull = 70, 71
 	const ciRun, ciSuite = int64(9201), int64(9200)
 	left := r.Commit(t, r.base, "Left work", map[string]string{"left.txt": "left\n"})
 	right := r.Commit(t, r.base, "Right work", map[string]string{"right.txt": "right\n"})
 	joined := r.Commit(t, left, "Join left and right", map[string]string{"right.txt": "right\n"})
 	r.Open(t, joinedPull, "joined", joined)
-	r.SetPlan(t,
-		map[string]any{"id": "left", "role": "implementer", "merges": false},
-		map[string]any{"id": "right", "role": "implementer", "merges": false},
-		map[string]any{"id": "join", "role": "joiner", "needs": []string{"left", "right"}, "merges": false},
-		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"left", "right"}, "needs": []string{"join"}})
+	tasks := []map[string]any{
+		{"id": "left", "role": "implementer", "merges": false},
+		{"id": "right", "role": "implementer", "merges": false},
+		{"id": "join", "role": "joiner", "needs": []string{"left", "right"}, "merges": false},
+		{"id": "review", "role": "reviewer", "attests": []string{"left", "right"}, "needs": []string{"join"}},
+	}
+	if partialMerge {
+		tasks = append(tasks, map[string]any{"id": "partial", "role": "joiner", "needs": []string{"left"}, "merges": true})
+	}
+	r.SetPlan(t, tasks...)
 	bindRevision := func(attempt string, worker testserver.TourCaller, commit string) string {
 		t.Helper()
 		binding := report.Binding{
@@ -99,6 +154,15 @@ func TestReviewWaitsForChecksOnTheJoinListedInNeeds(t *testing.T) {
 			report.Facts{Summary: "Reported " + input.task, Commit: input.commit, Body: "{}"})
 	}
 	join := r.Run(t, "join", "session-basis-join", joined, joinedPull, "{}")
+	if partialMerge {
+		partial := r.Commit(t, left, "Join only the left input", map[string]string{"partial.txt": "partial\n"})
+		r.Open(t, partialPull, "partial", partial)
+		result := r.Run(t, "partial", "session-basis-partial", partial, partialPull, "{}")
+		workflow := r.Workflow(t)
+		if producer := workflow.MergeProducer(mergewindowtest.Repo, partialPull); producer == nil || producer.ID != result.Run {
+			t.Fatalf("the other pull must bind the separately merging partial task: %+v", producer)
+		}
+	}
 	ci := cieventstest.New(t, r.Database.Pool)
 	ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: joined, Name: "ci-ok", ID: ciRun, SuiteID: ciSuite, Status: "in_progress"})
 	attempt := r.Take(t, "review", r.Team)
@@ -113,6 +177,26 @@ func TestReviewWaitsForChecksOnTheJoinListedInNeeds(t *testing.T) {
 	if after.Decision != report.TaskWaiting || after.PassStands || len(after.ReviewChecks) != 1 ||
 		after.ReviewChecks[0].Number != joinedPull || after.ReviewChecks[0].Head != joined {
 		t.Fatalf("the review must still wait on its joining pull at %s: decision %q, waits %+v", joined, after.Decision, after.ReviewChecks)
+	}
+	ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: joined, Name: "ci-ok", ID: ciRun, SuiteID: ciSuite, Conclusion: "success"})
+	settler := apiDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	for round := range 5 {
+		more, err := apiDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+		if err != nil {
+			t.Fatalf("settle the joining pull's CI in round %d: %v", round+1, err)
+		}
+		if !more {
+			break
+		}
+		if round == 4 {
+			t.Fatal("the joining pull still owed check-state work after five rounds")
+		}
+	}
+	settled := apitest.TaskAttemptIn(t, r.Workflow(t), attempt)
+	if settled.Report == nil || after.Report == nil || settled.Report.ID != after.Report.ID ||
+		settled.Decision != report.TaskPass || !settled.PassStands || len(settled.ReviewChecks) != 1 ||
+		settled.ReviewChecks[0].Number != joinedPull || settled.ReviewChecks[0].Reason != "checks_complete" {
+		t.Fatalf("the existing review did not settle on its joining pull: decision %q, waits %+v", settled.Decision, settled.ReviewChecks)
 	}
 }
 
