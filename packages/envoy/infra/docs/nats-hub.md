@@ -492,8 +492,11 @@ outside the writer hold: the operator's grant holds a stream create or update on
 held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
-make them. Before you set them to `true`, the hub must hold every store that a running program
-needs. When one of these stores except `envoy_session_consumers` is missing later:
+make them. The same holds for five stores of the role service: the buckets `envoy_role_leases`,
+`envoy_role_succession`, `envoy_role_groups` and `envoy_role_outcomes`, and the stream
+`ENVOY_ROLE_MAILBOXES`. Before you set the two settings to `true`, the hub must hold every store that
+a running program needs. When one of these stores except `envoy_session_consumers` and the role
+service's five is missing later:
 
 1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
 2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
@@ -509,6 +512,15 @@ settings on or off.
 No program's start makes `envoy_session_consumers`, with the settings on or off: only the operator's
 grant holds its create, and only while the hold is held. A listener needs that bucket only with
 `ENVOY_CONSUMER_NAMES=fresh`.
+
+Nor does a program's start make the role service's five stores, and no grant in this repository holds
+their create, the operator's while the hold is held included. So make them with a login of your
+deployment that may, before the role service starts
+([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
+The service is not ready until each store is there in the right form: its `/readyz` names a store that
+is missing or wrong ([Connections and stores](../../cmd/role-service/README.md#connections-and-stores)).
+The buckets of the leases, the succession and the groups must keep 3 values of a key, and a bucket
+keeps 1 unless you say otherwise.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -655,7 +667,16 @@ in the broker's own database, and rows that are there stay.
   since Postgres reads `Login` as `login`. The broker makes the tables at its start, so its user
   needs the right to create tables there. The startup message of each connection names
   `search_path`, `default_transaction_isolation` and `idle_in_transaction_session_timeout`, the last
-  with a minute unless the URL sets another time. A pooler on the way has to pass all three.
+  with a minute unless the URL sets another time. The two pools that serve logins also name
+  `enable_seqscan`, with `off`. A pooler on the way has to pass all four.
+- **A pooler that refuses `enable_seqscan`** lets no session in at the hub, and with
+  `BROKER_NATS_HOLD_READ=true` nobody but the operator. The start still logs `the NATS login's database`
+  with `state` `ready`, but not where the address is unset. Before that line stands the warning
+  `the NATS login's database: connections without the statements of a login`, with the pooler's own
+  error. PgBouncer's is `unsupported startup parameter: enable_seqscan`. Name the setting in its
+  `ignore_startup_parameters`.
+  PgBouncer then drops it and sessions get in, but a sign-in can read whole tables by a plan from the
+  time when they were nearly empty.
 - **A dead connection** gives up its place in the broker when a login on it gets no answer: within 2
   seconds where nobody answers at the database's address, and else within 15, as behind a proxy to
   the database that runs beside the broker. One that nobody
@@ -1502,6 +1523,14 @@ store account's word to `ListenerPermissions`, and so to `ListenerHostPermission
 every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
 hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
+The release that adds the listener's endpoints for Dispatch adds to `DispatchPermissions` alone the
+five request subjects of its own machine id (`native.DispatchEndpoints`), to publish and, in the
+queue group `envoy-dispatch-endpoints` alone, to subscribe, and the publish of the answers under
+`_INBOX_envoy.dispatch.<machine id>.endpoints.`; it changes the rendered user of every hub with a
+`dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub
+without one keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1671,44 +1700,48 @@ this test decides is checked by a reviewer.
 - The module move, for every pin move to another NATS release, a rollback included. Envoy's tests
   run the nats-server release that production runs, a listed patched build counting as its base
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
-  well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
-  nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
-  `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
-  it links. `TestTheHubImageAnnouncesTheReplacedRelease` holds `testnats.HubImage` to the version
-  and the commit of `packages/envoy/go.mod`'s `replace`, and `//bazel/images/nats-hub:nats_hub_image_test`
-  holds the image that this repository builds to the `replace` of all three modules.
-  `TestTheHubHoldsTheAdmittedUsersCappedExpiry` holds the server in the `ci_nats_hub` pull to
-  Envoy's `replace` too. All three fail without a `replace`, so a move to a stock release changes
-  them too. No test holds `testnats.Image`
-  to the module's release, so the reviewer checks that edit. The pull request also ports the
-  hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
-  the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
-  release, while build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a
-  NATS release with no `replace`, the moving pull request's reviewer also checks that release by
-  the go-live read's test. The one exception to the module going first is an incident rollback to
+  well as forward.
+  It edits the nats-server of `packages/envoy/go.mod`, `packages/daemon/go.mod` and `packages/envoy/infra/go.mod`, and the `go.mod` and `go.sum` files that `go work sync` changes; `testnats.HubImage`; and `testnats.Image`.
+  `TestTheStampValueIsTheReplacedCommit` (`packages/envoy/internal/testnats`) refuses a `replace` in only some of the three files, or one at another commit than the stamp's.
+  `TestTheHubImageAnnouncesTheReplacedRelease` (the same package) holds `testnats.HubImage` to the release and commit that `packages/envoy/go.mod` links, and `TestTheHubHoldsTheAdmittedUsersCappedExpiry` (`packages/envoy/internal/cipher/natscallout`) holds the server in the `ci_nats_hub` pull to them.
+  `//bazel/images/nats-hub:nats_hub_image_test` holds the image that this repository builds to the release and commit that all three modules link.
+  No test holds `testnats.Image` to the module's release, so the moving pull request's reviewer checks that one.
+  The fault cases need no edit for the release: their backstop
+  holds the first build's servers to the release the head's files link, the cut's `VERSION` under a
+  `replace` and otherwise the release `go.mod` requires, so a raise that no file names fails there.
+  It also ports the hooks to the release
+  (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates the fault cases'
+  expected outcomes, dropping the earlier declarations on the run that links the release, while
+  build (2)'s run (below) keeps them until its window ends.
+  A move to a stock NATS release removes the nats-server `replace` from all three modules together, records the release tag's commit in `NATS_SERVER_RELEASE_COMMITS` in `bazel/go/nats_server_stamp.bzl`, and moves `NATS_SERVER_GIT_COMMIT` to that commit's first seven characters.
+  Where `go.mod` names a NATS release with no `replace`, the moving pull request's reviewer also checks that release by the go-live read's test.
+  The one exception to the module going first is an incident rollback to
   the hub's previous pin, whose release's fault cases already ran: it may go first, with the module
   pull request following, and the gap between the two is a residual risk. Where the rule holds a
   service on a list of patched builds that names only the patched build, a rollback to a stock
   release fails closed for that service, which refuses the hub until a release it passes runs
   again.
 - The regression run: the module pull request's `ci` run of the `lastseqfault_*` and
-  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), which its change
-  of nats-server reaches through the build graph. The reviewer reads their reports. Approve the pin
-  pull request only after the module pull request merges with a clean regression run. Where the
-  run's linked nats-server is at or above the rule's minimum, or, with no minimum set, at or above
-  a release that a shipped-fix record in
-  `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one and
-  a varying trial's included, since a fixed release has none to declare. On harm there, the pin
-  does not move: the release goes on the rule's refused list instead, and that refused version
-  reaches each service's release from `main` before any later pin move, so a running check
-  refuses it before the hub can run it. Below the minimum, or with none set and no shipped-fix
-  record naming a release at or below the run's, every release still has the fault, so the
-  regression judge does not apply and the person's answer governs: on "decline a patch" a pin move
-  passes, and on "patch" only a move to a listed patched build passes.
+  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), those of build
+  (2), named `_without_fix_`, among them, which its change of nats-server reaches through the
+  build graph. The reviewer reads their reports. Approve the pin pull request only after the
+  module pull request merges with a clean regression run. Where the run's linked nats-server is
+  at or above the rule's minimum, or, with no minimum set, at or above the first fixed release
+  (`FirstFixed`) that the shipped-fix record of its own line names in
+  `packages/envoy/internal/lastseqfault/asks`, the judge fails every harm, a declared one and a
+  varying trial's included, since a fixed release has none to declare. A record of another line
+  does not count. On harm there, the pin does not move: the release goes on the rule's refused list
+  instead, and that refused version reaches each service's release from `main` before any later pin
+  move, so a running check refuses it before the hub can run it. Below the minimum, or with none
+  set and the release below its line's first fixed release or on a line with no shipped-fix record,
+  the release still has the fault, so the regression judge does not apply and the person's answer
+  governs: on "decline a patch" a pin move passes, and on "patch" only a move to a listed patched
+  build passes.
 - A move to a later cut of the same base release. The release line's pull request that moves the
-  module's `replace` to the cut moves with it the stamp's value (the one value the repository's Go
-  build stamps as the linked nats-server's `gitCommit`) and `testnats.HubImage` with its
-  `ci_nats_hub` pull and loader tag (`bazel/images/images.MODULE.bazel`, `bazel/images/tags.bzl`).
+  module's `replace` to the cut moves with it the stamp's value (`NATS_SERVER_GIT_COMMIT` in
+  `bazel/go/nats_server_stamp.bzl`, the one value the repository's Go build stamps as the linked
+  nats-server's `gitCommit`) and `testnats.HubImage` with its `ci_nats_hub` pull and loader tag
+  (`bazel/images/images.MODULE.bazel`, `bazel/images/tags.bzl`).
   While the rule has a value, a hold or `General`, and no minimum is set,
   that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
   unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
@@ -1732,6 +1765,12 @@ this test decides is checked by a reviewer.
   The hold stays until `General` or the minimum is set, and no release drops it before then; a
   service whose rows land on `main` later declares its harm on build (2), and its declaring pull
   request adds that service to the record and to the hold.
+- The sequence-0 mapping, merged before the pull request that makes the `replace` name a cut with
+  the fix. A server with the fix refuses a write that expected sequence 0 over a block it cannot
+  read with error 10071 naming sequence 0, which a real conflict never names.
+  The mapping, in `packages/envoy/internal/bus`, answers that refusal as `ErrUnreadableSubject`, never as a conflict.
+  `packages/envoy/cievidence/kvask` needs the same mapping, since its `Ask` reads a conflict as a read that is asked already.
+  Without the mapping in `internal/bus`, the trials of row A2, a claim's handover record, fail on build (1).
 - Build (2), from each pull request that makes `go.mod` name a release that carries the fix, a cut
   carrying the fix's member or a NATS release at or above the first fixed release that the
   shipped-fix record of that release's line names in its `FirstFixed`, until `General` or the
@@ -1740,12 +1779,21 @@ this test decides is checked by a reviewer.
   the fix, where the declarations apply. Each such pull request makes its release's build (2): for a
   cut on a release without the fix, the cut with the fix's member reverted by the fix's own diff,
   kept beside the hooks as `v<base>/loadlastseq-fix.patch`, with its hooks; for a fixed NATS release
-  or a cut on one, NATS's last release without the fix. The pull request that first moves Envoy's
+  or a cut on one, NATS's last release without the fix, or, where the line has none, its first
+  fixed release with the fix's commits reverted. The pull request that first moves Envoy's
   nats-server, or its `replace`, to a release of a line that NATS says carries the fix, or to a cut
   on such a release's base, writes that line's shipped-fix record in `asks` where the line has none:
   `asks.AnswerMinimum`, `Build` (the release's `version` and `git_commit`), the line (its major and
   minor version) and `FirstFixed`, the first published release of the line that carries the fix,
   which the record's reviewer checks by the go-live read's test.
+- The files a build (2) of a NATS release needs, in that same pull request: the module tree of the
+  release it copies, which `go.mod` does not name (`bazel/tools/nats-server-modules/v<release>/`,
+  its `go.mod` and `go.sum` listed in `_PROXY_SRCS["workspace"]` of `bazel/go/module_proxy.bzl`),
+  since the build runs offline; and that release's hook set
+  (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`), with `revert.patch` and
+  `revert.commits` where the build reverts the fix's commits.
+- The member's diff for a new base, `v<base>/loadlastseq-fix.patch`, in each pull request that makes the `replace` name a cut on a base below its line's first fixed release or on a line with no shipped-fix record.
+  The cut needs it even where its record says that it does not carry the member: build (1) reads the cut's source against the record with that diff, and is refused without it.
 - Any edit to the rule: its minimum, its patched builds or its refused list. An edit that a
   running check must hold first reaches each service's release before the pin moves. A patched
   build leaves the list only by a reviewed pull request, because the build must not serve again,
@@ -2200,6 +2248,8 @@ An edge listener hands waiting items to cluster listeners through `CLIENTS`-loca
 The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
+`ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
+Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups` and `KV_envoy_role_outcomes` into `STORE`; no call of the three crosses into `CLIENTS`.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
 The notification stream's acknowledgement returns through that service response to the brokers' `_INBOX_envoy._broker_wake` prefix.
@@ -2313,7 +2363,7 @@ in at that level can publish on a subject of the list, except one with an exempt
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers.
 
 An auth service says which levels it offers in two places: in the name of its connection, as in
-`envoy-broker-callout levels=0-1`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+`envoy-broker-callout levels=0-2`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
 also names the broker setting that a level needs. An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own. On each new connection it asks for the
 queue of each level that it offers, and keeps the one that the hub accepts.
