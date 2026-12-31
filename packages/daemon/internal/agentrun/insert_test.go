@@ -753,14 +753,19 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 					s.unread.Store(true)
 					close(finish)
 					pass(time.Second)
-					r.turn("m-2", tc.stops).next()
+					r.turn("m-2", tc.stops)
+					pass(time.Second)
 				}
+				var stopped *stream[launcherwire.StopAnswer]
 				if tc.stops != "" {
-					r.stopTurn(r.running())
-					pass(time.Minute)
+					stopped = r.stopTurn(r.running())
+					pass(time.Second)
 				}
 				if !s.unread.Swap(false) {
 					close(finish)
+				}
+				if stopped != nil {
+					wantStop(t, stopped.next(), launcherwire.StopOutcomeStopped)
 				}
 				pass(time.Hour)
 				wantPrompts(t, r, append([]string{"Do it."}, tc.later...)...)
