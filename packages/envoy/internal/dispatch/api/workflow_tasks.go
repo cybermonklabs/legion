@@ -209,6 +209,12 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personA
 }
 
 func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.mutateTeamTask(w, r, team, personAllowed, lock, run)
+		})
+		return
+	}
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)

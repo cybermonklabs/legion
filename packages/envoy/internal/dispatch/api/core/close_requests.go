@@ -27,9 +27,13 @@ type closeAnswers struct {
 	runs       map[ciHeadKey]ciListing
 	merges     map[mergeRow]mergeRefresh
 	pulls      map[[2]string]commitPullsAnswer
+	messages   delivery.CommitMessageReads
 	holds      map[[3]string]delivery.HoldAnswer
 	carried    delivery.BranchCarry
+	defaults   map[string]defaultBranchAnswer
 	branches   map[[3]string]*delivery.BranchComparison
+	exact      map[[3]string]delivery.BranchAnswer
+	confirmed  map[[3]string]bool
 	wholeReads []delivery.CIWholeRead
 	flushed    int
 	fenced     map[string]bool
@@ -69,6 +73,8 @@ type mergeRefresh struct {
 	pulls   delivery.CommitPulls
 }
 
+// WithCloseRequest gives every check read under ctx one set of GitHub answers, so that a close
+// repeated after a schema install asks GitHub nothing twice.
 func WithCloseRequest(ctx context.Context, issues ...string) context.Context {
 	answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers)
 	if !held {
@@ -99,14 +105,32 @@ func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {
 
 // ForgetFailedCloseLookups drops each GitHub lookup of the request that failed and each merged pull
 // request that the request read and stored, so that the attempt after a stale one asks again for
-// what storage does not hold. Every other answer GitHub gave stays.
+// what storage does not hold. It also drops what startAttempt drops. Every other answer GitHub gave
+// stays.
 func ForgetFailedCloseLookups(ctx context.Context) {
 	if answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers); held {
 		answers.forgetFailures()
 	}
 }
 
+// ForgetCloseLookups drops every answer of the request, so that the attempt of a dry run after a
+// stale one asks GitHub again for all of it: a dry run stores none of its answers, and an older one
+// would hide what storage learned since.
+func ForgetCloseLookups(ctx context.Context) {
+	if answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers); held {
+		*answers = closeAnswers{}
+	}
+}
+
+// startAttempt drops the answers that a confirmation compares with a newer one, which would make
+// each later attempt stale again, and the commit lists, which hold failed reads too.
+func (a *closeAnswers) startAttempt() {
+	a.defaults, a.exact, a.confirmed = nil, nil, nil
+	a.messages = delivery.CommitMessageReads{}
+}
+
 func (a *closeAnswers) forgetFailures() {
+	a.startAttempt()
 	a.carried.ForgetUnread()
 	maps.DeleteFunc(a.pulls, func(_ [2]string, answer commitPullsAnswer) bool { return answer.err != nil })
 	maps.DeleteFunc(a.merges, func(_ mergeRow, refresh mergeRefresh) bool {

@@ -43,6 +43,12 @@ type Quoted struct {
 // Open opens an ask of an issue or a document. Without a read back, the ask that it returns says whom
 // it waits on.
 func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack) (Written, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
+		return a.open(ctx, ask, who, read)
+	})
+}
+
+func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
 	var waitsOn string
 	var appended []*model.Event

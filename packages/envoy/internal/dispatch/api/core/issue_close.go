@@ -864,10 +864,15 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *Ve
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
+	request := closeRequestOf(ctx)
 	for key, before := range read.ExactCommits {
+		if request.confirmed[key] {
+			continue
+		}
 		if s.exactBranchAnswer(ctx, key[0], key[1], key[2]) != before {
 			return ErrStaleCloseChecks
 		}
+		keepAnswer(&request.confirmed, key, true)
 	}
 	return nil
 }

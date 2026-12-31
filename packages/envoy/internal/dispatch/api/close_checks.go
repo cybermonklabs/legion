@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
@@ -111,15 +112,17 @@ func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []str
 		return err
 	}
 	return s.CloseWindows(ctx, keys, run.closeReads, statusChangeCloseConfirmations, counts, func(ctx context.Context, key string, read *core.CloseCheckRead) error {
-		if read == nil {
-			reread, err := s.ReadCloseChecks(ctx, key, run.closeEdit(key), run.authority(key))
-			run.closeReads[key] = reread
-			if err != nil || reread == nil {
+		for {
+			if read == nil || read.Schema != pmdoc.ServedSchema() {
+				read, err = s.ReadCloseChecks(ctx, key, run.closeEdit(key), run.authority(key))
+				run.closeReads[key] = read
+				if err != nil || read == nil {
+					return err
+				}
+			}
+			if _, err = s.ConfirmCloseCheckRead(ctx, pool, key, read); read.Schema == pmdoc.ServedSchema() {
 				return err
 			}
-			read = reread
 		}
-		_, err := s.ConfirmCloseCheckRead(ctx, pool, key, read)
-		return err
 	})
 }

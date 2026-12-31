@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -757,6 +758,45 @@ func TestARefusedOpWritesNothingAndAClosedIssueTakesNoWrite(t *testing.T) {
 	apitest.CloseIssue(t, rig.handler, rig.issue)
 	rig.refused("a write to a closed issue", rig.send("alice", nodeOp("text", requirement, "text", "After the close.")),
 		http.StatusConflict, "ISSUE_CLOSED")
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestACheckNodeIsJudgedUnderTheBlockSchemaItsWriteCommitsWith(t *testing.T) {
+	for _, step := range []struct {
+		name, surface string
+		commits       int
+	}{
+		{"a value the installed schema keeps", "browser", 2},
+		{"a value the installed schema drops", "api", 1},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			apitest.UseServedBlockSchema(t)
+			rig := newNodeOperationsRig(t)
+			requirement := rig.requirement("alice", rig.source())
+			nodes, tuples := rig.storedNodes()
+			commits := apitest.InstallAtDirectCommit(t, apitest.SchemaWithAttribute(t, "check", "surface", func(surface *pmdoc.BlockAttribute) {
+				surface.Choices = []string{"browser", "cli"}
+			}))
+			response := rig.send("alice", map[string]any{
+				"op": "create", "kind": "check", "text": "Runs before merge.", "serves": []string{requirement.Address},
+				"fields": map[string]string{"surface": step.surface, "negative_control": "Reverse the order and watch it fail."},
+			})
+			if *commits != step.commits {
+				t.Fatalf("the write reached %d commits, want %d: status=%d body=%s", *commits, step.commits, response.Code, response.Body.String())
+			}
+			afterNodes, afterTuples := rig.storedNodes()
+			if step.surface == "api" {
+				rig.refused("a check whose surface the installed schema drops", response, http.StatusBadRequest, "INVALID_ATTRIBUTE_VALUE")
+				if afterNodes != nodes || afterTuples != tuples {
+					t.Fatalf("the refused check left %d nodes and %d tuples, want %d and %d", afterNodes, afterTuples, nodes, tuples)
+				}
+				return
+			}
+			if response.Code != http.StatusOK || afterNodes != nodes+1 {
+				t.Fatalf("the overtaken write answered %d %s and left %d nodes, want 200 and %d", response.Code, response.Body.String(), afterNodes, nodes+1)
+			}
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.

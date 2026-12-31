@@ -232,7 +232,7 @@ rows:
 	for index, source := range owed {
 		switch source.Kind {
 		case "comment", "ask", "message":
-			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
+			indexed, err := s.reindexOwed(ctx, source)
 			switch {
 			case ctx.Err() != nil:
 				return tick, elapsed(), ctx.Err()

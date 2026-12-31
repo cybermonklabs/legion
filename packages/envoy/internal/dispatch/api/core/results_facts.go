@@ -201,7 +201,6 @@ type liveFacts struct {
 	trace             *factTrace
 	readOnly          bool
 	answers           delivery.HeadAnswers
-	messages          delivery.CommitMessageReads
 	askedPulls        map[[2]string]bool
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
@@ -362,7 +361,15 @@ func (f *liveFacts) fillOnBranch(ctx context.Context, repo, branch, sha string) 
 }
 
 func (f *liveFacts) ExactOnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
-	return f.server.exactBranchAnswer(ctx, repo, branch, sha)
+	request, key := f.requestOf(ctx), [3]string{repo, branch, sha}
+	if answer, held := request.exact[key]; held {
+		return answer
+	}
+	answer := f.server.exactBranchAnswer(ctx, repo, branch, sha)
+	if ctx.Err() == nil {
+		keepAnswer(&request.exact, key, answer)
+	}
+	return answer
 }
 
 func (f *liveFacts) PrefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
@@ -495,7 +502,7 @@ func (f *liveFacts) storesMergeForClose(ctx context.Context, row mergeRow, pulls
 func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mergeRefresh {
 	s := f.server
 	if f.readOnly {
-		pulls, err := s.Deps.Attributor.ReadPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.messages, repo, number, s.ResultsNow(), f.answers)
+		pulls, err := s.Deps.Attributor.ReadPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.requestOf(ctx).messages, repo, number, s.ResultsNow(), f.answers)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch: read a merged pull request a results read orders", append([]any{"repo", repo, "number", number}, apirefusal.LogFields(err)...)...)
@@ -505,7 +512,7 @@ func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mer
 		}
 		return mergeRefresh{outcome: mergeUnstored, pulls: pulls}
 	}
-	err := s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, &f.messages, repo, number, s.ResultsNow())
+	err := s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, &f.requestOf(ctx).messages, repo, number, s.ResultsNow())
 	if err != nil {
 		slog.Warn("dispatch: refresh a merged pull request a results read orders", append([]any{"repo", repo, "number", number}, apirefusal.LogFields(err)...)...)
 	}
@@ -720,11 +727,20 @@ func (f *liveFacts) fillDefaultBranch(ctx context.Context, repo string) (string,
 }
 
 func (f *liveFacts) defaultBranch(ctx context.Context, repo string, write *delivery.BranchWrite) (string, delivery.RepositoryRead) {
-	s := f.server
-	if f.readOnly {
-		return s.Branches.ReadDefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), f.branchCarry(ctx), repo, s.ResultsNow())
+	s, request, key := f.server, f.requestOf(ctx), strings.ToLower(repo)
+	if answer, held := request.defaults[key]; held {
+		return answer.branch, answer.read
 	}
-	return s.Branches.DefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), write, repo, s.ResultsNow())
+	var answer defaultBranchAnswer
+	if f.readOnly {
+		answer.branch, answer.read = s.Branches.ReadDefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), f.branchCarry(ctx), repo, s.ResultsNow())
+	} else {
+		answer.branch, answer.read = s.Branches.DefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), write, repo, s.ResultsNow())
+	}
+	if ctx.Err() == nil {
+		keepAnswer(&request.defaults, key, answer)
+	}
+	return answer.branch, answer.read
 }
 
 func (f *liveFacts) CISource(ctx context.Context, _ []provedCI) ciSource {
@@ -876,7 +892,7 @@ func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymod
 	fetchSideBySide(ctx, len(fetch), func(fetchCtx context.Context, at int) {
 		read := &reads[fetch[at]]
 		read.pulls, read.err = s.Deps.Attributor.ReadCommitPulls(
-			fetchCtx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.messages, read.repo, read.sha, s.ResultsNow())
+			fetchCtx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &request.messages, read.repo, read.sha, s.ResultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	for _, index := range fetch {
@@ -958,7 +974,7 @@ func (f *liveFacts) pullsOf(ctx context.Context, repo, sha string, now time.Time
 		if !answered {
 			s := f.server
 			held.pulls, held.err = s.Deps.Attributor.ReadCommitPulls(
-				ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.messages, repo, sha, now)
+				ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &request.messages, repo, sha, now)
 			request.keepPulls(repo, sha, held)
 		}
 		read.pulls, read.err = held.pulls, held.err
