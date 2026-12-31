@@ -443,10 +443,11 @@ func decodeCanonicalDispatchEvent(raw json.RawMessage) (dispatchEvent, error) {
 }
 
 func decodeDispatchEventAt(raw json.RawMessage, seq int64) (dispatchEvent, error) {
-	event := dispatchEvent{Seq: seq}
+	event := dispatchEvent{Event: dispatch.Event{Seq: seq}}
 	wire := struct {
 		*dispatchEvent
 		Sequence json.RawMessage `json:"seq"`
+		Project  json.RawMessage `json:"project"`
 	}{dispatchEvent: &event}
 	err := json.Unmarshal(raw, &wire)
 	return event, err

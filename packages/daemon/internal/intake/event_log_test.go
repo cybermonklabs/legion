@@ -205,10 +205,13 @@ func TestArtifactReviewUsesTheCanonicalProjectMember(t *testing.T) {
 	}{
 		{name: "true omission", want: true},
 		{name: "canonical match with differently cased member", members: `"project":"LEGION","PROJECT":"OTHER",`, want: true},
+		{name: "canonical match with malformed differently cased member", members: `"project":"LEGION","PROJECT":17,`, want: true},
+		{name: "canonical omission with malformed differently cased member", members: `"PROJECT":17,`, want: true},
 		{name: "contradiction followed by differently cased member", members: `"project":"OTHER","PROJECT":"LEGION",`},
 		{name: "duplicate canonical member", members: `"project":"LEGION","project":"LEGION",`},
 		{name: "null canonical member", members: `"project":null,`},
 		{name: "empty canonical member", members: `"project":"",`},
+		{name: "wrong type in canonical member", members: `"project":17,`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := json.RawMessage(`{` + tc.members + string(approved[1:]))
