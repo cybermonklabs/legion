@@ -102,7 +102,8 @@ func (t *dispatchFileTransport) RoundTrip(r *http.Request) (*http.Response, erro
 		closeCredentialRequest(r)
 		return nil, err
 	}
-	return t.base.RoundTrip(signed)
+	resp, err := t.base.RoundTrip(signed)
+	return resp, brokerIOError(err)
 }
 
 func (t *dispatchFileTransport) sign(r *http.Request) (*http.Request, error) {

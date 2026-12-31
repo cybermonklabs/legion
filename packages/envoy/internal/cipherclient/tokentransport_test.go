@@ -101,7 +101,7 @@ func TestARefusalWithAnotherCodeKeepsTheToken(t *testing.T) {
 func TestAFailedTradeSendsNothing(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
-		return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this account"}
+		return 400, map[string]any{"error": "invalid_request", "error_description": refusalBody}
 	})
 	var sent atomic.Int64
 	server := newRawServer(t, func(http.ResponseWriter, *http.Request) { sent.Add(1) })
@@ -112,7 +112,7 @@ func TestAFailedTradeSendsNothing(t *testing.T) {
 		response.Body.Close()
 	}
 	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.Description != "no entry lists this account" {
+	if !errors.As(err, &refused) || refused.Description != refusalBody {
 		t.Fatalf("the request answered %v, want the broker's refusal", err)
 	}
 	if n := sent.Load(); n != 0 {
