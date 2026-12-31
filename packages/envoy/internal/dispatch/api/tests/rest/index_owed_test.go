@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The server under test leaves the block index of a document of more blocks to the pass, which the
@@ -139,6 +140,57 @@ func TestAHiddenOwedDocumentIsCountedAndNotNamed(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestTheDecisionsNameTheDocumentsWhoseQuestionsTheyCanLack(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
+	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Questions", "The spec.\n")
+	owner := "/api/v1/issues/" + issue.Key
+	testserver.AgentEdit(t, handler, issue.PrimaryArtifactID, 2, map[string]string{
+		"op": "insert", "after": "end", "markdown": ":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich of the two?\n\n- One: The first.\n- Two: The second.\n:::\n" + paragraphsOverTheBound(),
+	})
+	decided := apitest.UploadDocument(t, handler, owner, "decided.md", ":::decision{#d1}\nOne region.\n:::\n"+paragraphsOverTheBound()).Artifact.ID
+	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "No question stands here.\n"+paragraphsOverTheBound()).Artifact.ID
+	testwait.Eventually(t, "the question of the spec to open", func() bool {
+		var opened bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from asks where issue_key = $1 and block_id = 'q1')`, issue.Key).Scan(&opened); err != nil {
+			t.Fatalf("read the question of the spec: %v", err)
+		}
+		return opened
+	})
+
+	type answer struct {
+		OpenQuestions []struct{}              `json:"open_questions"`
+		IndexOwed     *displaymodel.IndexOwed `json:"index_owed"`
+	}
+	v1, marks, v2 := owner+"/decisions", owner+"/decisions?view=spec-marks", "/api/v2/issues/"+issue.Key+"/decisions?include=open_questions"
+	read := func(path, who string) answer {
+		t.Helper()
+		return apitest.DecodeBody[answer](t, apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, who), http.StatusOK))
+	}
+	for _, path := range []string{v1, marks, v2} {
+		if got := read(path, "alice"); !slices.Equal(apitest.OwedSlugs(got.IndexOwed), []string{"decided-md", "spec"}) || got.IndexOwed.More != 0 {
+			t.Errorf("before the pass, GET %s names %+v as behind, want decided-md and the spec", path, got.IndexOwed)
+		}
+	}
+	apitest.WithHiddenDocument(t, database, issue.Key+"/decided-md", func() {
+		if got := read(v1, "bob"); !slices.Equal(apitest.OwedSlugs(got.IndexOwed), []string{"spec"}) || got.IndexOwed.More != 1 {
+			t.Errorf("with decided.md hidden from bob, GET %s names %+v as behind, want the spec and a count of one more", v1, got.IndexOwed)
+		}
+	})
+
+	testserver.ReconcileBlockIndexPass(t, deps)
+	for _, artifact := range []string{issue.PrimaryArtifactID, decided, notes} {
+		if apitest.BlockIndexVersion(t, database, artifact) == nil {
+			t.Fatalf("one pass left the index of %s owed", artifact)
+		}
+	}
+	for _, path := range []string{v1, v2} {
+		if got := read(path, "alice"); got.IndexOwed != nil || len(got.OpenQuestions) != 1 {
+			t.Errorf("after the pass, GET %s answers %+v, want the question and no document behind", path, got)
+		}
+	}
 }
 
 func TestAnAnswerCountsTheOwedDocumentsThatItDoesNotName(t *testing.T) {

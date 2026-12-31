@@ -7,6 +7,9 @@
         "string"
       ]
     },
+    "index_owed": {
+      "$ref": "#/components/schemas/IndexOwed"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/Decision"

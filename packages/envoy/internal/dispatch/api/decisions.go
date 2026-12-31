@@ -18,8 +18,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -32,6 +34,28 @@ type issueDecisions struct {
 	OpenQuestions []displaymodel.IssueAskRow `json:"open_questions"`
 	// kept for one release: compat-objects
 	Decisions []displaymodel.Decision `json:"decisions"`
+	IndexOwed *displaymodel.IndexOwed `json:"index_owed,omitempty"`
+}
+
+// decisionsIndexOwedSQL answers the documents of an issue that can hold a question or a decision and whose newest
+// version the block index does not hold yet.
+var decisionsIndexOwedSQL = `
+	with behind as materialized (
+		select a.id, a.issue_key, a.slug, ` + refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$2") + ` as named
+		from artifacts a
+		where a.issue_key = $1 and a.kind = 'doc' and ` + refs.BlockIndexBehind("a.id") + `
+	)
+	select ` + refs.IndexOwed(`(select * from behind where `+refs.MayHoldBlocks("behind.id", "$3::text[]")+`)`)
+
+// decisionsIndexOwed is read before the lists that it is about. A pass that ends between the two then leaves whole
+// lists that say they can lack something, and never lists that lack something and do not say so.
+func (s *server) decisionsIndexOwed(ctx context.Context, who model.Actor, key string) (*displaymodel.IndexOwed, error) {
+	types := append([]string{refs.DecisionSupertag}, pmdoc.WaitingTypes()...)
+	var owed *displaymodel.IndexOwed
+	if err := s.Deps.Store.Pool.QueryRow(ctx, decisionsIndexOwedSQL, key, refs.VisibilityArg(who), types).Scan(&owed); err != nil {
+		return nil, fmt.Errorf("read which documents of %s owe their block index: %w", key, err)
+	}
+	return owed, nil
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +76,10 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	answer := issueDecisions{OpenQuestions: []displaymodel.IssueAskRow{}}
 	var err error
+	if answer.IndexOwed, err = s.decisionsIndexOwed(r.Context(), who, key); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if answer.Entries, answer.Decisions, err = s.decisionEntries(r.Context(), who, key, reader); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -90,6 +118,10 @@ func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		return
 	}
 	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if answer.IndexOwed, err = s.decisionsIndexOwed(ctx, who, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

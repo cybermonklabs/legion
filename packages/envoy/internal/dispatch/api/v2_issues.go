@@ -281,8 +281,9 @@ type issueDecisionsV2Query struct {
 
 type issueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
-	Document                         *string               `json:"document"`
-	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
+	Document                         *string                 `json:"document"`
+	OpenQuestions                    *[]displaymodel.AskV2   `json:"open_questions,omitempty"`
+	IndexOwed                        *displaymodel.IndexOwed `json:"index_owed,omitempty"`
 }
 
 type keepDecisionStateInput struct {
@@ -667,6 +668,11 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	owed, err := s.decisionsIndexOwed(r.Context(), s.RequestReader(r), key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	_, decisions, err := s.decisionEntries(r.Context(), s.RequestReader(r), key, reader)
 	if err != nil {
@@ -679,7 +685,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.Resolve()
-	answer := issueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document}
+	answer := issueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document, IndexOwed: owed}
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []displaymodel.AskV2{}
 		if specFound {

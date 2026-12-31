@@ -22,7 +22,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(default 50) and offset; document is the dispatch:// address of the issue's decisions document, or null if none stands. " +
 			"A retired document stands again if it has a version newer than its latest retirement, or a content-changing update or checkpoint above its retirement's update mark. " +
 			"include=open_questions adds open_questions beside them, its open asks whose " +
-			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
+			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. " +
+			"index_owed names the documents whose block index is behind, as GET /api/v1/issues/{key}/decisions answers it. " +
+			"404 ISSUE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listIssueDecisionsV2,
 		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
 		Query:    issueDecisionsV2Query{},
