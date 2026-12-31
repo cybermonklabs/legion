@@ -349,6 +349,8 @@ elif any("--junit" in graph.values(name, "args") for name in tests):
 else:
     problems.append("test case ratchet: Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout")
 base = os.environ.get("LEGION_BASE_SHA", "")
+# One Tree serves both slow-test checks below, so bazel/slow-tests.tsv is read once.
+slow_tree = slow_tests.Tree()
 if os.environ.get("GITHUB_ACTIONS") == "true" and not base:
     problems.append("slow tests: comparison UNKNOWN: LEGION_BASE_SHA is required in GitHub Actions")
 try:
@@ -363,15 +365,16 @@ try:
     else:
         base_graph = None
     problems.extend(f"slow tests: {problem}" for problem in
-                    slow_tests.check(graph, base_graph, slow_tests.Tree(), slow_tests.Tree(base) if base else None))
+                    slow_tests.check(graph, base_graph, slow_tree, slow_tests.Tree(base) if base else None))
 except (QueryFailed, AttributeError, KeyError, OSError, TypeError, ValueError,
         subprocess.CalledProcessError) as error:
     problems.append(f"slow tests: comparison UNKNOWN: {error}")
-# A row whose test target is gone shows in the tree alone, with or without a change base. A file that
-# cannot be read or parsed already gave a finding in the block above (slow_tests.check's refusal, or
-# comparison UNKNOWN), so it gives no second one here.
+# A row whose test target is gone shows in the tree alone, with or without a change base. slow_tree
+# returns the text that slow_tests.check read. A file that cannot be read or parsed already gave a
+# finding in the block above (slow_tests.check's refusal, or comparison UNKNOWN), so it gives no
+# second one here.
 try:
-    slow_rows = slow_tests.read_rows(slow_tests.Tree().read(slow_tests.EXCEPTIONS) or "", slow_tests.EXCEPTIONS)
+    slow_rows = slow_tests.read_rows(slow_tree.read(slow_tests.EXCEPTIONS) or "", slow_tests.EXCEPTIONS)
 except (OSError, ValueError):
     slow_rows = {}
 problems.extend(f"slow tests: {problem}" for problem in slow_tests.targetless_rows(graph, slow_rows))

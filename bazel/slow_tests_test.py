@@ -1138,6 +1138,19 @@ class TargetlessRows(unittest.TestCase):
         inner = rule("//pkg:inner_test", "small", tags=("manual", "ci-inner"))
         self.assertEqual(self.refusals("//pkg:inner_test\tTestSlow\t75\tslow\n", [inner]), [])
 
+    def test_one_tree_gives_each_check_the_text_it_read_first(self):
+        # bazel/test-inventory.sh hands one Tree to check() and then reads the rows for
+        # targetless_rows from it: a file that changes, or stops being readable, between the two
+        # reads must not give the second check other rows, or none.
+        with tempfile.TemporaryDirectory() as top, contextlib.chdir(top):
+            Path(top, "bazel").mkdir()
+            Path(top, ROWS_FILE).write_text(LISTED)
+            tree = slow_tests.Tree()
+            self.assertEqual(tree.read(ROWS_FILE), LISTED)
+            Path(top, ROWS_FILE).write_text("")
+            self.assertEqual(tree.read(ROWS_FILE), LISTED)
+            self.assertEqual(slow_tests.Tree().read(ROWS_FILE), "")
+
 
 if __name__ == "__main__":
     unittest.main()
