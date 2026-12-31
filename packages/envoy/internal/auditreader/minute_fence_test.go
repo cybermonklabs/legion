@@ -48,13 +48,18 @@ type fencePeer struct {
 	ponged           chan struct{}
 }
 
-func newFencePeer(t *testing.T) (string, *fencePeer) {
+func newFencePeer(t testing.TB) (string, *fencePeer) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	return "nats://" + listener.Addr().String(), serveFencePeer(t, listener.Accept, listener.Close)
+}
+
+func serveFencePeer(t testing.TB, accept func() (net.Conn, error), stop func() error) *fencePeer {
+	t.Helper()
 	peer := &fencePeer{ended: make(chan struct{}), connectPing: make(chan struct{}, 8), subscriptionPing: make(chan struct{}, 8), ponged: make(chan struct{}, 8)}
 	t.Cleanup(func() {
-		_ = listener.Close()
+		_ = stop()
 		peer.mu.Lock()
 		if peer.conn != nil {
 			_ = peer.conn.Close()
@@ -64,7 +69,7 @@ func newFencePeer(t *testing.T) (string, *fencePeer) {
 	})
 	go func() {
 		defer close(peer.ended)
-		conn, err := listener.Accept()
+		conn, err := accept()
 		if err != nil {
 			return
 		}
@@ -134,14 +139,31 @@ func newFencePeer(t *testing.T) (string, *fencePeer) {
 			peer.mu.Unlock()
 		}
 	}()
-	return "nats://" + listener.Addr().String(), peer
+	return peer
 }
 
-func newFenceLink(t *testing.T, capacity int) (*link, *fencePeer) {
+func newFenceLink(t testing.TB, capacity int) (*link, *fencePeer) {
 	t.Helper()
 	url, peer := newFencePeer(t)
+	return connectFenceLink(t, capacity, url, peer)
+}
+
+type fencePipeDialer struct{ conn net.Conn }
+
+func (d fencePipeDialer) Dial(_, _ string) (net.Conn, error) { return d.conn, nil }
+
+func newClockFenceLink(t testing.TB, capacity int) (*link, *fencePeer) {
+	t.Helper()
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	peer := serveFencePeer(t, func() (net.Conn, error) { return server, nil }, server.Close)
+	return connectFenceLink(t, capacity, "nats://127.0.0.1:4222", peer, nats.SetCustomDialer(fencePipeDialer{client}))
+}
+
+func connectFenceLink(t testing.TB, capacity int, url string, peer *fencePeer, options ...nats.Option) (*link, *fencePeer) {
+	t.Helper()
 	closed := make(chan closure, 1)
-	conn, err := nats.Connect(url,
+	conn, err := nats.Connect(url, append(options,
 		nats.UserInfo(natscred.ServiceUser, fenceCredential),
 		nats.NoReconnect(), nats.PingInterval(time.Hour), nats.Timeout(2*time.Second), nats.FlusherTimeout(2*time.Second),
 		nats.NoCallbacksAfterClientClose(), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}),
@@ -153,7 +175,7 @@ func newFenceLink(t *testing.T, capacity int) (*link, *fencePeer) {
 				closedAt = at("55s")
 			}
 			closed <- closure{at: closedAt, err: conn.LastError()}
-		}))
+		}))...)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	events := make(chan *nats.Msg, capacity)
@@ -224,6 +246,11 @@ func (p *fencePeer) barrier(t *testing.T) {
 
 func fenceDriven(t *testing.T) (*driven, *fencePeer, *bytes.Buffer) {
 	t.Helper()
+	return driveFences(t, newFenceLink)
+}
+
+func driveFences(t testing.TB, open func(testing.TB, int) (*link, *fencePeer)) (*driven, *fencePeer, *bytes.Buffer) {
+	t.Helper()
 	makers, err := NewMakers([]string{"dispatch/example"})
 	require.NoError(t, err)
 	log := &bytes.Buffer{}
@@ -231,19 +258,19 @@ func fenceDriven(t *testing.T) (*driven, *fencePeer, *bytes.Buffer) {
 	d.Reader = New(Config{Out: d.out, Replica: "reader-0", Makers: makers, Log: slog.New(slog.NewJSONHandler(log, nil)), Timing: Deployed()})
 	d.now, d.dialNext = func() time.Time { return d.at }, at("24h")
 	var peer *fencePeer
-	d.current, peer = newFenceLink(t, 8)
+	d.current, peer = open(t, 8)
 	d.ledger.reading(noon)
 	return d, peer, log
 }
 
-func (d *driven) receives(t *testing.T, peer *fencePeer, clock, id string) {
+func (d *driven) receives(t testing.TB, peer *fencePeer, clock, id string) {
 	t.Helper()
 	d.at = at(clock)
 	peer.send(id)
 	d.read(d.current, testwait.Receive(t, "the actual subscription event "+id, d.current.events))
 }
 
-func requireFenceDiagnostic(t *testing.T, log *bytes.Buffer, connection *link, ends []time.Time, phase, outcome string) {
+func requireFenceDiagnostic(t testing.TB, log *bytes.Buffer, connection *link, ends []time.Time, phase, outcome string) {
 	t.Helper()
 	for _, sensitive := range []string{fenceCredential, fenceRequest, fenceResponse} {
 		require.NotContains(t, log.String(), sensitive)
@@ -1569,41 +1596,43 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		for _, promoted := range []string{"58s", "61s"} {
 			t.Run(promoted, func(t *testing.T) {
 				t.Parallel()
-				d, peer, log := fenceDriven(t)
-				d.receives(t, peer, "10s", "INITIAL")
-				replacement, nextPeer := newFenceLink(t, 8)
-				d.adopt(dialled{link: replacement})
-				old := d.current
-				peer.send("QUEUED")
-				require.NoError(t, old.flush())
-				peer.mu.Lock()
-				peer.closeAt = at("56s")
-				err := peer.conn.Close()
-				peer.mu.Unlock()
-				require.NoError(t, err)
-				closed := testwait.Receive(t, "A's independent close", old.closed)
-				old.closed <- closed
-				nextPeer.block()
-				d.ledger.out = advancingOutput{written: d.out, before: func() { d.at = at(promoted) }}
-				d.now = func() time.Time {
-					if replacement.conn.IsClosed() {
-						return at("63s")
+				testwait.Bubble(t, func(t testing.TB) {
+					d, peer, log := driveFences(t, newClockFenceLink)
+					d.receives(t, peer, "10s", "INITIAL")
+					replacement, nextPeer := newClockFenceLink(t, 8)
+					d.adopt(dialled{link: replacement})
+					old := d.current
+					peer.send("QUEUED")
+					require.NoError(t, old.flush())
+					peer.mu.Lock()
+					peer.closeAt = at("56s")
+					err := peer.conn.Close()
+					peer.mu.Unlock()
+					require.NoError(t, err)
+					closed := testwait.Receive(t, "A's independent close", old.closed)
+					old.closed <- closed
+					nextPeer.block()
+					d.ledger.out = advancingOutput{written: d.out, before: func() { d.at = at(promoted) }}
+					d.now = func() time.Time {
+						if replacement.conn.IsClosed() {
+							return at("63s")
+						}
+						return d.at
 					}
-					return d.at
-				}
-				d.at = at("59s")
-				if promoted == "58s" {
-					d.at = at("57s")
-				}
-				require.NoError(t, d.stop())
-				require.Equal(t, at(promoted), replacement.currentSince)
-				ends := []time.Time{at("120s")}
-				if promoted == "58s" {
-					ends = append([]time.Time{at("60s")}, ends...)
-				}
-				requireFenceDiagnostic(t, log, replacement, ends, "terminal", "timeout")
-				require.Empty(t, d.out.heartbeats(t))
-				require.Error(t, d.ledger.ready(d.now()))
+					d.at = at("59s")
+					if promoted == "58s" {
+						d.at = at("57s")
+					}
+					require.NoError(t, d.stop())
+					require.Equal(t, at(promoted), replacement.currentSince)
+					ends := []time.Time{at("120s")}
+					if promoted == "58s" {
+						ends = append([]time.Time{at("60s")}, ends...)
+					}
+					requireFenceDiagnostic(t, log, replacement, ends, "terminal", "timeout")
+					require.Empty(t, d.out.heartbeats(t))
+					require.Error(t, d.ledger.ready(d.now()))
+				})
 			})
 		}
 	})
@@ -1802,58 +1831,60 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				d, peer, log := fenceDriven(t)
-				d.receives(t, peer, "1s", "INITIAL")
-				replacement, nextPeer := newFenceLink(t, 8)
-				replacement.started, replacement.confirmed, replacement.checked = at("53s"), at("53s"), at("53s")
-				d.adopt(dialled{link: replacement})
-				d.at = at("56.9s")
-				nextPeer.send("SHARED")
-				d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
-				d.receives(t, peer, "56.9s", "SHARED")
-				old := d.current
-				peer.mu.Lock()
-				peer.terminal = []string{"OLD_FINAL"}
-				peer.mu.Unlock()
-				if !row.answers {
-					nextPeer.block()
-				}
-				d.ledger.out = advancingOutput{written: d.out, before: func() {
-					if d.current == old {
-						d.at = at(row.promoted)
+				testwait.Bubble(t, func(t testing.TB) {
+					d, peer, log := driveFences(t, newClockFenceLink)
+					d.receives(t, peer, "1s", "INITIAL")
+					replacement, nextPeer := newClockFenceLink(t, 8)
+					replacement.started, replacement.confirmed, replacement.checked = at("53s"), at("53s"), at("53s")
+					d.adopt(dialled{link: replacement})
+					d.at = at("56.9s")
+					nextPeer.send("SHARED")
+					d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
+					d.receives(t, peer, "56.9s", "SHARED")
+					old := d.current
+					peer.mu.Lock()
+					peer.terminal = []string{"OLD_FINAL"}
+					peer.mu.Unlock()
+					if !row.answers {
+						nextPeer.block()
 					}
-				}}
-				d.at = at("58.9s")
-				d.tend(t.Context())
-				d.ledger.out = d.out
-				require.Same(t, replacement, d.current)
-				require.Equal(t, at(row.promoted), replacement.currentSince)
-				require.Len(t, d.out.lines(t, "write"), 3)
-				d.at = at("61s")
-				d.ledger.roll(d.at)
-				var counted []string
-				if row.answers {
-					counted = []string{"12:00:00 to 12:01:00 read 3 dropped 0"}
+					d.ledger.out = advancingOutput{written: d.out, before: func() {
+						if d.current == old {
+							d.at = at(row.promoted)
+						}
+					}}
+					d.at = at("58.9s")
+					d.tend(t.Context())
+					d.ledger.out = d.out
+					require.Same(t, replacement, d.current)
+					require.Equal(t, at(row.promoted), replacement.currentSince)
+					require.Len(t, d.out.lines(t, "write"), 3)
+					d.at = at("61s")
+					d.ledger.roll(d.at)
+					var counted []string
+					if row.answers {
+						counted = []string{"12:00:00 to 12:01:00 read 3 dropped 0"}
+						require.NoError(t, d.ledger.ready(d.at))
+						requireFenceDiagnostic(t, log, replacement, nil, "minute", "timeout")
+					} else {
+						require.Error(t, d.ledger.ready(d.at))
+						requireFenceDiagnostic(t, log, replacement, []time.Time{at("60s")}, "minute", "timeout")
+					}
+					require.Equal(t, counted, d.out.heartbeats(t))
+					if row.stops {
+						d.at = at("65s")
+						require.NoError(t, d.stop())
+						require.Empty(t, d.out.heartbeats(t))
+						return
+					}
+					nextPeer.unblock()
+					d.receives(t, nextPeer, "70s", "NEW")
+					d.at = at("120s")
+					d.ledger.roll(d.at)
+					require.Equal(t, append(counted, "12:01:00 to 12:02:00 read 1 dropped 0"), d.out.heartbeats(t))
 					require.NoError(t, d.ledger.ready(d.at))
-					requireFenceDiagnostic(t, log, replacement, nil, "minute", "timeout")
-				} else {
-					require.Error(t, d.ledger.ready(d.at))
-					requireFenceDiagnostic(t, log, replacement, []time.Time{at("60s")}, "minute", "timeout")
-				}
-				require.Equal(t, counted, d.out.heartbeats(t))
-				if row.stops {
-					d.at = at("65s")
-					require.NoError(t, d.stop())
-					require.Empty(t, d.out.heartbeats(t))
-					return
-				}
-				nextPeer.unblock()
-				d.receives(t, nextPeer, "70s", "NEW")
-				d.at = at("120s")
-				d.ledger.roll(d.at)
-				require.Equal(t, append(counted, "12:01:00 to 12:02:00 read 1 dropped 0"), d.out.heartbeats(t))
-				require.NoError(t, d.ledger.ready(d.at))
-				require.Empty(t, d.out.gaps(t))
+					require.Empty(t, d.out.gaps(t))
+				})
 			})
 		}
 	})
@@ -1868,31 +1899,33 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		} {
 			t.Run(row.stall.String(), func(t *testing.T) {
 				t.Parallel()
-				d, peer, log := fenceDriven(t)
-				d.receives(t, peer, "1s", "INITIAL")
-				replacement, nextPeer := newFenceLink(t, 8)
-				replacement.started, replacement.confirmed, replacement.checked = at("53s"), at("53s"), at("53s")
-				d.adopt(dialled{link: replacement})
-				d.at = at("57s")
-				nextPeer.send("SHARED")
-				d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
-				d.receives(t, peer, "57s", "SHARED")
-				nextPeer.block()
-				old := d.current
-				d.at = at("60.1s")
-				d.now = func() time.Time {
-					if old.sub.IsDraining() || !old.sub.IsValid() {
-						return d.at.Add(row.stall)
+				testwait.Bubble(t, func(t testing.TB) {
+					d, peer, log := driveFences(t, newClockFenceLink)
+					d.receives(t, peer, "1s", "INITIAL")
+					replacement, nextPeer := newClockFenceLink(t, 8)
+					replacement.started, replacement.confirmed, replacement.checked = at("53s"), at("53s"), at("53s")
+					d.adopt(dialled{link: replacement})
+					d.at = at("57s")
+					nextPeer.send("SHARED")
+					d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
+					d.receives(t, peer, "57s", "SHARED")
+					nextPeer.block()
+					old := d.current
+					d.at = at("60.1s")
+					d.now = func() time.Time {
+						if old.sub.IsDraining() || !old.sub.IsValid() {
+							return d.at.Add(row.stall)
+						}
+						return d.at
 					}
-					return d.at
-				}
-				d.handOver()
-				require.Same(t, replacement, d.current)
-				require.Equal(t, at("60.1s"), replacement.owesFrom)
-				require.Equal(t, row.counted, d.out.heartbeats(t))
-				require.Equal(t, row.counted == nil, d.ledger.ready(d.now()) != nil)
-				requireFenceDiagnostic(t, log, old, row.ends, "terminal", "timeout")
-				require.Empty(t, d.out.gaps(t))
+					d.handOver()
+					require.Same(t, replacement, d.current)
+					require.Equal(t, at("60.1s"), replacement.owesFrom)
+					require.Equal(t, row.counted, d.out.heartbeats(t))
+					require.Equal(t, row.counted == nil, d.ledger.ready(d.now()) != nil)
+					requireFenceDiagnostic(t, log, old, row.ends, "terminal", "timeout")
+					require.Empty(t, d.out.gaps(t))
+				})
 			})
 		}
 	})

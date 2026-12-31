@@ -31,7 +31,7 @@ type written struct {
 	bytes.Buffer
 }
 
-func (w *written) lines(t *testing.T, kind string) []map[string]any {
+func (w *written) lines(t testing.TB, kind string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
 	for text := range strings.Lines(w.String()) {
@@ -46,7 +46,7 @@ func (w *written) lines(t *testing.T, kind string) []map[string]any {
 	return lines
 }
 
-func (w *written) heartbeats(t *testing.T) []string {
+func (w *written) heartbeats(t testing.TB) []string {
 	t.Helper()
 	var beats []string
 	for _, line := range w.lines(t, "heartbeat") {
@@ -55,7 +55,7 @@ func (w *written) heartbeats(t *testing.T) []string {
 	return beats
 }
 
-func (w *written) gaps(t *testing.T) []string {
+func (w *written) gaps(t testing.TB) []string {
 	t.Helper()
 	var gaps []string
 	for _, line := range w.lines(t, "gap") {
