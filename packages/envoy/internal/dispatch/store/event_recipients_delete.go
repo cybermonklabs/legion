@@ -21,8 +21,9 @@ const newestEventBeforeSQL = `select id from events where created_at < $1 order 
 // (event_recipients_written) and then the event_recipients rows that the answers view can never
 // list, a role's and every row of an event that is no person's words (event_recipients_unlisted),
 // each of an event that is published and was created before before, and answers how many it deleted.
-// The marks go first, so that a pass that stops leaves no mark without its rows: such an event
-// would read as one that goes to nobody.
+// The marks go first, and the rows of an event that still has its mark stay, so that no mark is ever
+// left without its rows, whether the pass stops or an event is published while it runs: such an
+// event would read as one that goes to nobody.
 //
 // A write's recipients answer reads the mark and the rows only when an Idempotency-Key replays it.
 // A key answers for contracts.IdempotencyKeyTTL from its row, which is made before its write, so a
@@ -52,6 +53,7 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 				 where (r.addressee_kind = 'role' or not r.person_words)
 				   and r.event_id <= (` + newestEventBeforeSQL + `)
 				   and e.published_at is not null and e.created_at < $1
+				   and not exists (select from event_recipients_written w where w.event_id = r.event_id)
 				 limit $2
 			)
 			delete from event_recipients r using doomed d

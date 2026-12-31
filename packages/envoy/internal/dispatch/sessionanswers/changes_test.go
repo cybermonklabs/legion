@@ -1233,13 +1233,13 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 	at := f.now.Add(30 * 24 * time.Hour)
 	f.exec(`
 		with noise as (
-			select case when n <= 512
+			select n, case when n <= 512
 			       then $1::timestamptz - interval '48 hours' - make_interval(mins => n)
 			       else $1::timestamptz - make_interval(mins => n - 512) end as at
 			from generate_series(1, 520) n
 		)
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+		select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
 		       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
 		from noise
 	`, at)
@@ -1337,6 +1337,67 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 	}
 }
 
+// The position reads the unpublished events through the index that holds them alone, also once the
+// statistics have seen a backlog. The control tests in the read itself whether an event is a
+// person's: Postgres then reads every person's event of the log through
+// events_person_words_with_declines.
+func TestAPositionReadsTheUnpublishedEventsAloneUnderABacklog(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := t.Context()
+	const backlog = 200
+	f.exec(`
+		insert into events (project_key, seq, type, actor, payload, notify, created_at)
+		select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb, jsonb_build_object('id', gen_random_uuid()::text), false,
+		       $1::timestamptz + make_interval(secs => n)
+		from generate_series(1, $2::int) n
+	`, f.now, backlog)
+	f.send()
+	if _, err := f.database.Pool.Exec(ctx, `vacuum analyze events`); err != nil {
+		t.Fatalf("vacuum and analyze events: %v", err)
+	}
+	control := strings.NewReplacer(
+		", ("+personWords+") as person_words", "",
+		"is distinct from 'true'\n\t\t\t  and e.id <= $1", "is distinct from 'true'\n\t\t\t  and "+personWords+" and e.id <= $1",
+		"from unsent where person_words order by", "from unsent order by",
+	).Replace(positionQuery)
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	arguments := []any{f.newest(t), f.now.Add(-7 * 24 * time.Hour), serverVisibility}
+	parameters, literals := benchtime.PreparedArguments(t, "the position", arguments...)
+	readsTheBacklogAlone := func(t testing.TB, plan json.RawMessage, subject string) {
+		t.Helper()
+		byIndex := map[string]float64{}
+		for _, node := range explaintest.Nodes(t, plan) {
+			byIndex[node.Index] += node.Loops * (node.Rows + node.RowsRemovedByFilter)
+		}
+		if got := byIndex["events_outbox_owner"]; got != backlog {
+			t.Errorf("%s reads %.0f events through events_outbox_owner, want the %d unpublished ones:\n%s", subject, got, backlog, plan)
+		}
+	}
+	for number, text := range []struct {
+		name, statement string
+	}{{"the position", positionQuery}, {"the position that tests for a person in the read", control}} {
+		for name, plan := range map[string]json.RawMessage{
+			"the generic plan": explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("position_backlog_%d", number), text.statement, parameters, literals),
+			"the plan for its values": explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
+				[]string{"set local plan_cache_mode = force_custom_plan"}, arguments...),
+		} {
+			subject := text.name + " under " + name
+			if number == 0 {
+				readsTheBacklogAlone(t, plan, subject)
+				continue
+			}
+			explaintest.RequireControlFails(t, subject, "the control", "a read of the whole log from a read of its unpublished events", plan, func(t testing.TB) {
+				readsTheBacklogAlone(t, plan, subject)
+			})
+		}
+	}
+}
+
 // rangedRelations are the relations whose every read an answers statement holds to a range of an
 // index (readsByIndexRanges).
 var rangedRelations = []string{
@@ -1373,10 +1434,10 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+		select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
 		       jsonb_build_object('id', gen_random_uuid()::text), false, now(), now()
-		from generate_series(1, 8)
+		from generate_series(1, 8) n
 	`)
 	f.send()
 	if _, err := f.database.Pool.Exec(ctx, `select pg_clear_relation_stats('public', 'event_recipients_catch_up')`); err != nil {
