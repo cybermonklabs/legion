@@ -1659,6 +1659,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						if tc.land == "after base moved and carry retracted" {
 							advanceMain(h.Origin.Commit(t, work, currentBase, "Advance protected main under the approved head",
 								map[string]string{"main-under-approved-head.txt": "main moved under the approved head\n"}))
+							setPreview(next)
 						}
 						if tc.land == "after carry retracted" || tc.land == "after base moved and carry retracted" {
 							retract(carried)
