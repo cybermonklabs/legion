@@ -8,13 +8,17 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
@@ -1914,6 +1918,320 @@ func TestSessionsWithoutAConsumer(t *testing.T) {
 		return err
 	}); !errors.Is(err, ErrNoSessionConsumerName) {
 		t.Fatalf("Ensure of a dotted session id = %v, want ErrNoSessionConsumerName", err)
+	}
+}
+
+// TestAPullThatNoServerTookAsksAgainWhileTheServerHoldsTheConsumer holds a pull to what a 503 says:
+// no server took the request, which the server answers for a consumer it does not hold and, around a
+// change of the consumer's leader, for one it holds. The pull's first request goes out before the
+// consumer is made, so the server answers it 503, and the consumer is made before the pull reads
+// that answer: the pull reads the consumer, finds it, and asks again.
+func TestAPullThatNoServerTookAsksAgainWhileTheServerHoldsTheConsumer(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_untaken_pull"
+	agent := contracts.LegacyAgentSubject(session)
+	pull := pullSession(t, consumers, session)
+	awaitUntaken(t, pull, "the server's 503 to the pull's first request, sent before the consumer was made")
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	stored := publishStored(t, owner, agent, "stored once the server holds the consumer")
+	requireNext(t, pull, stored, "a 503 says that no server took the request, and the server holds the consumer the pull asks again")
+}
+
+func awaitUntaken(t *testing.T, pull *SessionPull, what string) {
+	t.Helper()
+	if answer := testwait.Until(t, what, func() (string, bool) {
+		pull.mu.Lock()
+		defer pull.mu.Unlock()
+		for _, msg := range pull.queue {
+			switch status, _ := pullStatus(msg); status {
+			case pullStatusNoResponders:
+				return "503", true
+			case "":
+				return "a message", true
+			}
+		}
+		return fmt.Sprintf("%d answers queued, none a 503", len(pull.queue)), false
+	}); answer != "503" {
+		t.Fatalf("control: the pull's first request was answered with %s, want %s", answer, what)
+	}
+}
+
+// TestAPullSentWhileItsConsumersLeaderIsGoneHandsOverOnceAnotherLeads holds a pull to a change of its
+// consumer's leader. The member that the pull is connected to stays up, and the other two stop,
+// the consumer's leader last, with the routes held while it stops, so that the leadership it hands
+// on reaches no member that can take it. No member can then lead the consumer, and once the pull's
+// member holds no subscription to the consumer's pull subject, its own or routed, it answers the
+// pull's first request 503 while the cluster holds the consumer. A stopped member then starts
+// again, and the pull hands over the message once the leader that the two members elect takes its
+// requests.
+func TestAPullSentWhileItsConsumersLeaderIsGoneHandsOverOnceAnotherLeads(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	owner, consumers := clusterSessionConsumers(t, cluster)
+	ctx := testwait.Context(t)
+	const session = "ses_pull_leader_gone"
+	agent := contracts.LegacyAgentSubject(session)
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	stored := publishStored(t, owner, agent, "stored before the consumer's leader stops")
+	name := fixedName(t, session)
+	client := consumers.client.Connection().ConnectedServerName()
+	led := testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, name, 3)
+	if led.Cluster.Leader == client {
+		moveConsumerLeader(t, owner.Conn, owner.JS(), name)
+		led = testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, name, 3)
+	}
+	leader, member := cluster.Member(led.Cluster.Leader), cluster.Member(client)
+	if leader < 0 || member < 0 || leader == member {
+		t.Fatalf("control: the consumer is led by %q, want a member other than the pull's %q", led.Cluster.Leader, client)
+	}
+	follower := 3 - leader - member
+	subject := consumerAPI("MSG.NEXT", name)
+	testwait.Until(t, "control: member "+client+" to hold a subscription to "+subject, func() (string, bool) {
+		takers, err := pullTakers(t, cluster.Servers[member], subject)
+		return fmt.Sprintf("%v (%v)", takers, err), err == nil && len(takers) > 0
+	})
+	cluster.Servers[follower].Stop(t)
+	thaw := cluster.FreezeRoutes(t)
+	t.Cleanup(thaw)
+	cluster.Servers[leader].Stop(t)
+	thaw()
+	testwait.Until(t, "member "+client+", the only member running, to hold no subscription to "+subject, func() (string, bool) {
+		takers, err := pullTakers(t, cluster.Servers[member], subject)
+		return fmt.Sprintf("%v (%v)", takers, err), err == nil && len(takers) == 0
+	})
+	pull := pullSession(t, consumers, session)
+	awaitUntaken(t, pull, "a 503 of member "+client+", the only member running")
+	cluster.Servers[follower].Start(t)
+	requireNext(t, pull, stored, "the cluster holds the consumer, and the leader that two members elect takes the pull's requests")
+}
+
+func pullTakers(t *testing.T, member *testnats.Server, subject string) ([]string, error) {
+	t.Helper()
+	var subs natsserver.Subsz
+	query := url.Values{"subs": {"1"}, "acc": {natsserver.DEFAULT_GLOBAL_ACCOUNT}, "test": {subject}}
+	if err := readMonitor(t, member, "/subsz?"+query.Encode(), &subs); err != nil {
+		return nil, err
+	}
+	var takers []string
+	for _, sub := range subs.Subs {
+		if sub.Subject == subject {
+			takers = append(takers, "its own")
+		}
+	}
+	var routes natsserver.Routez
+	if err := readMonitor(t, member, "/routez?subs=1", &routes); err != nil {
+		return nil, err
+	}
+	for _, route := range routes.Routes {
+		if slices.Contains(route.Subs, subject) {
+			takers = append(takers, "routed from "+route.RemoteName)
+		}
+	}
+	return takers, nil
+}
+
+func readMonitor(t *testing.T, member *testnats.Server, path string, into any) error {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, member.MonitorURL()+path, nil)
+	if err != nil {
+		t.Fatalf("ask member %s for %s: %v", member.Name(), path, err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("member %s answered %s for %s", member.Name(), response.Status, path)
+	}
+	return json.NewDecoder(response.Body).Decode(into)
+}
+
+// TestAPullWhoseRequestsNoServerTakesEndsStalledAtTwoHeartbeatIntervals holds a pull whose reads of
+// its consumer never find it gone to the bound on untaken requests: two heartbeat intervals since
+// the first 503, on the pull's clock. Where each read is refused at once, the waits between the
+// requests double from 50 ms, and the last one ends at the bound, with no request after it. Where
+// no server answers a read, each read ends at its own bound of a second, and the pull ends stalled
+// once a read ends past the bound. Either way the error names the read's failure, and a caller
+// that checks for its own context's deadline cannot take it for one.
+func TestAPullWhoseRequestsNoServerTakesEndsStalledAtTwoHeartbeatIntervals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, session string
+		refused       error
+		steps         []time.Duration
+		requests      uint64
+		read          string
+	}{
+		{
+			name: "the read of the consumer is refused", session: "ses_untaken_refused",
+			refused: errors.New("the read of the consumer was refused"),
+			steps: []time.Duration{
+				50 * time.Millisecond, 150 * time.Millisecond, 350 * time.Millisecond, 750 * time.Millisecond,
+				1550 * time.Millisecond, 2 * time.Second,
+			},
+			requests: 6, read: "the read of the consumer was refused",
+		},
+		{
+			name: "no server answers the read of the consumer", session: "ses_untaken_unanswered",
+			steps:    []time.Duration{time.Second, 1050 * time.Millisecond, 2050 * time.Millisecond},
+			requests: 2, read: context.DeadlineExceeded.Error(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := startUntakenPull(t, tc.session, tc.refused)
+			began := rig.beats.Now()
+			for _, step := range tc.steps {
+				at := began.Add(step)
+				testwait.UntilBeforeAnswer(t, "a timer of the pull armed for "+at.Format(time.RFC3339Nano), "the pull's Next", rig.answered, armedFor(rig.beats, at))
+				rig.beats.Set(at)
+			}
+			got := testwait.Receive(t, "the end of the pull whose requests went untaken for two heartbeat intervals", rig.answered)
+			if !errors.Is(got.err, ErrSessionPullStalled) || errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(fmt.Sprint(got.err), tc.read) {
+				t.Fatalf("Next of a pull no server takes = %+v, %v; want ErrSessionPullStalled naming the read's failure %q, and no deadline of the caller's", got.msg, got.err, tc.read)
+			}
+			if rig.pull.requests != tc.requests {
+				t.Fatalf("the pull sent %d requests, want %d: the first, and one after each wait that ended before two heartbeat intervals had passed since the first 503", rig.pull.requests, tc.requests)
+			}
+		})
+	}
+}
+
+// TestAPullWhoseConnectionIsLostAfterA503EndsWithTheLoss holds a pull to the loss of its connection
+// while it answers a 503: during its read of the consumer, which no server answers, and during its
+// wait before the next request, with the pull's clock held so that only the loss can end either.
+// The pull ends with ErrSessionPullReconnected, the error with which a caller starts it again, and
+// sends no request on the connection that replaced the lost one.
+func TestAPullWhoseConnectionIsLostAfterA503EndsWithTheLoss(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, session string
+		refused       error
+	}{
+		{name: "during the read of the consumer, which no server answers", session: "ses_untaken_lost_reading"},
+		{name: "during the wait before the next request", session: "ses_untaken_lost_waiting", refused: errors.New("the read of the consumer was refused")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := startUntakenPull(t, tc.session, tc.refused)
+			if tc.refused == nil {
+				testwait.UntilBeforeAnswer(t, "the pull's read of the consumer to reach the relay that withholds it", "the pull's Next", rig.answered, func() (string, bool) {
+					sent := rig.reads.Sent()
+					return fmt.Sprintf("%d reads withheld", sent), sent > 0
+				})
+			} else {
+				at := rig.beats.Now().Add(50 * time.Millisecond)
+				testwait.UntilBeforeAnswer(t, "the pull's wait after a 503 armed for "+at.Format(time.RFC3339Nano), "the pull's Next", rig.answered, armedFor(rig.beats, at))
+			}
+			if err := rig.consumers.ForceReconnect(); err != nil {
+				t.Fatalf("reconnect: %v", err)
+			}
+			got := testwait.Receive(t, "the end of the pull whose connection was lost after a 503", rig.answered)
+			if !errors.Is(got.err, ErrSessionPullReconnected) {
+				t.Fatalf("Next of a pull whose connection was lost after a 503 = %+v, %v; want ErrSessionPullReconnected", got.msg, got.err)
+			}
+			if rig.pull.requests != 1 {
+				t.Fatalf("the pull sent %d requests, want only the first, which the server answered 503", rig.pull.requests)
+			}
+		})
+	}
+}
+
+// TestAPullWhoseConnectionCameBackBeforeARenewalEndsWithoutSendingIt holds a pull to the loss of
+// its connection after its first request was delivered in full and before it sends the next one,
+// with no frame waiting for an answer, once the connection that replaced the lost one has
+// connected. nats.go would send the renewal on that connection, where the server would hold a
+// request of a pull that has ended; the pull ends with ErrSessionPullReconnected instead, the error
+// with which its caller starts it again, and sends no renewal. While NATS still reconnects, nats.go
+// refuses the renewal, which TestAJetStreamSendWhileNATSReconnectsFailsByName holds.
+func TestAPullWhoseConnectionCameBackBeforeARenewalEndsWithoutSendingIt(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_back_before_renewal"
+	agent := contracts.LegacyAgentSubject(session)
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	stored := publishStored(t, owner, agent, "delivered by the pull's first request")
+	var pull *SessionPull
+	var lose atomic.Bool
+	consumers.SetBeforeNextPull(func(string) {
+		if !lose.Load() {
+			return
+		}
+		if err := consumers.ForceReconnect(); err != nil {
+			t.Errorf("reconnect: %v", err)
+			return
+		}
+		if err := testwait.InHelper("the pull's beforeNextPull hook", "the pull's connection life to end at the reconnect, and the connection to connect again", func() bool {
+			return !lifeCurrent(pull.watch.life) && consumers.client.Connection().IsConnected()
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+	pull = pullSession(t, consumers, session)
+	requireNext(t, pull, stored, "the pull's first request asks for one message, which the stream holds")
+	lose.Store(true)
+	msg, err := pull.Next(ctx)
+	if !errors.Is(err, ErrSessionPullReconnected) {
+		t.Fatalf("Next of a pull whose connection came back before its renewal = %+v, %v; want ErrSessionPullReconnected", msg, err)
+	}
+	if pull.requests != 1 {
+		t.Fatalf("the pull counted %d requests, want only the first, which the stream answered before the loss", pull.requests)
+	}
+}
+
+type untakenPull struct {
+	consumers *SessionConsumers
+	pull      *SessionPull
+	beats     *clocktest.Fake
+	reads     *testnats.UnansweredRelay
+	answered  <-chan nextAnswer
+}
+
+func startUntakenPull(t *testing.T, session string, refused error) untakenPull {
+	t.Helper()
+	uri := testnats.URL(t)
+	reads := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("INFO", fixedName(t, session)))
+	_, consumers := sessionConsumersThrough(t, uri, reads.URL())
+	beats := clocktest.New(time.Now())
+	consumers.pullClock, consumers.pullHeartbeat = beats, time.Second
+	if refused != nil {
+		consumers.SetInfoFault(func(string) error { return refused })
+	} else {
+		reads.Arm(1 << 20)
+	}
+	pull := pullSession(t, consumers, session)
+	ctx := testwait.Context(t)
+	answered := make(chan nextAnswer, 1)
+	go func() {
+		msg, err := pull.Next(ctx)
+		answered <- nextAnswer{msg, err}
+	}()
+	return untakenPull{consumers: consumers, pull: pull, beats: beats, reads: reads, answered: answered}
+}
+
+func armedFor(beats *clocktest.Fake, at time.Time) func() (string, bool) {
+	return func() (string, bool) {
+		armed := beats.Armed()
+		return fmt.Sprintf("timers armed for %v", armed), slices.ContainsFunc(armed, at.Equal)
 	}
 }
 
