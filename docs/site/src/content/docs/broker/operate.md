@@ -238,7 +238,7 @@ its people sign in sets `BROKER_SIGNIN=off` instead, and that broker approves no
 ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)).
 
 A caller's **name** decides which of those routes its account reaches, so listing an account is
-not one authority but a choice between them. The broker knows five names: `dispatch`, which
+not one authority but a choice between them. The broker knows six names: `dispatch`, which
 reaches every route Dispatch's server calls — the approval, denial, revocation and listing
 routes, `POST /v1/oauth/revoke`, `POST /v1/oauth/introspect`, `POST /v1/oauth/introspect/batch`,
 and every operation of `POST /v1/github/app-operations`; `listener`, the Envoy listener, which
@@ -247,9 +247,11 @@ reaches the two introspection routes alone and may say there which session it is
 `token-reader`, which reaches the same two routes, for any other resource server that reads the
 broker's access tokens; `access-review`, which
 reaches `GET /v1/grant-log` alone, for the quarterly review that reads the broker's record of
-who asked for what and who said yes, and changes nothing in it; and `legion-daemond`, the Legion
+who asked for what and who said yes, and changes nothing in it; `legion-daemond`, the Legion
 daemons' service, which reaches the App operations that read the App and its installations alone
-([GitHub App operations](/legion/broker/concepts/#github-app-operations)). One name may be
+([GitHub App operations](/legion/broker/concepts/#github-app-operations)); and `group-sync`,
+which reaches `PUT /v1/groups` alone, for the sync that tells the broker every group's members
+([A group's secret](/legion/broker/concepts/#a-groups-secret)). One name may be
 listed for several accounts, as each project's daemon is. The grant log is no part of what any
 name but `access-review` carries. A listed caller on a route its
 name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming the caller and the route, and an
@@ -834,6 +836,28 @@ redirect. At start, the pod waits up to 15 seconds for its first group reads bef
 a group whose first read failed is read again at the next five-minute read of the namespace.
 Whoever may change a group's members in Workspace decides who decides that group's secrets, so an
 owner group moves that power from the secret's tags to the group.
+
+A sync outside the broker may also send the broker every group's members, the whole set at once,
+at `PUT /v1/groups`, with its own ServiceAccount token, as the caller `BROKER_API_ACCOUNTS` names
+`group-sync`, which may do nothing else:
+
+```sh
+BROKER_API_ACCOUNTS='group-sync=system:serviceaccount:example-ns:example-group-sync'
+```
+
+```json
+{"as_of": "2026-12-30T03:00:00Z", "groups": {"engineering@example.com": ["ada@example.com"]}}
+```
+
+`as_of` is when the sync read the set, and `groups` is every group's members, nested groups'
+members included. The broker keeps the set in its database, in one transaction, and answers
+`200 {"revision", "changed"}`; `409 GROUPS_OUTDATED` for a set not read after the one it holds,
+which writes nothing; `400 GROUPS_AS_OF_AHEAD` for an `as_of` more than a minute past its clock;
+and `400 GROUPS_BODY`, `400 GROUP_ADDRESS_INVALID`, `400 GROUP_MEMBERS_NULL` or
+`400 GROUP_NAMED_TWICE` for a body of another form, at most 8 MiB. Each accepted write logs
+`group members set` and each refused one `group members refused` with the set's age. No decision
+reads that set yet: who is a member of a group is still what the reader account above reads from
+Workspace, and a deployment that sends the set changes nobody's access.
 
 The broker refuses to start, naming the variable, when one is missing, malformed or out of range,
 and also while a variable it no longer reads is still set. `BROKER_DATABASE_URL` is the only
@@ -4041,6 +4065,8 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: a pending request's record is signed for another broker address; it is ended, and its session's new request replaces it request=… record_id=… new_request=… enrollment=…` | At INFO after the broker commits the cancellation of a pending request signed for another broker address. The same session asked this broker for an overlapping name. `request` and `record_id` name the cancelled request and its record. `new_request` names the request that answered the new ask, including a reused grant's request. It is empty if the enrollment cap prevented a new request. `enrollment` names the caller's enrollment. |
 | `broker: a grant's approval chain does not verify; it releases nothing grant=… record_id=… enrollment=… at=<values, airlock or reuse> reason=…` | At WARN, each time a release finds that a grant's whole approval chain no longer verifies. `at` says where: `values`, the session's own release, answered `403 GRANT_CHAIN_INVALID`; `airlock`, the airlock proxy's read of the values it swaps in, which the proxy answers the same; or `reuse`, the broker's check of a live grant it would hand back to a new request for the same names, which passes that grant over for the next newest and, with none left, asks afresh. `grant` is the grant, `record_id` the record its chain rests on, `enrollment` the enrollment that holds it, and `reason` the refusal's text, which names the link that failed. Most often that is `aud does not match`: the grant's record was signed for another `BROKER_PUBLIC_URL`, by a broker at another address that shares this database or by this broker before its public URL changed, and the grant's session, which asks here now, still holds it. A database failure during the check writes no such line, and the line holds no secret value, no token and no request object. |
 | `group members read group=<address> members=<n> result=<result>` | At INFO with `result=ok`, and at WARN otherwise: one line for each read of a group a served secret names, when a five-minute read of the namespace first names the group and once an hour after that ([A group's secret](/legion/broker/concepts/#a-groups-secret)). `members` is how many members the broker holds for the group after the read, since a failed read keeps the last good read's members. `result` names what refused a read: `no directory account` (`BROKER_DIRECTORY_ACCOUNT` is unset), `the token mint for <account> answered <code> …` with IAM's status and reason (`IAM_PERMISSION_DENIED` where the broker's identity holds no Token Creator on the reader account), or `the Directory answered <code> …` with Google's status and reason (where the reader account holds no Groups Reader role, among other causes). A group whose last `result=ok` line is more than 2 hours old admits nobody. |
+| `group members set by=group-sync revision=<n> changed=<bool> groups=<n> members=<n> added=<n> removed=<n> as_of=<time>` | At INFO: one line for each set a sync wrote at `PUT /v1/groups` ([What to run](#what-to-run)). `revision` moves only where the set changed; `added` and `removed` count the memberships the write added and took away. No decision reads that set yet, so the line says nothing about who a group admits. |
+| `group members refused by=group-sync as_of=<time> held_as_of=<time> age=<duration>` | At WARN: a set no newer than the one the broker holds, refused `409 GROUPS_OUTDATED`, with how old it was. |
 | `group approval lapsed grant=… record_id=… secret=<NAME>,… decider=<login> group=<address> reason="decider is not a member now" at=<values, airlock or reuse>` | At WARN, each time a release or a reuse refuses a grant that a member of a group approver decided, because the group does not admit that member now. Where the group is stale or was never read, it is a lapsed grant: the session is answered `GRANT_NOT_LIVE`, and no other line is written. Where the group was read in the last 2 hours and does not list the member, the approval chain is broken: `broker: a grant's approval chain does not verify` is written beside this line, and the session is answered `403 GRANT_CHAIN_INVALID`. `at` says where, as on that line. |
 | `broker: released a grant grant=… request=… enrollment=… names=[<NAME> …] reason=<reason> call_reason=<reason> command=[<argument> …]` | At INFO, once for each release of a grant, after its `grant.used` audit row is written: what each grant was spent on, and why. `reason` is the reason the grant's request gave. A session's release adds `call_reason`, the `--reason` its own call gave, where that differs from the grant's: a session that asks again for secrets it holds a live grant of gets that grant back, and its new reason is in no request. The broker drops the characters a request's reason may not hold and cuts it to 400 characters. A session's release also adds `command`, the argument vector the `agent-secrets NAME -- <command>` form said the release starts: its first 32 arguments, each cut to 256 bytes. What the cut of a GitHub profile's permissions left out is not in this line: each entry has a line of its own (`broker: a profile's permission was left out …`, above). In the cut command the broker replaces with `[redacted]` each secret it can name: each value of eight bytes or more that the release handed out, each string of eight bytes or more inside a stored JSON value, each token inside a document a minter made, each placeholder of a name the airlock holds back, and every GitHub token, AWS access key id, Google OAuth access token, Slack token of any `xox` prefix, Tailscale or Anthropic key or token, Dispatch agent token (`dsp_`), PEM private key and signed JWT that starts with `eyJ`, wherever it came from; an argument the cut ended loses any end that starts one of them, and with it other base64 text that starts with `eyJ` and runs to the cut. **A secret of no such kind — a value from another store, a password typed in, a value shorter than eight bytes — is logged as the session typed it, so pass secrets in the command's environment, as the exec form does, and never on its command line.** `call_reason` and `command` are the session's own word, which the broker records and does not check, and a client from before the fields names neither, which logs an empty `command`. The airlock proxy's release of a grant writes `airlock=true` in their place, since it starts no command. The `grant.used` row's `detail` holds the same fields, and `GET /v1/grant-log` answers that detail to every account with the power to read the grant log. While a client of this version meets a broker from before these fields, that broker refuses each release once with `400 INVALID_NARROWING` naming the unknown field, and the client sends it again without them: the older broker writes a `broker: answer refused … code=INVALID_NARROWING` line and counts `broker_answers_total{outcome="refused",code="INVALID_NARROWING"}` for each, which is expected until the broker is rolled. |
 | `broker: an enrollment took a session name from the account paired with its own session=<session> from=<principal> to=<principal> enrollment=<id>` | At WARN, once the enrollment has committed: a pod of an account `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the name's holder enrolled under that name while the holder's claim on it had not run out (90 days past its last lease or token), and took the name. `from` is the holder and `to` the enrolling pod's account, each a principal, `account:` and the service account. Where a login of the same account enrolled both pods, the enrollment also took what the holder's enrollments of that name held: their grants, pending requests and withheld names ([Concepts](/legion/broker/concepts/#requests-and-grants)). The line alone does not say that anything moved: where another daemon's login enrolled the new pod, the line is written and nothing moves, and the old enrollment keeps what it holds, dormant, until `BROKER_SESSION_CARRY_SECONDS` runs out or a pod its own daemon's login enrols takes it. It is expected while a deployment moves its pods to another account; outside such a move it is a pod of one account of a pair taking a session of the other's. |
