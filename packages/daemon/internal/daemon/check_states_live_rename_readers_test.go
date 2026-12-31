@@ -28,8 +28,8 @@ func init() {
 const statesOrderName = "`" + statesMergeOrderCheck + "`"
 
 var statesMergerWindowRead = []string{
-	"If the base requires " + statesOrderName + ",",
-	"read the newest " + statesOrderName + " run for the head",
+	"If the base requires the merge window's check, " + statesOrderName + " or `" + statesMergeWindowCheck + "`,",
+	"read the latest " + statesOrderName + " run for the head",
 	"from the required App, or any App if the rule names none.",
 	"Wait to merge if the read fails or the check has not passed.",
 	"An advisory check adds no gate.",
