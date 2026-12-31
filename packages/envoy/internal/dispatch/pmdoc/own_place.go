@@ -11,12 +11,11 @@ import (
 )
 
 // PlaceRow is what the row of a comment, a suggestion or an ask says of the text it stands on:
-// its mark, the quote it holds, the id of the block it names, or "" where it names none, and whether it is an orphan.
+// its mark, the quote it holds and the id of the block it names, or "" where it names none.
 type PlaceRow struct {
-	Mark     MarkRef
-	Quote    string
-	BlockID  string
-	Orphaned bool
+	Mark    MarkRef
+	Quote   string
+	BlockID string
 }
 
 // OwnPlace is the one text of a document on which a comment, a suggestion or an ask stands.
@@ -89,36 +88,17 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.blocksNamed
 // document where the row names no block that stands, or of the one textblock that holds it all.
 // Where marked text stands in two blocks of the named id, only the first of the three counts.
 // A place outside the named block that does not contain the quote is not the row's own while the named block holds the quote.
-// An orphan's own place contains its quote or a word of it, or is a part of the quote, unless its mark inserts text.
 func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 	place, found, err := f.find(row)
 	if err != nil || !found {
 		return OwnPlace{}, false, err
 	}
 	if !place.quoted {
-		if row.Orphaned && !place.Attrs.InsertsText() && !recallsQuote(place.Quote, row.Quote) {
-			return OwnPlace{}, false, nil
-		}
 		if left, err := f.quoteLeftBehind(row, place.Range); err != nil || left {
 			return OwnPlace{}, false, err
 		}
 	}
 	return place.OwnPlace, true, nil
-}
-
-// InsertsText reports whether the mark is that of a suggestion to insert the text it stands on.
-func (a MarkAttrs) InsertsText() bool {
-	suggestion, suggests := a.Core.(SuggestionMarkAttrs)
-	return suggests && suggestion.Kind.Value() == "insert"
-}
-
-func recallsQuote(marked, quote string) bool {
-	if strings.Contains(quote, marked) {
-		return true
-	}
-	betweenWords := func(char rune) bool { return !unicode.IsLetter(char) && !unicode.IsDigit(char) }
-	words := strings.FieldsFunc(quote, betweenWords)
-	return slices.ContainsFunc(strings.FieldsFunc(marked, betweenWords), func(word string) bool { return slices.Contains(words, word) })
 }
 
 func (f *PlaceFinder) quoteLeftBehind(row PlaceRow, place Range) (bool, error) {

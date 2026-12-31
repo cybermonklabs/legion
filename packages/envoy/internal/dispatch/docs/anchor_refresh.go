@@ -58,7 +58,7 @@ var (
 	})
 	unplacedClosedRowsQuery = anchorTablesUnion(func(target anchorTarget) string {
 		return fmt.Sprintf(`%s and not (%s) and anchor->>'block_id' is null and not anchor ? 'cleared_block_id'
-					and (anchor->>'mark_id' = any($2::text[]) or (anchor->>'orphaned')::boolean and anchor->>'mark_id' = any($3::text[]))`, target.anchoredOn(), target.open)
+					and anchor->>'mark_id' = any($2::text[])`, target.anchoredOn(), target.open)
 	})
 )
 
@@ -124,7 +124,9 @@ func (s *Service) anchoredMarks(ctx context.Context, tx batchSender, artifactID 
 	b.Queue(closedAnchoredRowsQuery, artifactID, closing, reopening).Query(scanAnchoredRows("closed", true, &closedRows))
 	if len(cleared) > 0 {
 		b.Queue(clearedClosedRowsQuery, artifactID, cleared).Query(scanAnchoredRows("cleared closed", true, &clearedRows))
-		b.Queue(unplacedClosedRowsQuery, artifactID, unplaced, cleared).Query(scanAnchoredRows("unplaced closed", true, &unplacedRows))
+	}
+	if len(unplaced) > 0 {
+		b.Queue(unplacedClosedRowsQuery, artifactID, unplaced).Query(scanAnchoredRows("unplaced closed", true, &unplacedRows))
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return nil, nil, err
@@ -355,9 +357,9 @@ func anchorMarkIDs(tree *pmdoc.Node) []string {
 }
 
 type anchorPlace struct {
-	marked, found, stands bool
-	quote                 string
-	at                    pmdoc.RangeBlock
+	marked, found bool
+	quote         string
+	at            pmdoc.RangeBlock
 }
 
 func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPlaces) ([]anchorPlace, map[string]struct{}, error) {
@@ -373,11 +375,10 @@ func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPla
 	var ranges []pmdoc.Range
 	var at []int
 	for index, row := range rows {
-		attrs, marked := finder.Marked(row.Mark)
-		if !marked {
+		if _, marked := finder.Marked(row.Mark); !marked {
 			continue
 		}
-		places[index].marked, places[index].stands = true, !row.Orphaned || attrs.InsertsText()
+		places[index].marked = true
 		if settled.leftInDoubt(marks[index]) {
 			continue
 		}
@@ -386,7 +387,7 @@ func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPla
 			return nil, nil, documentSchemaError(err)
 		}
 		if found {
-			places[index].found, places[index].stands, places[index].quote = true, true, anchorQuote(place.Quote)
+			places[index].found, places[index].quote = true, anchorQuote(place.Quote)
 			ranges, at = append(ranges, place.Range), append(at, index)
 		}
 	}
@@ -456,7 +457,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 			record = markRecord{kind: markUnknown}
 		}
 		if !mark.closed {
-			refreshed.Orphaned = doubtful || !place.stands
+			refreshed.Orphaned = doubtful || !place.marked
 			if place.found && !refreshing.quoteStays {
 				refreshed.Quote = record.quote
 			}
