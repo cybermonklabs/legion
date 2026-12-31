@@ -158,7 +158,7 @@ fn a_left_file_written_in_place_right_before_it_goes_stays() {
     assert_eq!(scratch.read("out/q"), "the same");
     arm(Armed {
         from: "/out/q",
-        to: ".incremental-goes-",
+        to: "/.incremental-",
         then: |at| {
             // No panic here: this runs inside `rename`, which can not unwind.
             if let Ok(mut file) = fs::OpenOptions::new().write(true).open(at) {

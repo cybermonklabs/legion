@@ -5767,9 +5767,9 @@ impl<'a> Engine<'a> {
                 let began = SystemTime::now();
                 let did = match one.whole {
                     Some(_) => self.clear(one),
-                    None => self.set_aside(one).map(|to| {
-                        let is_aside = to.is_some();
-                        aside.extend(to.map(|to| (unit.as_str(), one, to)));
+                    None => self.set_aside(one).map(|set| {
+                        let is_aside = set.is_some();
+                        aside.extend(set.map(|set| (unit.as_str(), one, set)));
                         is_aside
                     }),
                 };
@@ -5793,35 +5793,42 @@ impl<'a> Engine<'a> {
                 round.map(|(unit, (_, outputs))| (unit, Some(outputs))).collect();
             self.whose_now(&aside, &now, comes, true)
         };
-        self.take_aside(&aside, whys);
+        self.take_aside(aside, whys);
     }
 
-    /// Sets this file aside, under another name in its directory, where it is still as the result left it: from then on it is gone
-    /// for everybody. Gives that name. Nothing that was found before says whose it is in that moment: a link to it can have come
-    /// from the place of an output since. So that is asked once more, now that nothing can come any more ([`Engine::whose_now`]),
-    /// and the file goes for good, or comes back ([`Engine::take_aside`]). An engine that is killed in between leaves it beside.
-    fn set_aside(&mut self, one: &Leftover) -> std::io::Result<Option<PathBuf>> {
+    /// Sets this file aside, under a name of its own in its directory, where it is still as the result left it: from then on it is
+    /// gone for everybody ([`away::set_aside`]). Nothing that was found before says whose it is in that moment: a link to it can
+    /// have come from the place of an output since. So that is asked once more, now that nothing can come any more
+    /// ([`Engine::whose_now`]), and the file goes for good, or comes back ([`Engine::take_aside`]). An engine that is killed in
+    /// between leaves a note, by which the next one puts it back.
+    fn set_aside(&mut self, one: &Leftover) -> std::io::Result<Option<away::Aside>> {
         self.forget_looks_at(one);
-        if !self.is_as_left(&one.path, &one.content) {
+        // This look comes first: what the second one finds as it was left is what may go.
+        let there = self.world.stands(&one.at);
+        let is_it = there.content.as_ref() == Some(&one.content) || one.at.is_symlink();
+        if !is_it || !self.is_as_left(&one.path, &one.content) {
             return Ok(None);
         }
-        let (Some(dir), Some(name)) = (one.at.parent(), one.at.file_name()) else { return Ok(None) };
-        let to = dir.join(format!(".{}.incremental-goes-{}", name.to_string_lossy(), std::process::id()));
-        if fs::symlink_metadata(&to).is_ok() {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} is there", to.display())));
-        }
-        let (write, beside) = (self.writes_at(&one.at), self.writes_at(&to));
-        let moved = fs::rename(&one.at, &to);
+        let write = self.writes_at(&one.at);
+        let set = away::set_aside(&one.at, &self.store.halves(), there);
         self.world.wrote(write);
-        self.world.wrote(beside);
-        moved.map(|()| Some(to))
+        match set {
+            Ok(set) => {
+                let beside = self.writes_at(set.path());
+                self.world.wrote(beside);
+                Ok(Some(set))
+            }
+            // Somebody took it away meanwhile.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Why each of these files that were set aside may be somebody's now, or nothing where it is nobody's: each output that somebody
     /// has is compared with them once more, by the place of each, which a link to it names as well as the file itself.
     fn whose_now(
         &self,
-        aside: &[(&str, &Leftover, PathBuf)],
+        aside: &[(&str, &Leftover, away::Aside)],
         now: &BTreeMap<&str, Option<&BTreeMap<String, Kept>>>,
         comes: impl Fn(&str) -> bool,
         links_go: bool,
@@ -5837,34 +5844,25 @@ impl<'a> Engine<'a> {
         aside.iter().map(|(_, one, _)| left.why_not_nobodys(&one.at)).collect()
     }
 
-    /// Takes away each file that was set aside where nobody has it now either, and puts back each other one, unless something else
-    /// came to its place meanwhile: then it stays beside that. Gives the units of those that went. The look that found a file as
-    /// the result left it came before it was set aside, and somebody can have written to it in between: so it goes only where it
-    /// is still so, beside, where nobody else can name it.
-    fn take_aside(&mut self, aside: &[(&str, &Leftover, PathBuf)], whys: Vec<Option<String>>) -> Vec<String> {
+    /// Takes away each file that was set aside where nobody has it now either, and where it is still as the result left it there,
+    /// where nobody else can name it ([`away::Aside::take_away`]). Each other one goes back to its place, unless something else came
+    /// there meanwhile: then it stays beside that as NAME.saved-N, and a line names it ([`tell_beside`]). Gives the units of those
+    /// that went.
+    fn take_aside(&mut self, aside: Vec<(&str, &Leftover, away::Aside)>, whys: Vec<Option<String>>) -> Vec<String> {
         let mut went = Vec::new();
-        for ((unit, one, to), why) in aside.iter().zip(whys) {
-            let why = why.or_else(|| (!is_aside_as_left(to, &one.content)).then(|| "it changed as it went".to_owned()));
-            let (write, beside) = (self.writes_at(&one.at), self.writes_at(to));
-            let done = match why {
-                None => fs::remove_file(to).map(|()| None),
-                Some(why) => match fs::hard_link(to, &one.at) {
-                    Ok(()) => fs::remove_file(to).map(|()| Some(why)),
-                    Err(error)
-                        if error.kind() != std::io::ErrorKind::AlreadyExists
-                            && fs::symlink_metadata(&one.at).is_err() =>
-                    {
-                        fs::rename(to, &one.at).map(|()| Some(why))
-                    }
-                    Err(error) => Err(error),
-                },
+        for ((unit, one, set), why) in aside.into_iter().zip(whys) {
+            let (write, beside) = (self.writes_at(&one.at), self.writes_at(set.path()));
+            let outcome = match &why {
+                None => set.take_away(),
+                Some(_) => Ok(set.back()),
             };
             self.world.wrote(write);
             self.world.wrote(beside);
-            match done {
-                Ok(None) => went.push((*unit).to_owned()),
-                Ok(Some(why)) => self.tell_that_stays(unit, &one.at, &why),
-                Err(error) => self.tell_that_stays(unit, to, &error.to_string()),
+            match outcome {
+                Ok(away::Outcome { done: true, .. }) => went.push(unit.to_owned()),
+                Ok(away::Outcome { beside: Some(saved), .. }) => tell_beside(self.world.root(), &one.at, &saved),
+                Ok(_) => self.tell_that_stays(unit, &one.at, why.as_deref().unwrap_or("it changed as it went")),
+                Err(error) => self.tell_that_stays(unit, &one.at, &error.to_string()),
             }
         }
         went
@@ -5923,7 +5921,7 @@ impl<'a> Engine<'a> {
         }
         if !aside.is_empty() {
             let whys = self.whose_now(&aside, &now, |_| false, false);
-            for unit in self.take_aside(&aside, whys) {
+            for unit in self.take_aside(aside, whys) {
                 went += 1;
                 self.cleared.insert(unit);
             }
@@ -7949,21 +7947,6 @@ fn in_dir(path: &Below, below: &Path) -> Below {
     let below = Path::new(&path.path).join(below);
     // A path that is joined with nothing gets a slash at its end.
     Below { path: below.components().collect::<PathBuf>().to_string_lossy().into_owned(), ..path.clone() }
-}
-
-/// Whether the file or the link at `to`, which was set aside ([`Engine::set_aside`]), is still as a result left it: `content`.
-fn is_aside_as_left(to: &Path, content: &str) -> bool {
-    let Ok(there) = fs::symlink_metadata(to) else { return false };
-    let found = match world::kind_of(content).0 {
-        world::Kind::Link if there.is_symlink() => {
-            fs::read_link(to).map(|link| world::link_content(link.as_os_str().as_bytes()))
-        }
-        world::Kind::Link | world::Kind::Tree => return false,
-        // As where it was ([`Engine::is_as_left`]): a link to the host's copy of the content counts as the file.
-        _ if fs::metadata(to).is_ok_and(|there| there.is_file()) => world::content(to, &mut |object| object.digest()),
-        _ => return false,
-    };
-    found.is_ok_and(|found| found == content)
 }
 
 /// Gives all that is in this directory, each by its path below it: the directories in it and what is no directory.
