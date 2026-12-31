@@ -2212,17 +2212,21 @@ func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot) bool {
 	})
 }
 
-func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot) (claim.Role, []dispatch.WorkflowTaskSlot) {
+func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, head string) (claim.Role, []dispatch.WorkflowTaskSlot) {
 	definitions := make(map[string]string, len(snapshot.Plan.Tasks))
 	for _, task := range snapshot.Plan.Tasks {
 		definitions[task.ID] = task.Role
 	}
 	held := make(map[claim.Role][]dispatch.WorkflowTaskSlot)
 	for _, slot := range snapshot.Tasks {
-		if !slot.Cancelled {
-			role := claim.Role(cmp.Or(slot.Role, definitions[slot.ID]))
-			held[role] = append(held[role], slot)
+		if slot.Cancelled {
+			continue
 		}
+		role := taskRuntimeRole(cmp.Or(slot.Role, definitions[slot.ID]))
+		if role == claim.RoleImplementer && (!taskWorkCanBeHead(snapshot, slot, head) || taskCheckerDelivers(snapshot, slot)) {
+			continue
+		}
+		held[role] = append(held[role], slot)
 	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
 		if len(held[role]) > 0 {
@@ -2230,6 +2234,32 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot) (claim.Role, 
 		}
 	}
 	return claim.RoleArchitect, nil
+}
+
+// taskCheckerDelivers reports whether the slot's work does not merge separately and a checker that attests it merges
+// it. That work has no implementer of its own: Dispatch starts no fix of it for a CI failure, and the checker hears.
+func taskCheckerDelivers(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) bool {
+	at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == slot.ID })
+	if at < 0 || !verificationTaskNonmerging(snapshot, snapshot.Plan.Tasks[at], slot.Key) {
+		return false
+	}
+	return slices.ContainsFunc(snapshot.Plan.Tasks, func(checker dispatch.WorkflowTask) bool {
+		return !verificationBranchProducer(checker) && checker.ChildIssue == "" && checker.Merges != nil && *checker.Merges &&
+			slices.Contains(checker.Attests, slot.ID)
+	})
+}
+
+// taskWorkCanBeHead reports whether the slot's work can be the failing head: its task has not started, its current
+// attempt still runs, or that attempt reported the head. An implementer that reported another commit has finished,
+// and the head is work it does not hold, such as a checker's edit on the way to merging the implementer's input: the
+// failure has no implementer, so it goes to the checker or else the architect rather than reopening the input.
+func taskWorkCanBeHead(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, head string) bool {
+	at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == slot.Attempt })
+	if slot.Attempt == "" || at < 0 {
+		return true
+	}
+	reported := snapshot.Attempts[at].Report
+	return reported == nil || reported.Commit == "" || strings.EqualFold(reported.Commit, head)
 }
 
 func (w *workflowRuntime) taskCheckFailureLaunch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot) (claim.Token, error) {
@@ -2267,7 +2297,7 @@ func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx
 }
 
 func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) error {
-	role, slots := taskCheckFailureRecipient(snapshot)
+	role, slots := taskCheckFailureRecipient(snapshot, pull.Head)
 	launched, err := w.taskCheckFailureLaunch(ctx, snapshot, slots)
 	if err != nil {
 		return err
