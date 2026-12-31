@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -307,7 +308,7 @@ func compactionLeased(t *testing.T, database *store.Store) bool {
 	if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_locks
 		where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int::oid and objid = hashtext($2)::oid
 			and database = (select oid from pg_database where datname = current_database()))`,
-		duty.LeaseNamespace, BlockTextCompactionLease).Scan(&leased); err != nil {
+		advisorystore.LeaseNamespace, BlockTextCompactionLease).Scan(&leased); err != nil {
 		t.Fatal(err)
 	}
 	return leased
