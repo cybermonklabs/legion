@@ -108,6 +108,15 @@ def settle(root: pathlib.Path, store: pathlib.Path, version: str = "1") -> list[
     return host.ran
 
 
+def look(root: pathlib.Path, store: pathlib.Path, version: str = "1") -> None:
+    """One look of the plug-in `host` of `version`, as a status: it runs nothing."""
+    root.mkdir(parents=True, exist_ok=True)
+    _module().settle(
+        does_run=False, store=str(store), root=str(root), wanted=[], jobs=1, watch=False, given=[], accepted=[],
+        command=[], name="host", version=version, host=Host(root), loaded=[], loaded_since=(0, time.time_ns()),
+    )  # fmt: skip
+
+
 def _counts(profile: pathlib.Path) -> dict[str, int]:
     """The counts of the engine's last profile line: what this process counted so far."""
     lines = profile.read_text().splitlines() if profile.exists() else []
@@ -167,7 +176,9 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
     """Runs STEPS in this process, on the project `where/root` and the store `where/store`:
     `in TEXT` writes `in`; `says` lets the host ask a question of its own from then on; `settle` runs; `other VERSION` runs once in another process, as that version of the plug-in;
     `asked` asks what the newest record of `u0` asked; `answered` gives every record of `u0` and of `u1` with its answers
-    (`answered`); `readers` calls all else that only reads the store (`_readers`); `collect AGE NEWEST` collects the store; `remove` removes the
+    (`answered`); `readers` calls all else that only reads the store (`_readers`); `look` looks as a status does, and runs nothing;
+    `noted` gives what `noted` says of `u0` and `u1`; `collect AGE NEWEST` collects the store; `other-collect AGE NEWEST` does
+    that in another process; `remove` removes the
     store; `hold SECONDS` lets another process hold the lock of the writers of records for so long, once it has it;
     `cd DIR` goes into `where/DIR`; `store PATH` names the store by PATH from then on, from the directory of the process;
     `link NAME TARGET` makes `where/NAME` a link to `where/TARGET`, or turns it there. For
@@ -223,6 +234,10 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
             )
         elif kind == "asked":
             said.append({"asked": _module().asked(str(store), ["u0"]).get("u0")})
+        elif kind == "look":
+            look(root, store)
+        elif kind == "noted":
+            said.append({"noted": _module().noted(str(store), "said", ["u0", "u1"])})
         elif kind == "answered":
             said.append({"answered": _module().answered(str(store), ["u0", "u1"])})
         elif kind == "readers":
@@ -230,6 +245,15 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
         elif kind == "collect":
             age, newest = rest.split()
             _module().collect(str(store), int(age), int(newest))
+        elif kind == "other-collect":
+            age, newest = rest.split()
+            program = f"import test_store_stays_open as t; t._module().collect({str(store)!r}, {int(age)}, {int(newest)})"
+            env = {
+                name: value
+                for name, value in os.environ.items()
+                if name != "INCREMENTAL_PROFILE"
+            }
+            subprocess.run([sys.executable, "-c", program], env=env, check=True, capture_output=True)
         elif kind == "remove":
             shutil.rmtree(store)
         elif kind == "cd":
@@ -531,3 +555,29 @@ def test_a_path_through_a_link_names_the_store_that_the_link_leads_to_now(
     steps = ["cd .", "store l/store", "link l s2", "in 1", "other 1", "link l s1"]
     steps += ["in 2", "settle", "link l s2", "asked", "in 3", "settle"]
     _names_the_store_there(tmp_path, steps, "s1", "s2")
+
+
+def test_noted_after_a_look_says_what_another_process_wrote_since(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A look, as a status, then `noted`. Then another process writes a record, and `noted` says that one; then another
+    process collects the store, and `noted` says what a process that opens the store anew says."""
+    steps = ["says", "in 1", "other 1", "look", "noted", "in 2", "other 1", "noted"]
+    steps += ["other-collect 0 1", "noted"]
+    one, two, three = _session(tmp_path, steps)
+
+    assert one["noted"] == {"u0": "1"}, one
+    assert two["noted"] == {"u0": "2"}, ("the record that the other process wrote", two)
+    [anew] = _session(tmp_path, ["noted"])
+    assert three == anew, ("a process that opens the store is the control", three, anew)
+
+
+def test_noted_after_a_look_takes_the_store_of_the_look(tmp_path: pathlib.Path) -> None:
+    """After a look, `noted` takes the store that the look read, and reads no file of records again. The last run is in a store
+    of its own and only gives the counts."""
+    steps = ["says", "in 1", "other 1", "in 2", "other 1", "look", "noted"]
+    steps += [f"store {tmp_path / 'apart'}", "settle"]
+    noted, last = _session(tmp_path, steps)
+
+    assert noted["noted"] == {"u0": "2"}, noted
+    assert last["kept"] == 1 and last["read"] == 0, last
