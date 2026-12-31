@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
@@ -102,9 +107,12 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	}
 
 	useStdin(t, "shh2")
-	_, stderr, code = runSecretOn(t, stores, "set", "SCRATCH_TEST")
+	stdout, stderr, code = runSecretOn(t, stores, "set", "SCRATCH_TEST")
 	if code != 0 {
 		t.Fatalf("set: exit %d, stderr %q", code, stderr)
+	}
+	if !slices.Contains(strings.Split(stdout, "\n"), "version: projects/100000000001/secrets/agent-secrets-scratch-test/versions/2") {
+		t.Errorf("set stdout = %q; want the exact Secret Manager version it wrote", stdout)
 	}
 
 	stdout, stderr, code = runSecretOn(t, stores, "retag", "SCRATCH_TEST", "--tier", "human")
@@ -145,6 +153,140 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	}
 	if strings.Contains(stdout, "deleted:") {
 		t.Fatalf("show after restore still shows deleted: %q", stdout)
+	}
+}
+
+// Not parallel: the test sets process environment and provides stdin to the command.
+func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
+	const id = testGCPPrefix + "app-key"
+	for _, row := range []struct {
+		name, confirmedVersion, diagnostic string
+		supportsVersion                    bool
+		wantWrites, wantExit               int
+		targetChange                       string
+	}{
+		{name: "match", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1},
+		{name: "another version", confirmedVersion: id + "/versions/3", diagnostic: "broker confirmed", supportsVersion: true, wantWrites: 1, wantExit: 1},
+		{name: "no version", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1},
+		{name: "old broker", diagnostic: "broker does not support", wantExit: 1},
+		{name: "target-bound match", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, targetChange: "match"},
+		{name: "first write", confirmedVersion: id + "/versions/1", supportsVersion: true, wantWrites: 1, targetChange: "empty"},
+		{name: "different recorded owner", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "owner"},
+		{name: "different Google sign-in", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "sign-in"},
+		{name: "different App", diagnostic: "App ID changed", supportsVersion: true, wantExit: 1, targetChange: "app"},
+		{name: "different person", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "person"},
+		{name: "different resource", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "resource"},
+		{name: "different versions", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "versions"},
+		{name: "unknown versions", diagnostic: "version history is unknown", supportsVersion: true, wantExit: 1, targetChange: "unknown"},
+		{name: "unknown creation time", diagnostic: "creation time is unknown", supportsVersion: true, wantExit: 1, targetChange: "no-creation"},
+		{name: "no replacement decision", diagnostic: "owner must authorize replacement", supportsVersion: true, wantExit: 1, targetChange: "no-replace"},
+		{name: "empty target path", diagnostic: "requires --confirm-version and a target file", supportsVersion: true, wantExit: 2, targetChange: "empty-path"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			isolateChain(t)
+			value := policytest.TypeValue(policy.TypeGitHubApp)
+			created := time.Now().UTC()
+			if row.targetChange == "no-creation" {
+				created = time.Time{}
+			}
+			fake := gcptest.NewFake(map[string]gcptest.Stored{id: {
+				Annotations: map[string]string{
+					policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent,
+					policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: policytest.FixtureGitHubOwners,
+				},
+				ReplicationKey: testKMSKeyName, VersionKey: testKMSKeyName,
+				State: secretmanagerpb.SecretVersion_ENABLED, Value: []byte(value),
+				Created:   created,
+				NoVersion: row.targetChange == "empty",
+			}})
+			stores := newTestStores(t)
+			gcptest.UseFake(t, &stores.gcp, fake)
+			login := "ada@example.com"
+			if row.targetChange == "sign-in" {
+				login = "grace@example.com"
+			}
+			gcptest.UseIdentity(t, &stores.gcp, "authorized_user", login)
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{
+					"store": gcp.Name, "secrets_prefix": testGCPPrefix, "secret_type_tag": true,
+					"gcp_project": testGCPProject, "kms_key_name": testKMSKeyName, "secret_version_readback": row.supportsVersion,
+				})
+			})
+			mux.HandleFunc("POST /v1/secrets/APP_KEY/reread", func(w http.ResponseWriter, r *http.Request) {
+				if proofEID(r) != testEnrollmentID {
+					t.Error("version confirmation request carried no enrollment proof")
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				writeJSON(w, map[string]any{"name": "APP_KEY", "served": true, "type": policy.TypeGitHubApp, "version": row.confirmedVersion})
+			})
+			broker := httptest.NewServer(mux)
+			t.Cleanup(broker.Close)
+			t.Setenv("AGENT_SECRETS_URL", broker.URL)
+			t.Setenv("AGENT_SECRETS_KEY_DIR", newKeyDir(t))
+			args := []string{"set", "APP_KEY", "--confirm-version"}
+			if row.targetChange == "empty-path" {
+				args = append(args, "--expect-app-key-target=")
+			} else if row.targetChange != "" {
+				show, stderr, code := runSecretOn(t, stores, "show", "APP_KEY", "--json")
+				if code != 0 {
+					t.Fatalf("show exited %d: %s", code, stderr)
+				}
+				var target map[string]any
+				if err := json.Unmarshal([]byte(show), &target); err != nil {
+					t.Fatal(err)
+				}
+				target["app_id"] = "123456"
+				target["replace"] = row.targetChange != "empty"
+				switch row.targetChange {
+				case "empty":
+					if versions, ok := target["versions"].(map[string]any); !ok || len(versions) != 0 {
+						t.Errorf("show returned %q; want an explicit empty versions object", show)
+					}
+				case "owner":
+					target["owner"] = "grace@example.com"
+				case "app":
+					target["app_id"] = "654321"
+				case "person":
+					target["name"] = "APP_OTHER"
+				case "resource":
+					target["secret_name"] = testGCPPrefix + "app-other"
+				case "versions":
+					target["versions"] = map[string][]string{"1": {"DISABLED"}}
+				case "unknown":
+					delete(target, "versions")
+				case "no-creation":
+					delete(target, "created")
+				case "no-replace":
+					target["replace"] = false
+				}
+				path := filepath.Join(t.TempDir(), "target.json")
+				body, err := json.Marshal(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, body, 0600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--expect-app-key-target", path)
+			}
+			useStdin(t, value)
+
+			stdout, stderr, code := runSecretOn(t, stores, args...)
+			if code != row.wantExit || !strings.Contains(stderr, row.diagnostic) {
+				t.Errorf("set exit %d, stderr %q; want exit %d with %q", code, stderr, row.wantExit, row.diagnostic)
+			}
+			fake.Mu.Lock()
+			writes := fake.Calls["AddSecretVersion"]
+			fake.Mu.Unlock()
+			if writes != row.wantWrites {
+				t.Errorf("AddSecretVersion called %d times; want %d", writes, row.wantWrites)
+			}
+			if row.wantExit == 0 && !slices.Contains(strings.Split(stdout, "\n"), "broker version: "+row.confirmedVersion) {
+				t.Errorf("set stdout = %q; want the version the broker answered", stdout)
+			}
+		})
 	}
 }
 

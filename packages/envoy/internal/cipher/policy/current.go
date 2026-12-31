@@ -910,6 +910,41 @@ func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
 	return c.refresh(ctx, name, secretstore.ReadOptions{})
 }
 
+// VersionReadback reports whether the store identifies the version returned with a value.
+func (c *Current) VersionReadback() bool {
+	_, ok := c.loader.Store.(secretstore.VersionedReader)
+	return ok
+}
+
+// ConfirmedVersion returns the version a fresh payload read verifies against the served policy.
+func (c *Current) ConfirmedVersion(ctx context.Context, name string, lk Lookup) string {
+	reader, ok := c.loader.Store.(secretstore.VersionedReader)
+	if !ok || !lk.Served || lk.version == "" {
+		return ""
+	}
+	_, source, _, err := ParseTypeSource(lk.Secret.Source)
+	if err != nil {
+		return ""
+	}
+	c.loader.StoreReads.Inc(readValue)
+	_, version, err := reader.ReadVersion(ctx, source, lk.version, secretstore.ReadOptions{})
+	if err != nil || c.lock(ctx) != nil {
+		return ""
+	}
+	defer c.unlock()
+	set := c.Get()
+	served, ok := set.Secrets[name]
+	if !ok || served.Source != lk.Secret.Source || set.ValueVersion(name) != lk.version {
+		return ""
+	}
+	stored, _ := rereadSource(set.profiles, name)
+	state := c.values[stored]
+	if state == nil || state.refused || state.decoded != state.listed || state.decoded.version != lk.version {
+		return ""
+	}
+	return version
+}
+
 // RefreshUnserved is RefreshOne for a name a session asked for that the live policy does not
 // serve, the requests miss path's reread: the same reread and merge, with the store let answer
 // its last List, whatever its age (secretstore.ReadOptions.FromLastList). Any session
@@ -1347,7 +1382,7 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 	outcomes := make([]valueOutcome, 0, len(reads))
 	for _, read := range reads {
 		c.loader.StoreReads.Inc(readValue)
-		value, err := c.loader.Store.Read(ctx, read.source, secretstore.ReadOptions{})
+		value, err := c.readValue(ctx, read)
 		if err != nil && ctx.Err() != nil {
 			cut = ctx.Err()
 			break
@@ -1405,6 +1440,15 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		c.publish(c.withhold(), first)
 	}
 	return cut
+}
+
+func (c *Current) readValue(ctx context.Context, read valueRead) (string, error) {
+	opts := secretstore.ReadOptions{}
+	if reader, ok := c.loader.Store.(secretstore.VersionedReader); ok {
+		value, _, err := reader.ReadVersion(ctx, read.source, read.key.version, opts)
+		return value, err
+	}
+	return c.loader.Store.Read(ctx, read.source, opts)
 }
 
 // decode decodes value, read for read, under its type (DecodeValue), and checks a value that

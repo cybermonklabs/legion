@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -134,6 +137,91 @@ func TestRereadServesANewSecretAndDropsADeletedOne(t *testing.T) {
 	if r := decode[wireReread](t, body); status != http.StatusOK || r.Served || r.Reason != policy.ReasonAbsent {
 		t.Fatalf("a dotted name no secret carries: %d %s, want 200 absent", status, body)
 	}
+}
+
+func TestSignedRereadConfirmsOnlyTheValidatedSecretManagerVersion(t *testing.T) {
+	t.Parallel()
+	const prefix = "projects/000000000000/secrets/agent-secrets-"
+	const id = prefix + "app-key"
+	fixture := gcptest.Stored{
+		Annotations: map[string]string{
+			policy.TagOwner: testApprover, policy.TagTier: policy.TierAgent,
+			policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: policytest.FixtureGitHubOwners,
+		},
+		ReplicationKey: gcpKeyName, VersionKey: gcpKeyName,
+		State: secretmanagerpb.SecretVersion_ENABLED,
+		Value: []byte(policytest.TypeValue(policy.TypeGitHubApp)),
+	}
+	fake := gcptest.NewFake(map[string]gcptest.Stored{id: fixture})
+	store := &staleVersionListing{Store: gcp.New(gcptest.Start(t, fake), gcpKeyName)}
+	loader := policy.Loader{
+		Store: store, Configuration: policy.Configuration{Prefix: prefix},
+		Profiles: policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))),
+	}
+	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, sign := oneSession(t)
+	mux := http.NewServeMux()
+	detached := &api.Detached{}
+	api.Register(mux, api.Deps{
+		PublicURL: oneSessionBroker, Proof: verifier, Policy: current, SecretsStore: gcp.Name, SecretsPrefix: prefix,
+		SettingsFields:     map[string]string{"kms_key_name": gcpKeyName, "gcp_project": "000000000000"},
+		RereadOverallLimit: &rereadsFreely,
+		Detached:           detached,
+	})
+	settings := httptest.NewRecorder()
+	mux.ServeHTTP(settings, httptest.NewRequest(http.MethodGet, "/v1/settings", nil))
+	if settings.Code != http.StatusOK || decode[map[string]any](t, settings.Body.Bytes())["secret_version_readback"] != true {
+		t.Errorf("settings do not advertise version readback: %s", settings.Body)
+	}
+	const path = "/v1/secrets/APP_KEY/reread"
+	reread := func(t *testing.T, signed bool, status int, want string) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, nil)
+		if signed {
+			req.Header.Set("Proof", sign(http.MethodPost, oneSessionBroker+path))
+		}
+		got := httptest.NewRecorder()
+		mux.ServeHTTP(got, req)
+		reply := decode[struct {
+			Served  bool   `json:"served"`
+			Version string `json:"version"`
+		}](t, got.Body.Bytes())
+		if got.Code != status || reply.Version != want || (want != "" && !reply.Served) ||
+			(want == "" && strings.Contains(got.Body.String(), `"version"`)) {
+			t.Errorf("reread signed=%t: got %d %s; want %d with version %q", signed, got.Code, got.Body, status, want)
+		}
+	}
+	reread(t, true, http.StatusOK, id+"/versions/1")
+	fixture.Number = "2"
+	fake.Mu.Lock()
+	fake.Secrets[id] = fixture.Secret(id)
+	fake.Mu.Unlock()
+	store.version = "1"
+	reread(t, true, http.StatusOK, "")
+	store.version = "3"
+	reread(t, true, http.StatusOK, "")
+	store.version = ""
+	reread(t, true, http.StatusOK, id+"/versions/2")
+	reread(t, false, http.StatusAccepted, "")
+	if err := detached.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type staleVersionListing struct {
+	gcp.Store
+	version string
+}
+
+func (s *staleVersionListing) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	listing, err := s.Store.Describe(ctx, id, opts)
+	if s.version != "" {
+		listing.Version = s.version
+	}
+	return listing, err
 }
 
 // If this test fails because it is brittle, delete it.

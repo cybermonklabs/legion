@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -46,8 +47,8 @@ func init() {
 			"Print an agent secret's name, store, secret name, owner, tier, type, github-owners,\nrequesters, scopes, admin mark, project, project channels, whether it carries the project\ntags' rollback guard, max grant, default grant, its created and last-changed times, its judge\nand guidance, its proxy kind and proxy narrowing, whether it carries the kinds' rollback\nguard, its deletion once it is deleted, with the earliest purge beside it on Secrets Manager,\nand its versions; --json prints those and whether it has a value. Never print its value."}, cmdSecretShow},
 		{command{"secret create", "agent-secrets secret create NAME --owner me|shared|EMAIL|group:EMAIL --tier agent|human [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS] [--requesters LIST] [--scopes LIST] [--admin true] [--project KEY] [--project-channels slack] [--max-grant DURATION] [--default-grant session] [--judge SECONDS] [--guidance TEXT] [--proxy KIND] [--proxy-narrowed true]",
 			"Create an agent secret under the environment's cloud credential, then ask the broker to serve it.\n--owner me is the email of the person that credential names, and is refused where it names\nnone; --owner EMAIL names the owning person by email; --owner group:EMAIL names the owning\nGoogle group by its lowercase email. --project KEY makes it a secret of that\nDispatch project: a private project's secret goes only to a session that names the project.\n--project-channels slack marks a Slack bot token: a session whose credential names a private\nproject posts with it only to the Slack channels that project's owner named. Beside either,\nthe requesters tag also holds " + policy.RequestersRollbackGuard + ", which a broker from before\nthose tags refuses rather than serve the secret to every session. --judge SECONDS (1 to 900)\nlets the model judge decide a request for it, granting at most that long, against --guidance\nTEXT; a person decides any other. --proxy KIND names a kind of the broker's profiles\nfile: a session then gets a placeholder, and the broker's proxy puts the credential\ninto the calls the kind allows. --proxy-narrowed true marks a secret served only through\nits one profile, whose allow narrows the kind's. Beside either, the requesters tag also\nholds " + policy.KindsRollbackGuard + ", which a broker from before the kinds refuses rather\nthan release the secret as its value. Read its value from standard input, or\ntype it at a prompt with echo off."}, cmdSecretCreate},
-		{command{"secret set", "agent-secrets secret set NAME",
-			"Set a new agent-secret value under the environment's cloud credential. Then ask the broker to\nserve it. Read the value from standard input, or type it at a prompt with echo off.\nWhen the store's answer leaves open whether the write landed, this form says so, asks the broker\nto reread the secret, and exits 1; run this set again to be sure the value is stored, since\nsecret show reads no values."}, cmdSecretSet},
+		{command{"secret set", "agent-secrets secret set NAME [--confirm-version] [--expect-app-key-target FILE]",
+			"Set a new agent-secret value under the environment's cloud credential. Then ask the broker to\nserve it. Read the value from standard input, or type it at a prompt with echo off.\nFor Google Secret Manager, print the written resource name on a `version:` line.\n--confirm-version requires a typed secret, a broker that confirms versions and a broker sign-in.\nIt prints the signed reread's version on a `broker version:` line and exits nonzero if the\nbroker does not confirm the version just written.\n--expect-app-key-target requires --confirm-version and checks the target JSON immediately before\nwriting a GitHub App key. The JSON holds the secret's metadata, the App ID, and the owner's\nreplacement decision.\nWhen the store's answer leaves open whether the write landed, this form says so, asks the broker\nto reread the secret, and exits 1."}, cmdSecretSet},
 		{command{"secret retag", "agent-secrets secret retag NAME [--owner me|shared|EMAIL|group:EMAIL] [--tier agent|human] [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS|none] [--requesters LIST|none] [--scopes LIST|none] [--admin true|none] [--project KEY|none] [--project-channels slack|none] [--max-grant DURATION|none] [--default-grant session|none] [--judge SECONDS|none] [--guidance TEXT|none] [--proxy KIND|none] [--proxy-narrowed true|none]",
 			"Change an agent secret's owner, tier, type, GitHub owners, requesters, scopes, admin mark,\nproject, project channels, max grant, default grant, judge, guidance, proxy kind or proxy\nnarrowing under the environment's cloud credential. Then ask the broker to reread it.\nnone removes a type, GitHub owners, requesters, scopes, the admin mark, a project,\nproject channels, a max grant, a default grant, the judge, the guidance, the proxy kind\nor the proxy narrowing, in a retag of its own.\nWhile the secret carries a project or project channels, the requesters tag holds\n" + policy.RequestersRollbackGuard + " after its list, and --requesters none keeps it; it goes with\nthe last of those two tags. While it carries a proxy kind or proxy narrowing, the requesters\ntag holds " + policy.KindsRollbackGuard + " after its list and that guard, kept and taken out\nthe same way. An administrator changes a shared secret's owner and tier. This\nCLI cannot tell whether a requesters entry naming a service is one the deployment registers: it\nholds no list of them, so the broker's answer to the reread is what catches an unregistered name,\nprinting its refusal and its reason, and the retag exits 1 with the tag written."}, cmdSecretRetag},
 		{command{"secret delete", "agent-secrets secret delete NAME",
@@ -162,7 +163,7 @@ func secretFail(stderr io.Writer, form string, err error) int {
 	return 1
 }
 
-var secretFlagValues = map[string]bool{"owner": true, "tier": true, "type": true, "github-owners": true, "requesters": true, "scopes": true, "admin": true, "project": true, "project-channels": true, "max-grant": true, "default-grant": true, "judge": true, "guidance": true, "proxy": true, "proxy-narrowed": true}
+var secretFlagValues = map[string]bool{"owner": true, "tier": true, "type": true, "github-owners": true, "requesters": true, "scopes": true, "admin": true, "project": true, "project-channels": true, "max-grant": true, "default-grant": true, "judge": true, "guidance": true, "proxy": true, "proxy-narrowed": true, "expect-app-key-target": true}
 
 func secretFlags(form string, stderr io.Writer) *flagSet {
 	return newFlagSet(form, stderr)
@@ -987,7 +988,10 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 	view.Store = s.storeName()
 
 	if *asJSON {
-		if err := writeIndentedJSON(stdout, view); err != nil {
+		if err := writeIndentedJSON(stdout, struct {
+			secretView
+			Versions map[string][]string `json:"versions"`
+		}{view, view.Versions}); err != nil {
 			return secretFailIn(stderr, form, s, err)
 		}
 		return 0
@@ -1138,8 +1142,14 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 	const form = "secret set"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
+	confirm := flags.Bool("confirm-version", false, "")
+	expectedTarget := flags.String("expect-app-key-target", "", "")
 	if err := flags.Parse(flagArgs); err != nil {
 		return exitUsage(err)
+	}
+	bindTarget := flagGiven(flags, "expect-app-key-target")
+	if bindTarget && (!*confirm || *expectedTarget == "") {
+		return secretFail(stderr, form, usageErr{errors.New("--expect-app-key-target requires --confirm-version and a target file")})
 	}
 	name, slug, err := secretName(positional)
 	if err != nil {
@@ -1161,6 +1171,20 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 	if err := s.requireTypeTag(name, secretType); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
+	writer, versioned := s.backend.(secretstore.VersionedWriter)
+	var signer proofSigner
+	if *confirm {
+		if !versioned || !s.settings.SecretVersionReadback {
+			return secretFail(stderr, form, errors.New("the broker does not support version confirmation for this store, so nothing was written"))
+		}
+		if secretType == "" {
+			return secretFail(stderr, form, errors.New("version confirmation requires a typed secret, so nothing was written"))
+		}
+		signer, err = s.rereadSigner()
+		if signer == nil {
+			return secretFail(stderr, form, fmt.Errorf("version confirmation needs a broker sign-in (%s), so nothing was written: %w", cipherclient.SignInCommand, err))
+		}
+	}
 	value, err := readSecretValue(name, shellword.Command(s.backend.RerunPrefix(), "secret", "set", name), time.Time{}, stderr)
 	if err == nil && secretType != "" {
 		err = checkValueFor(secretType, value)
@@ -1168,7 +1192,18 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 	if err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	if err := s.backend.Set(s.ctx, s.id(slug), value); err != nil {
+	if bindTarget {
+		if err := verifyAppKeyTarget(s, *expectedTarget, name, slug, value); err != nil {
+			return secretFailIn(stderr, form, s, fmt.Errorf("nothing was written: %w", err))
+		}
+	}
+	var written string
+	if versioned {
+		written, err = writer.SetVersion(s.ctx, s.id(slug), value)
+	} else {
+		err = s.backend.Set(s.ctx, s.id(slug), value)
+	}
+	if err != nil {
 		if secretstore.Landed(err) {
 			fmt.Fprintf(stderr, "agent-secrets %s: the new value of %s stands in %s, but %v\n", form, name, s.storeName(), s.refusedAs(err))
 			rereadValue(s, stdout, stderr, form, name, secretType)
@@ -1177,8 +1212,94 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 		return failWrite(s, stdout, stderr, form, name, err, true)
 	}
 	fmt.Fprintf(stdout, "set a new value of %s in %s\n", name, s.storeName())
+	if written != "" {
+		fmt.Fprintf(stdout, "version: %s\n", written)
+	}
 	noteEdgeSpaces(stderr, form, name, value)
+	if *confirm {
+		return confirmWrittenVersion(s, signer, stdout, stderr, form, name, secretType, written)
+	}
 	return rereadValue(s, stdout, stderr, form, name, secretType)
+}
+
+func verifyAppKeyTarget(s *secretSession, path, name, slug, value string) error {
+	var target struct {
+		Name     string              `json:"name"`
+		Secret   string              `json:"secret_name"`
+		Owner    string              `json:"owner"`
+		Type     string              `json:"type"`
+		Accounts string              `json:"github_owners"`
+		Created  time.Time           `json:"created"`
+		Versions map[string][]string `json:"versions"`
+		HasValue *bool               `json:"has_value"`
+		AppID    string              `json:"app_id"`
+		Replace  bool                `json:"replace"`
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read the expected App key target: %w", err)
+	}
+	if err := json.Unmarshal(body, &target); err != nil {
+		return errors.New("cannot decode the expected App key target")
+	}
+	if target.Versions == nil || target.HasValue == nil {
+		return errors.New("the version history is unknown")
+	}
+	if target.Created.IsZero() {
+		return errors.New("the secret creation time is unknown")
+	}
+	if !target.Replace && len(target.Versions) != 0 {
+		return errors.New("the owner must authorize replacement of the existing version history")
+	}
+	var app struct {
+		ID string `json:"app_id"`
+	}
+	if err := json.Unmarshal([]byte(value), &app); err != nil || app.ID == "" || app.ID != target.AppID {
+		return errors.New("the App ID changed after preflight")
+	}
+	account, err := s.backend.PersonEmail(s.ctx)
+	if err != nil {
+		return fmt.Errorf("verify the Google sign-in against the recorded owner: %w", err)
+	}
+	id := s.id(slug)
+	listing, err := s.backend.Describe(s.ctx, id, secretstore.ReadOptions{Versions: true})
+	if err != nil {
+		return fmt.Errorf("confirm the App key target metadata: %w", err)
+	}
+	if account != target.Owner || account != listing.Tags[policy.TagOwner] {
+		return errors.New("the verified Google sign-in differs from the secret's recorded owner")
+	}
+	if listing.Versions == nil {
+		return errors.New("the version history is unknown")
+	}
+	if listing.Created.IsZero() {
+		return errors.New("the secret creation time is unknown")
+	}
+	if target.Name != name || listing.ID != id || listing.ID != target.Secret || target.Type != policy.TypeGitHubApp ||
+		policy.TypeFromTags(listing.Tags) != target.Type || target.Accounts == "" || listing.Tags[policy.TagGitHubOwners] != target.Accounts ||
+		!listing.Created.Equal(target.Created) || listing.HasCurrentValue != *target.HasValue ||
+		!maps.EqualFunc(listing.Versions, target.Versions, slices.Equal) {
+		return errors.New("the target metadata changed before the write")
+	}
+	return nil
+}
+
+func confirmWrittenVersion(s *secretSession, signer proofSigner, stdout, stderr io.Writer, form, name, secretType, written string) int {
+	r, err := s.broker.RereadSecret(s.ctx, signer, name)
+	switch {
+	case err != nil:
+		return secretFail(stderr, form, fmt.Errorf("the write to %s stands, but its signed reread failed: %w", name, err))
+	case !r.Told || !r.Served || r.Name != name || r.Type != secretType || r.Version == "":
+		return secretFail(stderr, form, fmt.Errorf("the write to %s stands, but the broker returned no confirmed version of type %s", name, secretType))
+	}
+	fmt.Fprintf(stdout, "broker version: %s\n", r.Version)
+	if r.Version != written {
+		return secretFail(stderr, form, fmt.Errorf("the write to %s returned version %q, but the broker confirmed %q", name, written, r.Version))
+	}
+	if !typeTagHolds(s, stderr, form, name, secretType) {
+		return 1
+	}
+	return 0
 }
 
 func cmdSecretDelete(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {

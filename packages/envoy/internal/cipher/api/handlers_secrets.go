@@ -41,7 +41,8 @@ type settingsResponse struct {
 	// old kind tag only where type is absent. A broker from before the type tag sends no such
 	// field and reads no type tag, so it serves a secret that carries type alone as a stored
 	// secret, and `agent-secrets` writes no typed secret through a broker that does not say this.
-	SecretTypeTag bool `json:"secret_type_tag"`
+	SecretTypeTag         bool `json:"secret_type_tag"`
+	SecretVersionReadback bool `json:"secret_version_readback,omitempty"`
 	// Always true: this broker takes approver_issuer, approver_subject and
 	// approver_session_generation in a machine login's approve (decideBody), records the account on
 	// the login it mints and refuses an approval they place before a replacement (403
@@ -128,6 +129,7 @@ type settingsKind struct {
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
 		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
+	resp.SecretVersionReadback = s.deps.Policy != nil && s.deps.Policy.VersionReadback()
 	if s.deps.PersonContainers.Writer != nil {
 		resp.PersonDomain, resp.PersonContainers = s.deps.PersonContainers.Domain, s.deps.PersonContainers.Kinds
 	}
@@ -173,7 +175,8 @@ type rereadResponse struct {
 	// absent for a stored secret, whose grants release its stored value. A person who retags a
 	// secret to a type reads it here before storing the key the type mints from: a stale store read
 	// can still serve the secret as stored.
-	Type string `json:"type,omitempty"`
+	Type    string `json:"type,omitempty"`
+	Version string `json:"version,omitempty"`
 }
 
 // rereadAccepted is POST /v1/secrets/{name}/reread's answer to a caller that sends no Proof
@@ -274,6 +277,7 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	resp := rereadResponse{Name: name, Served: lk.Served, Reason: lk.Reason}
 	if lk.Served {
 		resp.Type = lk.Secret.Type()
+		resp.Version = s.deps.Policy.ConfirmedVersion(r.Context(), name, lk)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
