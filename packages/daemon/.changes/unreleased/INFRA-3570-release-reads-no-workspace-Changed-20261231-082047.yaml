@@ -10,7 +10,9 @@ body: |-
   stops the agent. Then the release stops the pod's roles and deletes the pod. Work no role
   pushed goes with the pod. An issue pod's line is now `deleted` or `left`, counts no commit
   and names no asked role, and `--dry-run` names no role a release would ask. A release an
-  earlier daemon recorded still shows the outcomes and asked roles it recorded.
+  earlier daemon recorded still shows the outcomes and asked roles it recorded. A pause
+  refused while a release runs (`PROJECT_RELEASING`) now gives the release's waits as its
+  reason, not a workspace read.
 time: 2026-12-31T08:20:47Z
 custom:
   Issue: INFRA-3570
