@@ -81,10 +81,10 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 	storeMarksHead(t, ctx, pool, marksOtherRepo, unheldPull, watchH1, "open", "")
 	r := &recordWatchRig{t: t, ctx: ctx, pool: pool, url: url}
 	hook := func() {
-		r.attaches.Add(1)
 		if between := r.between.Swap(nil); between != nil {
 			(*between)()
 		}
+		r.attaches.Add(1)
 	}
 	tuningFor(t).recordWatchAttached.Store(&hook)
 	return r
