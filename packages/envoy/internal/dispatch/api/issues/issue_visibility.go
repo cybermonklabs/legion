@@ -3,8 +3,6 @@ package issues
 import (
 	"context"
 
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -13,18 +11,8 @@ func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSumma
 	if !core.ViewerHidesRows(ctx) {
 		return
 	}
-	sees := core.ProjectSeen(ctx)
-	hidden := func(key string) bool {
-		project, _, _ := strings.Cut(key, "-")
-		return !sees(project)
-	}
 	for i := range issues {
-		issue := &issues[i]
-		if issue.Parent != nil && hidden(*issue.Parent) {
-			issue.Parent = nil
-		}
-		if issue.PriorityFrom != nil && hidden(*issue.PriorityFrom) {
-			issue.PriorityFrom = nil
-		}
+		issues[i].Parent = core.ShownIssueKey(ctx, issues[i].Parent)
+		issues[i].PriorityFrom = core.ShownIssueKey(ctx, issues[i].PriorityFrom)
 	}
 }
