@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -111,12 +113,28 @@ func wantDeliveryServed(t *testing.T, route string, recorder *httptest.ResponseR
 	}
 }
 
-func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseRecorder) {
+// wantDeliveryFailed holds a delivery the silent bus failed to a 503 whose error keeps its words and
+// whose code names the bus's answer: bus_unanswered for a record write that went unanswered, and
+// for a publish the code publishFailureCode names.
+func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseRecorder, code string) {
 	t.Helper()
-	if recorder.Code != http.StatusServiceUnavailable || recorder.Body.String() != "service unavailable\n" {
-		t.Fatalf("%s with the bus silent: status %d, body %q; want 503 service unavailable", route, recorder.Code, recorder.Body.String())
+	var refusal listenerwire.APIError
+	if recorder.Code != http.StatusServiceUnavailable || json.Unmarshal(recorder.Body.Bytes(), &refusal) != nil ||
+		refusal.Error != "service unavailable" || refusal.Code != code {
+		t.Fatalf("%s with the bus silent: status %d, body %q; want 503 with the error %q and the code %s",
+			route, recorder.Code, recorder.Body.String(), "service unavailable", code)
 	}
-	t.Logf("%s with the bus silent: 503 service unavailable", route)
+	t.Logf("%s with the bus silent: 503 %s", route, recorder.Body.String())
+}
+
+// publishFailureCode is the code of a webhook publish that ended with err on the silent bus:
+// maybe_stored once the publish went out and its acknowledgement never came (bus.ErrUnacknowledged),
+// since the stream may hold it, and bus_unanswered otherwise.
+func publishFailureCode(err error) string {
+	if errors.Is(err, bus.ErrUnacknowledged) {
+		return listenerwire.CodeMaybeStored
+	}
+	return listenerwire.CodeBusUnanswered
 }
 
 type observedCIRecord struct {
@@ -293,7 +311,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	for _, delivery := range deliveries {
 		answer := testwait.Receive(t, delivery.event+" to answer after RecordWait", delivery.answered)
 		wantAnswerAtBudget(t, delivery.event, due, answer)
-		wantDeliveryFailed(t, "a "+delivery.event+" delivery", answer.ResponseRecorder)
+		wantDeliveryFailed(t, "a "+delivery.event+" delivery", answer.ResponseRecorder, listenerwire.CodeBusUnanswered)
 		err := testwait.Receive(t, delivery.event+" record error", delivery.result)
 		const gaveUp = "cistore: the KV call did not answer: "
 		if !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), gaveUp) {
@@ -410,7 +428,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 			if !errors.Is(err, wantErr) || (errors.Is(err, bus.ErrReconnecting) && !route.client.Conn.IsConnected()) {
 				t.Fatalf("%s publish error = %v, want %v on the frozen connection", route.delivery, err, wantErr)
 			}
-			wantDeliveryFailed(t, route.delivery, testwait.Receive(t, route.delivery+" to answer 503", answered))
+			wantDeliveryFailed(t, route.delivery, testwait.Receive(t, route.delivery+" to answer 503", answered), publishFailureCode(err))
 		})
 	}
 }
@@ -446,8 +464,9 @@ func TestSlackAnswerClockExpiresWithoutMovingItsSignatureClock(t *testing.T) {
 	if err := publishCtx.Err(); err != context.DeadlineExceeded {
 		t.Fatalf("Slack publish context at the answer deadline = %v, want context.DeadlineExceeded", err)
 	}
-	if err := testwait.Receive(t, "the Slack publish to end at the answer deadline", pub.result); !errors.Is(err, context.DeadlineExceeded) {
+	err := testwait.Receive(t, "the Slack publish to end at the answer deadline", pub.result)
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Slack publish error = %v, want context.DeadlineExceeded", err)
 	}
-	wantDeliveryFailed(t, "the Slack delivery", testwait.Receive(t, "the Slack delivery to answer 503", answered))
+	wantDeliveryFailed(t, "the Slack delivery", testwait.Receive(t, "the Slack delivery to answer 503", answered), publishFailureCode(err))
 }

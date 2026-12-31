@@ -153,6 +153,13 @@ func hasCaseVariantSibling(keys map[string]json.RawMessage, exact string) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value interface{}) {
+	if status == http.StatusServiceUnavailable && !refusalCodesChecked(w) {
+		requireRefusalCode(value)
+	}
+	encodeJSON(w, status, value)
+}
+
+func encodeJSON(w http.ResponseWriter, status int, value interface{}) {
 	noteRegistrationAnswer(w, value)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -183,37 +190,45 @@ func writeJSONError(w http.ResponseWriter, status int, message string, expected 
 	writeJSON(w, status, listenerwire.APIError{Error: message, Expected: expected})
 }
 
+func writeOutage(w http.ResponseWriter, code, message string) {
+	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: code, Error: message})
+}
+
 func writeRoleClaimNotWritten(w http.ResponseWriter, message string) {
 	w.Header().Set("Retry-After", "1")
 	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
 }
 
 const (
-	listRefillingCode       = "refilling"
 	listRefillingMessage    = "envoy: the agent list is refilling; try again in a moment"
 	listRefillingRetryAfter = "5"
 )
 
 func writeListRefilling(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", listRefillingRetryAfter)
-	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: listRefillingMessage, Code: listRefillingCode})
+	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: listRefillingMessage, Code: listenerwire.CodeRefilling})
 }
 
-func writeNATSError(w http.ResponseWriter, err error, status int, message string) int {
+// writeNATSError answers err, a failure of the bus or one of its buckets, with status and message
+// and, where the answer is a 503, code. A refused or too large write is the client's 400 or 413,
+// with no code. A write that gave up because the record changed under every attempt is a 503
+// store_conflict, whose error keeps the words of a bus that did not answer, which deployed clients
+// read.
+func writeNATSError(w http.ResponseWriter, err error, status int, message, code string) int {
 	switch {
 	case errors.Is(err, bus.ErrTooLarge):
-		status, message = http.StatusRequestEntityTooLarge, err.Error()
+		status, message, code = http.StatusRequestEntityTooLarge, err.Error(), ""
 	case errors.Is(err, bus.ErrRefused):
-		status, message = http.StatusBadRequest, err.Error()
+		status, message, code = http.StatusBadRequest, err.Error(), ""
 	case errors.Is(err, session.ErrWriteConflict), errors.Is(err, store.ErrInterestTopicsNotMerged),
-		errors.Is(err, store.ErrInterestTopicsNotRemoved):
+		errors.Is(err, store.ErrInterestTopicsNotRemoved), errors.Is(err, store.ErrInterestPlanConflict):
 		w.Header().Set("Retry-After", "1")
-		status = http.StatusServiceUnavailable
+		status, code = http.StatusServiceUnavailable, listenerwire.CodeStoreConflict
 		if !strings.HasPrefix(message, busUnansweredPrefix) {
 			message = fmt.Sprintf("%s: %s", busUnansweredPrefix, err)
 		}
 	}
-	writeJSONError(w, status, message)
+	writeJSON(w, status, listenerwire.APIError{Code: code, Error: message})
 	return status
 }
 
@@ -234,47 +249,53 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	switch {
 	case errors.Is(err, errLateFrameUnsettled):
-		return writeRetryableStoredError(w, err, errLateFrameUnsettled, lateFrameUnsettledPrefix, true)
+		return writeRetryableStoredError(w, err, errLateFrameUnsettled, lateFrameUnsettledPrefix, listenerwire.CodeMaybeStored)
 	case errors.Is(err, errStoredCopyUnread):
-		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, leavesStoreUnsettled(err))
+		code := listenerwire.CodeStoredCopyUnread
+		if leavesStoreUnsettled(err) {
+			code = listenerwire.CodeMaybeStored
+		}
+		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, code)
 	}
 	if errors.Is(err, bus.ErrPublishDenied) && !leavesStoreUnsettled(err) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
 	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
-	prefix := busUnansweredPrefix
+	prefix, code := busUnansweredPrefix, listenerwire.CodeBusUnanswered
 	switch {
 	case full:
-		prefix = streamFullPrefix
+		prefix, code = streamFullPrefix, listenerwire.CodeStreamFull
 	case inProcess:
 		prefix = earlierAttemptInProcessPrefix
 	case notSent(err):
-		prefix = notSentPrefix
+		prefix, code = notSentPrefix, listenerwire.CodeNotSent
+		if errors.Is(err, errListenerStopping) {
+			code = listenerwire.CodeListenerStopping
+		}
+	case errors.Is(err, store.ErrRoleViewNotReady):
+		code = listenerwire.CodeRoleViewNotReady
+	case errors.Is(err, session.ErrMalformedKnownSession):
+		code = listenerwire.CodeMalformedRecord
+	}
+	if stored || inProcess {
+		code = listenerwire.CodeMaybeStored
 	}
 	if !stored && !full && !inProcess {
 		if !errors.Is(err, bus.ErrRefused) {
 			w.Header().Set("Retry-After", "1")
 		}
-		return writeNATSError(w, err, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", prefix, err))
+		return writeNATSError(w, err, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", prefix, err), code)
 	}
 	w.Header().Set("Retry-After", "1")
-	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, err)}
-	if stored || inProcess {
-		answer.Code = listenerwire.CodeMaybeStored
-	}
-	writeJSON(w, http.StatusServiceUnavailable, answer)
+	writeOutage(w, code, fmt.Sprintf("%s: %s", prefix, err))
 	return http.StatusServiceUnavailable
 }
 
-func writeRetryableStoredError(w http.ResponseWriter, err, kind error, prefix string, maybeStored bool) int {
+func writeRetryableStoredError(w http.ResponseWriter, err, kind error, prefix, code string) int {
 	w.Header().Set("Retry-After", "1")
 	reason := strings.Replace(err.Error(), kind.Error()+": ", "", 1)
-	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, reason)}
-	if maybeStored {
-		answer.Code = listenerwire.CodeMaybeStored
-	}
-	writeJSON(w, http.StatusServiceUnavailable, answer)
+	writeOutage(w, code, fmt.Sprintf("%s: %s", prefix, reason))
 	return http.StatusServiceUnavailable
 }
 
@@ -330,10 +351,21 @@ func storeAnswer(err error) bool {
 
 func writeStoreError(ctx context.Context, w http.ResponseWriter, err error, status int) {
 	if storeAnswered(ctx, err) {
-		writeNATSError(w, err, status, err.Error())
+		code := ""
+		if status == http.StatusServiceUnavailable {
+			code = storeAnswerCode(err)
+		}
+		writeNATSError(w, err, status, err.Error(), code)
 		return
 	}
 	writeBusUnavailable(w, err)
+}
+
+func storeAnswerCode(err error) string {
+	if errors.Is(err, store.ErrMalformedInterest) || errors.Is(err, store.ErrMalformedRoleClaim) {
+		return listenerwire.CodeMalformedRecord
+	}
+	return listenerwire.CodeStoreConflict
 }
 
 func validateMessageBody(body listenerwire.MessageBody) (string, string, listenerwire.ExpectsReply) {
@@ -743,9 +775,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if errors.Is(handoffErr, errLegionEntryUnread) {
 				logger.Warn("listener could not read a send target's Legion agent registry entry for a broker token the private rule holds; the send is answered 503 with nothing stored, handed off or woken",
 					slog.String("target_session", targetSession), slog.String("error", handoffErr.Error()))
+				code := listenerwire.CodeBusUnanswered
+				if errors.Is(handoffErr, errLegionRegistryNotOpen) {
+					code = listenerwire.CodeLegionRegistryUnavailable
+				}
 				w.Header().Set("Retry-After", "1")
 				record.refuseWith(w, http.StatusServiceUnavailable, outcomeBusUnavailable,
-					listenerwire.APIError{Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, errLegionEntryUnread)})
+					listenerwire.APIError{Code: code, Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, errLegionEntryUnread)})
 				return
 			}
 			if handoffErr != nil {
@@ -2281,7 +2317,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					} else {
 						answer := map[string]any{
 							"error": "role held by another session", "role": body.Role,
-							"holder": standing.HolderSessionID, "code": "holder_condition_failed",
+							"holder": standing.HolderSessionID, "code": listenerwire.CodeHolderConditionFailed,
 						}
 						withHolderEpoch(answer, standing.HolderEpoch())
 						writeJSON(w, http.StatusConflict, answer)
@@ -3389,7 +3425,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			logger.Warn("listener refused a registration whose principal it could not record first",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
 			w.Header().Set("Retry-After", "1")
-			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
+			refusals.writeJSON(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable,
+				listenerwire.APIError{Code: listenerwire.CodeKnownRecordUnreadable, Error: err.Error()})
 		}
 		narrowOnce := sync.OnceValues(func() (kept []string, err error) {
 			if !superseded {
@@ -3521,7 +3558,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			unlock, err := d.consumers.registrationLocks.lockWithin(ctx, body.SessionID)
 			if err != nil {
 				d.registry.RecordRenewalFailures(body.SessionID, err, d.registry.CopiedRoles(body.SessionID), nil)
-				refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, err, http.StatusServiceUnavailable)
+				w.Header().Set("Retry-After", "1")
+				refusals.writeJSON(w, r, refusedStoreUnavailable, http.StatusServiceUnavailable,
+					listenerwire.APIError{Code: listenerwire.CodeRegistrationLockHeld, Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, err)})
 				return
 			}
 			defer unlock()
@@ -3600,7 +3639,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		answerRefusal := func(refusal *deliveryRefusal) {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", string(refusal.Reason)), slog.Int("status", refusal.status))
-			refusals.writeJSON(w, r, refusal.Reason, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)})
+			answer := listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)}
+			if refusal.status == http.StatusServiceUnavailable {
+				answer.Code = string(refusal.Reason)
+			}
+			refusals.writeJSON(w, r, refusal.Reason, refusal.status, answer)
 		}
 		registered, refusal, err := d.registerUnchanged(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice)
 		unchanged = registered.unchanged
@@ -3940,7 +3983,8 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		logger.Warn("listener known-session record not written; the record may name another principal",
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
 		w.Header().Set("Retry-After", "1")
-		d.registrationRefusals.writeError(w, r, refusedAnswerUnrecorded, http.StatusServiceUnavailable, err.Error())
+		d.registrationRefusals.writeJSON(w, r, refusedAnswerUnrecorded, http.StatusServiceUnavailable,
+			listenerwire.APIError{Code: listenerwire.CodeAnswerUnrecorded, Error: err.Error()})
 		return false, landed
 	default:
 		logger.Warn("listener known-session record not written; the registration is refused with the store's answer",
@@ -3965,8 +4009,10 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return stored, landed || stored
 }
 
+// registerV1Routes registers each /v1 route behind checkRefusalCodes, which judges every 503 the
+// route writes, however it writes it.
 func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
-	v1 := privateRoutes{mux: mux, deps: d}
+	v1 := privateRoutes{mux: refusalCheckedRoutes{mux}, deps: d}
 	v1.Handle(subscribeRoute, d.records.registrationRoute(subscribeHandler(d, machineID, logger)))
 	v1.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

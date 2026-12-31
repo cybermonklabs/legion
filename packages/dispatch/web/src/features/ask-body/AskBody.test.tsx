@@ -612,14 +612,14 @@ test("the first line draws the kind, the author and the time on a line of its ow
   }
 });
 
-test("the outline frame draws the question as plain rows: no header, quiet options, a one-line answer and small controls", async () => {
+test("the outline frame draws the question as plain rows: no header, quiet options, an answer box with no frame of its own and small controls", async () => {
   const outline = draw(<Body ask={openAsk()} frame="outline" />);
   try {
     const body = bodyOf(outline.container);
     const ship = await within(body).findByRole("radio", { name: "Ship" });
     expect(body.querySelector("[data-ask-header]")).toBe(null);
     expect(ship.className).toContain("size-3");
-    expect(body.querySelector("[data-ask-answer]")?.getAttribute("rows")).toBe("1");
+    expect(body.querySelector("[data-ask-answer]")?.hasAttribute("data-design-focus")).toBe(false);
     expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[26px]");
   } finally {
     outline.unmount();
@@ -630,6 +630,7 @@ test("the outline frame draws the question as plain rows: no header, quiet optio
     const ship = await within(body).findByRole("radio", { name: "Ship" });
     expect(body.querySelector("[data-ask-header]")).not.toBe(null);
     expect(ship.className).toContain("size-4");
+    expect(body.querySelector("[data-ask-answer]")?.hasAttribute("data-design-focus")).toBe(true);
     expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[42px]");
   } finally {
     block.unmount();
