@@ -543,6 +543,8 @@ A gap that is confirmed stays known, so a page that still brings it is confirmed
 A gap is known by its `gap_id` alone, and a receipt names it by the session and that id.
 So the host hears of a new id however like an older gap it is, and the receipt of a gap that was joined with a later loss ends nothing of the joined one.
 A page with `gaps_full` has no room for a gap that belongs to it, so it can end below the number that its read named and still be the page of that read: it is taken in, another read stays owed, and it never counts as the page past the gaps.
+While the service's record of losses is full, a list that would add one is `unavailable`, and no mail comes before that list is stored.
+The library does not read the page of a full record meanwhile, though that page alone would let the host confirm losses and make room.
 After a recovery one read is owed until its page has come, also where nothing is unread: that page alone can show that no gap is left, and a quiet session gets no other occasion for it.
 
 The list of topics (`follows.ts`, with `list-answer.ts` for what an answer changes, and `list-save.ts` for what a `save` does) keeps the agent's changes until the service has answered them and the host has saved that answer.
@@ -588,6 +590,7 @@ A follow that the host has named goes no more once its next naming leaves the to
 A waiting follow that no naming has had still goes.
 The ids of a follow that was left out are kept (`leftOut`), so that the next word on its topic answers them too, or a host that still has that follow would hand it on again at its next start.
 The remembered list names, behind its own topics, each topic whose follow still waits, if the session had it before or the follow is one that the library made (`followsOfKnownTopics`).
+Such a follow of the library has the id `<list id>/<topic>`, so a host gives none of its own changes an id that ends with its topic behind a slash.
 The service counts the mail that such a topic can have missed from the newest whole list that named it, so a list without it would lose that mail unseen.
 A follow without the mark `wasFollowed` goes in a call of its own.
 
@@ -882,6 +885,9 @@ By itself the test plays single events, and `bun_test_native_session_events` doe
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
 The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`.
 No wildcard runs it, because all shares together take about 50 minutes of CPU time.
+The target `bun_test_native_session_orders_of_three` plays every order of three events from five of the starts in 300 shares, about three and a half hours of CPU time.
+No wildcard runs it either: run it after a change to the library's rules, the judge or the search.
+Its number of shares is one at which no share gets two parts with the same first event, since the long parts are those of a few first events.
 Every order of five events doesn't end on the whole step, in this library or in the one in Go, so the two search in different ways.
 The searches in Go (`packages/envoy/nativeclient/`) go deep into each half alone: five events for the mailbox with `-every-mail-order` (`inbox_test.go`), and four for the topics with `-every-follow-order` (`follows_test.go`).
 Without those flags they play three for the mailbox, and three or two for the topics.

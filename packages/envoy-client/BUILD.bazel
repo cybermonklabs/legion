@@ -317,6 +317,24 @@ envoy_bun_test_shares(
     tmpdir_left_empty = True,
 )
 
+envoy_bun_test_shares(
+    name = "bun_test_native_session_orders_of_three",
+    size = "medium",
+    srcs = _NATIVE_SESSION_ORDERS,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _NATIVE_SESSION_ORDERS],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    env = {"LEGION_TEST_SESSION_DEPTH": "3"},
+    reads = _RUNTIME_READS,
+    script = None,
+    share_env = "LEGION_TEST_SESSION_SHARE",
+    shares = 300,
+    tmpdir_left_empty = True,
+)
+
 envoy_bun_test_parts(
     name = "bun_test_native_role_faults",
     size = "small",
