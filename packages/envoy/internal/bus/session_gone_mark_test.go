@@ -47,8 +47,11 @@ func TestAReadThatFindsNoConsumerKeepsTheMarkOfALaterUnansweredUpdate(t *testing
 			pull.queue = append(pull.queue, delivered)
 			pull.mu.Unlock()
 			return func() error {
+				began := time.Now()
 				read, _, err := pull.restartRead(ctx, SessionConsumerStart{ReadDelivered: 1, CreatedAt: time.Now()})
-				if err == nil && read == 0 {
+				if waited := time.Since(began); err == nil && read == 0 && waited >= SessionConsumerCallTimeout {
+					err = fmt.Errorf("the adoption's read ended %s after it began, past its bound, so its answer is unknown", waited)
+				} else if err == nil && read == 0 {
 					err = fmt.Errorf("%w: the adoption dropped none of what its restart read", ErrSessionConsumerNotFound)
 				}
 				return err
