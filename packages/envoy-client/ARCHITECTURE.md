@@ -273,7 +273,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.
   An older build passes over the names, and one that saves the removal of a topic says nothing about its name, so the reader ends the name with the topic.
   A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.
-  An unsubscribe request names only topics that the session no longer follows, and does not go out where none is left: the listener takes an empty list for every topic and role of the session.
+  An unsubscribe request names only topics that the session no longer follows in either spelling, and does not go out where none is left: the listener takes an empty list for every topic and role of the session.
   The removal of `<topic>.>` names `<topic>` to the listener also where the agent had ended that one before, since each registration of `<topic>.>` lists both there.
   The removal by a `task` subagent of Oh My Pi names only the topics that the subagent still followed.
 
