@@ -1,12 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { chmod, lstat, mkdir, stat, unlink } from "node:fs/promises"
-import {
-  createServer,
-  type IncomingMessage,
-  type Server,
-  type ServerResponse,
-} from "node:http"
-import { connect } from "node:net"
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { dirname } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
@@ -17,17 +11,21 @@ import {
   MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
+  MOD_ROUTE_LEAVE,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
   MOD_ROUTE_ROW_ATTRIBUTION,
   MOD_SOCKET_PATH_MAX_BYTES,
   MOD_STATUS_TAKEN,
+  MOD_STATUS_UNNAMED,
+  MOD_URL_BASE,
   type ModAckBody,
   type ModCallArguments,
   type ModCallName,
   type ModCallResults,
   type ModEvent,
   type ModHealthBody,
+  type ModLeaveBody,
   type ModRequest,
   type ModRequestsBody,
   type ModResult,
@@ -36,12 +34,19 @@ import {
   type ModRowAttributionAnswer,
   resolveModSocketPath,
 } from "../hooks/mod-protocol"
+import {
+  createModSeat,
+  type HeldPoll,
+  MOD_AWAY_MS,
+  type ModHolder,
+  type ModPost,
+} from "./mod-holder"
 import { readSessionHandoff } from "./session-identity"
 import { shorterInterval } from "./shorter-interval"
 
 const MOD_REQUEST_TIMEOUT_MS = 30_000
 
-const MOD_AWAY_MS = MOD_POLL_HOLD_MS * 2
+const MOD_LEAVE_TIMEOUT_MS = 1_000
 
 const TURN_END_MS = 1_000
 const TURN_END_HOLD_MS = 50
@@ -58,6 +63,8 @@ export class ModRequestUnansweredError extends Error {
 
 export class ModRequestLateError extends ModRequestUnansweredError {}
 
+export class ModRequestGoneError extends ModRequestUnansweredError {}
+
 export class ModRequestNotSentError extends Error {
   override readonly name = "ModRequestNotSentError"
 }
@@ -65,6 +72,7 @@ export class ModRequestNotSentError extends Error {
 interface ModRequestOptions {
   readonly timeoutMs?: number
   readonly taken?: (olderEnds: number) => void
+  readonly takenBy?: (holder: ModHolder) => void
 }
 
 export interface ModLink {
@@ -84,6 +92,7 @@ export interface ModLink {
 
 export interface StartedModLink extends ModLink {
   readonly bound: Promise<void>
+  readonly onGivenUp: (listener: () => void) => void
 }
 
 export interface ModLinkOptions {
@@ -94,16 +103,12 @@ export interface ModLinkOptions {
   readonly attribute?: (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
 }
 
-interface HeldPoll {
-  readonly answer: (requests: readonly ModRequest[]) => void
-  readonly timer: ReturnType<typeof setTimeout>
-}
-
 interface PendingRequest {
   readonly call: ModCallName
   readonly settle: PromiseWithResolvers<ModResultValue>
-  readonly taken: ModRequestOptions["taken"]
+  readonly options: ModRequestOptions
   readonly timer: ReturnType<typeof setTimeout>
+  taker?: ModHolder
 }
 
 interface ModEventStream {
@@ -113,14 +118,20 @@ interface ModEventStream {
   readonly end: () => void
 }
 
-function isInUse(socketPath: string): Promise<boolean> {
-  const { promise, resolve } = Promise.withResolvers<boolean>()
-  const probe = connect(socketPath)
-  probe.on("connect", () => resolve(true))
-  probe.on("error", (error) =>
-    resolve(!hasErrnoCode(error, "ECONNREFUSED") && !hasErrnoCode(error, "ENOENT")),
-  )
-  return promise.finally(() => probe.destroy())
+async function asksToLeave(socketPath: string, sessionId: string): Promise<boolean> {
+  try {
+    const answer = await fetch(`${MOD_URL_BASE}${MOD_ROUTE_LEAVE}`, {
+      unix: socketPath,
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId } satisfies ModLeaveBody),
+      signal: AbortSignal.timeout(MOD_LEAVE_TIMEOUT_MS),
+    })
+    await answer.text()
+    return true
+  } catch (error) {
+    return !hasErrnoCode(error, "ECONNREFUSED") && !hasErrnoCode(error, "ENOENT")
+  }
 }
 
 function readEvents(body: unknown): readonly ModEvent[] | undefined {
@@ -134,6 +145,11 @@ function readEvents(body: unknown): readonly ModEvent[] | undefined {
       "kind" in event &&
       typeof event.kind === "string",
   )
+}
+
+function readLeave(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null || !("sessionId" in body)) return undefined
+  return typeof body.sessionId === "string" ? body.sessionId : undefined
 }
 
 function readResults(body: unknown): readonly ModResult[] | undefined {
@@ -238,10 +254,10 @@ async function privateDirectory(path: string): Promise<void> {
   }
 }
 
-async function bind(server: Server, socketPath: string): Promise<void> {
+async function bind(server: Server, socketPath: string, sessionId: string): Promise<void> {
   await privateDirectory(dirname(socketPath))
   if (await exists(socketPath)) {
-    if (await isInUse(socketPath)) {
+    if (await asksToLeave(socketPath, sessionId)) {
       throw new Error(`another claude-envoy server already serves this session at ${socketPath}`)
     }
     await unlink(socketPath).catch(() => undefined)
@@ -268,78 +284,75 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   const places = new Map<string, Server>()
   const open = new Set<Server>()
   const bound = Promise.withResolvers<void>()
-  let present: string | undefined
+  let present: { readonly path: string; readonly sessionId: string } | undefined
   let movedAt = 0
-  let session: string | undefined
-  let apartSince: number | undefined
+  let isLeaving = false
   let said: string | undefined
   let looking: Promise<void> = Promise.resolve()
 
   const stream = createEventStream(MOD_EVENT_BUFFER)
   const queued: ModRequest[] = []
-  const held = new Set<HeldPoll>()
   const pending = new Map<string, PendingRequest>()
   const sessionIdListeners: ((sessionId: string) => void)[] = []
   const connectedListeners: (() => void)[] = []
+  const givenUpListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
-  let instance: string | undefined
+  const seat = createModSeat(() => {
+    isLeaving = true
+    for (const listener of givenUpListeners) listener()
+  })
   const refusedMods = new Set<string>()
-  let reportedSessionId: string | undefined
-  let lastPollAt = 0
-  let lastAnswerAt = 0
   let turnEndedAt = Number.NEGATIVE_INFINITY
   let closed = false
 
-  const isConnected = (): boolean =>
-    !closed && (held.size > 0 || Date.now() - lastPollAt < MOD_AWAY_MS)
-
-  const isGone = (): boolean => !isConnected() && Date.now() - lastAnswerAt >= MOD_AWAY_MS
-
   const heard = (): void => {
-    const before = isConnected()
-    lastPollAt = Date.now()
+    const before = seat.isConnected()
+    seat.hears()
     if (!before) for (const listener of connectedListeners) listener()
   }
 
-  const compare = (): void => {
-    const isApart =
-      session !== undefined && reportedSessionId !== undefined && reportedSessionId !== session
-    apartSince = isApart ? (apartSince ?? Date.now()) : undefined
-  }
-
   const reportSessionId = (sessionId: string): void => {
-    if (sessionId === reportedSessionId) return
-    reportedSessionId = sessionId
-    compare()
+    if (sessionId === seat.holder.session) return
+    seat.names(sessionId)
     for (const listener of sessionIdListeners) listener(sessionId)
     void look()
   }
 
+  const givesUpGone = (): void => {
+    const gone = seat.holder
+    seat.givesUp()
+    for (const [id, { call, settle, taker, timer }] of pending) {
+      if (taker !== gone) continue
+      pending.delete(id)
+      clearTimeout(timer)
+      settle.reject(new ModRequestGoneError(`the mod that took ${call} is gone`))
+    }
+  }
+
   const takeQueued = (): readonly ModRequest[] => {
     const olderEnds = stream.unread().filter(({ kind }) => kind === "session-end").length
-    for (const { id } of queued) pending.get(id)?.taken?.(olderEnds)
+    for (const { id } of queued) {
+      const request = pending.get(id)
+      if (request === undefined) continue
+      request.taker = seat.holder
+      request.options.takenBy?.(seat.holder)
+      request.options.taken?.(olderEnds)
+    }
     return queued.splice(0, queued.length)
   }
 
   const wake = (): void => {
-    const [poll] = held
+    const { apartSince, polls } = seat.holder
+    const [poll] = polls
     if (poll === undefined || queued.length === 0 || apartSince !== undefined) return
-    held.delete(poll)
+    polls.delete(poll)
     clearTimeout(poll.timer)
     poll.answer(takeQueued())
   }
 
-  const answerHeld = (): void => {
-    for (const poll of held) {
-      clearTimeout(poll.timer)
-      poll.answer([])
-    }
-    held.clear()
-  }
-
   const turnEnded = (): void => {
     turnEndedAt = Date.now()
-    answerHeld()
+    seat.answersPolls()
   }
 
   const namedSession = async (): Promise<string | undefined> =>
@@ -364,7 +377,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
 
   const leaveOthers = (): void => {
     for (const [path, server] of places) {
-      if (path === present) continue
+      if (path === present?.path) continue
       places.delete(path)
       void end(server)
     }
@@ -376,16 +389,19 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     const without =
       present === undefined
         ? "no link to this session's Claude Code mod; the session runs on without one"
-        : `the link to Claude Code stays at ${present}, the socket of an earlier session`
+        : `the link to Claude Code stays at ${present.path}, the socket of an earlier session`
     if (path === undefined) {
       say(`${without} — no socket path for this session: ${resolved.refusal}`)
       return
     }
-    if (path === present) return
+    if (path === present?.path) {
+      isLeaving = false
+      return
+    }
     if (!places.has(path)) {
       const server = serverAt(path)
       try {
-        await bind(server, path)
+        await bind(server, path, sessionId)
       } catch (error) {
         say(`${without}, and tries again every ${holdMs / 1_000} s — ${messageFor(error)}`)
         return
@@ -400,44 +416,49 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       )
     }
     said = undefined
-    present = path
+    present = { path, sessionId }
     movedAt = Date.now()
+    isLeaving = false
     bound.resolve()
-    answerHeld()
+    seat.answersPolls()
+    if (seat.holder.name === undefined) leaveOthers()
   }
 
   const follow = async (): Promise<void> => {
-    session = await namedSession()
-    compare()
+    const session = await namedSession()
+    seat.serves(session)
     if (closed) return
     if (Date.now() - movedAt >= MOD_AWAY_MS) leaveOthers()
-    if (session !== undefined || present === undefined) await take(session ?? options.sessionId)
+    if (present === undefined) await take(session ?? options.sessionId)
+    else if (isLeaving && session !== undefined) await take(session)
     wake()
   }
 
   const look = (): Promise<void> => {
-    looking = looking.then(follow)
+    looking = looking.then(follow).catch((error: unknown) => {
+      say(
+        `the link to Claude Code could not look for its session, and tries again every ${holdMs / 1_000} s — ${messageFor(error)}`,
+      )
+    })
     return looking
   }
 
-  const admits = (mod: string, route: string): boolean => {
-    const isHolder = mod === instance
-    const isApart = apartSince !== undefined && Date.now() - apartSince >= MOD_AWAY_MS
-    const isOver = isHolder
-      ? isApart && route === MOD_ROUTE_REQUESTS
-      : instance !== undefined && (isApart || isGone())
-    if (isOver) {
-      answerHeld()
-      instance = undefined
-      reportedSessionId = undefined
-      lastPollAt = 0
-      lastAnswerAt = 0
-      compare()
+  const refuses = (mod: string, post: ModPost, path: string): number | undefined => {
+    const admission = seat.admits(mod, post)
+    if (admission === "admitted") return undefined
+    if (admission === "unnamed") return MOD_STATUS_UNNAMED
+    if (admission === "dismissed") {
       leaveOthers()
-      if (isHolder) return false
+      void look()
+      return MOD_STATUS_TAKEN
     }
-    instance ??= mod
-    return instance === mod
+    if (!refusedMods.has(mod)) {
+      refusedMods.add(mod)
+      warn(
+        `a second Claude Code mod (${mod}) posted to a link mod ${seat.holder.name} holds, so two processes booted on one session id; it is refused (${path})`,
+      )
+    }
+    return MOD_STATUS_TAKEN
   }
 
   const answerJson = (response: ServerResponse, status: number, body: unknown): void => {
@@ -445,6 +466,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     response.writeHead(status, {
       "content-type": "application/json",
       "content-length": Buffer.byteLength(text),
+      connection: "close",
     })
     response.end(text)
   }
@@ -481,7 +503,8 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       (route !== MOD_ROUTE_EVENTS &&
         route !== MOD_ROUTE_RESULTS &&
         route !== MOD_ROUTE_REQUESTS &&
-        route !== MOD_ROUTE_ROW_ATTRIBUTION)
+        route !== MOD_ROUTE_ROW_ATTRIBUTION &&
+        route !== MOD_ROUTE_LEAVE)
     ) {
       answerJson(response, 404, { error: `no route ${incoming.method ?? ""} ${route ?? ""}` })
       return
@@ -496,17 +519,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       answerJson(response, 503, CLOSED)
       return
     }
-    if (mod !== undefined && route !== MOD_ROUTE_RESULTS && !admits(mod, route)) {
-      if (instance !== undefined && !refusedMods.has(mod)) {
-        refusedMods.add(mod)
-        warn(
-          `a second Claude Code mod (${mod}) posted to a link mod ${instance} holds, so two processes booted on one session id; it is refused (${path})`,
-        )
-      }
-      const holder = instance === undefined ? "a mod in another session" : `mod ${instance}`
-      answerJson(response, MOD_STATUS_TAKEN, { error: `this session's link belongs to ${holder}` })
-      return
-    }
+    if (route === MOD_ROUTE_REQUESTS && response.destroyed) return
     let body: unknown
     try {
       body = text.length === 0 ? {} : JSON.parse(text)
@@ -514,8 +527,26 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       answerJson(response, 400, { error: "the body is not JSON" })
       return
     }
+    if (route === MOD_ROUTE_LEAVE) {
+      seat.shares()
+      if (readLeave(body) === present?.sessionId) isLeaving = true
+      void look()
+      answerJson(response, 200, { ok: true } satisfies ModAckBody)
+      return
+    }
+    const events = route === MOD_ROUTE_EVENTS ? readEvents(body) : undefined
+    const isFree = route === MOD_ROUTE_ROW_ATTRIBUTION && seat.holder.name === undefined
+    if (mod !== undefined && route !== MOD_ROUTE_RESULTS && !isFree) {
+      const namesSession = events?.some(({ kind }) => kind === "hello" || kind === "session-id")
+      const post = { isPoll: route === MOD_ROUTE_REQUESTS, namesSession: namesSession === true }
+      const status = refuses(mod, post, path)
+      if (status !== undefined) {
+        answerJson(response, status, { error: "this link does not serve this mod" })
+        return
+      }
+    }
     if (route === MOD_ROUTE_ROW_ATTRIBUTION) {
-      heard()
+      if (!isFree || mod === undefined) heard()
       const row = readRowAttribution(body)
       if (row === undefined) {
         answerJson(response, 400, { error: "the body names no row" })
@@ -527,13 +558,12 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     }
     if (route === MOD_ROUTE_EVENTS) {
       heard()
-      const events = readEvents(body)
       if (events === undefined) {
         answerJson(response, 400, { error: "the body carries no events" })
         return
       }
       for (const event of events) {
-        if (event.kind === "session-id" && event.sessionId === reportedSessionId) continue
+        if (event.kind === "session-id" && event.sessionId === seat.holder.session) continue
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
         if (event.kind === "turn-complete") turnEnded()
         stream.push(event)
@@ -562,35 +592,33 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     const answer = (requests: readonly ModRequest[]): void =>
       answerJson(response, 200, {
         requests,
-        ...(path === present || present === undefined ? {} : { socketPath: present }),
+        ...(present === undefined || path === present.path ? {} : { socketPath: present.path }),
       } satisfies ModRequestsBody)
-    if (path !== present) {
+    if (path !== present?.path) {
       answer([])
       return
     }
     leaveOthers()
+    const { apartSince, polls } = seat.holder
     if (queued.length > 0 && apartSince === undefined) {
       answer(takeQueued())
       return
     }
     const afterTurn = Date.now() - turnEndedAt < TURN_END_MS
     const poll: HeldPoll = {
-      answer: (requests) => {
-        lastAnswerAt = Date.now()
-        answer(requests)
-      },
+      answer,
       timer: setTimeout(
         () => {
-          held.delete(poll)
-          poll.answer([])
+          polls.delete(poll)
+          answer([])
         },
         afterTurn ? Math.min(holdMs, TURN_END_HOLD_MS) : holdMs,
       ),
     }
     poll.timer.unref()
-    held.add(poll)
-    incoming.on("close", () => {
-      if (held.delete(poll)) clearTimeout(poll.timer)
+    polls.add(poll)
+    response.on("close", () => {
+      if (polls.delete(poll)) clearTimeout(poll.timer)
     })
   }
 
@@ -602,6 +630,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       })
     })
   const timer = setInterval(() => {
+    if (seat.missedTwoLooks()) givesUpGone()
     void look()
   }, holdMs)
   timer.unref()
@@ -627,7 +656,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     }
     pending.clear()
     queued.length = 0
-    answerHeld()
+    seat.answersPolls()
     stream.end()
     await looking
     await Promise.all(
@@ -644,19 +673,19 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   return {
     bound: bound.promise,
     get socketPath() {
-      return present ?? ""
+      return present?.path ?? ""
     },
     events: stream.iterator,
     request<N extends ModCallName>(
       call: N,
       args: ModCallArguments[N],
-      requestOptions?: ModRequestOptions,
+      requestOptions: ModRequestOptions = {},
     ): Promise<ModCallResults[N]> {
       if (closed) return Promise.reject(new ModRequestNotSentError("the mod link is closed"))
       if (present === undefined) {
         return Promise.reject(new ModRequestNotSentError("this session has no link to Claude Code"))
       }
-      const timeoutMs = requestOptions?.timeoutMs ?? MOD_REQUEST_TIMEOUT_MS
+      const { timeoutMs = MOD_REQUEST_TIMEOUT_MS } = requestOptions
       const id = randomUUID()
       const settle = Promise.withResolvers<ModResultValue>()
       const request = { id, call, args } as ModRequest
@@ -673,18 +702,21 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         )
       }, timeoutMs)
       timer.unref()
-      pending.set(id, { call, settle, taken: requestOptions?.taken, timer })
+      pending.set(id, { call, settle, options: requestOptions, timer })
       queued.push(request)
       void look()
       return settle.promise as Promise<ModCallResults[N]>
     },
-    sessionId: () => reportedSessionId,
+    sessionId: () => seat.holder.session,
     onSessionId(listener: (sessionId: string) => void): void {
       sessionIdListeners.push(listener)
     },
-    connected: isConnected,
+    connected: () => !closed && seat.isConnected(),
     onConnected(listener: () => void): void {
       connectedListeners.push(listener)
+    },
+    onGivenUp(listener: () => void): void {
+      givenUpListeners.push(listener)
     },
     close,
   }

@@ -5465,6 +5465,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     attribute: (row) => claude.attributeRow(row),
   }).then((link) => {
     modLink = link
+    link.onGivenUp(() => claude.modGivenUp())
     if (stopping) void link.close().catch(() => undefined)
     else void link.bound.then(() => linked.resolve(link))
   })

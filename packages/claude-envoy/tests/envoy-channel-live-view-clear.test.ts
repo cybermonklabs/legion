@@ -108,8 +108,10 @@ test("a server that finds its mod socket in use says so once, gets it once it is
     )
   }
   const refusals = () => count(run.stderr(), "no link to this session's Claude Code mod")
+  const isInView = () => run.broker.subscribed.includes(agentStreamControlSubject(BEFORE))
   await waitFor(async () => refusals() > 0, "the server to find its mod socket in use", run.state)
   await beats(4)
+  expect(isInView()).toBe(false)
   for (const holder of holders) await holder.close()
   const unix = sessionModSocket(BEFORE, { XDG_RUNTIME_DIR: run.stateDirectory })
   let isServed = false
@@ -121,6 +123,7 @@ test("a server that finds its mod socket in use says so once, gets it once it is
     return isServed
   })
   expect({ isServed, refusals: refusals() }).toEqual({ isServed: true, refusals: 1 })
+  await waitFor(async () => isInView(), "the live view of the session", run.state)
   const { mod } = await startSessionMod(run, BEFORE)
   releases.push(mod.stop)
   await waitFor(

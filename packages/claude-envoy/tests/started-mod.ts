@@ -28,8 +28,8 @@ import {
 } from "../hooks/mod-protocol"
 import {
   MOD_POLL_HOLD_VARIABLE,
-  type ModLink,
   type ModLinkOptions,
+  type StartedModLink,
   startModLink,
 } from "../src/mod-link"
 import { writeSessionHandoff } from "../src/session-identity"
@@ -48,12 +48,13 @@ type StepHook = (
   next: (e: TurnStepInput) => HookStream<TurnStepChunk, TurnStepResult>,
 ) => AsyncIterable<TurnStepChunk>
 
-async function fetchOverSocket(url: string, init: HttpInit = {}) {
+async function fetchOverSocket(url: string, init: HttpInit = {}, signal?: AbortSignal) {
   const response = await fetch(url, {
     unix: init.socketPath,
     method: init.method,
     headers: init.headers,
     body: init.body,
+    ...(signal === undefined ? {} : { signal }),
   } as RequestInit)
   return { status: response.status, ok: response.ok, headers: {}, text: await response.text() }
 }
@@ -123,7 +124,7 @@ export function heldClock() {
     }) as unknown as typeof setInterval),
     spyOn(globalThis, "clearInterval").mockImplementation((timer) => {
       looks.delete(timer)
-      stops(timer)
+      if (typeof timer !== "string") stops(timer)
     }),
   ]
   onTestFinished(() => {
@@ -235,7 +236,8 @@ interface ClaudeHooks {
 }
 
 interface ModRig extends Pick<ModLinkOptions, "attribute" | "warn"> {
-  readonly beside?: { readonly directory: string; readonly server: ModLink }
+  readonly beside?: { readonly directory: string; readonly server: StartedModLink }
+  readonly killed?: AbortSignal
   readonly holdMs?: number
   readonly sessionId?: () => string
   readonly version?: string
@@ -259,11 +261,12 @@ export async function startMod({
   attribute,
   warn,
   beside,
+  killed,
   holdMs = MOD_POLL_HOLD_MS,
   clock = startClock(),
 }: ModRig = {}) {
   const directory = beside?.directory ?? (await modSocketScratch("mod-switch-"))
-  const servers: ModLink[] = []
+  const servers: StartedModLink[] = []
   onTestFinished(async () => {
     for (const each of servers) await each.close()
     await rm(directory, { recursive: true, force: true })
@@ -271,7 +274,7 @@ export async function startMod({
   const events: ModEvent[] = []
   const handoffFile = join(directory, beside === undefined ? "session-id" : "session-id-beside")
   await writeSessionHandoff(handoffFile, STARTED_SESSION)
-  const startServer = async (serves = sessionId(), file = handoffFile): Promise<ModLink> => {
+  const startServer = async (serves = sessionId(), file = handoffFile): Promise<StartedModLink> => {
     const started = await startModLink({
       sessionId: serves,
       env: { XDG_RUNTIME_DIR: directory, [MOD_POLL_HOLD_VARIABLE]: String(holdMs) },
@@ -318,7 +321,7 @@ export async function startMod({
     command: { list: unused, run: unused },
     config: { list: unused, set: unused },
     model: { fork: unused },
-    http: { fetch: fetchOverSocket },
+    http: { fetch: (url, init) => fetchOverSocket(url, init, killed) },
     env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
     clock,
     store: {

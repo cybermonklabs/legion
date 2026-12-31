@@ -1214,24 +1214,42 @@ In a terminal the mod then looks for a server every 5 s (`AWAY_PROBE_MS`), since
 Its events wait for that server in order, the newest 2,048 of them (`EVENT_QUEUE_MAX`).
 While no server is there, a new snapshot of a step takes the place of the one queued just before it, so a long answer pushes nothing else out.
 It takes a server that it finds twice in a row, so a server of another Claude Code process on the same session goes to the mod of that process first.
-A server binds the socket of the session in which Claude Code is when the server starts, and moves when Claude Code goes on to another session (`take` in `src/mod-link.ts`).
-It reads its present session from the `session-id` file, so it moves only after the SessionStart hook has written there.
-It reads that file every 5 s, at each poll, before it hands out a request, and when its mod names another session, but not when it is asked for its health.
-It binds the socket of the present session beside the older one, and answers each poll at the older one at once, with no request and the new path (`socketPath`).
-The mod goes there if the path is the one of its own session, and asks again after 250 ms where it is not, as it can still wait for the id of its next session.
+A server binds the socket of the session in which Claude Code is when the server starts (`take` in `src/mod-link.ts`).
+After a `/clear` or a resume it stays at that socket, and its mod goes on with it there, until another server asks for the socket.
+A server without a socket asks every 5 s: it posts the session that it wants to `/leave` (`MOD_ROUTE_LEAVE`) at that session's socket.
+The server there leaves if its socket is that session's and its own Claude Code is in another session by then.
+An older server answers 404 and stays until it ends.
+A socket is free only where its file is missing or a connection to it is refused, so a server that is slow or stopped keeps its socket.
+The question waits 1 s for its answer (`MOD_LEAVE_TIMEOUT_MS`), and a server that gives none keeps its socket too.
+A server also leaves its socket, unasked, when it gives its mod up and its own Claude Code is in another session.
+It reads its present session from the `session-id` file, which the SessionStart hook writes.
+It reads that file every 5 s, at each poll and each question, before it hands out a request, and when its mod names another session.
+It also reads it for the answer to a question for its health, which moves nothing.
+A server that leaves binds the socket of its present session first, and answers each poll at the older one at once, with no request and the new path (`socketPath`).
+The mod goes there if the path is the one of its own session, and asks again after 250 ms where it is not.
 It sends everything after that to the new path, but polls there only once each request that it began at the older path has its answer, a save of a line aside, which it sends again where it fails.
 That poll tells the server that nothing is on its way to the older socket, and the server closes it.
-Without that poll the server closes the older socket 10 s after it moved.
-A socket is free only where its file is missing or a connection to it is refused, so a server that is slow or stopped keeps its socket.
-Where the socket of the present session is in use, the server keeps the one that it has and stays linked, says so once on stderr, and tries again every 5 s.
-A server hands out requests only while the session that its mod named last is the one in its file, so a message never goes to a terminal that is in another session.
-After 10 s in two sessions it answers the mod's next poll with 409 (`MOD_STATUS_TAKEN`) and takes another mod (`admits` in `src/mod-link.ts`).
-It also takes another mod in place of one that it has not heard for 10 s, as where a terminal was closed.
-The poll that waits from a mod that loses the server in this way is answered with no request.
-A mod that has gone on to another server sends the result of a request also to the server that asked, and a server takes a result from any mod, since it names the request's random id.
+Without that poll the server closes the older socket 10 s after it moved, or once it has no mod.
+Where the socket of its present session is in use, the server asks for that one in the same way, keeps the one that it has meanwhile, says so once on stderr, and tries again every 5 s.
+So a second terminal waits for as long as a third one has the session open to which the first one went.
+A server that shares its session's socket hands out requests only while the session that its mod named last is the one in its file.
+It knows that it shares once another server has asked for its socket or another mod has posted to it; before that it compares nothing, so a terminal that is alone with its session gets its messages whatever its mod names.
+After 10 s in two sessions it answers the mod's next poll with 409 (`MOD_STATUS_TAKEN`) and takes another mod (`src/mod-holder.ts`).
+Only a post that names a session gives a mod the server: every other post of a mod that does not have it gets 428 (`MOD_STATUS_UNNAMED`) while no mod has it, and the mod then connects again and names its session.
+A save of a line is answered also where no mod has the server.
+A server gives a mod up that two looks in a row find gone, which is 15 to 20 s after its last request, as where a terminal was closed.
+One such look is not enough, so a mod keeps its server after the computer slept.
+The requests that a mod took end once it is given up in this way, and so does a person's message or a card that waits for the mod's next request to the model.
+Such a message goes back to Envoy's relay, which sends it again.
+It says that it may be a repeat where its line was already allowed and is not in the conversation.
+A mod that lost the server for its session is not gone: the poll that waits from it is answered with no request, and its answers to earlier requests still count.
+A mod sends the result of a request to the server that asked, at the socket where that server is now, and only where that fails to the server that it has.
+A server takes a result from any mod, since it names the request's random id.
 A server that can read no session from its file compares nothing and hands out its requests.
-Until the server has moved, the mod can find it only at an older socket, so the mod looks at the socket of each session that it has been in.
-The server's answer to that look names the session in which its own Claude Code is now (`sessionId`), read each time from the `session-id` file that the SessionStart hook writes.
+A mod can find its server at an older socket, so it looks at the socket of each session that it has been in, and at each path that its server named.
+The server's answer to that look names the session in which its own Claude Code is now (`sessionId`).
+While Claude Code still names the older session after a `/clear` or a resume, as while a SessionStart hook runs, the mod asks for the id again for 5 s, and after that at the end of each poll and at each look for a server.
+Until it knows the id, it hands back no message for another session than the one that it left.
 On the socket of its present session the mod takes any server, also one of another terminal in the same session.
 On each other socket it takes only a server that names the mod's present session, since a server of another terminal can be there.
 A server that it finds in that way goes before one at the socket of its present session, since it is the mod's own and could not move.
@@ -1256,7 +1274,7 @@ An exit at any other moment still waits for up to one hold.
 `CLAUDE_ENVOY_MOD_POLL_HOLD_MS` names a shorter hold, a whole number of milliseconds from 1 to 5000, which the real-binary tests that run Claude Code with Envoy on set to 250; the mod counts as connected for 10 s after its last poll whatever the hold.
 The server reads its `session-id` file at the same pace.
 A command a person sent that is still running after 10 s gets a reply saying so before its output; `CLAUDE_ENVOY_COMMAND_WAITING_MS` names a shorter wait in the same way.
-A failed event batch is dropped rather than replayed.
+An event batch that a server refuses with 409 or 428 goes back to the front of the queue; one that fails in another way is dropped rather than replayed, since the server can have it.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
 
