@@ -1119,7 +1119,7 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 	return read, nil
 }
 
-func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64, until time.Time) (read searchBM25Read, ran bool, err error) {
+func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64, deadline time.Time) (read searchBM25Read, ran bool, err error) {
 	ranked, statement, names, err := parameters.candidateRead(ctx, tx, engine, matched)
 	if err != nil {
 		return searchBM25Read{}, false, err
@@ -1129,7 +1129,7 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, eng
 		return read, false, nil
 	}
 	if parameters.lists == searchOneKeywordList {
-		read, err = readKeywordList(ctx, tx, parameters, read, ranked, statement, names, until)
+		read, err = readKeywordList(ctx, tx, parameters, read, ranked, statement, names, deadline)
 		return read, true, err
 	}
 	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)

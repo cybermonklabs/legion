@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"sort"
 	"testing"
 	"time"
 
@@ -313,6 +314,55 @@ func TestTwoReadersOfAProjectFindEveryRowThatChoosesTheirWay(t *testing.T) {
 					t.Errorf("%s: with %d rows and wide from %d on, the path is %q, want %q", viewer.Person, len(rows), limit, got, path)
 				}
 			})
+		}
+	}
+}
+
+// TestARowWhoseItemLeftTheProjectIsNotInTheNumberThatChoosesTheWay finds, from the path of the
+// searches of one project, the number of rows that the choice between the narrow and the wide read goes
+// by. It does so before the search items worker takes a change: comments written anew, comments deleted,
+// and documents moved to another project. Each change is made twice, so the worker owes a row two reads.
+// The number is the one that the project has after the worker.
+//
+// Control: before the worker, search_items still holds the deleted and the moved rows in the project.
+func TestARowWhoseItemLeftTheProjectIsNotInTheNumberThatChoosesTheWay(t *testing.T) {
+	t.Parallel()
+	database := newKeywordListWorld(t, randomKeywordRows(rand.New(rand.NewPCG(37, 37)), map[string]int{"HOME": 9, "SIDE": 4}), "HOME", "SIDE")
+	held := func() (rows int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_items where project_key = 'HOME' and length(search) > 0`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	for _, change := range []struct {
+		name, statement string
+		leaves          bool
+	}{
+		{"comments written anew", `update comments set body = body || ' again' where id in (select id from comments where issue_key = 'HOME-1' order by id limit 3)`, false},
+		{"deleted comments", `update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id in (select id from comments where issue_key = 'HOME-1' order by id limit 3)`, true},
+		{"documents in another project", `update artifacts set project_key = 'SIDE' where project_key = 'HOME'`, true},
+	} {
+		for range 2 {
+			apitest.SeedExec(t, database, change.name, change.statement)
+		}
+		before := held()
+		number := sort.Search(before+1, func(rows int) bool {
+			parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME", "SIDE"), Project: "HOME", WideRows: rows + 1}}.parameters(t, oneList)
+			var path string
+			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+				read := readKeywordList(t, ctx, tx, parameters)
+				path = core.SearchBM25ReadPathForTest(&read)
+			})
+			return path == pathOneNarrow
+		})
+		apitest.DrainSearchItems(t, t.Context(), database)
+		after := held()
+		if number != after {
+			t.Errorf("%s: before the worker the way is chosen by %d rows, want the %d of after it", change.name, number, after)
+		}
+		if left := after < before; left != change.leaves {
+			t.Errorf("control: %s: search_items holds %d rows of the project before the worker and %d after, want fewer after: %t", change.name, before, after, change.leaves)
 		}
 	}
 }
