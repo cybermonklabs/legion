@@ -671,6 +671,7 @@ exit "$(cat "$call/exit")"
       DISPATCH_STATE_DIR: join(root, "dispatch-state"),
       ...NO_TRANSPILER_CACHE,
       ...podEnv,
+      LEGION_CONTROL: process.env["LEGION_CONTROL"] ?? "",
     })
     const start = async (
       transcript: Rollout,

@@ -108,6 +108,8 @@ import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"
 import type { PreparedRecordedTurn, UserTurnRouter } from "./user-turn-router"
 import type { UserTurnState } from "./user-turn-state"
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 const STORE_RETRY_MS = 250
 const ROW_POLL_FIRST_MS = 50
 const ROW_POLL_MS = 1_000
@@ -484,6 +486,9 @@ export function createClaudeRecordRuntime(
       const effect = await ask(() => records.confirmRow(binding, row))
       if (effect.kind === "found") return effect.value
       await untilAborted(outageWait("the found row left the transcript"), retrying)
+      if (takesOut("absent-is-asked-again")) {
+        await untilAborted(new Promise<never>(() => undefined), retrying)
+      }
     }
   }
 
