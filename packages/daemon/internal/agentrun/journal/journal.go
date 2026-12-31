@@ -321,6 +321,22 @@ func (j *Journal) SetConversation(conversation Conversation) error {
 	})
 }
 
+// LoseWork records that work which the agent of this conversation had in the background is gone, until a
+// turn of KindWork of that conversation has completed or a person has stopped one.
+func (j *Journal) LoseWork(conversation string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.LostWork = conversation
+		return nil
+	})
+}
+
+// LostWork says whether the agent of this conversation has not had such a turn since LoseWork.
+func (j *Journal) LostWork(conversation string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return conversation != "" && j.state.LostWork == conversation
+}
+
 // Workspace gives what the journal has of a workspace that was made anew, and is zero when there was none.
 func (j *Journal) Workspace() Workspace {
 	j.mu.Lock()
@@ -594,6 +610,10 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		s.owe(open.Kind, end, calls)
 		if open.Kind == KindWork && ending.Reason == launcherwire.EndReasonCompleted && open.Conversation == s.Workspace.Conversation {
 			s.Workspace.Heard = true
+		}
+		if open.Kind == KindWork && open.Conversation == s.LostWork &&
+			(ending.Reason == launcherwire.EndReasonCompleted || ending.Reason == launcherwire.EndReasonStopped) {
+			s.LostWork = ""
 		}
 		s.Open = nil
 		return nil

@@ -162,6 +162,7 @@ func (c *Claude) meta() map[string]any {
 				{"type": "result"},
 				{"type": "system", "subtype": "session_state_changed"},
 				{"type": "system", "subtype": "api_retry"},
+				{"type": "system", "subtype": "task_notification"},
 			},
 		},
 	}

@@ -24,11 +24,15 @@ const Model = "claude-scripted-1"
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
 // Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
 //
+// Unfinished says that a job in the background ended with the program before its time. When the agent
+// next opens that conversation again, it says so once, in a turn of its own that asks no model.
+//
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
-	ConfigDir string
-	Play      func(*Turn) Outcome
-	Refuse    func(prompt string) *acp.RequestError
+	ConfigDir  string
+	Play       func(*Turn) Outcome
+	Refuse     func(prompt string) *acp.RequestError
+	Unfinished bool
 
 	mu       sync.Mutex
 	requests []Request
@@ -236,6 +240,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			}
 		}
 		l.reply(id, map[string]any{})
+		if l.agent.Unfinished {
+			l.agent.Unfinished = false
+			l.turns.Go(l.closeJob)
+		}
 	case acp.AgentMethodSessionSetConfigOption:
 		l.reply(id, map[string]any{"configOptions": []any{}})
 	case acp.AgentMethodSessionPrompt:
@@ -265,6 +273,21 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		}
 	default:
 		l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
+	}
+}
+
+func (l *live) closeJob() {
+	const summary = "Background shell command didn't finish before the previous session ended"
+	l.store.write(map[string]any{
+		"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "task-notification"},
+		"message": map[string]any{"role": "user", "content": "<task-notification>\n<summary>" + summary + "</summary>\n</task-notification>"},
+	})
+	l.raw(map[string]any{
+		"type": "system", "subtype": "task_notification", "task_id": "bh8df9bs8", "status": "stopped",
+		"reason": "unfinished_at_resume", "summary": summary,
+	})
+	if turn := l.take("task-notification", nil); turn != nil {
+		turn.run(func(*Turn) Outcome { return Outcome{} })
 	}
 }
 

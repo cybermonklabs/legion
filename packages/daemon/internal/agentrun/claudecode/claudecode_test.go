@@ -130,7 +130,7 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 			options := opened.Meta.Claude.Options
 			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || opened.Meta.SystemPrompt.Append != "You are the implementer." ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
-				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
+				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 5 {
 				t.Fatalf("the program got %s", requests[1].Params)
 			}
 			var option struct{ ConfigID, Value string }
@@ -198,6 +198,10 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 		`{"type":"result","origin":{"kind":"human"},"user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`:    {Took: "67df848a-03fd-4c51-96e2-652c033f3e11", Result: true},
 		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"human"}}`:                    {Took: "c98f5731-0889-4df8-95a7-ffeeeae3a0f8", Result: true},
 		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:        {Result: true},
+		`{"type":"system","subtype":"task_notification","status":"stopped","reason":"unfinished_at_resume"}`:           {LostWork: true},
+		`{"type":"system","subtype":"task_notification","status":"stopped","reason":"worker_restart"}`:                 {LostWork: true},
+		`{"type":"system","subtype":"task_notification","status":"stopped","reason":"worker_restart","ambient":true}`:  {},
+		`{"type":"system","subtype":"task_notification","status":"completed"}`:                                         {},
 	} {
 		claude, _ := prepare(t)
 		if got := raw(claude, message); got != want {
