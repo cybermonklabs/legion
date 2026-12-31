@@ -3611,9 +3611,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			return fmt.Errorf("close the issue of claim %s: %w", token, err)
 		}
-		if r.wakeTaskSlot != nil {
-			r.wakeTaskSlot(held)
-		}
 		r.forgetIssuePods(ctx, row.Issue)
 		return nil
 	case "tree_close":
