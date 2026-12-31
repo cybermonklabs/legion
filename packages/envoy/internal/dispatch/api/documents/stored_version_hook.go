@@ -23,7 +23,7 @@ type storedVersionAnswer struct {
 }
 
 func (s *Server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
-	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := s.LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

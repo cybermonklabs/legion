@@ -1,0 +1,175 @@
+//go:build testhooks
+
+package documents_test
+
+import (
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+const longDocumentVersions = 2000
+
+type versionRowsDocument struct {
+	issue, spec string
+	notes       model.Artifact
+}
+
+func newVersionRowsDocument(t *testing.T, handler http.Handler, database *store.Store, versions int) versionRowsDocument {
+	t.Helper()
+	issue := apitest.CreateSpecIssue(t, handler, "ROWS", "# Spec\n\nThe spec.\n")
+	document := versionRowsDocument{
+		issue: issue.Key, spec: issue.PrimaryArtifactID,
+		notes: testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nThe notes.\n"),
+	}
+	testserver.AwaitSettledDocuments(t, database)
+	for _, id := range []string{document.spec, document.notes.ID} {
+		if versions > 1 {
+			apitest.SeedExec(t, database, "a long history", `
+				insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, created_at, doc_update_version)
+				select v.artifact_id, n, v.markdown, v.authors, v.named, v.summary, v.created_at, v.doc_update_version
+				from artifact_versions v, generate_series(2, $2::int) n where v.artifact_id = $1 and v.number = 1`, id, versions-1)
+			if edited := apitest.EditDocument(t, handler, id, apitest.InsertAtEnd("The newest paragraph.")); edited.Code != http.StatusOK {
+				t.Fatalf("write version %d: status=%d body=%s", versions, edited.Code, edited.Body.String())
+			}
+			testserver.AwaitSettledDocuments(t, database)
+		}
+		if count := versionCount(t, database, id); count != versions {
+			t.Fatalf("document %s holds %d versions, want %d", id, count, versions)
+		}
+	}
+	return document
+}
+
+func versionCount(t *testing.T, database *store.Store, artifactID string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1`, artifactID).Scan(&count); err != nil {
+		t.Fatalf("count the versions of %s: %v", artifactID, err)
+	}
+	return count
+}
+
+func (d versionRowsDocument) send(t *testing.T, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	target = strings.NewReplacer("{id}", d.notes.ID, "{spec}", d.spec, "{key}", d.issue, "{slug}", d.notes.Slug).Replace(target)
+	return apitest.DispatchRequest(t, handler, method, target, body, "alice")
+}
+
+func versionRowsOf(t *testing.T, statements []apitest.ReportedStatement) map[string]float64 {
+	t.Helper()
+	rows := map[string]float64{}
+	for _, statement := range statements {
+		for _, node := range explaintest.Nodes(t, statement.Plan) {
+			if node.Relation == "artifact_versions" {
+				rows[strings.Join(strings.Fields(statement.Text), " ")] += (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops
+			}
+		}
+	}
+	return rows
+}
+
+func sumOf(rows map[string]float64) (sum float64) {
+	for _, count := range rows {
+		sum += count
+	}
+	return sum
+}
+
+// TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory counts the rows of artifact_versions
+// that Postgres reads for a request, up to the end of the work that the request leaves behind, for
+// a document of 1 version and for one of 2,000.
+func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	plans := &apitest.ReportedPlans{}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Store: apitest.ExplainedSessions(t, database, plans.Notice), SearchTestOptions: apitest.SearchTestOptions{SearchItemsWorkerRuns: true},
+	})
+	apitest.CreateReferenceAPIProject(t, handler, "ROWS")
+	short, long := newVersionRowsDocument(t, handler, database, 1), newVersionRowsDocument(t, handler, database, longDocumentVersions)
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum analyze artifact_versions`); err != nil {
+		t.Fatalf("vacuum artifact_versions: %v", err)
+	}
+	read := func(document versionRowsDocument, status int, method, target string, body any) (map[string]float64, *httptest.ResponseRecorder) {
+		t.Helper()
+		plans.TakeStatements(t)
+		response := document.send(t, handler, method, target, body)
+		if response.Code != status {
+			t.Fatalf("%s %s: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), status)
+		}
+		testserver.AwaitSettledDocuments(t, database)
+		return versionRowsOf(t, plans.TakeStatements(t)), response
+	}
+
+	for _, request := range []struct {
+		method, target string
+		status         int
+		body           any
+	}{
+		{http.MethodPost, "/api/v1/artifacts/{id}/edits", http.StatusOK, apitest.InsertAtEnd("Added at v1.")},
+		{http.MethodPost, "/api/v2/artifacts/{id}/edits", http.StatusOK, apitest.InsertAtEnd("Added at v2.")},
+		{http.MethodPost, "/api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusOK, apitest.InsertAtEnd("Added by the slug.")},
+		{http.MethodPost, "/api/v1/artifacts/{id}/versions", http.StatusCreated, map[string]string{"summary": "Named at v1"}},
+		{http.MethodPost, "/api/v2/artifacts/{id}/versions", http.StatusCreated, map[string]string{"summary": "Named at v2"}},
+		{http.MethodPost, "/api/v2/issues/{key}/artifacts", http.StatusCreated, map[string]string{"name": "notes.md", "content": "# Notes\n\nUploaded at v2.\n"}},
+		{http.MethodPost, "/api/v2/artifacts/{id}/comments", http.StatusCreated, map[string]string{"body": "A comment on the notes."}},
+		{http.MethodPost, "/api/v2/artifacts/{id}/asks", http.StatusCreated, map[string]string{"question": "Which way do the notes go?"}},
+		{http.MethodPost, "/api/v2/artifacts/{id}/approval-requests", http.StatusCreated, map[string]string{"summary": "Approve the notes."}},
+		{http.MethodPost, "/api/v1/artifacts/{id}/reviews", http.StatusCreated, map[string]string{"state": "approved"}},
+		{http.MethodGet, "/api/v1/artifacts/{id}/text?blocks=true", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{id}/blocks", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{id}/changes?from=1&to=2", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{id}/versions/1", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{id}/spec-form?version=1", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{id}/reviews", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{id}/references", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{id}/subscribers", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{id}/comments", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{id}/asks", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{id}/events", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/issues/{key}/artifacts/{slug}/text", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/issues/{key}/artifacts/{slug}/blocks", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/issues/{key}/artifacts/{slug}/versions/1", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/issues/{key}/decisions", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/issues/{key}?versions=latest", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/issues/{key}/artifacts?versions=latest", http.StatusOK, nil},
+		{http.MethodGet, "/api/v2/issues/{key}", http.StatusOK, nil},
+		{http.MethodGet, "/api/v2/artifacts/{id}?include=text,blocks", http.StatusOK, nil},
+	} {
+		ofShort, _ := read(short, request.status, request.method, request.target, request.body)
+		ofLong, _ := read(long, request.status, request.method, request.target, request.body)
+		t.Logf("%s %s: %d statements read %g rows of the short history, %d read %g of the long one",
+			request.method, request.target, len(ofShort), sumOf(ofShort), len(ofLong), sumOf(ofLong))
+		if sumOf(ofLong) <= sumOf(ofShort) {
+			continue
+		}
+		t.Errorf("%s %s reads %g rows of artifact_versions for a document of %d versions, and %g for one that began with 1",
+			request.method, request.target, sumOf(ofLong), longDocumentVersions, sumOf(ofShort))
+		for _, statement := range slices.Sorted(maps.Keys(ofLong)) {
+			if ofLong[statement] > ofShort[statement] {
+				t.Errorf("  %g rows, not %g: %.400s", ofLong[statement], ofShort[statement], statement)
+			}
+		}
+	}
+
+	if whole, _ := read(long, http.StatusOK, http.MethodGet, "/api/v1/artifacts/{id}", nil); sumOf(whole) < longDocumentVersions {
+		t.Errorf("the read whose answer lists every version read %g rows of artifact_versions, so the counts above miss rows", sumOf(whole))
+	}
+	stood := versionCount(t, database, long.notes.ID)
+	_, uploaded := read(long, http.StatusCreated, http.MethodPost, "/api/v1/issues/{key}/artifacts", map[string]string{"name": "notes.md", "content": "# Notes\n\nUploaded at v1.\n"})
+	if listed := len(apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded).Artifact.Versions); listed != stood {
+		t.Errorf("an upload at v1 lists %d versions, want the %d that stood before it", listed, stood)
+	}
+}

@@ -71,7 +71,7 @@ func (s *Server) getArtifactSpecFormV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) specFormDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := s.LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Artifact{}, false

@@ -62,14 +62,7 @@ func (s *Server) refuseUploadBeforeItsObject(ctx context.Context, q Queryer, tar
 		if artifact.Kind != kind {
 			return artifactKindMismatch(name, artifact, kind)
 		}
-		if input.precondition == nil {
-			return nil
-		}
-		standing, err := newestFileVersion(ctx, q, kind, artifact.ID)
-		if err != nil {
-			return err
-		}
-		return fileBaseRefusal(kind, name, input.precondition, standing)
+		return standingFileRefusal(ctx, q, kind, artifact.ID, input)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}

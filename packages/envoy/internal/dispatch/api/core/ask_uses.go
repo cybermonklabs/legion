@@ -153,7 +153,7 @@ func (s askServer) ReviewRequested(
 // RequestedDocument is the document that an approval request was opened on, and the request's entry
 // for it.
 func (s *Server) RequestedDocument(ctx context.Context, q Queryer, request asks.Ask) (model.Artifact, model.AskApprovalDocument, error) {
-	artifact, err := s.LoadArtifact(ctx, q, request.Approval.ArtifactID)
+	artifact, err := LoadArtifactRowByID(ctx, q, request.Approval.ArtifactID)
 	if err != nil {
 		return model.Artifact{}, model.AskApprovalDocument{}, err
 	}

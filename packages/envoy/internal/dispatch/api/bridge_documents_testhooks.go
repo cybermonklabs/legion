@@ -26,8 +26,6 @@ var ServerDocumentSocketStillResolvesForTest = func(apiMoveServer *server, arg0 
 	return (&documents.Server{Server: apiMoveServer.Server}).DocumentSocketStillResolves(arg0)
 }
 
-var ServerFindArtifactByNameOrSlugForTest = (*server).FindArtifactByNameOrSlug
-
 var ServerLimitedTokenMessagesForTest = (*server).LimitedTokenMessages
 
 var ServerLoadAnchorArtifactForTest = (*server).LoadAnchorArtifact

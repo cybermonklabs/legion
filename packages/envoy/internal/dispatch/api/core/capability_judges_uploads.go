@@ -165,7 +165,7 @@ func (s *Server) fileUploadRefusal(ctx context.Context, q Queryer, writer IssueW
 	if err := judgeUploadReplacing(ctx, q, writer, target, destination, input, kind); err != nil || kind == "doc" {
 		return err
 	}
-	return fileBaseRefusal(kind, input.name, input.precondition, destination.standing())
+	return destination.fileBaseRefusal(ctx, q, kind, input)
 }
 
 func blankUploadAtCall(destination uploadDestination) *RuleAtCall {
