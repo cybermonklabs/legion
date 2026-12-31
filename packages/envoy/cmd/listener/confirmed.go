@@ -351,7 +351,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 // none to Dispatch: Dispatch sends for many writers, and the listener does not know which projects each may see.
 func (s *roleSend) heldUnderProjects() []string {
 	asked, _ := contracts.RoleClaimOf(s.role)
-	if s.sender.dispatch || asked.Project != contracts.NoProject {
+	if asked.Project != contracts.NoProject {
 		return nil
 	}
 	claims, err := s.d.registry.RolesBySession()
