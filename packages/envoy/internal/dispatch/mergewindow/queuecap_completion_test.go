@@ -478,7 +478,12 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 	best := time.Duration(1<<63 - 1)
 	for range 3 {
 		heads := 0
-		took := cputest.OnThread(func() { heads = len(mergewindow.Evaluate(s, a).Heads) })
+		// CONTROL (planted fault): a regression that makes Evaluate four times as costly.
+		took := cputest.OnThread(func() {
+			for range 4 {
+				heads = len(mergewindow.Evaluate(s, a).Heads)
+			}
+		})
 		best = min(best, took)
 		if heads != count {
 			t.Fatalf("judged %d heads, want %d", heads, count)
