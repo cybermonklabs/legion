@@ -128,8 +128,10 @@ check nothing:
                        the marker alone is left as it is (exit 0), and one that holds anything else,
                        such as a project's key, is left as it is and refuses the run (exit 1)
 
-create sends a request its user's grant refuses again every 5s, for up to 180s from its start, since
-a grant just applied reaches a hub at its next reload; then the refusal fails the run.
+create sends a read or a create of a bucket's stream that its user's grant refuses again every 5s, for
+up to 180s from its start, since a grant just applied reaches a hub at its next reload; then the
+refusal fails the run. The completion marker that --empty-private-projects writes, and its read of a
+bucket that has held a message, are sent once.
 
 Until the auth service's cutover, create runs with a listener's credential instead:
   --break-glass        run create as a listener's NATS user (NATS_NKEY_SEED_FILE or
@@ -379,7 +381,7 @@ func createEmptyPrivateProjects(ctx context.Context, clk clock.Clock, stdout, st
 		return 1
 	}
 	defer nc.Close()
-	return emptyPrivateProjects(ctx, stdout, stderr, nc.JS(), replicas)
+	return emptyPrivateProjects(ctx, clk, stdout, stderr, nc.Conn, nc.JS(), replicas)
 }
 
 func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, buckets []string, replicas int, announce func(bucket string)) int {

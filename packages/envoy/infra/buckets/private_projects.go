@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/topology"
@@ -25,19 +26,33 @@ var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 // It publishes the marker with an expected last stream sequence of 0, so the marker lands only in a
 // stream that has never held a message, and never finishes a list that Dispatch has begun. Where the
 // stream has held a message, or the server refuses the marker for that reason, it reads the bucket
-// and writes nothing (judgePrivateProjects).
-func emptyPrivateProjects(ctx context.Context, stdout, stderr io.Writer, js nats.JetStreamContext, replicas int) int {
+// and writes nothing (judgePrivateProjects). The read of the stream and its create are sent again
+// while the user's grant refuses them, as create's other requests are (untilGranted).
+func emptyPrivateProjects(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, replicas int) int {
+	deadline := clk.Now().Add(refusalWait)
 	ctx, cancel := context.WithTimeout(ctx, refusalWait)
 	defer cancel()
 	stream := "KV_" + bus.PrivateProjectsBucket
-	info, err := js.StreamInfo(stream, nats.Context(ctx))
+	request := func(verb string, send func(context.Context) (*nats.StreamInfo, error)) func() (*nats.StreamInfo, error) {
+		return func() (*nats.StreamInfo, error) {
+			sent, cancel := clock.WithShownTimeout(clk, ctx, bus.RequestTimeout)
+			defer cancel()
+			return bus.RefusedRequest(conn, []string{"$JS.API.STREAM." + verb + "." + stream}, func() (*nats.StreamInfo, error) { return send(sent) })
+		}
+	}
+	info, err := untilGranted(ctx, clk, stderr, deadline, "read "+stream, request("INFO", func(sent context.Context) (*nats.StreamInfo, error) {
+		return js.StreamInfo(stream, nats.Context(sent))
+	}))
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		config, ok := privateProjectsStream(replicas)
 		if !ok {
 			stderrf(stderr, "envoy-infra buckets create: the topology declares no %s; nothing is written\n", stream)
 			return 1
 		}
-		if _, err := js.AddStream(&config, nats.Context(ctx)); err != nil && !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+		_, err := untilGranted(ctx, clk, stderr, deadline, "create "+stream, request("CREATE", func(sent context.Context) (*nats.StreamInfo, error) {
+			return js.AddStream(&config, nats.Context(sent))
+		}))
+		if err != nil && !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			stderrf(stderr, "envoy-infra buckets create: create %s: %v; nothing is written\n", stream, err)
 			return 1
 		}

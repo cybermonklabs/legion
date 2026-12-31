@@ -99,7 +99,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		}
 		if *privateProjectsSynced {
 			if err := syncNoPrivateProject(*url, getenv(seedFile)); err != nil {
-				return err
+				return fmt.Errorf("finish the private-projects list on the server at %s: %w", server, err)
 			}
 		}
 		if *ciEvidence {

@@ -63,7 +63,7 @@ func WriteNoPrivateProject(ctx context.Context, uri string, options ...bus.Conne
 	}
 	defer writer.Close()
 	if !writer.AwaitConnected(ctx) {
-		return fmt.Errorf("the private-projects writer did not connect to %s: %w", uri, ctx.Err())
+		return fmt.Errorf("the private-projects writer did not connect to %s: %w", bus.NATSURLWithoutUserinfo(uri), ctx.Err())
 	}
 	noPrivateProject := func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
 		return map[string]bus.ProjectPrivacy{}, nil

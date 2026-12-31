@@ -287,6 +287,13 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 	return clientOwning(conn).ownClock()
 }
 
+// RefusedRequest runs send, a request on conn to each of subjects, and answers an error that wraps
+// ErrPublishDenied where the server refused a publish of conn's client to one of them while send ran,
+// as the bus's own requests do. A conn that no Client of this process owns answers send's answer.
+func RefusedRequest[T any](conn *nats.Conn, subjects []string, send func() (T, error)) (T, error) {
+	return refusedBy(clientOwning(conn), subjects, send)
+}
+
 func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) (T, error) {
 	if owner == nil {
 		return send()
