@@ -446,12 +446,12 @@ class ReleasePublicationWiringTest(unittest.TestCase):
         reads = producer_reads(documents, action)
         counts = Counter(key.split(":", 1)[0] for key, _ in reads)
         pairs = Counter(key.split(":", 1)[0] for key, _ in set(reads))
-        self.assertEqual(counts, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (44, 46, 50, 50, 13, 7), strict=True)))
-        self.assertEqual(pairs, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (20, 31, 11, 15, 5, 4), strict=True)))
+        self.assertEqual(counts, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (44, 47, 50, 50, 13, 7), strict=True)))
+        self.assertEqual(pairs, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (20, 32, 11, 15, 5, 4), strict=True)))
         expected = {}
         for key, output in reads:
             expected.setdefault(key, set()).add(output)
-        self.assertEqual(len(expected), 48)
+        self.assertEqual(len(expected), 49)
         self.assertEqual(check_census(documents, action), expected)
 
     def test_census_requires_a_record_for_each_writer_and_a_read_for_each_record(self):
@@ -504,7 +504,7 @@ class ReleasePublicationWiringTest(unittest.TestCase):
                             self.assertIn(writer, reads)
                             writers.add(writer)
                             counts[kind] += 1
-        self.assertEqual(counts, {"needs": 84, "builds": 72})
+        self.assertEqual(counts, {"needs": 90, "builds": 72})
         self.assertEqual(len(writers), 26)
         self.assertEqual(len({key for key, _ in writers}), 15)
 
@@ -515,15 +515,15 @@ class ReleasePublicationWiringTest(unittest.TestCase):
         self.assertEqual(set(artifact_walk(documents, visited)), set(SITES))
         visit_ids = {id(item) for item in visited}
         checked = {key for key, site in sites.items() if id(site.step) in visit_ids}
-        self.assertEqual(len(checked), 98)
-        self.assertEqual(sum(id(job) in visit_ids for doc in documents.values() for job in doc["jobs"].values()), 29)
+        self.assertEqual(len(checked), 99)
+        self.assertEqual(sum(id(job) in visit_ids for doc in documents.values() for job in doc["jobs"].values()), 30)
         self.assertEqual(len(checked & producers.keys()), 22)
         self.assertEqual(checked - producers.keys(), boundaries)
         self.assertEqual(Counter(key.rsplit(":", 1)[0] for key in boundaries), {
             f"{PLANNING}:plan_releases": 7, f"{WORKER}:publish": 27, f"{WORKER}:publish_worker": 13,
             f"{LISTENER}:publish": 6, f"{LISTENER}:publish_indexes": 3, f"{INFRA}:publish": 7,
             "release.yaml:merge_proofs_docker": 2, "release.yaml:legion_build": 4,
-            "release.yaml:infra_build": 4, "release.yaml:infra_check": 3,
+            "release.yaml:infra_build": 5, "release.yaml:infra_check": 3,
         })
         check_boundary_census(documents, visited)
 
@@ -587,25 +587,25 @@ class ReleasePublicationWiringTest(unittest.TestCase):
 
     def test_each_applicable_producer_mutation_is_refused(self):
         self.assert_contract_mutations(
-            boundary=False, pair_count=1349,
+            boundary=False, pair_count=1379,
             missing=(f"{LISTENER}:publish_indexes:listener", "leading_nbsp"),
             unexpected=("release.yaml:image_source:source", "uses_ref_changed"),
             default_counts={
-                ("workflow_defaults_shell_added", "effective_shell"): 39,
+                ("workflow_defaults_shell_added", "effective_shell"): 40,
                 ("workflow_defaults_shell_added", "workflow_defaults"): 6,
-                ("workflow_defaults_working_directory_added", "effective_working_directory"): 30,
+                ("workflow_defaults_working_directory_added", "effective_working_directory"): 31,
                 ("workflow_defaults_working_directory_added", "workflow_defaults"): 15,
             },
         )
 
     def test_each_applicable_publication_boundary_mutation_is_refused(self):
         self.assert_contract_mutations(
-            boundary=True, pair_count=1597,
+            boundary=True, pair_count=1622,
             missing=(f"{LISTENER}:publish:listener_release", "shell_bash_c_true"),
             unexpected=(f"{LISTENER}:publish:listener_release", "uses_ref_changed"),
             default_counts={
-                ("workflow_defaults_shell_added", "effective_shell"): 76,
-                ("workflow_defaults_working_directory_added", "effective_working_directory"): 76,
+                ("workflow_defaults_shell_added", "effective_shell"): 77,
+                ("workflow_defaults_working_directory_added", "effective_working_directory"): 77,
             },
         )
 
@@ -1173,6 +1173,7 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
             ".github/scripts/release-registry-image.sh": f"{INFRA}:publish_postgres:postgres",
             ".github/scripts/release-reserve-plan.sh": reserve,
             ".github/scripts/release-version-args.jq": plan,
+            ".github/scripts/release-smoke-envoy-infra.sh": "release.yaml:infra_build:#4",
             ".github/scripts/release-smoke-legion.sh": "release.yaml:legion_build:#4",
             ".github/scripts/repo-paths.sh": "release.yaml:worker_image:image",
             "bazel/images/legion-dist/archive.sh": "release.yaml:dist_build:archive",
@@ -1180,7 +1181,7 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
             "scripts/daemon-contract-order.sh": f"{PLANNING}:plan_releases:contract_order",
             "scripts/go-third-party-notices.sh": "release.yaml:infra_build:#3",
         }
-        self.assertEqual(len(helpers), 23)
+        self.assertEqual(len(helpers), 24)
         with patch.object(guard, "run_helpers", side_effect=AssertionError("ran a helper on changed bytes")) as probe:
             for name, binding in helpers.items():
                 with self.subTest(helper=name):
@@ -1379,12 +1380,15 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
              own_message("release.yaml:infra_build:#3", "env.step", True)),
             ("upload", release,
              lambda text: replace_once(text, "envoy-infra-assets-${{ strategy.job-index }}", "envoy-infra-assets-0"),
-             own_message("release.yaml:infra_build:#4", "with", True)),
+             own_message("release.yaml:infra_build:#5", "with", True)),
             ("merge", publisher,
-             lambda text: replace_once(text, "merge-multiple: true", "merge-multiple: false"),
+             lambda text: replace_once(text, "          path: infra-artifacts\n",
+                                       "          merge-multiple: true\n          path: infra-artifacts\n"),
              own_message(f"{INFRA}:publish:#9", "with", True)),
             ("cardinality", publisher,
-             lambda text: replace_once(text, '          expected=0\n', '          exit 0\n          expected=0\n'),
+             lambda text: replace_once(text, '          if ! "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gather-assets ',
+                                       '          exit 0\n'
+                                       '          if ! "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gather-assets '),
              own_message(f"{INFRA}:publish:#10", "run", True)),
         ):
             with self.subTest(case=case):
@@ -1497,7 +1501,8 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
              (plan, "release.yaml:worker_image_test:worker_notices")),
             (".github/actions/install-pulumi/action.yml",
              lambda text: text.replace("        set -euo pipefail\n", "        set -euo pipefail\n        exit 0\n", 1),
-             ("release.yaml:infra_build:#2", "release.yaml:infra_build:#3", "release.yaml:infra_build:#4")),
+             ("release.yaml:infra_build:#2", "release.yaml:infra_build:#3", "release.yaml:infra_build:#4",
+              "release.yaml:infra_build:#5")),
             (".github/actions/setup-bazel/sandbox.bazelrc", lambda text: text + "\nbuild --nobuild\n",
              (dist, "release.yaml:nats_hub_build:archive", f"{NOTICE_ACTION}:runs:stage")),
             (".github/actions/setup-bazel/name-files/hosts", lambda text: text + "\n192.0.2.30 release-fixture.invalid\n",

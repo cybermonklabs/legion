@@ -71,10 +71,64 @@ jobs:
           printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
           printf "Workflow revision: \`%s\`\n\nImage source: \`%s\`\n" "$GITHUB_WORKFLOW_SHA" "$SOURCE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
 
+  daemon_rollback:
+    name: daemon_rollback
+    needs: [plan_and_reserve, image_source]
+    if: >-
+      always() && !cancelled() && needs.image_source.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
+      (needs.plan_and_reserve.outputs.legion_state == 'reserved' || needs.plan_and_reserve.outputs.legion_state == 'skipped') &&
+      fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    cache-mode: read
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Select the published rollback target for the test image
+        id: previous
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(.github/scripts/release-plan.sh --previous-only legion-v)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.image_source.outputs.commit }}
+          path: .rollback-source
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Check daemon migration rollback compatibility
+        working-directory: .rollback-source
+        env:
+          PREVIOUS_VERSION: ${{ github.event_name == 'workflow_dispatch' && steps.previous.outputs.version || fromJSON(needs.plan_and_reserve.outputs.plan).legion.previous }}
+          CANDIDATE: ${{ needs.image_source.outputs.commit }}
+          RESERVED_TAG: ${{ needs.plan_and_reserve.outputs.legion_state == 'reserved' && fromJSON(needs.plan_and_reserve.outputs.plan).legion.tag || '' }}
+          TMPDIR: ${{ runner.temp }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-check-daemon-rollback.sh" "$PREVIOUS_VERSION" "$CANDIDATE" "$RESERVED_TAG"'
+      - name: Check this job holds no credential
+        run: .github/scripts/release-push.sh no-credential
+
   legion_build:
-    needs: plan_and_reserve
+    needs: [plan_and_reserve, daemon_rollback]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
+      needs.daemon_rollback.result == 'success' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.legion_state == 'reserved' &&
       fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready
     strategy:
@@ -340,10 +394,11 @@ jobs:
 
 
   worker_image:
-    needs: [plan_and_reserve, image_source]
+    needs: [plan_and_reserve, image_source, daemon_rollback]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.image_source.result == 'success' && needs.plan_and_reserve.result == 'success' &&
+      needs.daemon_rollback.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_state == 'reserved' || needs.plan_and_reserve.outputs.legion_state == 'skipped') &&
       fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready
     runs-on: ubuntu-24.04
@@ -439,7 +494,6 @@ jobs:
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # A hosted runner is discarded after the job; removing the builder took about 2 minutes.
           cleanup: false
           driver-opts: |
             provenance-add-gha=false
@@ -477,8 +531,10 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   worker_image_test:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.image_source.result == 'success'
-    needs: image_source
+    if: >-
+      always() && !cancelled() && github.event_name == 'workflow_dispatch' &&
+      needs.image_source.result == 'success' && needs.daemon_rollback.result == 'success'
+    needs: [image_source, daemon_rollback]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     cache-mode: read
@@ -495,9 +551,10 @@ jobs:
     steps: *worker_image_steps
 
   dist_build:
-    needs: [plan_and_reserve, image_source, worker_image_test]
+    needs: [plan_and_reserve, image_source, worker_image_test, daemon_rollback]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
+      needs.daemon_rollback.result == 'success' &&
       ((github.event_name == 'workflow_dispatch' && needs.worker_image_test.result == 'success') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       needs.plan_and_reserve.outputs.legion_state == 'reserved' &&
@@ -991,7 +1048,6 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # Each target builds in a job of its own: one cross build takes most of a runner's cores.
   infra_build:
     needs: plan_and_reserve
     if: >-
@@ -1019,11 +1075,16 @@ jobs:
           cache: false
       - uses: ./.github/actions/install-pulumi
         if: matrix.target == 'linux/amd64'
-      - name: Build the infrastructure archives, and smoke-test them on linux/amd64
+      - name: Build the infrastructure archives
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
           TARGET: ${{ matrix.target }}
         run: .github/scripts/release-build-envoy-infra.sh "$TARGET"
+      - name: Smoke test
+        if: matrix.target == 'linux/amd64'
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
+        run: .github/scripts/release-smoke-envoy-infra.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: envoy-infra-assets-${{ strategy.job-index }}
@@ -1270,7 +1331,7 @@ jobs:
       needs.plan_and_reserve.result == 'success' &&
       (needs.nats_hub_build.result == 'success' ||
       needs.postgres_fixture_build.result == 'success' ||
-      (needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success'))
+      (needs.infra_check.result == 'success' && needs.infra_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write
@@ -1278,8 +1339,8 @@ jobs:
       attestations: write
       id-token: write
     with:
-      infra_version: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
-      release_plan: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && toJSON(fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra) || '{}' }}
+      infra_version: ${{ needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
+      release_plan: ${{ needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && toJSON(fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra) || '{}' }}
       provider_version: ${{ needs.infra_check.outputs.provider_version }}
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
       postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}

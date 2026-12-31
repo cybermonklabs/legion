@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "conversations_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "acting_agent_test.go",
         "agent_activity_test.go",
@@ -77,6 +78,7 @@ go_test(
         "live_agent_replay_test.go",
         "live_agent_test.go",
         "live_events_horizon_test.go",
+        "live_events_lost_project_test.go",
         "live_events_test.go",
         "live_socket_build_test.go",
         "live_socket_cutover_test.go",
@@ -160,6 +162,7 @@ go_test(
     ) + API_DATA + ["//packages/contracts:fixtures/agent-stream-stop.json"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
@@ -232,7 +235,6 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
-        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -241,6 +243,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleresolution",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -254,7 +257,4 @@ go_test(
     ],
 )
 
-test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
-)
+test_parts()

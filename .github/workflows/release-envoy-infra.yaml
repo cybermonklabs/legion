@@ -148,26 +148,15 @@ jobs:
         if: inputs.infra_version != ''
         with:
           pattern: envoy-infra-assets-*
-          merge-multiple: true
-          path: infra-assets
+          path: infra-artifacts
       - name: Require exactly both archives of every envoy-infra target
         if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         run: |
-          targets=$(jq -er '.["envoy-infra"][]' .github/envoy-infra-targets.json)
-          expected=0
-          while IFS= read -r target; do
-            for archive in "infra-assets/pulumi-resource-envoy-infra-v$VERSION-${target/\//-}.tar.gz" "infra-assets/envoy-infra-${target/\//-}.tar.gz"; do
-              if [ ! -f "$archive" ] || [ ! -s "$archive" ]; then
-                echo "::error::The build left no non-empty file $archive, so envoy-infra $VERSION is not published." >&2
-                exit 1
-              fi
-              expected=$((expected + 1))
-            done
-          done <<< "$targets"
-          found=$(find infra-assets -type f | wc -l)
-          if [ "$found" -ne "$expected" ]; then
-            echo "::error::infra-assets holds $found files, not the $expected archives of the targets, so envoy-infra $VERSION is not published." >&2
-            find infra-assets -type f >&2
+          listed=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" infra-targets)
+          mapfile -t targets <<< "$listed"
+          if ! "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gather-assets infra-artifacts infra-assets envoy-infra-assets- \
+            "pulumi-resource-envoy-infra-v$VERSION-{}.tar.gz" "envoy-infra-{}.tar.gz" -- "${targets[@]}"; then
+            echo "::error::The build's artifacts are not exactly both archives of every target, so envoy-infra $VERSION is not published." >&2
             exit 1
           fi
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

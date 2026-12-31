@@ -402,6 +402,8 @@ SH
 printf '%s\n' "$@"
 SH
   chmod +x bin/go .github/scripts/release-plan.sh
+  # The planner reads its targets through release-push.sh infra-targets in the checkout.
+  cp "$script_dir/release-push.sh" .github/scripts/
   export PATH="$fixture/bin:$PATH" LC_ALL=C
   notes=$work/notes
   plan() {
@@ -420,7 +422,8 @@ SH
   status=0
   plan > actual 2> diagnostics || status=$?
   [ "$status" -eq 1 ]
-  [ "$(<actual)" = '::error::.github/envoy-infra-targets.json lists no envoy-infra target' ]
+  [ ! -s actual ]
+  [ "$(<diagnostics)" = '::error file=.github/envoy-infra-targets.json::release-push.sh infra-targets: .github/envoy-infra-targets.json lists no envoy-infra target; refusing the list' ]
   echo 'PASS: Envoy Infra plans from unique workspace paths and refuses an empty target list'
 )
 
