@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -586,7 +587,9 @@ func TestAFailedChildArchitectClaimAnEarlierDaemonWroteInTheChildsOwnTreeIsRetri
 			childIssue := rootIssue
 			childIssue.Key, childIssue.Parent, childIssue.Rank = child, new(root), "V"
 			rig := newTodoMoveRig(t, rootIssue, childIssue)
+			architectClaimOn(t, rig.sup, root, supervise.StateReady, "ses_root")
 			st := openOutboxStore(t, rig.pool)
+			rig.sup.store = st
 			tree := root
 			if tc.ownTree {
 				tree = child
@@ -615,6 +618,17 @@ func TestAFailedChildArchitectClaimAnEarlierDaemonWroteInTheChildsOwnTreeIsRetri
 				*starts[0].request.RetryFailedLaunch != failed.Generation {
 				t.Fatalf("the failed child architect whose claim names tree %s queued the starts %+v, want one retry of launch %d in tree %s",
 					tree, starts, failed.Generation, root)
+			}
+			if !tc.liveFact {
+				return
+			}
+			publisher := &outboxPublisher{}
+			rig.runner.notices = publisher
+			if drained, _ := rig.runner.drain(ctx, child, record.LaneKinds(record.LaneBoard)); !drained {
+				t.Fatal("the child's notice lane did not drain")
+			}
+			if got, want := publisher.topics(), []string{architectTopic(t, root)}; !slices.Equal(got, want) {
+				t.Fatalf("the failure of the child architect whose claim names tree %s was sent to %v, want its parent's architect %v", tree, got, want)
 			}
 		})
 	}
