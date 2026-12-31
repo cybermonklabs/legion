@@ -3,11 +3,9 @@ package access
 import (
 	"context"
 	"fmt"
-	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -16,61 +14,6 @@ func lockProvenSessions(ctx context.Context, tx pgx.Tx, project string) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`, project); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s: %w", project, err)
 	}
-	return nil
-}
-
-func (s *Server) putProjectProvenSessions(w http.ResponseWriter, r *http.Request) {
-	var input core.ActorInput
-	if !s.DecodeOptionalJSON(w, r, &input) {
-		return
-	}
-	actor, ok := s.RequireActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	s.setProjectProvenSessions(w, r, actor, true)
-}
-
-func (s *Server) deleteProjectProvenSessions(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.SettingsWriter(w, r, nil)
-	if !ok {
-		return
-	}
-	s.setProjectProvenSessions(w, r, actor, false)
-}
-
-func (s *Server) setProjectProvenSessions(w http.ResponseWriter, r *http.Request, actor model.Actor, on bool) {
-	key := r.PathValue("key")
-	if err := s.storeProjectProvenSessions(r.Context(), key, actor, on); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	project, err := scanListedProject(s.Deps.Store.Pool.QueryRow(r.Context(), projectRowQuery, key))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, project)
-}
-
-func (s *Server) storeProjectProvenSessions(ctx context.Context, key string, actor model.Actor, on bool) error {
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockProvenSessions(ctx, tx, key); err != nil {
-		return err
-	}
-	project := model.Project{Key: key}
-	event, err := s.writeProjectProvenSessions(ctx, tx, actor, &project, on)
-	if err != nil || event == nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	s.Publish(ctx, *event)
 	return nil
 }
 
