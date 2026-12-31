@@ -21,9 +21,11 @@ type listKnown struct {
 	// owesNames says that the sign-in is owed for the names of replaced sessions alone.
 	owesNames bool
 	// quiet are the topics that a list has brought without a word, since an own follow of them waits.
-	quiet         map[string]bool
-	moved         map[string]bool
-	mayRepeat     map[string]string
+	quiet     map[string]bool
+	moved     map[string]bool
+	mayRepeat map[string]string
+	// mayStillSay are the topics whose saved removal no list has named before a newer list had them again.
+	mayStillSay   map[string]bool
 	mayStaySilent map[string]bool
 	// carriedOn is the base of each try with changes that has no answer: once a newer list is taken in, the try can no longer have
 	// ended a topic of the list in force.
@@ -204,7 +206,7 @@ type adoption struct {
 
 func newListKnown() listKnown {
 	return listKnown{
-		moved: map[string]bool{}, mayRepeat: map[string]string{}, offAt: map[string]time.Time{}, mayStaySilent: map[string]bool{}, neverHad: map[string]bool{}, mayWait: map[string]bool{}, quiet: map[string]bool{}, carrying: map[string][]string{}, carriedOn: map[string]*native.SessionListBase{}, mayHearOff: map[string]offWord{}, toldOn: map[string]bool{}, mayPass: map[string]bool{}, owesStart: true, owesRights: true, tries: map[string]carried{}, settled: map[string]bool{}, made: map[string]Change{}, laterFrom: map[string]time.Time{},
+		moved: map[string]bool{}, mayRepeat: map[string]string{}, mayStillSay: map[string]bool{}, offAt: map[string]time.Time{}, mayStaySilent: map[string]bool{}, neverHad: map[string]bool{}, mayWait: map[string]bool{}, quiet: map[string]bool{}, carrying: map[string][]string{}, carriedOn: map[string]*native.SessionListBase{}, mayHearOff: map[string]offWord{}, toldOn: map[string]bool{}, mayPass: map[string]bool{}, owesStart: true, owesRights: true, tries: map[string]carried{}, settled: map[string]bool{}, made: map[string]Change{}, laterFrom: map[string]time.Time{},
 		restated: map[string]time.Time{}, restatedSent: map[string]time.Time{}, lost: map[string]time.Time{},
 		laterUntil: map[string]time.Time{}, words: map[string]string{}, wordsHeard: map[string]string{}, toldAt: map[string]time.Time{}, offSeq: map[string]uint64{}, offLog: map[string]string{}, strikes: map[string][]string{}, followedAgain: map[string]bool{}, givenAs: map[string]*native.SessionMailCopy{},
 	}
@@ -357,7 +359,7 @@ func (w *world) judgeList(c call) {
 		w.judgeWish(c, topic, true)
 	}
 	for _, topic := range r.Saved {
-		if _, heard := w.words[topic]; !heard && (w.wordsHeard[topic] != "" || !w.host.toldMoves[topic] && !w.moved[topic]) {
+		if _, heard := w.words[topic]; !heard && !w.mayStillSay[topic] && (w.wordsHeard[topic] != "" || !w.host.toldMoves[topic] && !w.moved[topic]) {
 			w.fail("told", "%s says that the host has saved the word on %s, and none stands that it has saved", c, w.data.shortTopic(topic))
 		}
 	}
@@ -679,6 +681,9 @@ func names(off map[string][]string, topic string) bool {
 }
 
 func (w *world) forgetsWord(topic string) {
+	if w.host.toldOff[topic] != "" {
+		w.mayStillSay[topic] = true
+	}
 	delete(w.words, topic)
 	delete(w.wordsHeard, topic)
 	delete(w.toldAt, topic)

@@ -316,7 +316,7 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	highest := w.highest
 	w.judgeGiven(c, item)
 	if c.at.due == "host_not_given" {
-		w.highest = highest
+		w.highest, w.mayBeHighest = highest, max(w.mayBeHighest, w.highest)
 		w.say("the host does not get %s", c.name)
 		w.judgeAnswered(c, NotNow)
 		return false, ""

@@ -182,6 +182,7 @@ const (
 	waitsAfterARecovery                    = "lets the pause of the mail hold the read after a recovery"
 	addsBackWhatNobodyKnows                = "adds a topic back although the host does not know its topics"
 	givesAgainFromTheMailboxBefore         = "does not read again after a not now to a copy of the mailbox before"
+	comesAgainBesideALaterOne              = "gives what was put off again while the host has a later one"
 	waitsForThePage                        = "waits for a page that names another mailbox"
 	returnsByAPage                         = "goes back to a mailbox that it has left only by a page"
 	goesBackAtALiveCopy                    = "goes back to a mailbox that it left at the word of a live copy"
@@ -378,6 +379,7 @@ var flaws = []flaw{
 	{name: givesForeignOrders, statement: "as it is", says: ", a message of the kind", script: "orders and modes"},
 	{name: givesAgainAtOnce, statement: "put off", says: "after it said not now", script: "put off"},
 	{name: givesAgainFromMemory, statement: "put off", says: "the host does not get", script: "one server is behind"},
+	{name: comesAgainBesideALaterOne, statement: "put off", says: "while it still has", script: "a hidden copy comes to light", call: "give 4", fault: "host_not_given"},
 	{name: neverGivesAgain, statement: "put off", says: "the host does not get", script: "the host is not ready"},
 	{name: waitsForTheHeartbeat, statement: "read", says: "no read goes out, though", script: "a live copy is lost"},
 	{name: readsAtEachHeartbeat, statement: "read", says: "goes out without a reason", script: "one after the other"},

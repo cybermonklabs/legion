@@ -80,7 +80,7 @@ func (w *world) newJudge() {
 }
 
 func newKnown() known {
-	return known{pace: map[string]*pacing{}, mailKnown: newMailKnown(), listKnown: newListKnown(), toldKnown: newToldKnown(), endKnown: endKnown{starts: map[string]bool{}}}
+	return known{pace: map[string]*pacing{}, mailKnown: newMailKnown(), listKnown: newListKnown(), toldKnown: newToldKnown(), endKnown: endKnown{starts: map[string]bool{}, beatsOut: map[string]bool{}}}
 }
 
 func (w *world) failOnce(statement, text string) {
@@ -165,7 +165,7 @@ func (w *world) judgeCall(c call) {
 		w.fail("first answer", "%s goes out on connection %d, and %d is the present one", c, c.conn, w.conn)
 		return
 	}
-	if c.rights != w.rights && !w.tellsRights {
+	if c.rights != w.rights && !w.tellsRights && !(w.ending && c.isEnd() && c.rights == w.connRights) {
 		w.fail("rights", "%s states the rights %q, and the session has %q", c, c.rights, w.rights)
 	}
 	isEnd := c.isEnd()

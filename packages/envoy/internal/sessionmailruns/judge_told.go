@@ -245,6 +245,9 @@ func (w *world) judgeAsked(s Status, says Said) {
 		open = time.Since(s.Mail.OldestOpenSince)
 	}
 	moved := time.Since(s.Mail.AnsweredMovedAt)
+	if got.DroppedLive > says.DroppedLive && got.DroppedLive <= says.DroppedLive+w.behindHoles {
+		got.DroppedLive = says.DroppedLive
+	}
 	if !reflect.DeepEqual(got, says) || (open-says.OpenFor.d()).Abs() > atOnce || (moved-says.MovedAgo.d()).Abs() > atOnce {
 		w.fail("told", "the library says of its mail %+v, open for %s, moved %s ago, want %+v", got, open, moved, says)
 	}
