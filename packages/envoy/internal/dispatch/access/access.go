@@ -308,7 +308,7 @@ func SessionClause(sessionExpr, viewerParam string) string {
 }
 
 // RosterSessionsSQL applies SessionClause to a batch of IDs. The scalar rule
-// stays in place for indexed callers; a roster can group its project pairs
+// stays in place for indexed callers; a roster can read its project pairs
 // and unpack the listener's single JSON record once instead.
 //
 // It compares ids by their bytes (collate "C"). The database's own collation makes each comparison
