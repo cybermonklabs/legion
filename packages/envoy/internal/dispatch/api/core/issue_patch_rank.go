@@ -87,6 +87,13 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 			if err := s.backOff(ctx, call.Key, call.backOffs, err); err != nil {
 				return IssueWriteResult{}, err
 			}
+			// A close by exact branches bounds its lock takes by a window of closeLockRetryWindow. The
+			// back-off waited outside that window, so the next try opens a new one: the wait must not
+			// spend it and turn the write into a 409 (CloseCheckInputsChanged) where a blocking wait applied.
+			if retry := call.closeRetry; retry != nil && retry.stop != nil {
+				retry.stop()
+				retry.ctx, retry.stop = nil, nil
+			}
 		case move != nil && errors.Is(err, boardrank.ErrPlanChanged):
 			if changed++; changed == rankMoveAttempts {
 				return IssueWriteResult{}, rankPlacementChanged()
