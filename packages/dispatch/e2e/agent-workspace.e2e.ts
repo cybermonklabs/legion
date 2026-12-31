@@ -1831,6 +1831,27 @@ test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone
   }
 });
 
+test("after a press on its title the keys still work in the Open agents sheet, below xl", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(liveAddress(first));
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  const close = (name: string) => sheet.getByRole("button", { exact: true, name: `Close ${name}` });
+  await expect(close("open agents")).toBeFocused();
+  for (const [key, control] of [
+    ["Tab", close("open agents")],
+    ["Shift+Tab", close(first.name)],
+    ["j", openRow(sheet, first)],
+  ] as const) {
+    await sheet.getByRole("heading", { name: "Open agents", exact: true }).click();
+    await page.keyboard.press(key);
+    await expect.soft(control, `${key} after a press on the sheet's title`).toBeFocused();
+  }
+});
+
 // SLOW(>=2s): a change refused on the issues table, then the live view at two sizes.
 test("the Open agents sheet and its backdrop lie over the status corner below xl", async ({
   page,
@@ -1869,27 +1890,6 @@ test("the Open agents sheet and its backdrop lie over the status corner below xl
     await expect(sheet).toHaveCount(0);
   }
   expect(problems).toEqual([]);
-});
-
-test("after a press on its title the keys still work in the Open agents sheet, below xl", async ({
-  page,
-}) => {
-  const [first] = await seedWorkspaceAgents(1);
-  await page.setViewportSize({ width: 1024, height: 768 });
-  await page.goto(liveAddress(first));
-  await page.getByRole("button", { name: "Open agents", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
-  const close = (name: string) => sheet.getByRole("button", { exact: true, name: `Close ${name}` });
-  await expect(close("open agents")).toBeFocused();
-  for (const [key, control] of [
-    ["Tab", close("open agents")],
-    ["Shift+Tab", close(first.name)],
-    ["j", openRow(sheet, first)],
-  ] as const) {
-    await sheet.getByRole("heading", { name: "Open agents", exact: true }).click();
-    await page.keyboard.press(key);
-    await expect.soft(control, `${key} after a press on the sheet's title`).toBeFocused();
-  }
 });
 
 // SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.
