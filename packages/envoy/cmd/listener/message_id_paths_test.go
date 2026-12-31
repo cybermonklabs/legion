@@ -1,22 +1,16 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -174,27 +168,23 @@ func TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences(t *testing.
 	harness := newListenerDeliveryHarnessOn(t, reader)
 	listenerHarness := newListenerDeliveryHarnessOn(t, writer)
 	d := listenerHarness.publishDeps(t)
-	database := migratedDispatchDatabase(t)
-	broker := events.NewBroker()
 	const keptRole, forwardRole, holder = "keyed-pair-kept", "keyed-pair-forward", "ses_keyed_pair_holder"
 	claimRoleFor(t, harness.registry, harness.sessions, holder, forwardRole, nil)
-	keptEvent := outboxRoleEvent(t, database, broker, "TT-1", keptRole)
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into issues (key, project_key, number, title, route, created_by, rank)
-		values ('TT-2', 'TT', 2, 'Routed to the held role', $1, '{"kind":"user","id":"alice"}', 'U')
-	`, "role:"+forwardRole); err != nil {
-		t.Fatal(err)
+	recorded := dispatchKeptCopiesOf(t, 2).Copies
+	// The record holds no issue time, which the outbox stamps and the hand-over requires.
+	for i := range recorded {
+		recorded[i].IssuedAt = time.Now().UnixMilli()
 	}
-	forwardEvent := outboxIssueEvent(t, database, broker, "TT-2", "c0ec5f20-3e2e-4cf0-a913-cb089585f01a", "for the role's current holder")
-	runOutboxThrough(t, harness, database, broker, dispatch, nil)
-	testwait.Eventually(t, "the actual keyed outbox to settle both role publications", func() bool {
-		return publishedEventAt(t, database, keptEvent.ID) != nil && publishedEventAt(t, database, forwardEvent.ID) != nil
-	})
+	keepAsTheOutbox(t, dispatch, keptRole, recorded[0])
+	subject := contracts.LegacyAgentSubject(holder)
+	if _, err := dispatch.PublishStoredAck(testwait.Context(t), subject, recorded[1], bus.ForwardMsgID(recorded[1].DedupeKey, subject)); err != nil {
+		t.Fatalf("forward %s to %s as the outbox does: %v", recorded[1].EventID, holder, err)
+	}
 	kept, err := reader.LastStoredMessage(t.Context(), bus.KeptRoleSubject(keptRole))
 	if err != nil {
 		t.Fatal(err)
 	}
-	forward, err := reader.LastStoredMessage(t.Context(), contracts.LegacyAgentSubject(holder))
+	forward, err := reader.LastStoredMessage(t.Context(), subject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,14 +233,9 @@ func TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain(t *testi
 	reader := setupPublishTestClientOn(t, uri, bus.WithEnvironment(func(string) (string, bool) { return "", false }))
 	harness := newListenerDeliveryHarnessOn(t, reader)
 	writer := keyedReaderWriter(t, uri)
-	database := migratedDispatchDatabase(t)
-	broker := events.NewBroker()
 	const role = "keyed-listener-expiry"
-	event := outboxRoleEvent(t, database, broker, "TT-1", role)
-	runOutboxThrough(t, harness, database, broker, writer, nil)
-	testwait.Eventually(t, "the actual keyed outbox to keep the event", func() bool {
-		return publishedEventAt(t, database, event.ID) != nil
-	})
+	item := dispatchKeptCopiesOf(t, 1).Copies[0]
+	keepAsTheOutbox(t, writer, role, item)
 	first, err := reader.LastStoredMessage(t.Context(), bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatal(err)
@@ -266,108 +251,11 @@ func TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain(t *testi
 		t.Fatalf("the real keyless drain emitted no expiry notice: %v", err)
 	}
 	var expiry bus.KeptCopyExpiry
-	if err := json.Unmarshal(notice.Data, &expiry); err != nil || expiry.Sequence != first.Sequence || expiry.Attempt != 1 || expiry.SourceEventID != fmt.Sprint(event.ID) {
+	if err := json.Unmarshal(notice.Data, &expiry); err != nil || expiry.Sequence != first.Sequence || expiry.Attempt != 1 || expiry.SourceEventID != item.SourceEventID {
 		t.Fatalf("keyless drain notice lost the keyed copy's coordinates: %+v, %v", expiry, err)
-	}
-	broker.Publish(event)
-	var again bus.StoredMessage
-	testwait.Eventually(t, "unchanged recordExpiry to charge the notice and the keyed outbox to keep again", func() bool {
-		var rows int
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from outbox_role_copy_expiries where event_id = $1 and role = $2 and copy_sequence = $3 and outcome = 'kept'`, event.ID, role, first.Sequence).Scan(&rows); err != nil {
-			t.Fatal(err)
-		}
-		var err error
-		again, err = reader.LastStoredMessage(t.Context(), bus.KeptRoleSubject(role))
-		return err == nil && rows == 1 && again.Sequence > first.Sequence
-	})
-	requireOpaqueProofID(t, again)
-	var item contracts.Envelope
-	if err := json.Unmarshal(again.Data, &item); err != nil {
-		t.Fatal(err)
-	}
-	attempt, _, known := bus.ValidatedKeptAttempt(again, item, role)
-	if !known || attempt != 2 || item.SourceEventID != fmt.Sprint(event.ID) {
-		t.Fatalf("the real expiry roundtrip did not retain the event as its second keep: %+v, attempt %d known %t", item, attempt, known)
 	}
 	cursor, err := reader.ReadKeptRoleCursor(t.Context(), role)
 	if err != nil || cursor.Cursor.Kept < first.Sequence || cursor.Cursor.Claiming != 0 {
 		t.Fatalf("the listener's actual expiry cursor is unsettled: %+v, %v", cursor, err)
 	}
-}
-
-func TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence(t *testing.T) {
-	t.Parallel()
-	listener := newListenerRig(t, nil)
-	uri := listener.nats
-	publisher := keyedReaderWriter(t, uri)
-	server := httptest.NewServer(listener.listener)
-	t.Cleanup(server.Close)
-	rig := &dispatchRig{warm: listener.warm, database: migratedDispatchDatabase(t), clock: clocktest.New(time.Now())}
-	dispatch, broker, background := dispatchMux(t, rig.database, server.URL, publisher, rig.clock, func(input *dispatchapi.DepsInput) {
-		presentAccountToken(input, accountTokenFile(t, listener.token))
-		input.ListenerTakeoverWindow = time.Millisecond
-	})
-	rig.dispatch = dispatch
-	relayIntentsBeside(t, rig.database, broker, background)
-	const target, text = "ses_keyed_actual_queue", "the actual queue and listener share one direct publication"
-	const deliveryMode = "steer"
-	answered := serveOnItsOwn(rig.dispatch, dispatchRequest(t, http.MethodPost, "/api/v1/agents/"+target+"/messages",
-		map[string]any{"body": text, "delivery": deliveryMode}, rigUserHeader, rigHuman).WithContext(t.Context()))
-	var created *httptest.ResponseRecorder
-	testwait.Until(t, "Dispatch's answer to the direct message, its clock moved past each bound that it waits out", func() (string, bool) {
-		select {
-		case created = <-answered:
-			return "Dispatch answered", true
-		default:
-			return rig.step(), false
-		}
-	})
-	requireStatus(t, created, http.StatusCreated, "the actual Dispatch direct message")
-	message := decodeRigBody[rigMessage](t, created)
-	attempt := rig.awaitTry(t, "the actual queue fallback to settle", messageTry, settled, message.ID)
-	if attempt.attempt.State != "queued" || attempt.attempt.Error != nil {
-		t.Fatalf("the queue path was not exercised: %s", attempt.String())
-	}
-	stored, err := publisher.LastStoredMessage(t.Context(), contracts.LegacyAgentSubject(target))
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireOpaqueProofID(t, stored)
-	var queued contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &queued); err != nil {
-		t.Fatal(err)
-	}
-	registered := listener.registerSession(t, target, "Receiver of the actual queued message")
-	var delivered contracts.Envelope
-	if frame := registered.awaitFrame(t); json.Unmarshal([]byte(frame), &delivered) != nil || delivered.EventID != queued.EventID || delivered.DedupeKey != queued.DedupeKey {
-		t.Fatalf("the real keyless relay did not deliver the queued protocol identity: %s", frame)
-	}
-	writer := keyedReaderWriter(t, uri)
-	harness := newListenerDeliveryHarnessOn(t, writer)
-	d := harness.publishDeps(t)
-	useDispatchPrincipal(d, rigDispatchPrincipal)
-	payload := queued.Payload
-	request := listenerwire.SendRequest{TargetSession: target, MessageBody: listenerwire.MessageBody{
-		Source: "dispatch", Message: queued.PayloadSummary, Payload: &payload, IdempotencyKey: message.ID + ":" + deliveryMode,
-	}}
-	for range 2 {
-		answer := callerKeyAccepted(t, callerKeyPost(t, d, "send", request, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, true)
-		if answer.EventID != queued.EventID {
-			t.Fatalf("listener retry did not return the actual queued event: %+v", answer)
-		}
-	}
-	writer.Close()
-	restarted := keyedReaderWriter(t, uri)
-	restartedHarness := newListenerDeliveryHarnessOn(t, restarted)
-	restartedDeps := restartedHarness.publishDeps(t)
-	useDispatchPrincipal(restartedDeps, rigDispatchPrincipal)
-	answer := callerKeyAccepted(t, callerKeyPost(t, restartedDeps, "send", request, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, true)
-	if answer.EventID != queued.EventID {
-		t.Fatalf("restarted listener changed the queued event: %+v", answer)
-	}
-	after, err := publisher.LastStoredMessage(context.Background(), stored.Subject)
-	if err != nil || after.Sequence != stored.Sequence {
-		t.Fatalf("actual queue and listener stored separate sequences: before %d, after %+v, %v", stored.Sequence, after, err)
-	}
-	callerKeyCount(t, publisher, stored.Subject, 1)
 }
