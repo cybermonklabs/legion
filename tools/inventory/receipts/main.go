@@ -788,7 +788,7 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 			if result.Verdict == "UNKNOWN" {
 				result.ObservedCurrentFailures = observedFailures(terminals)
 				ancestor, ancestorProblem := found[0].selectedAncestorProblem(target)
-				if ancestor.Verdict != "" {
+				if result.ObservedCurrentVerdict == "" && ancestor.Verdict != "" {
 					result.ObservedCurrentVerdict = ancestor.Verdict
 				}
 				if result.ObservedCurrentVerdict != "" || ancestorProblem {
@@ -864,7 +864,7 @@ func currentRunOutcome(r *packageRun, target testID, historical []string, approv
 	slices.Sort(result.MissingCurrentTests)
 	result.MissingCurrentTests = slices.Compact(result.MissingCurrentTests)
 	result.Verdict, result.CurrentStatus, result.MissingSubtests = packageOutcome(r, target, incomplete, required)
-	if result.Verdict == "PASS" {
+	if result.Verdict == "PASS" || result.CurrentStatus == "missing-historical-subtest" {
 		if _, ancestorProblem := r.selectedAncestorProblem(target); ancestorProblem {
 			result.Verdict, result.CurrentStatus = "UNKNOWN", "ambiguous-observation"
 		}
