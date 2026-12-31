@@ -297,7 +297,7 @@ func (l *ownerStepsRig) handoffRecorded(issue, word, session, report string) (ow
 		return ownerStepsHandoff{}, fmt.Errorf("%s holds %d %s records, want the one the completion wrote: %+v", issue, len(ofWord), word, ofWord)
 	}
 	var read ownerStepsHandoff
-	if err := l.personRead("/api/v1/handoffs/"+ofWord[0].ID, &read); err != nil {
+	if err := l.personRead("/api/v2/handoffs/"+ofWord[0].ID, &read); err != nil {
 		t.Fatalf("read the %s record %s of %s: %v", word, ofWord[0].ID, issue, err)
 	}
 	if !writtenForStep(read.Author.Kind, read.Author.ID, read.StepSession, issue, session) {

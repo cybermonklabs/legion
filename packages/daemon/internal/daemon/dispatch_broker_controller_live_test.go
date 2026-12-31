@@ -151,7 +151,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		var got struct {
 			Priority *int `json:"priority"`
 		}
-		r.call(http.MethodGet, "/api/v1/issues/"+issue, true, nil, http.StatusOK, &got)
+		r.call(http.MethodGet, "/api/v2/issues/"+issue, true, nil, http.StatusOK, &got)
 		if (allowed && (got.Priority == nil || *got.Priority != 0)) || (!allowed && got.Priority != nil) {
 			t.Fatalf("issue %s has priority %v after PATCH (allowed=%t), want P0 on success and no change on refusal", issue, got.Priority, allowed)
 		}

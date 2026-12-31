@@ -131,7 +131,7 @@ func (p *provenSessionsRun) architectTodo() error {
 	if err != nil {
 		return err
 	}
-	status, answer := p.provenAs(p.architect.session, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
+	status, answer := p.provenAs(p.architect.session, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"})
 	p.say("the architect %s on a broker token of its session: PATCH %s status todo = %d %s", p.architect.session, child, status, answerNote(answer))
 	if status != http.StatusOK {
 		return fmt.Errorf("Dispatch refused the managing architect's todo on %s: %d %s", child, status, answerNote(answer))
@@ -185,7 +185,7 @@ func (p *provenSessionsRun) forgedArchitectTodo() error {
 		return err
 	}
 	return p.refusedTodo(child, "the forged architect "+p.forged+" on a broker token of its session", func() (int, []byte) {
-		return p.provenAs(p.forged, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
+		return p.provenAs(p.forged, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"})
 	})
 }
 
@@ -195,7 +195,7 @@ func (p *provenSessionsRun) namedArchitectTodo() error {
 		return err
 	}
 	return p.refusedTodo(child, "the shared token naming the architect "+p.architect.session, func() (int, []byte) {
-		return p.agent(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{
+		return p.agent(http.MethodPatch, "/api/v2/issues/"+child, map[string]any{
 			"status": "todo", "actor": map[string]string{"kind": "session", "id": p.architect.session},
 		})
 	})
@@ -214,7 +214,7 @@ func (p *provenSessionsRun) refusedTodo(child, who string, write func() (int, []
 	var issue struct {
 		Status string `json:"status"`
 	}
-	if err := p.personRead("/api/v1/issues/"+child, &issue); err != nil {
+	if err := p.personRead("/api/v2/issues/"+child, &issue); err != nil {
 		return err
 	}
 	p.say("%s: PATCH %s status todo = %d %s; %s stands %s with %d events, %d before", who, child, status, answerNote(answer), child, issue.Status, len(after), len(before))

@@ -315,7 +315,7 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 		},
 		s: s, name: name, arm: arm, repo: "acme/" + strings.ToLower(cfg.Project), launchable: map[claim.Token]bool{},
 	}
-	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Approved version news sessions"}, nil)
+	r.dispatchAs(http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": "Approved version news sessions"}, nil)
 	r.dispatchAs(http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]any{"repo": r.repo}, nil)
 	r.rt = newLocalRuntime(t, cfg.StateDir, s.legion, s.omp, s.home, s.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = cfg.DaemonURL, s.listener, []string{s.natsURL}
@@ -343,7 +343,7 @@ func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 		if created.Key == "" || (i == 0 && created.Primary == "") {
 			r.t.Fatalf("Dispatch created a member with key %q and spec %q", created.Key, created.Primary)
 		}
-		r.dispatchAs(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": sessionsStatus(member.phase), "labels": []string{"legion"}}, nil)
+		r.dispatchAs(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": sessionsStatus(member.phase), "labels": []string{"legion"}}, nil)
 		member.key, member.tree = created.Key, members[0].key
 		if i == 0 {
 			member.spec, member.tree = created.Primary, created.Key
@@ -354,7 +354,7 @@ func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 					ID string `json:"id"`
 				} `json:"artifact"`
 			}
-			r.dispatchAs(http.MethodPost, "/api/v1/issues/"+member.key+"/artifacts",
+			r.dispatchAs(http.MethodPost, "/api/v2/issues/"+member.key+"/artifacts",
 				map[string]string{"name": "verification.md", "content": versionNewsVerification(member.check, sessionsCheck)}, &uploaded)
 			if uploaded.Artifact.ID == "" {
 				r.t.Fatalf("the Verification document of %s uploaded as no document", member.key)
@@ -667,7 +667,7 @@ func (r *sessionsRun) approve(artifact string, want int) {
 		Version int    `json:"version"`
 		State   string `json:"state"`
 	}
-	r.dispatchAs(http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, &review)
+	r.dispatchAs(http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, &review)
 	if review.Version != want || review.State != "approved" {
 		r.t.Fatalf("%s's review of %s = %s at version %d, want approved at version %d", versionNewsPerson, artifact, review.State, review.Version, want)
 	}
@@ -680,7 +680,7 @@ func (r *sessionsRun) edit(artifact, session, find, with string, want int) {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.dispatchAgent(http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+	r.dispatchAgent(http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": find, "with": with}},
 		"actor": map[string]string{"kind": "session", "id": session},
 	}, http.StatusOK, &edited)

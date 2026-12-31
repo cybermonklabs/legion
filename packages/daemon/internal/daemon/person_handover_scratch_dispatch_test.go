@@ -179,14 +179,14 @@ func (e scratchEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) 
 func scratchIssueOf(t *testing.T, baseURL, key string) scratchIssue {
 	t.Helper()
 	var read scratchIssue
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+key, nil, &read)
 	return read
 }
 
 func movedByPerson(t *testing.T, baseURL, key, status string) scratchIssue {
 	t.Helper()
 	var moved scratchIssue
-	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}, &moved, asPerson)
+	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": status}, &moved, asPerson)
 	if moved.Status != status {
 		t.Fatalf("Dispatch answered the person's move of %s to %s with %s", key, status, moved.Status)
 	}
@@ -413,7 +413,7 @@ func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, r
 
 func scratchProject(t *testing.T, baseURL, project, repository string) {
 	t.Helper()
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A person's handover " + project}, nil)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A person's handover " + project}, nil)
 	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
 		map[string]any{"repo": repository}, nil)
 }
@@ -476,7 +476,7 @@ func (r *personHandoverRig) issue(key string) scratchIssue {
 func (r *personHandoverRig) patch(key string, identity scratchIdentity, fields map[string]any) scratchIssue {
 	r.t.Helper()
 	var patched scratchIssue
-	dispatchCallAs(r.t, r.baseURL, http.MethodPatch, "/api/v1/issues/"+key, fields, &patched, identity)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPatch, "/api/v2/issues/"+key, fields, &patched, identity)
 	return patched
 }
 
@@ -496,12 +496,12 @@ func (r *personHandoverRig) setStatus(key, status string) scratchIssue {
 
 func (r *personHandoverRig) comment(key, body string) {
 	r.t.Helper()
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": body}, nil)
+	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/comments", map[string]any{"body": body}, nil)
 }
 
 func (r *personHandoverRig) approveDocument(artifactID string, credential func(*http.Request)) (int, []byte, scratchReview) {
 	r.t.Helper()
-	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews",
+	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews",
 		map[string]any{"state": "approved"}, credential)
 	var review scratchReview
 	if status == http.StatusCreated {
@@ -559,7 +559,7 @@ func (r *personHandoverRig) editAs(artifactID string, identity scratchIdentity, 
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{"ops": ops}, &edited, identity)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{"ops": ops}, &edited, identity)
 	if edited.Version == nil {
 		r.t.Fatalf("the edit of %s wrote no version", artifactID)
 	}
@@ -579,7 +579,7 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 			Primary bool   `json:"primary"`
 		} `json:"artifact"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": name, "content": content}, &uploaded, asSession)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", map[string]any{"name": name, "content": content}, &uploaded, asSession)
 	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
 		r.t.Fatalf("Dispatch uploaded %s to %s as %+v; want a second document with an id, not the primary one", name, key, uploaded.Artifact)
 	}
@@ -588,7 +588,7 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 
 func (r *personHandoverRig) requestChanges(artifactID, reason string) scratchReview {
 	r.t.Helper()
-	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews",
+	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": reason}, signedInAsThePerson)
 	var review scratchReview
 	if status == http.StatusCreated {
@@ -614,7 +614,7 @@ func (r *personHandoverRig) approvalRequest(artifactID string, request map[strin
 			ID string `json:"id"`
 		} `json:"ask"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", request, &requested, asSession)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests", request, &requested, asSession)
 	if requested.Ask == nil || requested.Ask.ID == "" {
 		r.t.Fatalf("Dispatch opened no ask for the approval request %v of %s", request, artifactID)
 	}
@@ -636,7 +636,7 @@ func (r *personHandoverRig) writeDocument(key, name, content string) string {
 	}
 	var last []byte
 	testwait.Eventually(t, "Dispatch to take "+name+" on "+key, func() bool {
-		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, asPerson)
+		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", upload, asPerson)
 		last = answer
 		switch {
 		case status == http.StatusOK || status == http.StatusCreated:
@@ -878,7 +878,7 @@ func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string)
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
 		map[string]any{"name": "spec.md", "content": markdown, "precondition": map[string]string{"document": text.Token}}, &uploaded, asPerson)
 	if uploaded.Version.Number == 0 {
 		r.t.Fatalf("the upload of %s's document with its reading wrote no version", key)

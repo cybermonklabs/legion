@@ -237,7 +237,7 @@ func (r *statesProof) backfill(assertion string) string {
 func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
 	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": r.cases[0].Repo}, http.StatusOK, nil)
 	base, err := strconv.ParseInt(randomSuffix(t)[:5], 16, 64)
 	if err != nil {
@@ -260,8 +260,8 @@ func (r *statesProof) setUpDispatch() {
 			if spec.verification != nil {
 				verification = spec.verification(issue)
 			}
-			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
-			r.dispatch.user(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]any{"name": "verification.md", "content": verification}, http.StatusCreated, nil)
+			r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
+			r.dispatch.user(http.MethodPost, "/api/v2/issues/"+created.Key+"/artifacts", map[string]any{"name": "verification.md", "content": verification}, http.StatusCreated, nil)
 			r.issues[spec.row] = append(r.issues[spec.row], issue)
 			r.note("%s filed %s %q; its seeded pull request is #%d on %s",
 				spec.row, issue.key, issue.title, issue.number, issue.branch)

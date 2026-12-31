@@ -230,7 +230,7 @@ func (r *rhrRun) startProxy() {
 
 func (r *rhrRun) setUpDispatch() {
 	t := r.t
-	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Role holders with real sessions"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Role holders with real sessions"}, http.StatusCreated, nil)
 	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	create := func() string {
 		var created struct {
@@ -238,7 +238,7 @@ func (r *rhrRun) setUpDispatch() {
 		}
 		title := fmt.Sprintf("acceptance %s %s %s", randomSuffix(t), randomSuffix(t), randomSuffix(t))
 		r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
-		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
+		r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
 		return created.Key
 	}
 	r.t1, r.u, r.v, r.w, r.x, r.y, r.z = create(), create(), create(), create(), create(), create(), create()
@@ -1232,7 +1232,7 @@ func (d rhrDone) names(l loggedRecord) bool {
 
 func (r *rhrRun) personDone(issue, session string) rhrDone {
 	r.t.Helper()
-	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"}, http.StatusOK, nil)
 	type logged struct {
 		ID   int64  `json:"id"`
 		Seq  int64  `json:"seq"`

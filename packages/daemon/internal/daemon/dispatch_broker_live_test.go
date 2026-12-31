@@ -287,7 +287,7 @@ func (r *dispatchBrokerRig) setUp() {
 		"The issue every role write of the rig addresses.\n\n:::requirement{#r1}\nA role writes every kind with its own token.\n:::\n")
 	r.pDaemon = r.createIssue(rigP, "The daemon's own reads and writes on an issue of its project", "")
 	r.qIssue = r.createIssue(rigQ, "An issue of the other project", "")
-	r.call(http.MethodPost, "/api/v1/issues/"+r.pIssue+"/artifacts", false, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+r.pIssue+"/artifacts", false, map[string]any{
 		"name": "verification.md", "actor": rigSetupActor,
 		"content": fmt.Sprintf("How %s is proved.\n\n:::check{#%s serves=\"dispatch://%s/spec#b-r1\" surface=\"api\" run=\"bash scripts/e2e/dispatch-broker.sh\" negative_control=\"A token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role.\"}\nA role records a result with its own token.\n:::\n",
 			r.pIssue, rigCheck, r.pIssue),
@@ -296,7 +296,7 @@ func (r *dispatchBrokerRig) setUp() {
 
 func (r *dispatchBrokerRig) createProject(key, name string) {
 	r.t.Helper()
-	r.call(http.MethodPost, "/api/v1/projects", false, map[string]any{
+	r.call(http.MethodPost, "/api/v2/projects", false, map[string]any{
 		"key": key, "name": name, "default_assignee": r.broker.Operator, "actor": rigSetupActor,
 	}, http.StatusCreated, nil)
 }
@@ -394,7 +394,7 @@ func (r *dispatchBrokerRig) directMessage(session string) string {
 	var message struct {
 		ID string `json:"id"`
 	}
-	r.call(http.MethodPost, "/api/v1/agents/"+session+"/messages", true, map[string]any{
+	r.call(http.MethodPost, "/api/v2/agents/"+session+"/messages", true, map[string]any{
 		"body": "Send me a picture of what you see.", "delivery": "btw",
 	}, http.StatusCreated, &message)
 	if message.ID == "" {
@@ -417,7 +417,7 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 		ID         string        `json:"id"`
 		Deliveries []rigDelivery `json:"deliveries"`
 	}
-	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/messages", true, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+issue+"/messages", true, map[string]any{
 		"body": "Which commit does this run stand on?", "target": "role:" + rigDaemonRole, "delivery": "steer",
 	}, http.StatusCreated, &message)
 	if message.ID == "" || len(message.Deliveries) != 1 {
@@ -451,7 +451,7 @@ func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
 		ID         string        `json:"id"`
 		Deliveries []rigDelivery `json:"deliveries"`
 	}
-	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/comments", true, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+issue+"/comments", true, map[string]any{
 		"body": "Which branch does this run stand on?", "mentions": []map[string]string{{"target": target}},
 	}, http.StatusCreated, &comment)
 	if comment.ID == "" || len(comment.Deliveries) != 1 || comment.Deliveries[0].Target != target {
@@ -2004,7 +2004,7 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 		wakeAt: time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond),
 	}
 	for _, issue := range []string{refs.issue, refs.steps, refs.imported} {
-		r.call(http.MethodPatch, "/api/v1/issues/"+issue, true,
+		r.call(http.MethodPatch, "/api/v2/issues/"+issue, true,
 			map[string]any{"labels": []string{"legion"}, "status": "in_progress"}, http.StatusOK, nil)
 	}
 	for _, task := range []string{"wait", "mismatch", "release"} {
@@ -2042,13 +2042,13 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 			}},
 		},
 	})
-	r.call(http.MethodPatch, "/api/v1/issues/"+refs.delivery, true,
+	r.call(http.MethodPatch, "/api/v2/issues/"+refs.delivery, true,
 		map[string]any{"repo": rigDeliveryRepository}, http.StatusOK, nil)
-	r.call(http.MethodPost, "/api/v1/issues/"+refs.delivery+"/artifacts", false, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+refs.delivery+"/artifacts", false, map[string]any{
 		"actor": rigSetupActor, "name": "verification.md",
 		"content": ":::check{#delivered when=\"default_branch\"}\nThe default branch carries the document.\n:::\n",
 	}, http.StatusCreated, nil)
-	r.call(http.MethodPost, "/api/v1/issues/"+refs.delivery+"/results", true, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+refs.delivery+"/results", true, map[string]any{
 		"check": "delivered", "commit": rigCommit, "verdict": "pass", "surface": "api",
 		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "The document is present on the default branch.",
 		"negative_control": "Removing the standing check result prevents verified close.",

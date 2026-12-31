@@ -100,7 +100,7 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 	p.step("session-park-compatibility-mode", func(t *testing.T) {
 		p.setting(t, false)
 		p.park(t, compatibility, func(t *testing.T) (int, []byte) {
-			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+compatibility.root,
+			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v2/issues/"+compatibility.root,
 				map[string]any{"status": "backlog", "actor": sessionActor}, bearing(scratchAgentToken))
 		}, "session:"+admittedParkSession, false, true)
 	})
@@ -117,7 +117,7 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 	})
 	p.step("person-park", func(t *testing.T) {
 		p.park(t, person, func(t *testing.T) (int, []byte) {
-			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+person.root,
+			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v2/issues/"+person.root,
 				map[string]any{"status": "backlog"}, signedInAsThePerson)
 		}, "", false, false)
 	})
@@ -144,11 +144,11 @@ func (p *admittedParkRig) provenPark(root string) func(t *testing.T) (int, []byt
 				Status  string `json:"status"`
 				LastSeq int64  `json:"last_seq"`
 			}
-			dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/issues/"+root, nil, &read)
+			dispatchCall(t, p.board.base, http.MethodGet, "/api/v2/issues/"+root, nil, &read)
 			if read.Status != "in_progress" || read.LastSeq == 0 {
 				t.Fatalf("premise: %s stands %q at sequence %d before the session's move, want in_progress at a known sequence", root, read.Status, read.LastSeq)
 			}
-			status, answer := p.provenWrite(t, admittedParkProven, http.MethodPatch, "/api/v1/issues/"+root,
+			status, answer := p.provenWrite(t, admittedParkProven, http.MethodPatch, "/api/v2/issues/"+root,
 				map[string]any{"status": "backlog", "expected_sequence": read.LastSeq})
 			t.Logf("session %s, proven by the scratch broker's DPoP token and holding no controller, architect, daemon or person authority, PATCHed %s from in_progress to backlog at expected sequence %d with no actor: %d %s",
 				admittedParkProven, root, read.LastSeq, status, answerNote(answer))
@@ -166,7 +166,7 @@ func (p *admittedParkRig) resumeThenReplay(t *testing.T, tree admittedParkTree) 
 		t.Fatalf("premise: %s's newest status change is %s at sequence %d and its stop_seq is %d, want its park to backlog", tree.root, parked.Payload.Status, parked.Seq, p.row(t, tree.root).stopSeq)
 	}
 	starts := p.starts(tree.child)
-	if status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root,
+	if status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v2/issues/"+tree.root,
 		map[string]any{"status": "todo"}, signedInAsThePerson); status != http.StatusOK {
 		t.Fatalf("the person's move of %s to todo = %d %s, want 200", tree.root, status, answerNote(answer))
 	}
@@ -175,7 +175,7 @@ func (p *admittedParkRig) resumeThenReplay(t *testing.T, tree admittedParkTree) 
 		t.Fatalf("the root %s's resume alone started %s (%d role processes, was %d)", tree.root, tree.child, p.starts(tree.child), starts)
 	}
 	p.openGate(t, p.idleWakeRig, tree.root)
-	if status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.child,
+	if status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v2/issues/"+tree.child,
 		map[string]any{"status": "todo"}, signedInAsThePerson); status != http.StatusOK {
 		t.Fatalf("the person's move of %s to todo = %d %s, want 200", tree.child, status, answerNote(answer))
 	}
@@ -429,7 +429,7 @@ func (p *admittedParkRig) onBoard(t *testing.T, r *idleWakeRig, name string) {
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(p.board.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}
-	dispatchCall(t, p.board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": name}, nil)
+	dispatchCall(t, p.board.base, http.MethodPost, "/api/v2/projects", map[string]any{"key": r.cfg.Project, "name": name}, nil)
 	dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
 }
 
@@ -466,7 +466,7 @@ func (p *admittedParkRig) openGate(t *testing.T, r *idleWakeRig, key string) (id
 	})
 	grant := sessionGrants(t, r.api, architect.Session, architect.Secret, key)
 	document := dispatchPrimaryArtifact(t, p.board.base, key)
-	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPost, "/api/v1/artifacts/"+document+"/reviews",
+	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPost, "/api/v2/artifacts/"+document+"/reviews",
 		map[string]any{"state": "approved"}, signedInAsThePerson)
 	var review scratchReview
 	if status != http.StatusCreated || json.Unmarshal(answer, &review) != nil {
@@ -521,7 +521,7 @@ func (p *admittedParkRig) registerPlan(t *testing.T, r *idleWakeRig, key string,
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	dispatchCallAs(t, p.board.base, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	dispatchCallAs(t, p.board.base, http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
 		map[string]any{"name": "plan.md", "content": markdown}, &uploaded, asPerson)
 	if uploaded.Artifact.ID == "" {
 		t.Fatalf("Dispatch answered the upload of %s's plan with no artifact id", key)
@@ -959,7 +959,7 @@ func (p *admittedParkRig) provenWrite(t *testing.T, session, method, path string
 func (p *admittedParkRig) titleEdit(t *testing.T, tree admittedParkTree, body map[string]any) {
 	t.Helper()
 	child := p.worker(t, tree.child)
-	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root, body, bearing(scratchAgentToken))
+	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v2/issues/"+tree.root, body, bearing(scratchAgentToken))
 	if status != http.StatusOK {
 		t.Fatalf("PATCH %s %v = %d %s, want 200", tree.root, body, status, answerNote(answer))
 	}
@@ -974,11 +974,11 @@ func (p *admittedParkRig) refusedPark(t *testing.T, tree admittedParkTree, body 
 	t.Helper()
 	child := p.worker(t, tree.child)
 	before := len(p.events(t, tree.root))
-	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root, body, bearing(scratchAgentToken))
+	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v2/issues/"+tree.root, body, bearing(scratchAgentToken))
 	var read struct {
 		Status string `json:"status"`
 	}
-	dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/issues/"+tree.root, nil, &read)
+	dispatchCall(t, p.board.base, http.MethodGet, "/api/v2/issues/"+tree.root, nil, &read)
 	after := len(p.events(t, tree.root))
 	t.Logf("with proven_sessions on, PATCH %s %v = %d %s; %s stands %s with %d events, %d before", tree.root, body, status, answerNote(answer), tree.root, read.Status, after, before)
 	if status != http.StatusForbidden || refusalCode(answer) != "STATUS_WRITE_NOT_PERMITTED" || read.Status == "backlog" || after != before {

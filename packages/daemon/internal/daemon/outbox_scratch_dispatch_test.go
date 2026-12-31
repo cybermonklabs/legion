@@ -57,7 +57,7 @@ func TestOutboxPostsDespiteAQuotedOrForeignRowMarkerAgainstScratchDispatch(t *te
 	now := time.Now().UTC()
 	const quoted = "<!-- legion-outbox:72 -->"
 	const foreign = "<!-- legion-outbox:73 -->"
-	dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+	dispatchCall(t, base, http.MethodPost, "/api/v2/issues/"+issue+"/comments",
 		map[string]string{"body": "A person posted this.\n\n" + foreign}, nil)
 
 	post := func(id int64, body string) {
@@ -718,7 +718,7 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	var personControl struct {
 		ID string `json:"id"`
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+control.Key+"/comments", map[string]string{"body": "Ask [@O'Connor](dispatch://person/o'connor@example.co.uk)now."}, &personControl)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+control.Key+"/comments", map[string]string{"body": "Ask [@O'Connor](dispatch://person/o'connor@example.co.uk)now."}, &personControl)
 	var named, enrolled bool
 	if err := database.QueryRow(context.Background(), `select exists(select from item_person_mentions where comment_id=$1 and login=$2),exists(select from user_threads where thread_id=$1 and login=$2)`, personControl.ID, "o'connor@example.co.uk").Scan(&named, &enrolled); err != nil {
 		t.Fatal(err)
@@ -729,7 +729,7 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	var sessionControl struct {
 		ID string `json:"id"`
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+control.Key+"/comments", map[string]string{"body": "Ask dispatch://agent/ses_notice_control."}, &sessionControl)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+control.Key+"/comments", map[string]string{"body": "Ask dispatch://agent/ses_notice_control."}, &sessionControl)
 	var attempts int
 	if err := database.QueryRow(context.Background(), "select count(*) from comment_deliveries where comment_id=$1 and target='session:ses_notice_control'", sessionControl.ID).Scan(&attempts); err != nil {
 		t.Fatal(err)
@@ -1169,7 +1169,7 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL)
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{
 		"name": "verification.md",
 		"content": ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
 			"The scratch Dispatch records a result against the check.\n:::\n",
@@ -1190,7 +1190,7 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	}
 	recordPass := func(when string) (string, string) {
 		t.Helper()
-		status, answer := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
+		status, answer := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/results", map[string]any{
 			"check": "k1", "verdict": "pass", "commit": "1111111111111111111111111111111111111111",
 			"negative_control": "Break it and watch it fail.",
 			"actor":            map[string]string{"kind": "session", "id": "ses-tester"},

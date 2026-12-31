@@ -37,7 +37,7 @@ func (r *lateCompletionLive) seedLateCompletionFixture() {
 		Key string `json:"key"`
 	}
 	r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "An unrelated task stays where it is"}, http.StatusCreated, &unrelated)
-	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+unrelated.Key, map[string]any{"status": "in_progress"}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+unrelated.Key, map[string]any{"status": "in_progress"}, http.StatusOK, nil)
 	r.unrelatedKey = unrelated.Key
 	if r.twoTreeInputs != nil {
 		build := r.initialTwoTreeServer()

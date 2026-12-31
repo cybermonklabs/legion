@@ -170,7 +170,7 @@ func (d *statesDoneRun) create(title string) *statesIssue {
 	if created.Key == "" || created.Assignee != handoffRecordsUser {
 		d.t.Fatalf("Dispatch created %q as %q with assignee %q, want a key and %q", title, created.Key, created.Assignee, handoffRecordsUser)
 	}
-	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
+	d.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
 	return &statesIssue{key: created.Key, title: title, branch: "legion/" + created.Key}
 }
 
@@ -235,7 +235,7 @@ func (d *statesDoneRun) k2() string {
 }
 
 func (d *statesDoneRun) verification(issue *statesIssue, checks string) {
-	d.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
+	d.dispatch.user(http.MethodPost, "/api/v2/issues/"+issue.key+"/artifacts",
 		map[string]string{"name": "verification.md", "content": "# Verification\n\n" + checks}, http.StatusCreated, nil)
 }
 
@@ -247,13 +247,13 @@ type statesDoneIssueStatus struct {
 
 func (d *statesDoneRun) issueStatus(issue *statesIssue) statesDoneIssueStatus {
 	var got statesDoneIssueStatus
-	d.dispatch.agentGet("/api/v1/issues/"+issue.key, &got)
+	d.dispatch.agentGet("/api/v2/issues/"+issue.key, &got)
 	return got
 }
 
 func (d *statesDoneRun) reset() {
 	if d.issueStatus(d.issue).Status == "done" {
-		d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+d.issue.key, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
+		d.dispatch.user(http.MethodPatch, "/api/v2/issues/"+d.issue.key, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
 	}
 	d.requireStatus("open-before-close", d.issue, false)
 }
@@ -503,10 +503,10 @@ func (d *statesDoneRun) includeChildren() {
 	d.verification(d.issue, d.k2())
 	d.record(d.issue, "k2", "fail", d.merged.head)
 	d.readCheck(d.issue, "k2", "no", "fail", 72, d.merged.head, true)
-	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+d.issue.key, map[string]string{"parent": d.parent.key}, http.StatusOK, nil)
-	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+d.sibling.key, map[string]string{"parent": d.parent.key}, http.StatusOK, nil)
+	d.dispatch.user(http.MethodPatch, "/api/v2/issues/"+d.issue.key, map[string]string{"parent": d.parent.key}, http.StatusOK, nil)
+	d.dispatch.user(http.MethodPatch, "/api/v2/issues/"+d.sibling.key, map[string]string{"parent": d.parent.key}, http.StatusOK, nil)
 	grandchild := d.create("Grandchild eligible to close before its parent")
-	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+grandchild.key, map[string]string{"parent": d.issue.key}, http.StatusOK, nil)
+	d.dispatch.user(http.MethodPatch, "/api/v2/issues/"+grandchild.key, map[string]string{"parent": d.issue.key}, http.StatusOK, nil)
 	issues := []*statesIssue{grandchild, d.sibling, d.issue, d.parent}
 	before := make([]int, len(issues))
 	for i, issue := range issues {

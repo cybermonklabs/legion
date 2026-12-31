@@ -488,7 +488,7 @@ func (r *versionNewsLive) off() {
 	var listed struct {
 		LastSeq int64 `json:"last_seq"`
 	}
-	r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+key, nil, http.StatusOK, &listed)
+	r.dispatchAgent(http.MethodGet, "/api/v2/issues/"+key, nil, http.StatusOK, &listed)
 	mark := time.Now()
 	r.newVersion(tree, record.DesignStepSpec, versionNewsDesign, versionNewsDesignAgain, 2)
 	r.approve(tree.spec, 2)

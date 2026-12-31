@@ -47,7 +47,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Blocked issues"}, nil)
 	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
 		map[string]any{"repo": "acme/widgets"}, nil)
@@ -143,7 +143,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		BlockedBy []string `json:"blocked_by"`
 		LastSeq   int64    `json:"last_seq"`
 	}
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+free, map[string]any{"blocked_by": []string{pending}}, &linked)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+free, map[string]any{"blocked_by": []string{pending}}, &linked)
 	if !slices.Equal(linked.BlockedBy, []string{pending}) {
 		t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", free, pending, linked.BlockedBy)
 	}
@@ -441,7 +441,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	var unlinking struct {
 		BlockedBy []string `json:"blocked_by"`
 	}
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+unlinked, map[string]any{"blocked_by": []string{}}, &unlinking)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+unlinked, map[string]any{"blocked_by": []string{}}, &unlinking)
 	if len(unlinking.BlockedBy) != 0 {
 		t.Fatalf("Dispatch answered the removal of %s's links with blocked_by %v", unlinked, unlinking.BlockedBy)
 	}
@@ -516,7 +516,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	var relinked struct {
 		BlockedBy []string `json:"blocked_by"`
 	}
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"blocked_by": []string{elsewhere}}, &relinked)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"blocked_by": []string{elsewhere}}, &relinked)
 	if !slices.Equal(relinked.BlockedBy, []string{elsewhere}) {
 		t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", child, elsewhere, relinked.BlockedBy)
 	}
@@ -531,7 +531,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			state.Issues[child].Phase, state.Admission.Blocked, phase.Admitted, elsewhere, body)
 	}
 	for _, key := range []string{unlinked, free} {
-		dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"blocked_by": []string{elsewhere}}, &relinked)
+		dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"blocked_by": []string{elsewhere}}, &relinked)
 		if !slices.Equal(relinked.BlockedBy, []string{elsewhere}) {
 			t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", key, elsewhere, relinked.BlockedBy)
 		}
@@ -838,7 +838,7 @@ func createDispatchIssue(t *testing.T, baseURL, title string, body map[string]an
 
 func setDispatchStatus(t *testing.T, baseURL, key, status string) {
 	t.Helper()
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}, nil)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": status}, nil)
 }
 
 func awaitDispatchStatus(t *testing.T, baseURL, key, status string) {
@@ -848,7 +848,7 @@ func awaitDispatchStatus(t *testing.T, baseURL, key, status string) {
 		var read struct {
 			Status string `json:"status"`
 		}
-		dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+		dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+key, nil, &read)
 		last = read.Status
 		return read.Status == status
 	})
@@ -862,7 +862,7 @@ func dispatchPrimaryArtifact(t *testing.T, baseURL, key string) string {
 	var read struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+key, nil, &read)
 	if read.PrimaryArtifactID == "" {
 		t.Fatalf("Dispatch shows no primary document for %s", key)
 	}

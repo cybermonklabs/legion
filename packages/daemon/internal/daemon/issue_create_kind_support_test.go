@@ -153,7 +153,7 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	var issue string
 	if !arm.controllerOnly {
 		issue = firstMessageIssue(t, r, "Production issue creation proof", false)
-		dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+		dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	}
 
 	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, in.host, in.image, in.kubeconfig, in.kubecontext,

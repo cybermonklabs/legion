@@ -320,7 +320,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 		var listed struct {
 			DesignGates []dispatch.DesignGateDocument `json:"design_gates"`
 		}
-		dispatchCallAs(t, r.baseURL, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, &listed, asPerson)
+		dispatchCallAs(t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, &listed, asPerson)
 		if len(listed.DesignGates) != 1 || listed.DesignGates[0].Step != "spec" ||
 			listed.DesignGates[0].ArtifactID != issue.PrimaryArtifactID ||
 			listed.DesignGates[0].Holds == nil || !*listed.DesignGates[0].Holds {

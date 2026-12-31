@@ -37,7 +37,7 @@ type rigDispatchIssue struct {
 func (r *rigDaemon) dispatchIssue(key string) *rigDispatchIssue {
 	r.t.Helper()
 	var issue rigDispatchIssue
-	if err := r.dispatchAPI().call(http.MethodGet, "/api/v1/issues/"+key, nil, &issue, http.StatusOK); err != nil {
+	if err := r.dispatchAPI().call(http.MethodGet, "/api/v2/issues/"+key, nil, &issue, http.StatusOK); err != nil {
 		r.t.Fatalf("read %s, which the rig filed in the run's Dispatch: %v", key, err)
 	}
 	return &issue
@@ -78,13 +78,13 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 			r.t.Fatalf("Dispatch made issue %s, want %s", issue.Key, key)
 		}
 		if approve {
-			r.person(http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+			r.person(http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 		}
 		changes := map[string]any{"status": status}
 		if key == r.key || key == file.Parent || key == file.RootIssue {
 			changes["labels"] = []string{"legion"}
 		}
-		r.person(http.MethodPatch, "/api/v1/issues/"+key, changes, http.StatusOK, &issue)
+		r.person(http.MethodPatch, "/api/v2/issues/"+key, changes, http.StatusOK, &issue)
 		return &issue
 	}
 	root := ""
@@ -101,12 +101,12 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 		r.world.child = create(file.Child.Issue, file.Child.Title, "", r.key, "backlog", false)
 	}
 	if file.MergeHolds {
-		r.person(http.MethodPost, "/api/v1/projects/"+r.cfg.Project+"/artifacts",
+		r.person(http.MethodPost, "/api/v2/projects/"+r.cfg.Project+"/artifacts",
 			map[string]string{"name": "merge-holds.md", "content": "# Merge holds\n\n## Holds\n"}, http.StatusCreated, nil)
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
+	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/artifacts",
 		map[string]string{"name": "verification.md", "content": doneByChecksVerification}, http.StatusCreated, nil)
-	r.person(http.MethodGet, "/api/v1/issues/"+r.key, nil, http.StatusOK, issue)
+	r.person(http.MethodGet, "/api/v2/issues/"+r.key, nil, http.StatusOK, issue)
 	return issue.createdIssue, issue.PrimaryArtifactID
 }
 
@@ -199,7 +199,7 @@ func (r *rigDaemon) enterMomentChild(file rigWorldFile, person func(method, path
 		r.moveMomentIssue(file.Child.Issue, "todo", "in_progress", first)
 		r.childStarted = true
 		if file.Child.Comment != "" {
-			person(http.MethodPost, "/api/v1/issues/"+file.Child.Issue+"/comments", map[string]string{"body": file.Child.Comment}, http.StatusCreated, nil)
+			person(http.MethodPost, "/api/v2/issues/"+file.Child.Issue+"/comments", map[string]string{"body": file.Child.Comment}, http.StatusCreated, nil)
 		}
 	}
 }
@@ -210,7 +210,7 @@ func (r *rigDaemon) moveMomentIssue(issue, status, wantStatus string, want phase
 	if r.personStatus != nil {
 		changed = r.personStatus(issue, status)
 	} else {
-		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, http.StatusOK, &changed)
+		r.person(http.MethodPatch, "/api/v2/issues/"+issue, map[string]string{"status": status}, http.StatusOK, &changed)
 	}
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("Dispatch %s seq %d applied to %s", status, changed.LastSeq, issue), func() bool {
 		row := r.issueRow(issue)

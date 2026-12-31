@@ -363,7 +363,7 @@ func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key s
 	if plan != nil {
 		artifact = plan(child.Key)
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &child.createdIssue)
+	r.person(http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &child.createdIssue)
 	return child, artifact
 }
 
@@ -434,7 +434,7 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 		var shown struct {
 			Status string `json:"status"`
 		}
-		if err := r.personRead("/api/v1/issues/"+child.Key, &shown); err != nil {
+		if err := r.personRead("/api/v2/issues/"+child.Key, &shown); err != nil {
 			t.Fatal(err)
 		}
 		got := readIssue(t, r.st.Pool(), child.Key)

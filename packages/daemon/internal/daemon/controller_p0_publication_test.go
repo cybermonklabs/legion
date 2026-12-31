@@ -80,11 +80,11 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 		t.Helper()
 		dispatchCallAs(t, board.base, method, path, body, answer, asPerson)
 	}
-	person(http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Publication proof"}, nil)
+	person(http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Publication proof"}, nil)
 	var parent, child scratchIssue
 	person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Maintain the release manifest"}, &parent)
 	person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Verify the installer checksum", "parent": parent.Key}, &child)
-	person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{"status": "done"}, nil)
+	person(http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]string{"status": "done"}, nil)
 	board.stop()
 	board.env = append(board.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+project)
 	board.start()
@@ -109,7 +109,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 		t.Fatalf("publish the default controller to scratch Dispatch: %v", err)
 	}
 	var published legion.ProjectControllerRecord
-	person(http.MethodGet, "/api/v1/projects/"+project+"/controller", nil, &published)
+	person(http.MethodGet, "/api/v2/projects/"+project+"/controller", nil, &published)
 	if published.Session != nil || published.Revision == nil || *published.Revision <= 0 {
 		t.Fatalf("default publication returned %+v, want a positive revision without a P0 binding", published)
 	}
@@ -144,7 +144,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 		}
 	}
 	patch(session, parent.Key, `{"priority":0}`, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
-	person(http.MethodPatch, "/api/v1/issues/"+parent.Key, map[string]string{"status": "done"}, nil)
+	person(http.MethodPatch, "/api/v2/issues/"+parent.Key, map[string]string{"status": "done"}, nil)
 	patch("unregistered-controller", child.Key, `{"status":"todo"}`, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
 	patch(session, child.Key, `{"status":"todo"}`, http.StatusOK, "")
 	for _, issue := range []struct{ key, want string }{{child.Key, "todo"}, {parent.Key, "in_progress"}} {

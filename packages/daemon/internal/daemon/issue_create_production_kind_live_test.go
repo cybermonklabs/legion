@@ -290,7 +290,7 @@ func closeIssueCreateProbe(t *testing.T, r *rig, key string) string {
 	}
 	r.note("dispatch issue-update --issue %s --status done printed: %s", key, strings.TrimSpace(string(out)))
 	var issue issueCreateListed
-	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v1/issues/"+key, nil, &issue)
+	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v2/issues/"+key, nil, &issue)
 	if issue.Status != "done" {
 		t.Fatalf("%s is %q after dispatch issue-update --status done, want done", key, issue.Status)
 	}

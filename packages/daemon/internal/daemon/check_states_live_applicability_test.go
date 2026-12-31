@@ -135,7 +135,7 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 			links = append(links, map[string]string{"url": existing})
 		}
 		links = append(links, map[string]string{"url": link})
-		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+issue.key, map[string]any{"external_links": links}, http.StatusOK, nil)
+		r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+issue.key, map[string]any{"external_links": links}, http.StatusOK, nil)
 		issue.links = append(issue.links, link)
 	}
 	p := &statesApplicablePull{repo: repo, pull: pull}

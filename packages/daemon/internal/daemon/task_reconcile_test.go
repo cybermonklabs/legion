@@ -736,7 +736,7 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	const project, task = "LEGION", "check"
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": "Stop-source proof"}, nil, asPerson)
 	create := func(title, parent string) string {
 		t.Helper()
@@ -746,7 +746,7 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 		}
 		var issue scratchIssue
 		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", body, &issue, asPerson)
-		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue.Key,
 			map[string]string{"status": "in_progress"}, nil, asPerson)
 		return issue.Key
 	}
@@ -862,7 +862,7 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue, fields, nil, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue, fields, nil, asPerson)
 		events, err := client.EventsAfter(ctx, issue, before.LastSeq)
 		if err != nil {
 			t.Fatal(err)

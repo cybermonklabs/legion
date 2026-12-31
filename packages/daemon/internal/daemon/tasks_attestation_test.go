@@ -57,7 +57,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 Both inputs work together in the joined tree.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v2/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	planBlock := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	inputs := planBlock + "a " + planBlock + "b"
 	if control == "early-start" {
@@ -630,7 +630,7 @@ func recordAttestationCheck(r *tasksRig, head, verdict string) string {
 			ID string `json:"id"`
 		} `json:"result"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/results", map[string]string{
 		"check": attestationCheck, "verdict": verdict, "commit": head,
 		"surface": "cli", "run": "check joined inputs", "observed": "The check reported " + verdict + " for the joined inputs.",
 		"negative_control": "Replace input A with its broken implementation while keeping input B.",

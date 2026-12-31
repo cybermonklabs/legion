@@ -84,7 +84,7 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 		}
 		var made createdIssue
 		r.person(http.MethodPost, "/api/v1/issues", body, http.StatusCreated, &made)
-		r.person(http.MethodPatch, "/api/v1/issues/"+made.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &made)
+		r.person(http.MethodPatch, "/api/v2/issues/"+made.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &made)
 		if made.Key == "" || made.LastSeq <= 0 {
 			t.Fatalf("earlier Dispatch did not record %s", title)
 		}

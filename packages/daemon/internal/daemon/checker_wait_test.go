@@ -69,7 +69,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		r.cfg.ProductionCheckBound = 2 * time.Hour
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
-		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
 		for _, issue := range r.issues {
 			var made struct {
 				Key string `json:"key"`
@@ -353,7 +353,7 @@ func checkerWaitSend(t *testing.T, r *idleWakeRig, d *scratchDispatch, issue idl
 		status, body = r.listener.send(map[string]any{"target_session": r.session(issue), "message": message,
 			"source": "agent", "source_session": idleRigSender, "idempotency_key": message})
 	case "dispatch":
-		dispatchCallAs(t, d.base, http.MethodPost, "/api/v1/issues/"+issue.key+"/comments", map[string]any{
+		dispatchCallAs(t, d.base, http.MethodPost, "/api/v2/issues/"+issue.key+"/comments", map[string]any{
 			"anchor": map[string]string{"artifact": "spec", "quote": issue.name}, "body": message,
 		}, nil, asPerson)
 		return

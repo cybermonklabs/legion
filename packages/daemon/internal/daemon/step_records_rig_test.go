@@ -141,7 +141,7 @@ func (r *stepRecordsRig) approvedIssue(title string) (createdIssue, string) {
 	if created.PrimaryArtifactID == "" {
 		r.t.Fatalf("Dispatch created %s with no primary document", created.Key)
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v2/artifacts/"+created.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	return created.createdIssue, created.PrimaryArtifactID
 }
 
@@ -630,7 +630,7 @@ func (r *stepRecordsRig) dispatchRequest(method, path string, body any, header, 
 func (r *stepRecordsRig) personMoves(status, kind string) {
 	r.t.Helper()
 	var moved createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
 	r.relayIssueEvent(r.key, status, kind, moved)
 }
 
@@ -1885,14 +1885,14 @@ func (r *stepRecordsRig) closeAsAPerson(issue string) {
 				}
 			}
 		}
-		return asked || r.personRead("/api/v1/issues/"+issue, &shown) == nil && shown.Status == record.DoneStatus
+		return asked || r.personRead("/api/v2/issues/"+issue, &shown) == nil && shown.Status == record.DoneStatus
 	})
-	if err := r.personRead("/api/v1/issues/"+issue, &shown); err != nil {
+	if err := r.personRead("/api/v2/issues/"+issue, &shown); err != nil {
 		t.Fatalf("read %s from Dispatch: %v", issue, err)
 	}
 	if shown.Status != record.DoneStatus {
 		var moved createdIssue
-		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, &moved)
+		r.person(http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, &moved)
 		r.relayIssueEvent(issue, record.DoneStatus, "issue.closed", moved)
 	}
 }

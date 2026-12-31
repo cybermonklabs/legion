@@ -107,7 +107,7 @@ func startOnDispatch(t *testing.T, script, prefix, name string) *handoffRecordsL
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
-	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": name}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": name}, http.StatusCreated, nil)
 	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	return r
 }
@@ -142,7 +142,7 @@ func (r *handoffRecordsLive) createIssue(title, status string, labels []string) 
 	if created.Key == "" {
 		r.t.Fatalf("Dispatch created the issue %q with no key", title)
 	}
-	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": labels}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": status, "labels": labels}, http.StatusOK, nil)
 	return created.Key
 }
 
@@ -1117,7 +1117,7 @@ type handoffDispatchIssue struct {
 
 func (d *handoffDispatch) issue(key string) handoffDispatchIssue {
 	var issue handoffDispatchIssue
-	d.agentGet("/api/v1/issues/"+key, &issue)
+	d.agentGet("/api/v2/issues/"+key, &issue)
 	return issue
 }
 

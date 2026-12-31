@@ -39,7 +39,7 @@ func (r *ownerStepsRig) upload(name, markdown, token string) stored {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", body, http.StatusCreated, &answer)
+	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/artifacts", body, http.StatusCreated, &answer)
 	if answer.Artifact.ID == "" || answer.Version.Number == 0 {
 		r.t.Fatalf("Dispatch answered the upload of %s on %s with no document or no version: %+v", name, r.key, answer)
 	}
@@ -118,7 +118,7 @@ func (r *ownerStepsRig) approval(artifact string) review {
 
 func (r *ownerStepsRig) planReview(artifact string, version int) {
 	r.t.Helper()
-	r.person(http.MethodPost, "/api/v1/artifacts/"+artifact+"/plan-reviews", map[string]any{"version": version}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v2/artifacts/"+artifact+"/plan-reviews", map[string]any{"version": version}, http.StatusCreated, nil)
 }
 
 type plannersPlan struct {
@@ -170,7 +170,7 @@ func (r *ownerStepsRig) readPlan(artifact, owner string) plannersPlan {
 			PlanTasks int    `json:"plan_tasks"`
 		} `json:"requirements"`
 	}
-	r.person(http.MethodGet, "/api/v1/issues/"+r.key+"/coverage", nil, http.StatusOK, &coverage)
+	r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/coverage", nil, http.StatusOK, &coverage)
 	for _, requirement := range coverage.Requirements {
 		read.served[requirement.BlockID] = requirement.PlanTasks
 	}
@@ -190,7 +190,7 @@ func (r *ownerStepsRig) holdsPlan(after, artifact, owner string, want plannersPl
 func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
 	r.t.Helper()
 	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v2/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
 		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": version}, false)
 	if status != http.StatusOK {

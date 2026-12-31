@@ -133,7 +133,7 @@ func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
 	if issue.reviewing {
 		status = "needs_review"
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
+	r.person(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number, retroBefore: issue.reviewing})
 	return madeIssue{createdIssue: created, spec: spec}
 }
@@ -146,10 +146,10 @@ func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) {
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		r.person(http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{"name": name, "content": issue.documents[name]}, http.StatusCreated, nil)
+		r.person(http.MethodPost, "/api/v2/issues/"+key+"/artifacts", map[string]string{"name": name, "content": issue.documents[name]}, http.StatusCreated, nil)
 	}
 	if issue.verification != "" {
-		r.person(http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+		r.person(http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
 			map[string]string{"name": "verification.md", "content": issue.verification}, http.StatusCreated, nil)
 	}
 }
@@ -335,7 +335,7 @@ func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 	if !ok {
 		t.Fatalf("no tester of %s registered before its result", r.key)
 	}
-	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]any{
+	status, answer := r.agent(http.MethodPost, "/api/v2/issues/"+r.key+"/results", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check, "role": "tester",
 		"verdict": verdict, "commit": commit, "surface": "cli", "run": "go test ./internal/widgets/", "observed": "the widgets reported " + verdict,
 		"negative_control": "a widget built broken fails go test ./internal/widgets/",
@@ -902,7 +902,7 @@ func (r *doneByChecksRig) dispatchStatus(issue string) (string, error) {
 	var shown struct {
 		Status string `json:"status"`
 	}
-	err := r.personRead("/api/v1/issues/"+issue, &shown)
+	err := r.personRead("/api/v2/issues/"+issue, &shown)
 	return shown.Status, err
 }
 
@@ -926,7 +926,7 @@ func (r *doneByChecksRig) sessionStatus(issue string, c *stepClaimant, status st
 	t := r.t
 	t.Helper()
 	r.awaitHolds(c)
-	code, body := r.agent(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+	code, body := r.agent(http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{
 		"status": status, "actor": map[string]string{"kind": "session", "id": c.session},
 	})
 	if code != http.StatusOK {
@@ -968,7 +968,7 @@ func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, cont
 	if err := r.personRead("/api/v1/issues/"+issue+"/artifacts/"+slug+"/text", &current); err != nil || current.Token == "" {
 		t.Fatalf("read the token of %s of %s: %v", name, issue, err)
 	}
-	return r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
+	return r.agent(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
 		"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": c.session},
 		"precondition": map[string]string{"document": current.Token},
 	})

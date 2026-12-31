@@ -495,7 +495,7 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 			Actor scratchActor `json:"actor"`
 		} `json:"claim"`
 	}
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+key, nil, &read)
 	if read.Claim == nil {
 		return nil
 	}

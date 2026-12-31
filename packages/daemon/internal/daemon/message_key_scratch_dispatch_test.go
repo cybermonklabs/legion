@@ -441,8 +441,8 @@ func suggestNoText(t *testing.T, baseURL, token, issue string) {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "notes.md", "content": "Words to strike.\n"}, &uploaded)
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "notes.md", "content": "Words to strike.\n"}, &uploaded)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "", "anchor": map[string]string{"artifact": uploaded.Artifact.Slug, "quote": "Words to strike."},
 		"suggestion": map[string]string{"replace_with": ""},
 	}, nil)
