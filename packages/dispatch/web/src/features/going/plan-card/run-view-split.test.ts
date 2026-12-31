@@ -24,20 +24,26 @@ function staticallyReached(entry: string): ReadonlySet<string> {
   return reached;
 }
 
-test("the page's first script reaches the plan card's drawing only on demand", () => {
-  const reached = [...staticallyReached(join(SOURCES, "main.tsx"))].map((file) =>
-    relative(SOURCES, file)
+function reachedFrom(entry: string): readonly string[] {
+  return [...staticallyReached(join(SOURCES, entry))].map((file) => relative(SOURCES, file));
+}
+
+test("the page's first script and the bar's own chunk reach the plan card's drawing only on demand", () => {
+  const first = reachedFrom("main.tsx");
+  expect(first, "the walk reaches the loader of the bar's chunk").toContain(
+    "features/shell/dialog-parts-loader.ts"
   );
-  expect(reached, "the walk reaches the command bar").toContain(
+  expect(first.filter((file) => file.startsWith("features/going/plan-card/PlanCard"))).toEqual([]);
+  expect(first.filter((file) => file.startsWith("features/going/blocks/"))).toEqual([]);
+  const bar = reachedFrom("features/shell/dialog-parts.ts");
+  expect(bar, "the bar's chunk reaches the command bar").toContain(
     "features/search/SearchPalette.tsx"
   );
-  expect(reached, "the walk reaches the bar's run logic").toContain(
+  expect(bar, "the bar's chunk reaches the bar's run logic").toContain(
     "features/going/plan-card/usePlanBar.tsx"
   );
-  expect(reached.filter((file) => file.startsWith("features/going/plan-card/PlanCard"))).toEqual(
-    []
-  );
-  expect(reached.filter((file) => file.startsWith("features/going/blocks/"))).toEqual([]);
+  expect(bar.filter((file) => file.startsWith("features/going/plan-card/PlanCard"))).toEqual([]);
+  expect(bar.filter((file) => file.startsWith("features/going/blocks/"))).toEqual([]);
 });
 
 test("the page's first script reaches the side panel only on demand", () => {
