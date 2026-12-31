@@ -168,8 +168,13 @@ func TestNoMigrationWritesAKeywordVersion(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, insertAsBefore); err != nil {
 		t.Fatalf("write as the release before %d, on its schema: %v", searchTextVersionsEndedVersion, err)
 	}
-	if _, open := state(); open != 1 {
-		t.Errorf("an insert of the release before leaves %d versions of its item open, want 1", open)
+	var ends string
+	if err := store.Pool.QueryRow(ctx, `select string_agg(case when v.ended_at = 'infinity' then 'open' when v.ended_at = above.started_at then 'closed' else 'wrong' end, ' ' order by v.event_seq)
+		from search_text_versions v left join search_text_versions above on (above.kind, above.id, above.event_seq) = (v.kind, v.id, v.event_seq + 1)`).Scan(&ends); err != nil {
+		t.Fatal(err)
+	}
+	if ends != "open closed open" {
+		t.Errorf("after an insert of the release before, the ends of its item's versions are %q, want the version right below the new one closed and the older one left to the write of the ends", ends)
 	}
 	if _, err := store.Pool.Exec(ctx, `delete from search_text_versions; delete from search_text_versions_fill;
 		insert into search_text_versions_fill (id, event_id, rules) values (1, 0, 2)`); err != nil {
