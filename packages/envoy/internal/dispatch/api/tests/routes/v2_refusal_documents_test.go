@@ -51,7 +51,7 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 	}
 	hooked := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
 	index = slices.IndexFunc(hooked, func(route core.ApiRouteForTest) bool {
-		return route.TestHook && route.Version == core.ApiV2ForTest && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
+		return route.TestHook.Marked() && route.Version == core.ApiV2ForTest && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
 	})
 	if index < 0 {
 		t.Fatal("no test hook is a GET under /api/v2 without a path parameter to copy")
@@ -140,17 +140,17 @@ func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 		}
 		kind := "problem"
 		switch {
-		case route.TestHook:
+		case route.TestHook.Marked():
 			kind = "test hook"
 		case route.OfINFRA979:
 			kind = "plain"
 		}
 		read[kind]++
-		if codes := api.RouteRefusalPolicyForTest(route) != nil; codes == route.TestHook {
+		if codes := api.RouteRefusalPolicyForTest(route) != nil; codes == route.TestHook.Marked() {
 			t.Errorf("%s %s, a %s row: the check of the codes reads it=%t; want every row but a test hook, which declares none", route.Method, route.Pattern, kind, codes)
 		}
 		document := testserver.OpenAPIPathOf(route)
-		if (document == api.OpenAPITestHooksDocumentPath) != route.TestHook ||
+		if (document == api.OpenAPITestHooksDocumentPath) != route.TestHook.Marked() ||
 			apitest.OpenAPIAt(documents[document], "paths", route.Pattern, strings.ToLower(route.Method), "responses") == nil {
 			t.Errorf("%s %s, a %s row: %s, the document that the check of the bodies holds it to, has no operation of it", route.Method, route.Pattern, kind, document)
 		}
