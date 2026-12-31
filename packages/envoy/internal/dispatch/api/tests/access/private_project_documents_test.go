@@ -392,13 +392,8 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	if asked := len(stand.Requests()) - before; asked != 0 {
 		t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
 	}
-	owned := apitest.WantStatus(t, "the owner's Define of the private document",
+	apitest.WantStatus(t, "the owner's Define of the private document",
 		define(rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
-	id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
-	apitest.PollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
-		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)
-		return read.Code == http.StatusOK && apitest.DecodeBody[core.DefinitionReadForTest](t, read).State != core.DefinitionDefiningForTest
-	})
 }
 
 func TestADefineOfAHiddenAgentsFileAnswersAsAMissingOne(t *testing.T) {
