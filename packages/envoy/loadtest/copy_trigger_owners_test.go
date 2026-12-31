@@ -244,7 +244,7 @@ var (
 	}
 	copyWrittenForPaused = map[string]string{
 		"document_search":        "copyBulkWrites writes each document's row from its newest version",
-		"issues":                 "copyBulkWrites computes each issue's search vector over its newest spec",
+		"projects":               "the trigger numbers the feed event that it writes, and the copy writes no feed for a replica's event",
 		"search_coverage_issues": "rebuild recomputes each issue's row, whatever its triggers wrote",
 
 		"meaning_vectors":             "the trigger clears a vector whose embedding changed, and the copy changes an embedding's times alone",

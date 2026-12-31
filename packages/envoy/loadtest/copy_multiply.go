@@ -362,6 +362,7 @@ var copyWrittenAfter = map[string][]string{
 	"question_document_revisions":   {"artifacts"},
 	"question_owner_revisions":      {"artifacts", "issues"},
 	"question_version_revisions":    {"artifacts"},
+	"session_projects":              {"issue_sessions"},
 }
 
 var copyReplicaIDs = map[string][]string{
