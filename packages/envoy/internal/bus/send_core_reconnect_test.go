@@ -61,7 +61,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		sub, accepted, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: func(*nats.Msg) {}}, conn, client.js, reconnects)
+		sub, accepted, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: func(*nats.Msg) {}}, client.heard.watch(conn), client.js, reconnects)
 		answered <- answer{sub, accepted, err}
 	}()
 	var got answer
@@ -168,7 +168,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 	}
 
 	start := conn.Stats().Reconnects
-	sub, accepted, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler}, conn, client.js, start)
+	sub, accepted, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler}, client.heard.watch(conn), client.js, start)
 	if !hooked {
 		t.Fatal("the hook before the flush never ran; the test proves nothing")
 	}
@@ -250,7 +250,7 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 	}
 
 	start := conn.Stats().Reconnects
-	sub, _, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler}, conn, client.js, start)
+	sub, _, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler}, client.heard.watch(conn), client.js, start)
 	if !errors.Is(err, errSendSuperseded) || sub != nil {
 		t.Fatalf("sendCore answered error %v, subscription %v; want errSendSuperseded and no subscription, the drain this test needs", err, sub)
 	}
@@ -335,7 +335,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	}
 
 	start := conn.Stats().Reconnects
-	sub, _, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler}, conn, client.js, start)
+	sub, _, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler}, client.heard.watch(conn), client.js, start)
 	if callbackBegan.Load() {
 		t.Fatal("the reconnect's callback began before sendCore returned; the drain did not begin before it and the test proves nothing")
 	}
@@ -386,7 +386,7 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 	conn = client.Conn
 
 	start := conn.Stats().Reconnects
-	sub, accepted, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: func(*nats.Msg) {}}, conn, client.js, start)
+	sub, accepted, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: func(*nats.Msg) {}}, client.heard.watch(conn), client.js, start)
 	if !hooked {
 		t.Fatal("the hook after the flush never ran; the test proves nothing")
 	}

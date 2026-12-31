@@ -1547,17 +1547,18 @@ func (c *Client) ResendRefusedCore() error {
 	}
 	var (
 		sub      *nats.Subscription
-		queue    string
+		attempt  = registration
+		heard    *errorWatch
 		accepted bool
 		err      error
 	)
-	for _, queue = range queues {
+	for _, attempt.queue = range queues {
 		if sub != nil {
 			_ = sub.Unsubscribe()
 		}
-		attempt := registration
-		attempt.queue = queue
-		if sub, accepted, err = c.sendCore(attempt, conn, js, reconnects); err != nil || accepted {
+		heard = c.heard.watch(conn)
+		defer heard.stop()
+		if sub, accepted, err = c.sendCore(attempt, heard, js, reconnects); err != nil || accepted {
 			break
 		}
 	}
@@ -1567,7 +1568,7 @@ func (c *Client) ResendRefusedCore() error {
 	}
 	if err == nil {
 		c.subscriptionsMu.Lock()
-		subscription.queue = queue
+		subscription.queue = attempt.queue
 		c.subscriptionsMu.Unlock()
 	}
 	if err := c.endBind(subscription, sub, err, false); err != nil {
@@ -1580,16 +1581,17 @@ func (c *Client) ResendRefusedCore() error {
 	c.subscriptionsMu.Lock()
 	if subscription.active == sub {
 		if c.Conn == conn && reconnectsOf(conn) == reconnects {
-			subscription.refused = false
+			late, _ := heard.find(conn, refusesSubscription(attempt.refusedBy))
+			subscription.refused = late != nil
 		}
 	}
 	c.subscriptionsMu.Unlock()
 	c.mu.Unlock()
-	if queue != registration.queue {
+	if attempt.queue != registration.queue {
 		c.log().Warn("envoy nats core subscription sent again in another queue group, since the server refused it in its own",
 			slog.String("name", c.name),
 			slog.String("subject", registration.subject),
-			slog.String("queue", queue),
+			slog.String("queue", attempt.queue),
 			slog.String("refused_queue", registration.queue))
 	}
 	_ = refused.Unsubscribe()
@@ -1602,12 +1604,11 @@ var errNoQueueAccepted = errors.New("bus: the server accepted the core subscript
 
 var errSendSuperseded = errors.New("bus: the connection reconnected during the core subscription's send")
 
-func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext, reconnects uint64) (*nats.Subscription, bool, error) {
+func (c *Client) sendCore(registration recoverableSubscription, heard *errorWatch, js nats.JetStreamContext, reconnects uint64) (*nats.Subscription, bool, error) {
+	conn := heard.conn
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		return nil, false, errSendSuperseded
 	}
-	heard := c.heard.watch(conn)
-	defer heard.stop()
 	sub, err := bind(registration, conn, js)
 	if err != nil {
 		return nil, false, err

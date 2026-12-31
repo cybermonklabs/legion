@@ -4,7 +4,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -82,25 +86,63 @@ func slowConsumer(t *testing.T, conn *nats.Conn) {
 	}
 }
 
+func brokenHeaders(t *testing.T, conn *nats.Conn) {
+	t.Helper()
+	subject := conn.NewInbox()
+	sub, err := conn.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("subscribe to the message with broken headers: %v", err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription to the message with broken headers: %v", err)
+	}
+	testnats.PublishHeaderBlock(t, conn.ConnectedUrl(), "", subject, []byte("BROKEN\r\n\r\n"), nil)
+	if _, err := sub.NextMsgWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("read the message with broken headers: %v", err)
+	}
+	if last := conn.LastError(); !errors.Is(last, nats.ErrBadHeaderMsg) {
+		t.Fatalf("the connection's last error is %v, want the broken headers'", last)
+	}
+}
+
+func anotherSubscription(t *testing.T, conn *nats.Conn) {
+	t.Helper()
+	if _, err := conn.SubscribeSync(conn.NewInbox()); err != nil {
+		t.Fatalf("subscribe beside the subscription: %v", err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription beside: %v", err)
+	}
+}
+
 func behindTheAnswer(t *testing.T, conn *nats.Conn, steps []connStep) {
 	t.Helper()
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Errorf("flush the subscription: %v", err)
-		return
+		t.Fatalf("flush the subscription: %v", err)
 	}
 	for _, step := range steps {
 		step(t, conn)
 	}
 }
 
-func subscribeBefore(t *testing.T, conn *nats.Conn, steps []connStep) func() (*nats.Subscription, error) {
-	return func() (*nats.Subscription, error) {
-		sub, err := conn.SubscribeSync(hiddenSubject)
-		if err == nil {
-			behindTheAnswer(t, conn, steps)
-		}
-		return sub, err
-	}
+func subscribeBefore(ctx context.Context, t *testing.T, client *Client, conn *nats.Conn, steps []connStep) <-chan error {
+	t.Helper()
+	current := client.Connection()
+	subscribed, stepped, answered := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	defer close(stepped)
+	go func() {
+		_, err := client.SubscribeAccepted(ctx, func() *nats.Conn { return current }, hiddenSubject, func() (*nats.Subscription, error) {
+			current = conn
+			sub, err := conn.SubscribeSync(hiddenSubject)
+			close(subscribed)
+			<-stepped
+			return sub, err
+		})
+		answered <- err
+	}()
+	testwait.Receive(t, "the client to send the subscription", subscribed)
+	behindTheAnswer(t, conn, steps)
+	return answered
 }
 
 func TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal(t *testing.T) {
@@ -116,6 +158,8 @@ func TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal(t *testing.T) {
 		{name: "refused before a slow consumer", refused: true, behind: []connStep{slowConsumer}},
 		{name: "granted before a slow consumer", behind: []connStep{slowConsumer}},
 		{name: "granted between two slow consumers", before: []connStep{slowConsumer}, behind: []connStep{slowConsumer}},
+		{name: "refused before a message with broken headers", refused: true, behind: []connStep{brokenHeaders}},
+		{name: "granted before a message with broken headers", behind: []connStep{brokenHeaders}},
 	} {
 		grant := refusingGrant()
 		if row.refused {
@@ -128,7 +172,7 @@ func TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal(t *testing.T) {
 			for _, step := range row.before {
 				step(t, conn)
 			}
-			_, err := client.SubscribeAccepted(testwait.Context(t), client.Connection, hiddenSubject, subscribeBefore(t, conn, row.behind))
+			err := testwait.Receive(t, "the answer to the subscription", subscribeBefore(testwait.Context(t), t, client, conn, row.behind))
 			if row.refused != errors.Is(err, ErrSubscriptionRefused) || !row.refused && err != nil {
 				t.Fatalf("the subscription = %v, want refused %t", err, row.refused)
 			}
@@ -143,7 +187,7 @@ func TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal(t *testing.T) {
 				step(t, client.Conn)
 			}
 			registration := recoverableSubscription{transport: coreSubscription, subject: hiddenSubject, queue: hiddenSubQueue, handler: func(*nats.Msg) {}}
-			_, accepted, err := client.sendCore(registration, client.Conn, client.js, reconnectsOf(client.Conn))
+			_, accepted, err := client.sendCore(registration, client.heard.watch(client.Conn), client.js, reconnectsOf(client.Conn))
 			if err != nil || accepted == row.refused {
 				t.Fatalf("the core subscription: accepted %t, %v, want refused %t", accepted, err, row.refused)
 			}
@@ -151,15 +195,124 @@ func TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal(t *testing.T) {
 	}
 }
 
-func TestASubscriptionWhoseHidingErrorIsNotHandledIsNotAccepted(t *testing.T) {
+func TestASubscriptionWaitsUntilTheErrorThatHidesItsRefusalIsHandled(t *testing.T) {
 	t.Parallel()
-	client := connectRefused(t, refusingGrant(hiddenSubject))
+	for _, row := range []struct {
+		name   string
+		hiding connStep
+	}{
+		{name: "another refusal", hiding: refusedPublish},
+		{name: "a slow consumer", hiding: slowConsumer},
+		{name: "a message with broken headers", hiding: brokenHeaders},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client := connectRefused(t, refusingGrant(hiddenSubject))
+			conn := client.Connection()
+			release, _ := holdErrors(t, conn)
+			answered := subscribeBefore(testwait.Context(t), t, client, conn, []connStep{row.hiding})
+			testwait.Quiet(t, "an answer to the refused subscription before the client has handled its refusal", answered, 500*time.Millisecond,
+				"the client has handled neither the refusal nor the error that hides it")
+			release()
+			if err := testwait.Receive(t, "the answer to the subscription", answered); !errors.Is(err, ErrSubscriptionRefused) {
+				t.Fatalf("the subscription once the client has handled its refusal = %v, want %v", err, ErrSubscriptionRefused)
+			}
+		})
+	}
+}
+
+func TestASubscriptionBesideTheConnectionsLimitIsNotAccepted(t *testing.T) {
+	t.Parallel()
+	const limit = 8
+	for _, row := range []struct {
+		name   string
+		free   int
+		behind []connStep
+	}{
+		{name: "it is over the limit"},
+		{name: "another one is over the limit", free: 1, behind: []connStep{anotherSubscription}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.StartConfig(t, fmt.Sprintf("max_subscriptions: %d\n", limit), nil, true)
+			client, err := Connect([]string{uri})
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(client.Close)
+			conn := client.Connection()
+			for conn.NumSubscriptions() < limit-row.free {
+				anotherSubscription(t, conn)
+			}
+			if last := conn.LastError(); last != nil {
+				t.Fatalf("the connection's last error is %v before the subscription, want none", last)
+			}
+			err = testwait.Receive(t, "the answer to the subscription", subscribeBefore(testwait.Context(t), t, client, conn, row.behind))
+			if !errors.Is(err, nats.ErrMaxSubscriptionsExceeded) || errors.Is(err, ErrSubscriptionRefused) {
+				t.Fatalf("the subscription = %v, want %v and not %v", err, nats.ErrMaxSubscriptionsExceeded, ErrSubscriptionRefused)
+			}
+		})
+	}
+}
+
+func TestAResentCoreSubscriptionKeepsTheMarkOfARefusalHandledAfterItsJudgement(t *testing.T) {
+	t.Parallel()
+	var client *Client
+	sent, stepped, judging := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	client = connectRefused(t, refusingGrant(hiddenSubject), clientOption(func(o *connectOpts) {
+		o.beforeCoreSendFlush = func() {
+			close(sent)
+			<-stepped
+		}
+		o.afterCoreSendFlush = func() {
+			client.subscriptionsMu.Lock()
+			close(judging)
+		}
+	}))
 	conn := client.Connection()
-	holdErrors(t, conn)
-	ctx, cancel := context.WithTimeout(testwait.Context(t), 200*time.Millisecond)
-	defer cancel()
-	if _, err := client.SubscribeAccepted(ctx, client.Connection, hiddenSubject, subscribeBefore(t, conn, []connStep{refusedPublish})); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the refused subscription, whose refusal the client has not handled = %v, want %v", err, context.DeadlineExceeded)
+	if _, err := client.SubscribeCore(hiddenSubject, func(*nats.Msg) {}, hiddenSubQueue); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	testwait.Eventually(t, "the client to mark the refused core subscription", func() bool { return !client.CoreSubOK() })
+	slowConsumer(t, conn)
+	release, handled := holdErrors(t, conn)
+
+	ids, resent := make(chan uint64, 1), make(chan error, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		resent <- client.ResendRefusedCore()
+	}()
+	resending := testwait.Receive(t, "the resend to start", ids)
+	testwait.Receive(t, "the resend to send the subscription", sent)
+	func() {
+		defer close(stepped)
+		behindTheAnswer(t, conn, []connStep{slowConsumer})
+	}()
+	testwait.Receive(t, "the resend to begin its judgement", judging)
+	settle := sync.OnceFunc(client.subscriptionsMu.Unlock)
+	t.Cleanup(settle)
+	testwait.Until(t, "the resend to wait for the subscriptions' lock behind its judgement", func() (string, bool) {
+		trace, _ := goroutinetest.Trace(resending)
+		state, _, _ := strings.Cut(trace, "\n")
+		return trace, strings.Contains(state, "[sync.") && strings.Contains(trace, ".(*Client).ResendRefusedCore(") && !strings.Contains(trace, ".(*Client).sendCore(")
+	})
+	release()
+	testwait.Eventually(t, "the refusal's callback to wait for the subscriptions' lock with the client's lock held", func() bool {
+		if client.mu.TryLock() {
+			client.mu.Unlock()
+			return false
+		}
+		return true
+	})
+	settle()
+	if err := testwait.Receive(t, "the resend to end", resent); err != nil {
+		t.Fatalf("send the core subscription again: %v", err)
+	}
+	if _, refused := readSubscriptionRefusal(testwait.Receive(t, "the client to handle the refusal of the resent subscription", handled)); !refused {
+		t.Fatal("the first error that the client handled after the resend is not the refusal of the subscription")
+	}
+	if client.CoreSubOK() {
+		t.Fatal("CoreSubOK reads true for a core subscription that the server refused: the resend cleared the mark of a refusal handled after its judgement, so nothing sends the subscription again")
 	}
 }
 
@@ -191,11 +344,7 @@ func TestASubscriptionOnAReplacedConnectionIsJudgedByTheNewOnesErrors(t *testing
 			}
 			client := connectRefused(t, refusingGrant())
 			conn.SetErrorHandler(func(nc *nats.Conn, _ *nats.Subscription, err error) { client.onAsyncError(nc, err) })
-			current := client.Connection()
-			_, err = client.SubscribeAccepted(testwait.Context(t), func() *nats.Conn { return current }, hiddenSubject, func() (*nats.Subscription, error) {
-				current = conn
-				return subscribeBefore(t, conn, row.behind)()
-			})
+			err = testwait.Receive(t, "the answer to the subscription", subscribeBefore(testwait.Context(t), t, client, conn, row.behind))
 			if !errors.Is(err, row.wants) {
 				t.Fatalf("the subscription on the new connection = %v, want %v", err, row.wants)
 			}
@@ -374,6 +523,39 @@ func TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish(t *testing.
 				t.Fatalf("the publish that the stream stored = %+v, %v, want %+v and no error", got.Ack, got.Err, want)
 			}
 		})
+	}
+}
+
+func TestAnOlderRefusalHandledWhileTheLinkIsDownNeverAnswersAStoredPublish(t *testing.T) {
+	t.Parallel()
+	var beforeSend atomic.Pointer[func()]
+	p := startRefusedStoredPublisher(t, "", clientOption(func(o *connectOpts) {
+		o.beforeRequestSend = func() {
+			if hook := beforeSend.Swap(nil); hook != nil {
+				(*hook)()
+			}
+		}
+	}))
+	conn := p.client.Connection()
+	older := holdRefusal(t, conn, p.subject)
+	p.server.Regrant(t, testnats.GrantedUser{Public: p.public, Grant: refusingGrant()})
+	down := make(chan uint64, 1)
+	cut := func() {
+		p.hold.Cut()
+		testwait.Eventually(t, "the link to be down", func() bool { return conn.Status() == nats.RECONNECTING && conn.LastError() == nil })
+		down <- p.client.reconnectWaits.Load()
+	}
+	beforeSend.Store(&cut)
+
+	answered := p.publish(t)
+	waits := testwait.Receive(t, "the link to go down right before the send", down)
+	testwait.Eventually(t, "the publish to wait for the link after its send failed", func() bool { return p.client.reconnectWaits.Load() > waits })
+	older.handle(t)
+	testwait.Quiet(t, "an answer to the stored publish while the link is down", answered, 500*time.Millisecond,
+		"an older refusal that counts ends the publish once the client has handled it, though nothing of the publish was sent")
+	p.hold.Restore()
+	if got := testwait.Receive(t, "the stored publish's answer once the link is back", answered); got.Err != nil || got.Ack.Sequence != 1 {
+		t.Fatalf("the publish that the stream takes once the link is back = %+v, %v, want sequence 1 and no error", got.Ack, got.Err)
 	}
 }
 

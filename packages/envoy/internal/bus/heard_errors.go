@@ -32,6 +32,7 @@ type errorWatch struct {
 	errors     *heardErrors
 	conn       *nats.Conn
 	before     error
+	down       bool
 	reconnects uint64
 	behind     bool
 	from       time.Time
@@ -101,7 +102,9 @@ func (h *heardErrors) watch(conn *nats.Conn) *errorWatch {
 		h.mu.Lock()
 		seen := h.handled[conn].events
 		h.mu.Unlock()
-		watch := &errorWatch{errors: h, conn: conn, before: conn.LastError(), reconnects: reconnectsOf(conn), more: make(chan struct{})}
+		watch := &errorWatch{errors: h, conn: conn, before: conn.LastError(), more: make(chan struct{})}
+		watch.down = conn != nil && !conn.IsConnected()
+		watch.reconnects = reconnectsOf(conn)
 		if h.open(watch, seen) {
 			return watch
 		}
@@ -118,7 +121,7 @@ func (h *heardErrors) open(watch *errorWatch, seen uint64) bool {
 	watch.from = h.nextLocked()
 	switch {
 	case watch.before == nil:
-		watch.behind = handled.reconnects != watch.reconnects
+		watch.behind = watch.down || handled.reconnects != watch.reconnects
 	case errors.Is(watch.before, nats.ErrPermissionViolation):
 		watch.behind = !SameError(handled.refusal, watch.before)
 	}
@@ -169,6 +172,13 @@ func (w *errorWatch) await(ctx context.Context, conn *nats.Conn, err error) erro
 	}
 }
 
+func refusesSubscription(own func(subscriptionRefusalText) bool) func(error) bool {
+	return func(err error) bool {
+		refused, ok := readSubscriptionRefusal(err)
+		return ok && own(refused) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded)
+	}
+}
+
 func (w *errorWatch) subscriptionRefusal(ctx context.Context, conn *nats.Conn, reconnects uint64, own func(subscriptionRefusalText) bool) error {
 	after := observe(conn)
 	if !after.connected || after.reconnects != reconnects {
@@ -179,11 +189,8 @@ func (w *errorWatch) subscriptionRefusal(ctx context.Context, conn *nats.Conn, r
 		before = nil
 	}
 	changed := !SameError(last, before)
-	shared := errors.Is(last, nats.ErrSlowConsumer) || errors.Is(last, nats.ErrMaxSubscriptionsExceeded)
-	refuses := func(err error) bool {
-		refused, ok := readSubscriptionRefusal(err)
-		return ok && own(refused) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded)
-	}
+	shared := errors.Is(last, nats.ErrSlowConsumer) || errors.Is(last, nats.ErrMaxSubscriptionsExceeded) || errors.Is(last, nats.ErrBadHeaderMsg)
+	refuses := refusesSubscription(own)
 	switch {
 	case !changed && !shared:
 		return nil

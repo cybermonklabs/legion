@@ -568,6 +568,7 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -585,6 +586,9 @@ _CONTROLS = [(
     ("any-refusal-refuses-the-send", "TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal/a_core_send_granted_before_another_refusal", "the core subscription: accepted false"),
     ("slow-consumer-refuses-the-send", "TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal/a_core_send_granted_before_a_slow_consumer", "the core subscription: accepted false"),
     ("replaced-connection-judged-by-the-old-ones-error", "TestASubscriptionOnAReplacedConnectionIsJudgedByTheNewOnesErrors/refused", "the subscription on the new connection = <nil>"),
+    ("refusal-behind-broken-headers-accepted", "TestASubscriptionWaitsUntilTheErrorThatHidesItsRefusalIsHandled/a_message_with_broken_headers", "an answer to the refused subscription before the client has handled its refusal yielded"),
+    ("late-refusal-loses-its-mark", "TestAResentCoreSubscriptionKeepsTheMarkOfARefusalHandledAfterItsJudgement", "CoreSubOK reads true for a core subscription that the server refused"),
+    ("refusal-while-the-link-is-down-answers-the-stored-publish", "TestAnOlderRefusalHandledWhileTheLinkIsDownNeverAnswersAStoredPublish", "an answer to the stored publish while the link is down yielded"),
     ("older-refusal-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/it_is_the_last_error_of_the_connection", "an answer to the stored publish before its acknowledgement yielded"),
     ("refusal-before-a-reconnect-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/a_reconnect_came_after_it", "an answer to the stored publish before its acknowledgement yielded"),
     ("refusal-behind-a-slow-consumer-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/a_slow_consumer_hides_it_and_one_came_before_it", "an answer to the stored publish before its acknowledgement yielded"),
