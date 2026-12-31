@@ -323,7 +323,11 @@ func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
 		l, told := startLink(t, state, func(path string, body map[string]any) (int, any) {
 			switch path {
 			case "/v1/roles/lead":
-				return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: holder, ClientInstanceID: ownInstance}
+				instance := ownInstance
+				if holder != ownSession {
+					instance = "instance-2"
+				}
+				return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: holder, ClientInstanceID: instance}
 			case "/v1/roles/set":
 				if holder != "" {
 					return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: holder}
