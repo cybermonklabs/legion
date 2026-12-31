@@ -817,7 +817,7 @@ describe("DispatchClient", () => {
         routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
+        routeAnswer("POST /api/v2/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
       ),
       jsonResponse(
         routeAnswer("POST /api/v2/issues/{key}/artifacts", {
@@ -874,7 +874,7 @@ describe("DispatchClient", () => {
       "/api/v2/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1/messages",
+      "/api/v2/issues/DSP-1/messages",
       "/api/v2/issues/DSP-1/artifacts",
       "/api/v1/artifacts/artifact-1",
       "/api/v1/artifacts/artifact-1/text",
@@ -1614,7 +1614,7 @@ describe("DispatchClient", () => {
       `${configured}/api/v1/issues/DSP-1?referenced_by_count=none`,
       `${configured}/api/v1/issues?limit=2&offset=0`,
       `${configured}/api/v1/issues`,
-      `${configured}/api/v1/issues/DSP-1/messages`,
+      `${configured}/api/v2/issues/DSP-1/messages`,
       `${configured}/api/v2/artifacts/a-1/reviews`,
     ]);
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
@@ -1904,7 +1904,7 @@ describe("DispatchClient", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("maps a comment's and a message's blocks reads to the API", async () => {
+  test("maps a comment's blocks read to the API", async () => {
     const blocks: ItemBlocks = {
       item: {
         kind: "comment",
@@ -1922,11 +1922,7 @@ describe("DispatchClient", () => {
       indexed: true,
       blocks: [{ id: "b1", type: "paragraph", text: "Alpha.", from: 0, to: 6, embedding: "none" }],
     };
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(blocks),
-      jsonResponse({ ...blocks, item: { kind: "message", id: "message-1" } }),
-      jsonResponse({ ...blocks, item: { kind: "message", id: "message-2" } }),
-    ]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(blocks)]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -1934,15 +1930,9 @@ describe("DispatchClient", () => {
     );
 
     expect(await client.commentBlocks("comment-1")).toEqual(blocks);
-    await client.messageBlocks("message-1");
-    await client.messageBlocks("message-2", "s1");
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual([
-      "/api/v1/comments/comment-1/blocks",
-      "/api/v1/messages/message-1/blocks",
-      "/api/v1/messages/message-2/blocks?session=s1",
-    ]);
+    ).toEqual(["/api/v1/comments/comment-1/blocks"]);
   });
 });
 
@@ -3595,8 +3585,8 @@ describe("the User-Agent", () => {
       requests.map((request) => [new URL(request.url).pathname, userAgentOf(request)])
     ).toEqual([
       ["/api/v1/issues", "example-program/1.2.3"],
-      ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
-      ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
+      ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
+      ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
     ]);
     expect(
       requests.map((request) => new Headers(request.init.headers).get("authorization"))

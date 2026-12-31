@@ -32,7 +32,7 @@ import {
   shownByEarlierBuild,
   useRecordedRows,
 } from "../test/recorded-rows";
-import { followChangesIn, positionsIn } from "../test/stored-records";
+import { followChangesIn, positionsIn, recordEntry } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
 
 useRecordedRows();
@@ -366,6 +366,188 @@ describe("a start keeps what the session follows", () => {
 
       await host.switchTo(first.reopened(), "resume");
       expect(topicsOf(RECORDED_SESSION)).toContain(topic);
+    })
+  );
+});
+
+const personRemoves = (topics: readonly string[]): string => {
+  const by = { kind: "user", id: "alice" };
+  return sessionMail("removal", {
+    source: "dispatch",
+    payload: JSON.stringify({
+      issue_key: "LEGION-1",
+      type: "subscription.removed",
+      actor: by,
+      notify: true,
+      payload: { session_id: RECORDED_SESSION, by, topics },
+    }),
+  });
+};
+
+describe("a topic that the agent asked for by its own name", () => {
+  const TOPIC = "notifications.team.deploys";
+  const WIDE = `${TOPIC}.>`;
+  const ISSUE = "notifications.dispatch.issue.LEGION-7";
+  const ISSUE_WIDE = `${ISSUE}.>`;
+  type Host = Awaited<ReturnType<typeof bootRecordedHost>>;
+
+  async function restarted(host: Host, label: string): Promise<Host> {
+    const kept = host.journal().reopened();
+    const followedAtListener = host.listedTopics();
+    await host.kill();
+    return await bootRecordedHost(label, kept, { followedAtListener });
+  }
+
+  async function cardsFor(
+    host: Host,
+    sequence: number,
+    words: string,
+    topic = TOPIC
+  ): Promise<number> {
+    const inbox = host.relay(sequence, sessionMail(words, { topic }), { subject: topic });
+    await settlement(host, inbox);
+    expect(host.settled(inbox)).toEqual(["done"]);
+    return host.shown(`words ${words}`).length;
+  }
+
+  test.each([
+    ["before", [TOPIC, WIDE]],
+    ["after", [WIDE, TOPIC]],
+  ] as const)(
+    "%s its wide form stays when that is removed, also through restarts",
+    async (when, order) =>
+      await inRow(async () => {
+        const label = `asked-${when}`;
+        const first = await bootRecordedHost(label, new ConfirmedJournal());
+        for (const topic of order) await first.follow(topic);
+
+        const second = await restarted(first, `${label}-second`);
+        expect((await second.unfollow(WIDE)).details).toEqual({ removed: [WIDE], kept: [] });
+        expect(second.releases).toEqual([WIDE]);
+        expect(second.leftAtListener).toEqual([[RECORDED_AGENT, TOPIC]]);
+
+        const third = await restarted(second, `${label}-third`);
+        expect(await cardsFor(third, 1, `${label} kept`)).toBe(1);
+        expect((await third.unfollow(TOPIC)).details).toEqual({ removed: [TOPIC], kept: [] });
+        expect(third.releases).toEqual([TOPIC]);
+
+        const fourth = await restarted(third, `${label}-fourth`);
+        expect(fourth.listed(TOPIC)).toBe(false);
+        expect(await cardsFor(fourth, 2, `${label} left`)).toBe(0);
+      })()
+  );
+
+  test(
+    "goes with its wide form where only that was asked for, also after a restart",
+    inRow(async () => {
+      const first = await bootRecordedHost("asked-wide", new ConfirmedJournal());
+      await first.follow(WIDE);
+      const second = await restarted(first, "asked-wide-second");
+      expect((await second.unfollow(WIDE)).details).toEqual({ removed: [TOPIC, WIDE], kept: [] });
+      expect(second.releases).toEqual([TOPIC, WIDE]);
+      expect(second.leftAtListener).toEqual([[RECORDED_AGENT]]);
+      expect(await cardsFor(second, 1, "asked for the wide form")).toBe(0);
+    })
+  );
+
+  test.each([
+    [
+      "wide-1",
+      "the wide form alone leaves it",
+      [ISSUE, ISSUE_WIDE],
+      [ISSUE_WIDE],
+      [ISSUE],
+      [ISSUE_WIDE],
+    ],
+    [
+      "wide-2",
+      "the wide form alone takes it where only that was asked for",
+      [ISSUE_WIDE],
+      [ISSUE_WIDE],
+      [],
+      [ISSUE, ISSUE_WIDE],
+    ],
+    [
+      "topic",
+      "it alone leaves its wide form",
+      [ISSUE, ISSUE_WIDE],
+      [ISSUE],
+      [ISSUE_WIDE],
+      [ISSUE, ISSUE_WIDE],
+    ],
+    [
+      "both",
+      "both leaves neither",
+      [ISSUE, ISSUE_WIDE],
+      [ISSUE, ISSUE_WIDE],
+      [],
+      [ISSUE, ISSUE_WIDE],
+    ],
+  ] as const)(
+    "%s: a person's removal of %s, also for the names after a restart",
+    async (name, _, asked, named, left, endedNext) =>
+      await inRow(async () => {
+        const label = `person-removes-${name}`;
+        const first = await bootRecordedHost(label, new ConfirmedJournal());
+        for (const topic of asked) await first.follow(topic);
+        const inbox = first.relay(1, personRemoves(named));
+        await settlement(first, inbox);
+        expect(first.settled(inbox)).toEqual(["done"]);
+        await until(
+          "the removal at the listener",
+          rowProbe(() => first.leftAtListener.length > 0)
+        );
+        expect(first.leftAtListener).toEqual([[RECORDED_AGENT, ...left]]);
+        expect(await cardsFor(first, 2, `${label} post`, ISSUE)).toBe(left.length);
+
+        const second = await restarted(first, `${label}-second`);
+        await second.follow(ISSUE_WIDE);
+        expect((await second.unfollow(ISSUE_WIDE)).details).toEqual({
+          removed: [...endedNext],
+          kept: [],
+        });
+      })()
+  );
+
+  test(
+    "goes with its wide form once a build without names removed both and followed them again",
+    inRow(async () => {
+      const first = await bootRecordedHost("asked-older", new ConfirmedJournal());
+      await first.follow(TOPIC);
+      await first.follow(WIDE);
+      const both = { topics: [TOPIC, WIDE] };
+      const changes = [
+        { operation: "change", added: {}, removed: both },
+        { operation: "change", added: both, removed: {} },
+      ] as const;
+      const { rows } = first.journal().reopened();
+      await first.kill();
+      const journal = new ConfirmedJournal([
+        ...rows,
+        ...changes.map((change) =>
+          earlierRow("custom", recordEntry(RECORDED_SESSION, "follow-change", change))
+        ),
+      ]);
+      const second = await bootRecordedHost("asked-older-second", journal);
+      expect(second.listed(TOPIC)).toBe(true);
+      expect((await second.unfollow(WIDE)).details).toEqual({ removed: [TOPIC, WIDE], kept: [] });
+    })
+  );
+
+  test(
+    "stays in a fork too when its wide form is removed there",
+    inRow(async () => {
+      const parent = await bootRecordedHost("asked-parent", new ConfirmedJournal());
+      await parent.follow(TOPIC);
+      await parent.follow(WIDE);
+      const rows = JSON.stringify(parent.journal().reopened().rows);
+      await parent.kill();
+      const fork = await bootRecordedHost(
+        "asked-fork",
+        new ConfirmedJournal(JSON.parse(rows.replaceAll(RECORDED_SESSION, "ses_parent")))
+      );
+      expect((await fork.unfollow(WIDE)).details).toEqual({ removed: [WIDE], kept: [] });
+      expect(await cardsFor(fork, 1, "in the fork")).toBe(1);
     })
   );
 });
@@ -1267,18 +1449,7 @@ describe("a change of what is followed while the records do not answer", () => {
         followed: true,
         topic,
       });
-      const by = { kind: "user", id: "alice" };
-      const removed = sessionMail("removal", {
-        source: "dispatch",
-        payload: JSON.stringify({
-          issue_key: "LEGION-1",
-          type: "subscription.removed",
-          actor: by,
-          notify: true,
-          payload: { session_id: RECORDED_SESSION, by, topics: [topic] },
-        }),
-      });
-      host.relay(1, removed, { storedAt: Date.now() + 10_000 });
+      host.relay(1, personRemoves([topic]), { storedAt: Date.now() + 10_000 });
       await untilHeld();
       void change("envoy_unsubscribe");
       await settle();
