@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -296,6 +297,16 @@ func TestASendWhoseAnswerWasLostIsAcceptedAgainAndStoredOnce(t *testing.T) {
 	}
 }
 
+var otherWords = map[string]func(item *contracts.Envelope){
+	"other words":                  func(item *contracts.Envelope) { item.PayloadSummary = "other words" },
+	"another payload":              func(item *contracts.Envelope) { item.Payload = `{"other":true}` },
+	"an answer to another message": func(item *contracts.Envelope) { item.InReplyTo = "another-event" },
+	"no answer to any message":     func(item *contracts.Envelope) { item.InReplyTo = "" },
+	"another message replaced":     func(item *contracts.Envelope) { item.Supersedes = "another-event" },
+	"another urgency":              func(item *contracts.Envelope) { item.Urgency = "low" },
+	"no reply expected":            func(item *contracts.Envelope) { item.ExpectsReply = contracts.ExpectsReplyUnset },
+}
+
 func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t *testing.T) {
 	t.Parallel()
 	t.Run("two sessions under one id", func(t *testing.T) {
@@ -322,6 +333,48 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		forged.PayloadSummary = "a forged notice"
 		rig.route(t, rig.token, forged, nil).require(t, "the session's forged notice", http.StatusOK)
 		rig.send(t, passOf(t, passDaemon("INFRA"), item)).requireKeyTaken(t, "the daemon's notice", "a forged notice")
+	})
+	t.Run("other words of a session under its own key", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		const live = "legion-infra-infra-41-reviewer"
+		rig.claimed(t, passHolder, live, "INFRA")
+		for when, row := range map[string]struct {
+			role, subject string
+			status        int
+		}{
+			"while the first message waits": {passRole, bus.KeptRoleSubject(passRole), http.StatusAccepted},
+			"while its holder is live":      {live, contracts.LegacyAgentSubject(passHolder), http.StatusOK},
+		} {
+			t.Run(when, func(t *testing.T) {
+				item := passEnvelope(row.role, "agent", passSender, "reused-"+id.New(), "the first words")
+				item.InReplyTo, item.Supersedes, item.Urgency, item.ExpectsReply = "an-earlier-event", "an-older-event", "high", contracts.ExpectsReplyOptional
+				handOver := func(item contracts.Envelope) passedAs {
+					item.EventID = id.New()
+					return rig.send(t, passOf(t, passSession(passSender, "INFRA"), item))
+				}
+				first := handOver(item).require(t, "the first send", row.status)
+				before := rig.stored(t, row.subject)
+				for name, change := range otherWords {
+					next := item
+					change(&next)
+					handOver(next).require(t, name, row.status).requireKeyTaken(t, name, item.PayloadSummary)
+				}
+				again := item
+				again.ExpiresAt = new(time.Now().Add(time.Hour).UnixMilli())
+				handOver(again).require(t, "the same words again", row.status).requireOwnRepeat(t, "the same words again", first.taken.EventID)
+				next := item
+				next.PayloadSummary = "other words"
+				routed := rig.route(t, rig.token, next, nil).require(t, "other words on the listener's own route", row.status)
+				routed.requireOwnRepeat(t, "other words on the listener's own route", first.taken.EventID)
+				if !routed.taken.Duplicate || routed.taken.PayloadSummary != item.PayloadSummary {
+					t.Errorf("other words on the listener's own route were answered %s, want a duplicate with the first message's words", routed.body)
+				}
+				if after := rig.stored(t, row.subject); !reflect.DeepEqual(after, before) {
+					t.Errorf("the stream holds %+v, want the first message alone, unchanged: %+v", after, before)
+				}
+			})
+		}
 	})
 	t.Run("other words of the daemon under its own key", func(t *testing.T) {
 		t.Parallel()
@@ -365,16 +418,9 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		item.InReplyTo, item.Supersedes, item.Urgency, item.ExpectsReply = "an-earlier-event", "an-older-event", "high", contracts.ExpectsReplyOptional
 		first := rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the send", http.StatusOK)
 		rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).requireOwnRepeat(t, "the same send again", first.taken.EventID)
-		for name, change := range map[string]func(item *contracts.Envelope){
-			"other words":                          func(item *contracts.Envelope) { item.PayloadSummary = "other words" },
-			"another payload":                      func(item *contracts.Envelope) { item.Payload = `{"other":true}` },
-			"an answer to another message":         func(item *contracts.Envelope) { item.InReplyTo = "another-event" },
-			"no answer to any message":             func(item *contracts.Envelope) { item.InReplyTo = "" },
-			"another message replaced":             func(item *contracts.Envelope) { item.Supersedes = "another-event" },
-			"another urgency":                      func(item *contracts.Envelope) { item.Urgency = "low" },
-			"no reply expected":                    func(item *contracts.Envelope) { item.ExpectsReply = contracts.ExpectsReplyUnset },
-			"the same words from a session's name": func(item *contracts.Envelope) { item.SourceSession = passOther },
-		} {
+		others := maps.Clone(otherWords)
+		others["the same words from a session's name"] = func(item *contracts.Envelope) { item.SourceSession = passOther }
+		for name, change := range others {
 			next := item
 			next.EventID = id.New()
 			change(&next)
