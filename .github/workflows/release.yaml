@@ -1,8 +1,9 @@
 name: Release Packages
 run-name: >-
-  ${{ github.event_name == 'workflow_dispatch' &&
+  ${{ github.event_name == 'workflow_dispatch' && (inputs.release_branch != '' &&
+      format('Release branch · {0} · {1}', inputs.release_branch, inputs.source_commit) ||
       format('Test images · {0}{1}{2}', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '',
-        inputs.rollback_target && format(' · checked against {0}', inputs.rollback_target) || '') || '' }}
+        inputs.rollback_target && format(' · checked against {0}', inputs.rollback_target) || '')) || '' }}
 on:
   push:
     branches: [main]
@@ -19,6 +20,11 @@ on:
         description: >-
           For a source_commit without the newest published daemon release: the tag, such as legion-v1.2.3, of
           the newest published one that it contains. The rollback check then compares the image with that release.
+        type: string
+      release_branch:
+        description: >-
+          To release a repair: the branch release/legion-envoy-v<MAJOR>.<MINOR> that holds source_commit. The run
+          checks the branch, builds the Listener images and archives, and tags and signs them as the next patch.
         type: string
 
 permissions: {}
@@ -77,12 +83,43 @@ jobs:
           printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
           printf "Workflow revision: \`%s\`\n\nImage source: \`%s\`\n" "$GITHUB_WORKFLOW_SHA" "$SOURCE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
 
+  # A run from main with release_branch builds a repair from release/legion-envoy-v<MAJOR>.<MINOR>:
+  # every commit after the minor's .0 tag must be a reviewed pull request whose ci passed.
+  release_branch_check:
+    needs: image_source
+    if: >-
+      always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release_branch != '' &&
+      needs.image_source.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    cache-mode: none
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.release_branch }}
+          COMMIT: ${{ needs.image_source.outputs.commit }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-branch.sh" check "$BRANCH" "$COMMIT" >> "$GITHUB_OUTPUT"'
+
   daemon_rollback:
     name: daemon_rollback
     needs: [plan_and_reserve, image_source]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.release_branch == '' ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_state == 'reserved' || needs.plan_and_reserve.outputs.legion_state == 'skipped') &&
       fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready))
@@ -714,7 +751,7 @@ jobs:
           bun run "$generation"
         working-directory: packages/contracts
       - name: Build the Listener archive
-        if: github.event_name == 'push'
+        if: &release_archives github.event_name == 'push' || inputs.release_branch != ''
         env:
           SHA: ${{ env.RELEASE_SHA }}
           GOOS: linux
@@ -728,13 +765,13 @@ jobs:
           tar czf "legion-envoy-$GOARCH.tar.gz" -C out envoy-listener THIRD_PARTY_NOTICES
         working-directory: packages/envoy
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
+        if: *release_archives
         with:
           name: legion-envoy-${{ matrix.arch }}
           path: packages/envoy/legion-envoy-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
       - name: Build the merge-bot-check archive
-        if: github.event_name == 'push'
+        if: *release_archives
         env:
           SHA: ${{ env.RELEASE_SHA }}
           GOOS: linux
@@ -755,7 +792,7 @@ jobs:
           tar czf "merge-bot-check-$GOARCH.tar.gz" -C out/merge-bot-check merge-bot-check THIRD_PARTY_NOTICES
         working-directory: packages/envoy
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
+        if: *release_archives
         with:
           name: legion-envoy-merge-bot-check-${{ matrix.arch }}
           path: packages/envoy/merge-bot-check-${{ matrix.arch }}.tar.gz
@@ -802,8 +839,10 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   envoy_image_test:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.image_source.result == 'success'
-    needs: image_source
+    if: >-
+      always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.image_source.result == 'success' &&
+      (inputs.release_branch == '' || needs.release_branch_check.result == 'success')
+    needs: [image_source, release_branch_check]
     name: Listener test image (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
@@ -815,10 +854,10 @@ jobs:
     steps: *envoy_image_steps
 
   merge_window_docker:
-    needs: [plan_and_reserve, image_source]
+    needs: [plan_and_reserve, image_source, release_branch_check]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.release_branch == '' || needs.release_branch_check.result == 'success') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
     name: merge window docker (${{ matrix.arch }})
@@ -851,11 +890,12 @@ jobs:
       - *image_credential_tripwire
 
   merge_proofs_docker:
-    needs: [plan_and_reserve, image_source]
+    needs: [plan_and_reserve, image_source, release_branch_check]
     if: >-
-      always() && !cancelled() && github.event_name == 'push' &&
-      needs.image_source.result == 'success' && needs.plan_and_reserve.result == 'success' &&
-      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')
+      always() && !cancelled() && needs.image_source.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' && inputs.release_branch != '' && needs.release_branch_check.result == 'success' ||
+      github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
+      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped'))
     name: Build the merge proofs image (amd64)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -869,7 +909,12 @@ jobs:
     steps:
       - *image_checkout
       - *image_buildx
+      # A release branch cut before the merge proofs image existed (59.3) has no recipe for it.
+      - id: recipe
+        if: inputs.release_branch != ''
+        run: echo "present=$([ -f packages/envoy/docker/merge-proofs.Dockerfile ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - name: Export the merge proofs image with provenance
+        if: steps.recipe.outputs.present != 'false'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           BUILDX_METADATA_PROVENANCE: disabled
@@ -882,6 +927,7 @@ jobs:
           outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-amd64.oci.tar
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
       - uses: *upload_archive_action
+        if: steps.recipe.outputs.present != 'false'
         with:
           name: ${{ env.OCI_ARTIFACT }}-amd64
           path: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-amd64.oci.tar
@@ -889,10 +935,10 @@ jobs:
       - *image_credential_tripwire
 
   intake_receiver_docker:
-    needs: [plan_and_reserve, image_source]
+    needs: [plan_and_reserve, image_source, release_branch_check]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.release_branch == '' || needs.release_branch_check.result == 'success') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
     name: intake receiver docker (${{ matrix.arch }})
@@ -979,11 +1025,12 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   envoy_archive_build:
-    needs: plan_and_reserve
+    needs: [plan_and_reserve, release_branch_check]
     if: >-
-      always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_and_reserve.result == 'success' &&
-      needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved'
+      always() && !cancelled() &&
+      (github.event_name == 'workflow_dispatch' && inputs.release_branch != '' && needs.release_branch_check.result == 'success' ||
+      github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
+      needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -991,7 +1038,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event_name == 'push' && github.sha || needs.release_branch_check.outputs.commit }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -1001,7 +1048,7 @@ jobs:
           cache: false
       - name: Build agent-secrets binaries
         env:
-          TAG: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.tag }}
+          TAG: ${{ github.event_name == 'push' && fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.tag || needs.release_branch_check.outputs.tag }}
         run: .github/scripts/release-build-agent-secrets.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

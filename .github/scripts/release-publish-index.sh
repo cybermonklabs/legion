@@ -85,7 +85,11 @@ image=${1:?image repository}
 shift
 [[ $# == 1 || $# == 2 ]]
 archives=("$@")
-ref="$image:$GITHUB_SHA"
+# The commit the images are built from: the run's own commit, or the release-branch commit that a
+# run from main builds (IMAGE_REVISION). Its tag and the index's revision name it either way.
+revision=${IMAGE_REVISION:-$GITHUB_SHA}
+[[ $revision =~ ^[0-9a-f]{40}$ ]] || { printf 'The image revision %q is no full commit SHA.\n' "$revision" >&2; exit 1; }
+ref="$image:$revision"
 script_dir=$(dirname -- "${BASH_SOURCE[0]}")
 retry_delay=${RELEASE_REGISTRY_RETRY_DELAY:-15}
 if ! [[ $retry_delay =~ ^[0-9]{1,3}$ ]] || [ "$((10#$retry_delay))" -gt 120 ]; then
@@ -124,7 +128,7 @@ for source in "$@"; do
   digest=$(tar -xOf "$source" index.json | jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
   sources+=("$image@$digest")
 done
-annotation="index:org.opencontainers.image.revision=$GITHUB_SHA"
+annotation="index:org.opencontainers.image.revision=$revision"
 for i in "${!sources[@]}"; do
   registry skopeo copy --all --preserve-digests --format oci "oci-archive:${archives[i]}" "docker://${sources[i]}" >&2
 done

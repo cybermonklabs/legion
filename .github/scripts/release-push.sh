@@ -14,7 +14,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|infra-targets|gather-assets|fold-orphans|fold-check|no-credential> ...}
+command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|push-tag|pin-commit|check-built|extract-built|handed|legion-targets|infra-targets|gather-assets|fold-orphans|fold-check|no-credential> ...}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -961,6 +961,42 @@ case "$command" in
     [ "$head" = "$commit" ] ||
       fail_error "after the push, $pin_branch holds $(quote_all "${head:-none}"), not this job's commit $commit"
     echo "pushed $pin_branch at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA"
+    ;;
+  push-tag)
+    # push-tag <tag> <commit> <branch>: tag a release-branch build's commit (release.yaml run from
+    # main with release_branch). GitHub refuses the job's token a tag on a commit whose workflow
+    # files differ from main's, as a release branch's do, so the deploy key pushes it. The tag is a
+    # patch of the branch's minor and names a commit the branch holds; a re-run that finds it at the
+    # commit pushes nothing. The push sends no object: origin's branch already holds the commit.
+    [ $# -eq 4 ] || fail_error "usage: release-push.sh push-tag <tag> <commit> <branch>"
+    tag=$2 commit=$3 branch=$4
+    [[ $branch =~ ^release/legion-envoy-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+      fail_error "the branch $(quote_all "$branch") is no release/legion-envoy-v<MAJOR>.<MINOR>"
+    [[ $tag == "$pin_tag_prefix${BASH_REMATCH[1]}.${BASH_REMATCH[2]}."* && $tag =~ \.[1-9][0-9]*$ ]] &&
+      is_plain_version "${tag#"$pin_tag_prefix"}" ||
+      fail_error "the tag $(quote_all "$tag") is no patch release of $branch"
+    is_commit_sha "$commit" || fail_error "the commit $(quote_all "$commit") is not 40 lower-case hex"
+    tag_ref=refs/tags/$tag
+    held=$(git ls-remote origin "$tag_ref" "$tag_ref^{}") || fail_error "reading $tag from origin failed"
+    if [ -n "$held" ]; then
+      named=$(awk -F '\t' -v ref="$tag_ref" '$2 == ref "^{}" { peeled = $1 } $2 == ref { direct = $1 } END { print peeled ? peeled : direct }' <<< "$held")
+      [ "$named" = "$commit" ] || fail_error "origin's $tag names $(quote_all "$named"), not $commit"
+      echo "$tag already names $commit"
+      exit 0
+    fi
+    clone=$(mktemp -d)
+    on_exit_remove "$clone"
+    origin_url=$(git remote get-url origin) || fail_error "the checkout has no origin"
+    git clone --quiet --bare --filter=tree:0 --no-tags --single-branch --branch "$branch" -- "$origin_url" "$clone/branch.git" ||
+      fail_error "reading $branch from origin failed"
+    GIT_NO_LAZY_FETCH=1 git -C "$clone/branch.git" merge-base --is-ancestor "$commit" "refs/heads/$branch" 2> /dev/null ||
+      fail_error "$branch does not hold $commit"
+    deploy_key_env
+    GIT_NO_LAZY_FETCH=1 git -C "$clone/branch.git" push --quiet "$remote" "$commit:$tag_ref" ||
+      fail_error "pushing $tag at $commit was refused"
+    pushed=$(git ls-remote "$remote" "$tag_ref" | cut -f1)
+    [ "$pushed" = "$commit" ] || fail_error "after the push, $tag names $(quote_all "${pushed:-nothing}"), not $commit"
+    echo "pushed $tag at $commit"
     ;;
   pin-commit)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh pin-commit <tag>"
