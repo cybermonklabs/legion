@@ -1116,7 +1116,7 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 	dispatchSlots.reserve(t, 3)
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
-	options := keywordFillFailoverOptions()
+	options := keywordFillFailoverOptions(t)
 	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	a := startTaggedRole(t, database, "past-a", "api,rooms", options)
 	c := startTaggedRole(t, database, "past-c", "worker", options)
@@ -1516,6 +1516,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	c.signal(t, syscall.SIGSTOP)
 	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
 	waitFrozen(t, c, 5*time.Second)
+	if !workerHoldIs(t, database, takeoverPushHold, rig.pushC) {
+		t.Fatalf("%s: C no longer holds its live hold as it freezes", takeoverPushHold)
+	}
 	rig.cancelStagedWaiters(testwait.Context(t), seed, c, takeoverWorkerC)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
@@ -1556,8 +1559,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				t.Fatal("C lost the outbox hold before SIGKILL")
 			}
 		case row.name == takeoverPushHold:
-			if !workerHoldIs(t, database, row.name, rig.pushC) || !rig.sqlBool(duePushOwed) || len(push.Requests()) != 0 {
-				t.Fatalf("%s: C no longer holds its live hold over the due unsent delivery, or a push was sent before SIGKILL", row.name)
+			if owed, sent := rig.sqlBool(duePushOwed), len(push.Requests()); !owed || sent != 0 {
+				t.Fatalf("%s: before SIGKILL the due delivery is owed: %t, and %d pushes were sent, want it owed and none sent", row.name, owed, sent)
 			}
 		}
 		if row.doneSQL != "" && rig.sqlBool(row.doneSQL) {
@@ -5112,10 +5115,15 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 //nolint:paralleltest // the SIGKILL takeover is held to keywordFillTakeOverWithin.
 func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
-	options := keywordFillFailoverOptions()
-	options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
-	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
+	takeoverOptions := func(t *testing.T) dispatchOptions {
+		t.Helper()
+		options := keywordFillFailoverOptions(t)
+		options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
+		options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
+		return options
+	}
 	t.Run("keyword", func(t *testing.T) {
+		options := takeoverOptions(t)
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		ids := writeKeywordFillComments(t, database, 4000)
@@ -5142,6 +5150,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		stopRepairBoot(t, d)
 	})
 	t.Run("BM25 counts", func(t *testing.T) {
+		options := takeoverOptions(t)
 		database := storetest.Open(t)
 		seedWorkerFills(t, database)
 		if _, err := database.Pool.Exec(t.Context(), `
