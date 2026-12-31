@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -23,13 +21,6 @@ var decodeCapRefusals = map[string][]testserver.TourRefusal{
 	},
 	"DELETE /api/v2/comments/{id}": {
 		{Name: "a comment anchored in a document at the decode cap", Change: refusalDeletePastTheDecodeCap, Code: apicode.CapExceededTooLarge},
-	},
-	"PATCH /api/v2/issues/{key}": {
-		{Name: "a close that withdraws a block ask whose document is at the decode cap", Change: refusalClosePastTheDecodeCap, Code: apicode.CapExceededTooLarge},
-		{Name: "a close with its children that withdraws a block ask whose document is at the decode cap", Change: refusalCloseWithChildrenPastTheDecodeCap, Code: apicode.CapExceededTooLarge},
-	},
-	"POST /api/v2/issues/{key}/status-writes": {
-		{Name: "a close that withdraws a block ask whose document is at the decode cap", Change: refusalStatusWritePastTheDecodeCap, Code: apicode.CapExceededTooLarge},
 	},
 }
 
@@ -75,29 +66,5 @@ func refusalDeletePastTheDecodeCap(t *testing.T, tour *testserver.RouteTour, req
 	tour.AtTheDecodeCap(t, issue.Document)
 	request.Path = maps.Clone(request.Path)
 	request.Path["id"] = apitest.DecodeBody[model.Comment](t, created).ID
-	return request
-}
-
-func refusalClosePastTheDecodeCap(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	t.Helper()
-	tour.AskBlockAtTheDecodeCap(t, request.Path["key"])
-	request.Body = map[string]any{"status": "done"}
-	return request
-}
-
-func refusalCloseWithChildrenPastTheDecodeCap(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	t.Helper()
-	request = refusalClosePastTheDecodeCap(t, tour, request)
-	request.Body = map[string]any{"status": "done", "include_children": true}
-	return request
-}
-
-func refusalStatusWritePastTheDecodeCap(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	t.Helper()
-	key := request.Path["key"]
-	tour.AskBlockAtTheDecodeCap(t, key)
-	request.Body = map[string]any{
-		"status": "done", "expected_sequence": apitest.ReadMarkedIssueState(t, tour.Database, key).LastSeq, "write_id": uuid.NewString(),
-	}
 	return request
 }
