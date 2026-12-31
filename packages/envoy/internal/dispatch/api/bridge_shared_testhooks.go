@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -86,7 +85,7 @@ type BroadcastTargetFieldsForTest struct {
 
 type BroadcastTargetForTest = broadcastTarget
 
-var CallerKindNameForTest = callerKindName
+var BuildGoingCatalogueForTest = buildGoingCatalogue
 
 var CallerHeaderValueForTest = callerHeaderValue
 
@@ -1104,7 +1103,9 @@ var WithAPIVersionForTest = withAPIVersion
 
 var WithDecodedV2ForTest = withDecodedV2
 
-var WithMountedRouteForTest = withMountedRoute
+func WithMountedRouteForTest(route core.ApiRoute, loneCRs core.LoneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
+	return withMountedRoute(route, nil, loneCRs, handler)
+}
 
 var WithStepActorForTest = withStepActor
 

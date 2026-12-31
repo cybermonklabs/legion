@@ -219,11 +219,53 @@ func TestAnIssueHitCarriesItsFields(t *testing.T) {
 		t.Fatalf("goingItemText: %v", err)
 	}
 	for key, want := range map[string]going.Body{
-		"issue:ITEM-7": {Passage: "The heron count", Fields: "status: in_progress; assignee: ada@example.test; open children: 3; claimed by: session s-ada; pull requests: none"},
-		"issue:ITEM-8": {Passage: "A quiet issue", Fields: "status: triage; assignee: none; open children: 0; claimed by: nobody; pull requests: none"},
+		"issue:ITEM-7": {Passage: "The heron count", Fields: "status: in_progress; priority: none; assignee: ada@example.test; open children: 3; claimed by: session s-ada; pull requests: none"},
+		"issue:ITEM-8": {Passage: "A quiet issue", Fields: "status: triage; priority: none; assignee: none; open children: 0; claimed by: nobody; pull requests: none"},
 	} {
 		if got := texts[key]; got != want {
 			t.Errorf("%s reads %+v, want %+v", key, got, want)
+		}
+	}
+}
+
+func TestALeadIssueHitCarriesItsOldestOpenAsksAndItsSubIssues(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice'), ('SECRET', 'Secrets', 'alice')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issues (key, project_key, number, title, status, assignee, parent_key, created_by, rank)
+		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'in_progress', 'ada@example.test', null, '{"kind":"user","id":"alice"}', 'A'),
+		       ('ITEM-8', 'ITEM', 8, 'A quiet issue', 'triage', null, null, '{"kind":"user","id":"alice"}', 'B'),
+		       ('ITEM-12', 'ITEM', 12, 'Count the herons', 'done', null, 'ITEM-7', '{"kind":"user","id":"alice"}', 'C'),
+		       ('ITEM-13', 'ITEM', 13, 'Count the terns', 'in_progress', null, 'ITEM-7', '{"kind":"user","id":"alice"}', 'D'),
+		       ('ITEM-11', 'ITEM', 11, 'Count the gulls', 'todo', null, 'ITEM-7', '{"kind":"user","id":"alice"}', 'E'),
+		       ('SECRET-2', 'SECRET', 2, 'The hidden count', 'todo', null, 'ITEM-7', '{"kind":"user","id":"alice"}', 'F')`)
+	mustExecItemText(t, database.Pool, `update issues set priority = 1 where key = 'ITEM-7'`)
+	mustExecItemText(t, database.Pool, `
+		insert into asks (issue_key, author, question, state, answer, asked_of, created_at)
+		values ('ITEM-7', '{"kind":"user","id":"alice"}', 'Which shore first?', 'open', null, null, '2026-12-01T09:00:00Z'),
+		       ('ITEM-7', '{"kind":"user","id":"alice"}', 'Count by boat?', 'open', null, 'ben@example.test', '2026-12-02T09:00:00Z'),
+		       ('ITEM-7', '{"kind":"user","id":"alice"}', 'Settled already', 'answered', '{"text":"yes"}', null, '2026-11-30T09:00:00Z'),
+		       ('ITEM-7', '{"kind":"user","id":"alice"}', 'Which week?', 'open', null, null, '2026-12-03T09:00:00Z'),
+		       ('ITEM-7', '{"kind":"user","id":"alice"}', 'Who writes it up?', 'open', null, null, '2026-12-04T09:00:00Z'),
+		       ('ITEM-8', '{"kind":"user","id":"alice"}', 'A quiet ask', 'open', null, null, '2026-12-01T09:00:00Z')`)
+	viewer := model.Viewer{Person: "ada", Open: true, Sees: []string{"ITEM"}}
+	hits := []going.Hit{
+		{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Lead: true},
+		{Kind: "issue", ID: "ITEM-8", Href: "/issues/ITEM-8"},
+	}
+	texts, _, err := api.GoingItemTextForTest(context.Background(), database.Pool, viewer, hits, 600)
+	if err != nil {
+		t.Fatalf("goingItemText: %v", err)
+	}
+	for key, want := range map[string]string{
+		"issue:ITEM-7": "status: in_progress; priority: P1; assignee: ada@example.test; open children: 2; claimed by: nobody; pull requests: none" +
+			`; open asks: "Which shore first?" (waits on ada@example.test); "Count by boat?" (waits on ben@example.test); "Which week?" (waits on ada@example.test); and 1 more` +
+			"; sub-issues: ITEM-11 Count the gulls (todo); ITEM-13 Count the terns (in_progress); ITEM-12 Count the herons (done)",
+		"issue:ITEM-8": "status: triage; priority: none; assignee: none; open children: 0; claimed by: nobody; pull requests: none",
+	} {
+		if got := texts[key].Fields; got != want {
+			t.Errorf("%s reads\n%s\nwant\n%s", key, got, want)
 		}
 	}
 }
@@ -247,7 +289,7 @@ func TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields(t *testing.T) {
 	if got := len([]rune(body.Passage)); got != contracts.GoingHitRuneMax {
 		t.Errorf("the issue's passage is %d characters, want the cap of %d", got, contracts.GoingHitRuneMax)
 	}
-	if strings.Contains(body.Passage, "status:") || body.Fields != "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #12 (merged)" {
+	if strings.Contains(body.Passage, "status:") || body.Fields != "status: done; priority: none; assignee: none; open children: 0; claimed by: nobody; pull requests: #12 (merged)" {
 		t.Errorf("the issue's body is %+v, want its fields apart from its passage", body)
 	}
 }
@@ -274,7 +316,7 @@ func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
-	want := "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #20, #12 (merged), #9 (closed)"
+	want := "status: done; priority: none; assignee: none; open children: 0; claimed by: nobody; pull requests: #20, #12 (merged), #9 (closed)"
 	if got := texts["issue:ITEM-7"].Fields; got != want {
 		t.Errorf("the issue hit's fields read %q, want %q", got, want)
 	}
@@ -297,7 +339,7 @@ func TestAPullRequestLinkedInAnotherSpellingThanItsRowIsNamedOnce(t *testing.T) 
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
-	want := "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #12 (merged)"
+	want := "status: done; priority: none; assignee: none; open children: 0; claimed by: nobody; pull requests: #12 (merged)"
 	if got := texts["issue:ITEM-7"].Fields; got != want {
 		t.Errorf("the issue hit's fields read %q, want %q", got, want)
 	}
@@ -318,7 +360,7 @@ func TestAnIssueHitNamesItsNewestTenPullRequests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
-	want := "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #50, #49, #48, #47, #46, #45, #44, #43, #42, #41, and 40 more"
+	want := "status: done; priority: none; assignee: none; open children: 0; claimed by: nobody; pull requests: #50, #49, #48, #47, #46, #45, #44, #43, #42, #41, and 40 more"
 	if got := texts["issue:ITEM-7"].Fields; got != want {
 		t.Errorf("the issue hit's fields read %q, want %q", got, want)
 	}

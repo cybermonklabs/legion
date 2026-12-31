@@ -202,7 +202,7 @@ test("an issue link in the answer table takes the current router to the issue", 
   }
 });
 
-test("an answer the server replaced shows only the answer that took its place, and says so", () => {
+test("an answer the server replaced shows only the answer that took its place, with no note of the replacement", () => {
   draw(
     answerOf([
       text("The first answer"),
@@ -213,9 +213,7 @@ test("an answer the server replaced shows only the answer that took its place, a
   );
   expect(screen.getByTestId("going-answer-text").textContent).toBe("The second");
   expect(screen.queryByTestId("going-answer-items")).toBeNull();
-  expect(screen.getByTestId("going-answer-replaced").textContent).toBe(
-    "Dispatch replaced the first answer."
-  );
+  expect(screen.queryByTestId("going-answer-replaced")).toBeNull();
 });
 
 test("an answer the person stopped keeps what it drew, settled, and says they stopped it", () => {

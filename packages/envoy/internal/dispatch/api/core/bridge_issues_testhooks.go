@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -38,6 +38,8 @@ var CarriesLegionForTest = carriesLegion
 var ChangedAfterCursorForTest = changedAfterCursor
 
 const ChangedAfterSinceWaitForTest = changedAfterSinceWait
+
+var ClaimBlockedByForTest = ClaimBlockedBy
 
 var CloneActorForTest = cloneActor
 
@@ -93,8 +95,6 @@ var DedupeTrimmedKeysForTest = dedupeTrimmedKeys
 var DeliveryComponentKeyForTest = deliveryComponentKey
 
 func DeliveryIssueComponentsForTest(v *deliveryIssue) []string { return v.components }
-
-type DispatchUserForTest = DispatchUser
 
 type DocumentSummaryForTest = DocumentSummary
 
@@ -267,8 +267,16 @@ func NewIssueWriterForTest(f IssueWriterFieldsForTest) *IssueWriter {
 	return &IssueWriter{Actor: f.Actor}
 }
 
+func NewJudgementForTest(f JudgementFieldsForTest) *Judgement {
+	return &Judgement{Holder: f.Holder, Live: f.Live}
+}
+
 func NewLegionBoardIssueForTest(f LegionBoardIssueFieldsForTest) *legionBoardIssue {
 	return &legionBoardIssue{key: f.Key, state: f.State}
+}
+
+func NewPersonRuleForTest(f PersonRuleFieldsForTest) *PersonRule {
+	return &PersonRule{Forcible: f.Forcible, Override: f.Override}
 }
 
 func NewRouteRosterForTest(f RouteRosterFieldsForTest) *RouteRoster {
@@ -280,8 +288,6 @@ func NewServiceSubjectListForTest(f ServiceSubjectListFieldsForTest) *serviceSub
 }
 
 var NormalizeLabelsForTest = NormalizeLabels
-
-const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
 func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T](items, query) }
 
@@ -298,6 +304,13 @@ var ParseIssueDueDateForTest = parseIssueDueDate
 var ParsePriorityFilterForTest = ParsePriorityFilter
 
 var ParseStatusFilterForTest = ParseStatusFilter
+
+type PersonRuleFieldsForTest struct {
+	Forcible bool
+	Override bool
+}
+
+type PersonRuleForTest = PersonRule
 
 const PlainReadWorkMemForTest = plainReadWorkMem
 
@@ -441,6 +454,8 @@ var SettingsScopeForTest = SettingsScope
 type StatusChangeMoveForTest = StatusChangeMove
 
 const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
+
+var StatusGroupForTest = StatusGroup
 
 var StopCauseOfForTest = stopCauseOf
 

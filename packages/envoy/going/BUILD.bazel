@@ -40,6 +40,7 @@ go_test(
     size = "small",
     srcs = [
         "answer_check_test.go",
+        "answer_page_test.go",
         "answer_steps_test.go",
         "answer_text_test.go",
         "answerer_test.go",

@@ -109,7 +109,12 @@ test("Stop beside the panel's box ends the run at the server: no model call come
     ),
     "the model steps the server saved later than 1 s after it stopped the run"
   ).toBe("0");
-  await expect(panel(page).getByTestId("plan-run"), "the steps after Stop").toContainText(STEP);
+  const steps = panel(page).getByTestId("plan-run").locator("[data-plan-steps]");
+  const fold = steps.getByRole("button", { name: /\b\d+ steps?$/u });
+  await expect(fold, "the folded steps after Stop").toHaveAttribute("aria-expanded", "false");
+  await fold.click();
+  await expect(fold, "the steps after Stop, opened").toHaveAttribute("aria-expanded", "true");
+  await expect(steps, "the steps after Stop").toContainText(STEP);
 });
 
 test("Esc in the panel's empty box ends a working run at the server too", async ({ page }) => {

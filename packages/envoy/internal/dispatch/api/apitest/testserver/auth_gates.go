@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -192,10 +191,8 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 	CreateTestIssue(t, w.Bob, "HIDE", "Out of alice's sight")
 	apitest.SeedExec(t, w.Db, "another person's project made private", `update projects set owner = $1, visibility = 'private' where key = 'HIDE'`, apitest.CommandWitnessBob)
 	issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
-	ask := apitest.DecodeBody[struct{ ID string }](t, apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
-		map[string]any{"question": "Which chart is next?"}, "")).ID
 	path, client := w.Propose(t, "Publish the chart title", apitest.E4Rename(t, issue, "Published chart"),
-		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]any{"project": apitest.CommandWitnessProject, "title": "Draw the next chart"})})
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{"project": apitest.CommandWitnessProject, "title": "Draw the next chart"}))
 	var plan goingplan.Plan
 	approve := func() *httptest.ResponseRecorder {
 		asked := apitest.NewDispatchRequest(t, http.MethodPut, path+"/plan-review", map[string]any{
@@ -214,13 +211,11 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 		w.Alice.ServeHTTP(response, asked)
 		return response
 	}
-	follow := apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, "")
-	follow.AddCookie(w.AliceCookie)
 	return []apitest.GateRow{
 		{What: "a person's read of the GitHub account their sign-in linked", Gate: "core.TimePrincipal", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/me/github-account", nil, "")
 		}},
-		{What: "a person's read of a run's plan", Gate: "core.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's read of a run's plan", Gate: "core.(*PlanBackend).Issue", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			response := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
 			plan = apitest.DecodeBody[goingplan.Plan](t, response)
 			return response
@@ -231,25 +226,13 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			return response
 		}},
 		{What: "the same approval, sent again", Gate: "api.(*server).requireOwnGoingRun", Status: http.StatusOK, Send: approve},
-		{What: "what its rows name, read again", Gate: "core.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: approve},
+		{What: "what its rows name, read again", Gate: "core.(*PlanBackend).Issue", Status: http.StatusOK, Send: approve},
 		{What: "their sign-in, read again", Gate: "core.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
 		{What: "a person's stream of a run's events", Gate: "api.(*server).requireOwnGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, "")
 		}},
-		{What: "a person's undo of a plan", Gate: "core.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: undo},
+		{What: "a person's undo of a plan", Gate: "core.(*PlanBackend).Issue", Status: http.StatusOK, Send: undo},
 		{What: "the same undo, sent again", Gate: "api.storedGoingReversalVisible", Status: http.StatusOK, Send: undo},
 		{What: "the issues that undo names", Gate: "core.(*PlanBackend).VisibleIssues", Status: http.StatusOK, Send: undo},
-		{What: "a plan's follow of an ask", Gate: "core.(*PlanBackend).ask", Status: http.StatusOK, Send: gates.Inside(w.Server, follow, func(r *http.Request) error {
-			person, _, err := api.ServerOptionalActorForTest(w.Server, r)
-			if err != nil {
-				return err
-			}
-			reader, err := api.ServerGoingPlanReaderForTest(w.Server, r.Context(), api.ServerDepsForTest(w.Server).Store.Pool, person)
-			if err != nil {
-				return err
-			}
-			_, err = core.PlanBackendAskForTest(reader, r.Context(), ask)
-			return err
-		})},
 	}
 }

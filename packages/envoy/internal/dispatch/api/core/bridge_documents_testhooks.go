@@ -95,7 +95,7 @@ var ParseIssueAssigneeForTest = parseIssueAssignee
 
 var ParseIssueComponentsForTest = parseIssueComponents
 
-var ParseIssueParentForTest = ParseIssueParent
+var ParseIssueParentForTest = parseIssueParent
 
 const PlacementWorkMaxForTest = placementWorkMax
 

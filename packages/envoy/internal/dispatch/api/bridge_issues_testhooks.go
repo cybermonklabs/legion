@@ -12,9 +12,6 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
@@ -26,8 +23,6 @@ type ArtifactReferenceV2ForTest = artifactReferenceV2
 
 type BroadcastForTest = broadcast
 
-var ClaimBlockedByForTest = claimBlockedBy
-
 var ControllerRuleFaultsForTest = controllerRuleFaults
 
 const ConversationViewForTest = conversationView
@@ -38,6 +33,8 @@ const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
 
 const DefaultIssueStreamRunForTest = defaultIssueStreamRun
 
+type DispatchUserForTest = dispatchUser
+
 func EntryJSONErrForTest(v *entryJSON) error { return v.err }
 
 type EntryJSONFieldsForTest struct {
@@ -46,22 +43,9 @@ type EntryJSONFieldsForTest struct {
 
 func EntryJSONOutForTest(v *entryJSON) *[]byte { return &v.out }
 
-const GroupDoneForTest = groupDone
-
-type GroupForTest = group
-
-const GroupInWorkForTest = groupInWork
-
-const GroupNotStartedForTest = groupNotStarted
-
 type HandoffBodyForTest = handoffBody
 
 type HandoffV2ForTest = handoffV2
-
-type HolderLivenessFieldsForTest struct {
-	Fetched bool
-	Holder  *envoy.Session
-}
 
 const IssueAskRepairTimeoutForTest = issueAskRepairTimeout
 
@@ -183,13 +167,6 @@ var IssueSummaryReadForTest = issueSummaryRead
 
 type IssueTreeQueryForTest = issueTreeQuery
 
-type JudgementFieldsForTest struct {
-	Holder *model.IssueClaim
-	Live   holderLiveness
-}
-
-type JudgementForTest = judgement
-
 var LayoutIssueMapForTest = layoutIssueMap
 
 type LensKindReadForTest = lensKindRead
@@ -246,10 +223,6 @@ func NewEntryJSONForTest(f EntryJSONFieldsForTest) *entryJSON {
 	return &entryJSON{out: f.Out}
 }
 
-func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
-	return &holderLiveness{fetched: f.Fetched, holder: f.Holder}
-}
-
 var NewIssueBlockForTest = newIssueBlock
 
 func NewIssueListReadForTest(f IssueListReadFieldsForTest) *issueListRead {
@@ -270,19 +243,9 @@ func NewIssueStreamForTest(f IssueStreamFieldsForTest) *issueStream {
 	return &issueStream{reader: f.Reader, s: f.S}
 }
 
-func NewJudgementForTest(f JudgementFieldsForTest) *judgement {
-	return &judgement{holder: f.Holder, live: f.Live}
-}
-
-func NewPersonRuleForTest(f PersonRuleFieldsForTest) *personRule {
-	return &personRule{forcible: f.Forcible, override: f.Override}
-}
-
 func NewStatusChangeRunForTest(f StatusChangeRunFieldsForTest) *statusChangeRun {
 	return &statusChangeRun{callerName: f.CallerName, key: f.Key, moved: f.Moved, resumed: f.Resumed}
 }
-
-const OptionIncludeChildrenForTest = optionIncludeChildren
 
 var ParentStatusRepairCallForTest = parentStatusRepair.call
 
@@ -295,13 +258,6 @@ var ParseIssuePageForTest = parseIssuePage
 var ParseIssueTreeQueryForTest = parseIssueTreeQuery
 
 var ParseRouteStatusFilterForTest = parseRouteStatusFilter
-
-type PersonRuleFieldsForTest struct {
-	Forcible bool
-	Override bool
-}
-
-type PersonRuleForTest = personRule
 
 type PostHistoryEntryForTest = postHistoryEntry
 
@@ -477,8 +433,6 @@ func StatusChangeRunMovedForTest(v *statusChangeRun) []core.StatusChangeMove { r
 var StatusChangeRunNamedCommentForTest = (*statusChangeRun).namedComment
 
 func StatusChangeRunResumedForTest(v *statusChangeRun) *core.StatusChangeRecovery { return v.resumed }
-
-var StatusGroupForTest = statusGroup
 
 type StoredVersionAnswerForTest = storedVersionAnswer
 

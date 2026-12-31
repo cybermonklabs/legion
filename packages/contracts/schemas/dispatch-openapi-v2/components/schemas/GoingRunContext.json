@@ -12,6 +12,9 @@
     },
     "project": {
       "type": "string"
+    },
+    "session": {
+      "type": "string"
     }
   },
   "required": [

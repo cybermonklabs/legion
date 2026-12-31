@@ -130,6 +130,10 @@ var DiffDeliveryBodyForTest = diffDeliveryBody
 
 var EventStreamRelayEndLockedForTest = (*EventStreamRelay).endLocked
 
+func HolderLivenessFetchedForTest(v *holderLiveness) bool { return v.fetched }
+
+func HolderLivenessHolderForTest(v *holderLiveness) *envoy.Session { return v.holder }
+
 func HubGenerationEpochForTest(v *hubGeneration) int64 { return v.epoch }
 
 func HubGenerationKnownForTest(v *hubGeneration) bool { return v.known }

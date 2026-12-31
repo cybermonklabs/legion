@@ -139,9 +139,9 @@ func TestCommandBarPlansACommentByTheRouteItChoseAndPostsIt(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	const words = "The ferry shipped on time."
-	startChangePlanner(t, w.Server, &scriptedDecisions{
-		yes:   []string{"instructs", "touch:body"},
-		picks: map[string]string{"group": "issues", "route": "POST /api/v2/issues/{key}/comments", "path:key": issue},
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
+		Yes:   []string{"instructs", "touch:body"},
+		Picks: map[string]string{"group": "issues", "route": "POST /api/v2/issues/{key}/comments", "path:key": issue},
 	}, `{"body":"`+words+`"}`)
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "comment on " + issue + " that the ferry shipped on time", Line: "do"})
 	run := testwait.Until(t, "the run to plan or answer", func() (api.GoingRunWithPlanForTest, bool) {
@@ -156,6 +156,9 @@ func TestCommandBarPlansACommentByTheRouteItChoseAndPostsIt(t *testing.T) {
 	if row := run.Plan.Rows[0]; row.Class != "call" || row.Says != "Comment on an issue: key "+issue+"; body "+words {
 		t.Fatalf("the row is a %q row that says %q; want the comment route's call with the words the writer wrote", row.Class, row.Says)
 	}
+	if !run.Plan.Rows[0].Undoable {
+		t.Fatalf("the comment's row says it cannot be undone, and its route declares an Undo")
+	}
 	w.Approve(t, path)
 	w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
 	var posted int
@@ -165,6 +168,15 @@ func TestCommandBarPlansACommentByTheRouteItChoseAndPostsIt(t *testing.T) {
 	}
 	if posted != 1 {
 		t.Fatalf("%d comments by Alice on %s say %q; want the one the plan posted", posted, issue, words)
+	}
+	w.RequireRunOffersUndo(t, path)
+	apitest.RequireCommandStatus(t, "undo the comment", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from comments where issue_key = $1 and body = $2 and deleted_at is null`,
+		issue, words).Scan(&posted); err != nil {
+		t.Fatal(err)
+	}
+	if posted != 0 {
+		t.Fatalf("after Undo %d comments on %s still say %q; want the plan's comment deleted", posted, issue, words)
 	}
 }
 
@@ -511,7 +523,7 @@ func TestARestrictedMembersChangeIsPlannedAsAFullMembersIs(t *testing.T) {
 				apitest.SeedExec(t, w.Db, "who owns the project", `update projects set owner = $1 where key = $2`, apitest.CommandWitnessAlice, apitest.CommandWitnessProject)
 				apitest.SeedExec(t, w.Db, "a restricted member", `update people set member_kind = 'restricted' where email = $1`, apitest.CommandWitnessAlice)
 			}
-			startChangePlanner(t, w.Server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "")
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}}, "")
 			path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 			if plan := w.Reaches(t, path, "waiting").Plan; plan == nil || len(plan.Rows) != 1 {
 				t.Fatalf("closing %s planned %+v, want one row", issue, plan)

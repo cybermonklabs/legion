@@ -524,3 +524,18 @@ test("the panel's title is the conversation's first question, also after a follo
     shell.restore();
   }
 });
+
+test("a question given to the panel before Dispatch has said who is signed in runs once that is known", async () => {
+  const shell = openShell({ signedIn: false });
+  try {
+    await askAtTheSide();
+    expect(runsStarted(shell)).toEqual([]);
+    shell.signIn();
+    await flush();
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+    ]);
+  } finally {
+    shell.restore();
+  }
+});
