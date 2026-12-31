@@ -6,6 +6,7 @@ import (
 	"debug/gosym"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -118,6 +119,74 @@ func linkedPackages(t *testing.T, binary string) []string {
 
 func linksPackage(packages []string, path string) bool {
 	return slices.ContainsFunc(packages, func(pkg string) bool { return pkg == path || strings.HasPrefix(pkg, path+"/") })
+}
+
+// TestEnvoyLinksOnlyTheListedModules builds envoy as the release builds it, with CGO_ENABLED=0,
+// and fails on each module it links that testdata/linked-modules.txt does not hold. It reads the
+// modules of the build info when the binary carries them, and the packages of the function table
+// always, since a Bazel build may carry no module list.
+func TestEnvoyLinksOnlyTheListedModules(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "linked-modules.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			listed = append(listed, line)
+		}
+	}
+	if len(listed) == 0 {
+		t.Fatal("testdata/linked-modules.txt lists no module: UNKNOWN")
+	}
+	for _, tags := range [][]string{nil, {"testhooks"}} {
+		command := cmdtest.Command{Name: "envoy"}
+		if len(tags) > 0 {
+			command.Flags = []string{"-tags", strings.Join(tags, ",")}
+		}
+		binary := buildWithoutCgo(t, command)
+		info, err := buildinfo.ReadFile(binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dep := range info.Deps {
+			if !slices.Contains(listed, dep.Path) {
+				t.Errorf("envoy (tags %q) links the module %s, which testdata/linked-modules.txt does not hold", tags, dep.Path)
+			}
+		}
+		used := map[string]bool{}
+		thirdParty := 0
+		for _, pkg := range linkedPackages(t, binary) {
+			first, _, _ := strings.Cut(pkg, "/")
+			if !strings.Contains(first, ".") || strings.HasPrefix(pkg, "type:") || strings.HasPrefix(pkg, "go:") {
+				continue
+			}
+			thirdParty++
+			module := ""
+			for _, candidate := range listed {
+				if (pkg == candidate || strings.HasPrefix(pkg, candidate+"/")) && len(candidate) > len(module) {
+					module = candidate
+				}
+			}
+			if module == "" {
+				t.Errorf("envoy (tags %q) links %s, of a module testdata/linked-modules.txt does not hold", tags, pkg)
+				continue
+			}
+			used[module] = true
+		}
+		if thirdParty == 0 {
+			t.Fatalf("envoy (tags %q) links no package outside the standard library: UNKNOWN", tags)
+		}
+		if len(info.Deps) == 0 {
+			t.Logf("envoy (tags %q) carries no module list in its build info: the check reads its function table only", tags)
+			continue
+		}
+		for _, module := range listed[1:] {
+			if !slices.ContainsFunc(info.Deps, func(dep *debug.Module) bool { return dep.Path == module }) {
+				t.Errorf("testdata/linked-modules.txt holds %s, which envoy (tags %q) does not link", module, tags)
+			}
+		}
+	}
 }
 
 // newPackages are the package paths that the envoy command's change adds. R29 wants each named in
