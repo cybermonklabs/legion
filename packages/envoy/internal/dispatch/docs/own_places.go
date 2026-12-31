@@ -107,7 +107,7 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		}
 		kept := decision.kept[row.Mark]
 		switch {
-		case inserted && !found:
+		case inserted:
 			kept = append(kept, pmdoc.Range{To: math.MaxInt})
 		case found:
 			kept = append(kept, place.Range)
