@@ -8,7 +8,7 @@ use crate::clock::{self, Clock};
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::left::{self, Left, Leftover, Leftovers, Marks, Real};
-use crate::links::{self, Had, Known, Link, One};
+use crate::links::{self, Contents, Had, Known, Link, One};
 use crate::load;
 use crate::makers::Makers;
 use crate::message::{
@@ -32,7 +32,7 @@ use crate::world::{self, At, Kind, Moment, REFUSED, Since, Stamps, WRITTEN_TO, W
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
 use std::borrow::{Borrow, Cow};
-use std::cell::{Cell, LazyCell, OnceCell, RefCell};
+use std::cell::{Cell, LazyCell, OnceCell, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -186,6 +186,8 @@ pub struct Engine<'a> {
     left_told: BTreeSet<String>,
     /// The outputs in the store that a link can be ([`Engine::left_by`]), once something was put back below a link.
     had: RefCell<Option<Had>>,
+    /// The contents that results had ([`Engine::contents`]).
+    contents: RefCell<Option<Contents>>,
     /// The units for which the plug-in refused last that anything is put back ([`PutAnswer::Refuse`]).
     refused: BTreeSet<String>,
     /// The units that the project does not have any more ([`Engine::clear_gone`]).
@@ -747,6 +749,7 @@ impl<'a> Engine<'a> {
             left: HashMap::new(),
             left_told: BTreeSet::new(),
             had: RefCell::default(),
+            contents: RefCell::default(),
             refused: BTreeSet::new(),
             gone_units: BTreeSet::new(),
             cleared: BTreeSet::new(),
@@ -4108,7 +4111,8 @@ impl<'a> Engine<'a> {
         had.for_each(|kept| known.add(&self.store, path, kept));
         let (link, to) = (self.shown(&link.at), link.to());
         let is = |path: &Below, at: &Path| places.at(path).is_some_and(|is| left::is_one(&is, at));
-        let other_had = |at: &Path, content: &str| links::had_there(&self.store, at, content, is);
+        let other_had =
+            |at: &Path, content: &str| links::had_there(&self.store, (&self.had(), &self.contents()), at, content, is);
         match known.first_other(&end, &|link| self.world.leads_into_checkout(link), &other_had) {
             Ok(None) => None,
             Ok(Some(other)) => stopped(
@@ -4127,6 +4131,20 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The links and the directories that results had, made anew where such a result came or went.
+    fn had(&self) -> RefMut<'_, Had> {
+        let mut had = self.had.borrow_mut();
+        had.take_if(|had| had.changes != self.store.changes_of_links());
+        RefMut::map(had, |had| had.get_or_insert_with(|| Had::of(&self.store)))
+    }
+
+    /// The contents that results had, made anew where a result came or went.
+    fn contents(&self) -> RefMut<'_, Contents> {
+        let mut contents = self.contents.borrow_mut();
+        contents.take_if(|contents| contents.changes != self.store.changes());
+        RefMut::map(contents, |contents| contents.get_or_insert_with(|| Contents::of(&self.store)))
+    }
+
     /// The unit that made this link, and the path that it had for it, where no result of now has the link: neither the `outputs` that this
     /// unit gets back, nor what another unit has.
     ///
@@ -4136,11 +4154,7 @@ impl<'a> Engine<'a> {
     /// Of a unit that is not decided yet nobody knows whether it has the link in the end. What lies there says it then
     /// ([`Engine::has_now`]), and where that is the link, it leads on: what is at its end is looked at.
     fn left_by(&self, unit: &str, outputs: &BTreeMap<String, Kept>, link: &Link) -> Option<(String, Below)> {
-        let mut had = self.had.borrow_mut();
-        let had = match had.take().filter(|had| had.changes == self.store.changes()) {
-            Some(known) => had.insert(known),
-            None => had.insert(Had::of(&self.store)),
-        };
+        let had = self.had();
         let is = |path: &Below, at: &Path| self.world.places().at(path).is_some_and(|is| left::is_one(&is, at));
         let all: Vec<&One> = had.with(link, &self.store, is).collect();
         let has = |outputs: &BTreeMap<String, Kept>, one: &One, but: Option<&str>| {

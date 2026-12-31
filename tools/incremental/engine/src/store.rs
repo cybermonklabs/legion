@@ -5,6 +5,7 @@ use crate::facts::{Facts, Map, NoteNo, Notes, QuestionNo, Set};
 use crate::file::{self, Unread};
 use crate::foreseen::{self, Entry};
 use crate::hidden;
+use crate::links;
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::Search;
 use crate::profile::{self, Class, Span};
@@ -295,8 +296,9 @@ pub struct Store {
     stated_again: HashMap<String, HashSet<String>>,
     /// How often records were taken away while this store was open ([`Store::times_forgotten`]).
     forgotten: u64,
-    /// How often a record came while it was open.
+    /// How often a record came while it was open, and how often one that has a link or a directory among its outputs.
     added: u64,
+    added_links: u64,
     /// Those that the version before wrote, here or in another store.
     of_before: HashSet<String>,
     checked: RefCell<HashSet<String>>,
@@ -375,6 +377,7 @@ impl Store {
             stated_again: HashMap::new(),
             forgotten: 0,
             added: 0,
+            added_links: 0,
             of_before: HashSet::new(),
             checked: RefCell::default(),
             written_to: RefCell::default(),
@@ -631,7 +634,14 @@ impl Store {
                     self.other_files.insert(name.to_owned(), dir.to_owned());
                 }
                 let one = Waiting { file, dir: dir.to_owned(), withdrawn: withdrawn.cloned() };
-                if self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
+                if self.serves(&one.file.maker) {
+                    self.take(one);
+                } else {
+                    // Its results count too where all are gone through.
+                    self.added += 1;
+                    self.added_links += 1;
+                    self.waiting.push(one);
+                }
             }
             Err(refused) => {
                 let path = dir.join("records").join(name);
@@ -664,6 +674,7 @@ impl Store {
 
     fn add(&mut self, record: Record) {
         self.added += 1;
+        self.added_links += u64::from(record.outputs.values().any(links::is_link_or_tree));
         self.newest = self.newest.max(record.at_ms);
         let of_unit = self.records.entry(record.unit.clone()).or_default();
         // A unit can have a great many, so they are searched only where one of them has this name.
@@ -786,13 +797,18 @@ impl Store {
         self.forgotten + self.added
     }
 
-    /// Shows the outputs of all results, each with its unit and [`Store::began`].
-    pub(crate) fn each_result(&self, mut show: impl FnMut(&str, &BTreeMap<String, Kept>, Option<u64>)) {
+    /// Another number as soon as a record went, or one came that has a link or a directory among its outputs, which nearly none has.
+    pub(crate) fn changes_of_links(&self) -> u64 {
+        self.forgotten + self.added_links
+    }
+
+    /// Shows the outputs of all results, each with its unit and what gives [`Store::began`].
+    pub(crate) fn each_result(&self, mut show: impl FnMut(&str, &BTreeMap<String, Kept>, &dyn Fn() -> Option<u64>)) {
         for (unit, all) in &self.records {
-            all.iter().for_each(|record| show(unit, &record.outputs, self.began(record)));
+            all.iter().for_each(|record| show(unit, &record.outputs, &|| self.began(record)));
         }
         for one in &self.waiting.files {
-            one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs, None));
+            one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs, &|| None));
         }
     }
 
@@ -2595,7 +2611,7 @@ mod tests {
                     });
                     store.each_result(|unit, outputs, began| {
                         // As long as some of a unit wait, the store cannot say when they began.
-                        let began = began.filter(|_| lives.waiting(unit).is_empty());
+                        let began = began().filter(|_| lives.waiting(unit).is_empty());
                         each.insert(format!("{unit} {outputs:?}, began {began:?}"));
                     });
                     each

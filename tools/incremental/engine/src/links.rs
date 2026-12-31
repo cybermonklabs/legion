@@ -9,6 +9,7 @@ use crate::world::{self, Kind, Object};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -84,7 +85,7 @@ pub fn on_the_way(from: &Path, to: &Path) -> io::Result<(Vec<Link>, PathBuf)> {
 /// The outputs in the store that a link on the way can be, by what they are: nearly none is a link or a directory.
 #[derive(Default)]
 pub struct Had {
-    /// How often records came or went when this was made.
+    /// [`Store::changes_of_links`] when this was made.
     pub changes: u64,
     links: HashMap<String, Vec<One>>,
     /// By the names of the directories.
@@ -103,7 +104,7 @@ pub struct One {
 impl Had {
     /// Those of all results that this store has.
     pub fn of(store: &Store) -> Self {
-        let mut had = Self { changes: store.changes(), ..Self::default() };
+        let mut had = Self { changes: store.changes_of_links(), ..Self::default() };
         store.each_result(|unit, outputs, began| {
             for kept in outputs.values() {
                 let Kept::Path(path, content) = kept else { continue };
@@ -114,7 +115,7 @@ impl Had {
                     }
                     _ => continue,
                 };
-                all.push(One { unit: unit.to_owned(), path: path.clone(), content: content.clone(), began });
+                all.push(One { unit: unit.to_owned(), path: path.clone(), content: content.clone(), began: began() });
             }
         });
         had
@@ -155,21 +156,62 @@ fn has_in(store: &Store, dir: &str, below: &Path, content: &str) -> bool {
     })
 }
 
+/// Whether this output is a link or a directory.
+pub fn is_link_or_tree(kept: &Kept) -> bool {
+    matches!(kept, Kept::Path(_, content) if matches!(world::kind_of(content).0, Kind::Link | Kind::Tree))
+}
+
+/// The contents that results had as outputs by themselves, each as a number: another one can have the same, so this says for certain only
+/// that none had one. To look for a file of somebody's among all results takes long, and he can have thousands.
+pub struct Contents {
+    /// [`Store::changes`] when this was made.
+    pub changes: u64,
+    all: HashSet<u64>,
+    numbers: RandomState,
+}
+
+impl Contents {
+    /// Those of all results that this store has.
+    pub fn of(store: &Store) -> Self {
+        let (mut all, numbers) = (HashSet::new(), RandomState::new());
+        store.each_result(|_, outputs, _| {
+            let contents = outputs.values().filter_map(|kept| match kept {
+                Kept::Path(_, content) => Some(numbers.hash_one(bare(content))),
+                Kept::Text(_) => None,
+            });
+            all.extend(contents);
+        });
+        Self { changes: store.changes(), all, numbers }
+    }
+
+    fn can_have(&self, content: &str) -> bool {
+        self.all.contains(&self.numbers.hash_one(content))
+    }
+}
+
 /// Whether a result had a file or a link with this content at this path, or in a directory above it that it had as a whole. The store has
-/// it then. `is` says whether an output is at a path. This looks at the outputs of all results.
-pub fn had_there(store: &Store, at: &Path, content: &str, is: impl Fn(&Below, &Path) -> bool) -> bool {
-    let mut had = false;
-    let is_it = |kept: &Kept| match kept {
-        Kept::Path(path, dir) if world::kind_of(dir).0 == Kind::Tree => {
-            let name = Path::new(&path.path).file_name();
-            let mut above = at.ancestors().skip(1).filter(|above| above.file_name() == name && is(path, above));
-            above.any(|above| at.strip_prefix(above).is_ok_and(|below| has_in(store, dir, below, content)))
-        }
-        Kept::Path(path, one) => bare(one) == content && is(path, at),
-        Kept::Text(_) => false,
+/// it then. `is` says whether an output is at a path. Only where a result had this content somewhere, this looks at the outputs of all.
+pub fn had_there(
+    store: &Store,
+    (had, contents): (&Had, &Contents),
+    at: &Path,
+    content: &str,
+    is: impl Fn(&Below, &Path) -> bool,
+) -> bool {
+    let in_a_whole = |above: &Path| {
+        let all = above.file_name().and_then(|name| had.trees.get(name)).into_iter().flatten();
+        let below = at.strip_prefix(above).unwrap_or(at);
+        all.into_iter().any(|one| is(&one.path, above) && has_in(store, &one.content, below, content))
     };
-    store.each_result(|_, outputs, _| had = had || outputs.values().any(is_it));
-    had
+    if at.ancestors().skip(1).any(in_a_whole) {
+        return true;
+    }
+    let is_it = |kept: &Kept| matches!(kept, Kept::Path(path, one) if bare(one) == content && is(path, at));
+    let mut is_there = false;
+    if contents.can_have(content) {
+        store.each_result(|_, outputs, _| is_there = is_there || outputs.values().any(is_it));
+    }
+    is_there
 }
 
 /// The first symbolic link on the way from this directory to this path, or at the path itself, that a result had: as an output with
@@ -276,4 +318,53 @@ impl Known {
 /// A content without whether the file is a program.
 fn bare(content: &str) -> &str {
     world::kind_of(content).1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{Answer, Complete, Ended, Question};
+    use crate::store::{Maker, Record};
+    use std::rc::Rc;
+
+    /// Results come while a store is open. The list of links and directories is an old one only after one with such an output, and that of
+    /// the contents after each. A list that is made then has what came.
+    #[test]
+    fn a_list_of_what_results_had_is_old_as_soon_as_one_comes_that_it_lacks() {
+        let dir = std::env::temp_dir().join(format!("incremental-had-{}", std::process::id()));
+        let mut store = Store::open(&dir).unwrap();
+        let first = [Question::MayKeep("a".to_owned()), Question::Asks("a".to_owned())];
+        let first: Rc<[_]> = first.map(|question| store.facts.note(question, Answer::Absent)).into();
+        let maker = Rc::new(Maker::default());
+        let (link, tree) = (world::link_content(b"../keep"), format!("tree {}", "2".repeat(64)));
+        for (content, is_listed) in [("1".repeat(64), false), (link.clone(), true), (tree, true)] {
+            let (had, contents) = (Had::of(&store), Contents::of(&store));
+            assert!(!contents.can_have(bare(&content)), "{content}");
+            let record = Record {
+                id: String::new(),
+                of: None,
+                unit: "a".to_owned(),
+                maker: maker.clone(),
+                at_ms: 0,
+                standpoint: None,
+                under: 0,
+                took_ms: 0,
+                ended: Ended::Done,
+                complete: Complete::Yes,
+                observed_by: None,
+                outputs: [("out/d".to_owned(), Kept::Path("out/d".into(), content.clone()))].into(),
+                notes: vec![first.clone()],
+                sees: None,
+                carried: Vec::new(),
+            };
+            store.write(&maker, vec![record]).unwrap();
+            assert_eq!(had.changes != store.changes_of_links(), is_listed, "{content}");
+            assert_ne!(contents.changes, store.changes(), "{content}");
+            assert!(Contents::of(&store).can_have(bare(&content)), "{content}");
+        }
+        let had = Had::of(&store);
+        assert_eq!((had.links[&link].len(), had.trees[&OsString::from("d")].len()), (1, 1));
+        drop(store);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
