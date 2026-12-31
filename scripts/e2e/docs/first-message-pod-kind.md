@@ -50,6 +50,7 @@ If the listing fails or still shows the container, the run fails and names the c
 The library's teardown removes the `/dev` probe's container `first-message-pod-<pid>-dev-probe` the same way.
 The run also fails, and names the cluster, if `kind get clusters` fails or still lists it.
 Last, a container gives the work directory's files back to the caller with `chown`, and the script removes the directory.
+That container has `--cpus 1 --memory 512m --network none` and the work directory as its one mount.
 If that container fails, the script removes it by name, and the run fails and names the directory.
 
 ## Deadlines
@@ -86,7 +87,7 @@ Bazel runs it as `//scripts:first_message_pod_kind_test`.
 The stand-in `timeout` records the deadline of each call, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
 The test checks that:
 
-- a passing run gives every Docker, kind and kubectl command a deadline with `--` and without `--foreground`, the driver 7200 seconds, writes both env files with mode 600, proves both containers and the `/dev` probe's gone by an exact-name listing, deletes the cluster and the work directory, and leaves no captured output file;
+- a passing run gives every Docker, kind and kubectl command a deadline with `--` and without `--foreground`, the driver 7200 seconds, writes both env files with mode 600, proves both containers and the `/dev` probe's gone by an exact-name listing, gives the work directory back with one `chown` container that has 1 CPU, 512 MiB, no network, the work directory as its one mount and a deadline of 600 seconds, deletes the cluster and the work directory, and leaves no captured output file;
 
 - an evidence directory that cannot be made and a failed driver each leave no work directory, container or cluster;
 

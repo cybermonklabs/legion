@@ -19,7 +19,8 @@ kind_gvisor_sha512=ce2e1aeb853c104e854dea6644333a1dba0fbc9dd1646af97e1d013fdf810
 kind_k() { kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" "$@"; }
 
 kind_sandbox_bounded=
-kind_sandbox_group=
+kind_sandbox_launch=
+kind_sandbox_reaped=
 kind_sandbox_output=
 kind_sandbox_captured=
 kind_sandbox_image=
@@ -68,15 +69,18 @@ kind_sandbox_end_group() {
 }
 
 kind_sandbox_stop() {
-  local pid=$kind_sandbox_bounded group=$kind_sandbox_group output=$kind_sandbox_output
-  kind_sandbox_bounded=
-  kind_sandbox_output=
-  if [ -n "$pid" ]; then
+  local pid=$kind_sandbox_bounded output=$kind_sandbox_output
+  if [[ -z $pid && -n $kind_sandbox_launch && ${!:-none} != "$kind_sandbox_launch" ]]; then pid=$!; fi
+  if [[ -n $pid && -z $kind_sandbox_reaped ]]; then
     kill -TERM "$pid" 2>/dev/null || true
     kind_sandbox_wait "$pid" || true
+    kind_sandbox_reaped=1
   fi
-  kind_sandbox_group=
-  if [ -n "$group" ]; then kind_sandbox_end_group "$group" || true; fi
+  if [[ -n $pid ]]; then kind_sandbox_end_group "$pid" || true; fi
+  kind_sandbox_bounded=
+  kind_sandbox_launch=
+  kind_sandbox_reaped=
+  kind_sandbox_output=
   [ -z "$output" ] || rm -f -- "$output"
 }
 
@@ -91,13 +95,15 @@ kind_sandbox_deadline() {
     trap 'kind_sandbox_stop; exit 143' TERM
     term=1
   fi
+  kind_sandbox_launch=${!:-none}
   timeout -k 10 --verbose -- "$limit" "$@" <&0 &
   kind_sandbox_bounded=$!
-  kind_sandbox_group=$!
+  kind_sandbox_launch=
   kind_sandbox_wait "$kind_sandbox_bounded" || status=$?
+  kind_sandbox_reaped=1
+  if [[ $status == 124 || $status == 137 ]]; then kind_sandbox_end_group "$kind_sandbox_bounded" || true; fi
   kind_sandbox_bounded=
-  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then kind_sandbox_end_group "$kind_sandbox_group" || true; fi
-  kind_sandbox_group=
+  kind_sandbox_reaped=
   if [ -n "$int" ]; then trap - INT; fi
   if [ -n "$term" ]; then trap - TERM; fi
   if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $((SECONDS - started)) -ge "$limit" ]; }; then

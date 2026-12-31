@@ -277,6 +277,10 @@ check "full run: no container remains" "$(empty_dir "$fx/containers")"
 check "full run: kind deleted the run's cluster once, under a deadline" "$(is "$(lines "$fx/kind.log" '^600|delete cluster --name first-message-pod-[0-9]* ')" 1)"
 check "full run: the cluster is gone" "$(empty_dir "$fx/clusters")"
 check "full run: the work directory is gone" "$(no_work_dir)"
+busybox=$(sed -n 's/^kind_busybox=//p' "$sandbox_lib")
+if [ -z "$busybox" ]; then echo "UNKNOWN: no kind_busybox line in $sandbox_lib"; fi
+check "full run: one chown container gave the work directory back, with 1 CPU, 512 MiB, no network and a deadline of 600s" \
+  "$(is "$(lines "$fx/docker.log" '|run .* chown ')$(lines "$fx/docker.log" "^600|run --rm --name $pg-cleanup --cpus 1 --memory 512m --network none --user 0:0 -v \\([^ :]*\\):\\1 $busybox chown -R $(id -u):$(id -g) \\1\$")" 11)"
 
 setup early
 evidence=/dev/null/first-message-evidence

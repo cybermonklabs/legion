@@ -46,7 +46,11 @@ Each item below names a function, then what it does.
   `timeout` runs in the background, in a process group of its own whose ID is its process ID, with the caller's standard input, and the shell waits for it with `wait`.
   `timeout` stops as soon as `COMMAND` itself ends, so a process that `COMMAND` started and that ignores TERM would outlive the deadline and could keep writing the call's output.
   On status 124 or 137 the call therefore sends KILL to that whole process group at once, and returns only when no process of the group still runs, so a capture reads no output that a process of the call still writes.
+  That reconciliation can add up to 5 seconds, so such a call returns at most about 15 seconds after `LIMIT`.
   A group that still has a running process 5 seconds after KILL is named on standard error, and the call keeps its status.
+  The call keeps `timeout`'s process ID, which is also its process group's ID, in one variable, `kind_sandbox_bounded`, from which `kind_sandbox_stop` takes both the process it sends TERM and the group it ends.
+  bash sets `$!` in the step that starts `timeout`, before it can run a trap, and the call copies it to `kind_sandbox_bounded` in the next step.
+  So that a trap between those steps finds the call, the call first notes in `kind_sandbox_launch` the `$!` it had before the start, and clears the note once it has copied the new one.
   bash runs a trap while `wait` waits, so an INT or TERM to the caller's process ID alone, or to its process group, runs the caller's trap at once, not at the deadline.
   A signal to the caller's process group does not reach `COMMAND`'s group, so the caller's cleanup stops the call with `kind_sandbox_stop`.
   Where the calling shell has no trap for INT or TERM, and in every subshell, the call sets one for its own length that stops `COMMAND` the same way and exits with status 130 or 143.
@@ -66,8 +70,14 @@ Each item below names a function, then what it does.
 - `kind_sandbox_stop`
 
   sends TERM to the `timeout` of the call that `kind_sandbox_deadline` waits for, if there is one, and waits for it to end.
+  When the call has started `timeout` but not yet copied its process ID, `kind_sandbox_bounded` is empty and `$!` differs from the call's note in `kind_sandbox_launch`, so the stop takes `$!`;
+  when the call has not started it yet, `$!` is the noted one, and there is nothing to stop.
+  The two cases look alike only if the new `timeout` got the process ID of the shell's previous background command, which Linux hands out again only after it has gone round all its other free process IDs.
   `timeout` ends as soon as `COMMAND` itself ends, so the stop then sends KILL to the call's whole process group with `kind_sandbox_end_group`, which ends a child that ignores TERM.
+  When `kind_sandbox_deadline` has already waited for `timeout`, the stop sends no TERM and ends the group alone.
+  Ending the group can add up to 5 seconds to the stop, and a group that still runs then is named on standard error.
   It then removes the output file of a `kind_sandbox_capture` call that did not finish.
+  It clears what it read only once it is done, so a second signal whose trap stops again repeats the stop.
   `kind_sandbox_teardown` calls it first, and `first-message-pod-kind.sh` and `host-records-pod-kind.sh` call it first in their exit cleanup, as `host-records-pod-kind.sh` does in the cleanup of its image preflight
 
 - `kind_sandbox_end_group GROUP`
