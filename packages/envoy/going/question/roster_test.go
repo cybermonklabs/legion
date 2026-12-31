@@ -296,3 +296,26 @@ func TestAQuestionAboutTheWorkOfAnIssueReadsTheThreadsOfItsOpenSubIssues(t *test
 		}
 	}
 }
+
+func TestTheSubIssuesInWorkAreTheOnesWhoseThreadsAreRead(t *testing.T) {
+	child := func(n int, status string) string {
+		return fmt.Sprintf(`{"key":"FERRY-%d","title":"Winter part %d","status":%q,"created_at":"2026-11-01T09:00:00Z"}`, n, n, status)
+	}
+	for _, c := range []struct {
+		name, status string
+		reads        bool
+	}{
+		{name: "a sub-issue in testing after four waiting ones", status: "testing", reads: true},
+		{name: "control: a fifth waiting sub-issue", status: "backlog"},
+	} {
+		run := ferryRun("[FERRY-25](1) is in testing.")
+		run.yes = map[string]bool{aspectRecords: true, aspectThis: true, aspectBlockers: true, aspectChildren: true}
+		run.reads["/api/v2/issues?limit=250&parent=FERRY-7"] = `{"items":[` + strings.Join([]string{child(21, "backlog"), child(22, "todo"), child(23, "todo"), child(24, "backlog"), child(25, c.status)}, ",") + `],"total":5}`
+		if _, err := Answer(t.Context(), run, Request{Words: "what holds up the winter work", Issue: "FERRY-7", Path: "/issues/FERRY-7", Now: noon}); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(readPaths(run), "/api/v2/issues/FERRY-25/comments?limit=100"); got != c.reads {
+			t.Errorf("%s: the comments of FERRY-25 are read %t, want %t: %v", c.name, got, c.reads, readPaths(run))
+		}
+	}
+}

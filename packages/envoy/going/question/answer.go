@@ -1079,6 +1079,7 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead, deep bool) e
 	if !deep || !a.look.work && !a.look.blockers {
 		return nil
 	}
+	slices.SortStableFunc(open, func(one, other issueRead) int { return cmp.Compare(waits(one), waits(other)) })
 	for _, child := range open[:min(len(open), childThreadsRead)] {
 		path := "/api/v2/issues/" + escapedPath(child.Key)
 		if err := a.readComments(ctx, child, path); err != nil {
@@ -1089,6 +1090,14 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead, deep bool) e
 		}
 	}
 	return nil
+}
+
+// waits is 0 for an issue someone works on: it is claimed, or in progress, in testing or in review.
+func waits(issue issueRead) int {
+	if issue.Claim != nil || slices.Contains([]string{"in_progress", "testing", "needs_review"}, issue.Status) {
+		return 0
+	}
+	return 1
 }
 
 // childrenFact counts the sub-issues of a parent that are done and open, and names those of a kind
