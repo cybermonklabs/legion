@@ -31,7 +31,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v1/artifacts/{id}/reviews":                    answer410,
 	"GET /api/v1/artifacts/{id}/spec-form":                   answer410,
 	"GET /api/v1/artifacts/{id}/subscribers":                 answer410,
-	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}": answer410,
 	"GET /api/v1/artifacts/{id}/text":                        answer410,
 	"POST /api/v1/artifacts/{id}/versions":                   answer410,
 	"GET /api/v1/artifacts/{id}/versions/{number}":           answer410,
