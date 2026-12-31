@@ -120,10 +120,6 @@ func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fi
 		pass.restUntil = now.Add(r.cfg.EndsRest(took, result.walBytes))
 		if state := store.ReadSQLState(err); held.Err() == nil {
 			switch {
-			case state.Is(pgerrcode.LockNotAvailable):
-				pass.gaveWay++
-				r.logEnds(pass)
-				continue
 			case state.Is(pgerrcode.QueryCanceled) && f.endsVersionsOf(pass.share) > 1:
 				pass.share *= 2
 				pass.longest = max(pass.longest, took)
