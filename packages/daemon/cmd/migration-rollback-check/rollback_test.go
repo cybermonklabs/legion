@@ -2108,6 +2108,11 @@ func gitRepositoryOf(t *testing.T, commits ...map[string]fixtureFile) string {
 			}
 		}
 		run("add", ".")
+		for name, file := range files {
+			if file.executable {
+				run("update-index", "--chmod=+x", "--", name)
+			}
+		}
 		run("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("commit %d", i))
 		for name, file := range files {
 			if !file.executable {
