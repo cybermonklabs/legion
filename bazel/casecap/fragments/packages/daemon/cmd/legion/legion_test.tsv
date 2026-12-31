@@ -535,7 +535,6 @@
 ["TestTheRankLineKeepsTheLastDecisionBesideItsUnreadReason"]	300
 ["TestTheRealSwitchEndsAHelperThatWillNotStop"]	300
 ["TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline"]	300
-["TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails"]	300
 ["TestTheRealSwitchRoundTripsEachOpWithTheHost"]	300
 ["TestTheRelayCannotResendARefusedBodyPastItsReplayBound"]	300
 ["TestTheRelayDirectoryIsRemovedWhenTheCallEnds"]	300

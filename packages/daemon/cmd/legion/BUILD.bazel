@@ -4,6 +4,7 @@
 # gazelle:exclude prepush_fixture.go
 # gazelle:exclude legion_dependencies_test.go
 
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load(":harness_boundary.bzl", "harness_boundary_tests")
 
@@ -13,6 +14,11 @@ TLS_TESTS = [
     "TestTheLauncherCommandRefusesAWSSStreamItCannotVerifyBeforeItDials",
     "TestTheLauncherCommandTrustsOnlyTheCABundleItIsGiven",
 ]
+
+# The real sudo row needs a sudo rule and a second user (worker_shim_host_end_test.go), so it runs on
+# demand alone: legion_test leaves it out, and legion_sudo runs it.
+# keep
+SUDO_TESTS = ["TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails"]
 
 # gazelle:build_tags codex_child_sandbox
 
@@ -163,7 +169,7 @@ go_test(
     args = [
         "-test.parallel=4",
         "-test.skip",
-        anchored(TLS_TESTS),
+        anchored(TLS_TESTS + SUDO_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + glob(
@@ -328,6 +334,19 @@ go_test_part(
         "jj",
         "tmux",
     ],
+)
+
+# On demand: TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails puts a real sudo between the daemon and
+# a second Unix user, and its stopper stops every end helper of that user, so it needs a machine with
+# that user and a sudo rule for it, and LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION
+# naming them; no test target can give it those. scripts/e2e/pane-user-sudo.sh runs it in a throwaway
+# container it sets up so; on such a machine, run `bazel run //packages/daemon/cmd/legion:legion_sudo`.
+# Its reap checks run in CI with a stand-in sudo (internal/paneuser/bound_test.go).
+# keep
+go_test_by_hand(
+    name = "legion_sudo",
+    of = "legion_test",
+    tests = SUDO_TESTS,
 )
 
 go_tagged_test(

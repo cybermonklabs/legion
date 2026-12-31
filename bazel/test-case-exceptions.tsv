@@ -618,7 +618,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRankLineKeepsTheLastDecisionBesideItsUnreadReason"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRealSwitchEndsAHelperThatWillNotStop"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestTheRealSwitchEndsAHelperThatWillNotStop"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRealSwitchRoundTripsEachOpWithTheHost"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestTheRealSwitchRoundTripsEachOpWithTheHost"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRelayCannotResendARefusedBodyPastItsReplayBound"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestTheRelayCannotResendARefusedBodyPastItsReplayBound"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRelayDirectoryIsRemovedWhenTheCallEnds"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestTheRelayDirectoryIsRemovedWhenTheCallEnds"]]
