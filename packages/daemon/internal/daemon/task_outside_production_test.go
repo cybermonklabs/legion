@@ -644,7 +644,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			t.Fatal(err)
 		}
 		if current.State != supervise.StateReady || !current.Locator.HasGitHubRoleRoute() ||
-			!outsideTaskSessionOwnsLaunch(current, launch, team.TeamRun) ||
+			!taskSessionOwnsLaunch(current, launch, team.TeamRun) ||
 			!taskSessionPlacementMatches(source, current, held, launch, source.Attempts[0], "example/project") {
 			t.Fatalf("ready outside session lacks its routed launch placement: state %s, locator %+v, repository %v, session %q",
 				current.State, current.Locator, current.WorkingRepository, current.Session)
