@@ -100,7 +100,11 @@ func signalThroughPidfd(pid int, sig syscall.Signal, verb string, still func() (
 	if listed, err := still(); err != nil || !listed {
 		return err
 	}
-	if f := fault.ProcError(fault.ProcSignal, unix.PidfdSendSignal(fd, sig, nil, 0)); f != nil && f.Class != fault.Gone {
+	sent := unix.PidfdSendSignal(fd, sig, nil, 0)
+	if sig == syscall.SIGTERM {
+		fmt.Fprintf(os.Stderr, "drain-probe sender=%d pid=%d pidfd-SIGTERM error=%v\n", os.Getpid(), pid, sent)
+	}
+	if f := fault.ProcError(fault.ProcSignal, sent); f != nil && f.Class != fault.Gone {
 		return fmt.Errorf("%s role process %d: %w", verb, pid, f.Err)
 	}
 	return nil

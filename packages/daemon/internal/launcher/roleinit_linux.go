@@ -667,6 +667,30 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
 				roleLogf(cfg, "role-init: %s %s after its SIGTERM, the drain's bound of %s: killing them", roleDrainBounded, time.Since(began).Round(time.Millisecond), roleDrainBound)
 				if cfg.MicroVM {
 					roleLogf(cfg, "drain-probe role-init=%d deadline snapshot=%+v", self, observed)
+					var core syscall.Rlimit
+					coreErr := syscall.Getrlimit(syscall.RLIMIT_CORE, &core)
+					pattern, patternErr := os.ReadFile("/proc/sys/kernel/core_pattern")
+					roleLogf(cfg, "drain-probe core soft=%d hard=%d pipe=%t limit-error=%v pattern-error=%v", core.Cur, core.Max, strings.HasPrefix(string(pattern), "|"), coreErr, patternErr)
+					for _, process := range observed {
+						if !process.live {
+							continue
+						}
+						status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", process.pid))
+						_, _, _, born, ok, statErr := readStat("/proc", process.pid)
+						if err != nil || statErr != nil || !ok || born != process.start {
+							roleLogf(cfg, "drain-probe status unreadable pid=%d start=%d status=%v stat=%v", process.pid, process.start, err, statErr)
+							continue
+						}
+						var fields []string
+						for _, line := range strings.Split(string(status), "\n") {
+							field, _, _ := strings.Cut(line, ":")
+							if slices.Contains([]string{"Name", "State", "CoreDumping", "SigBlk", "SigIgn", "SigCgt", "SigPnd", "ShdPnd"}, field) {
+								fields = append(fields, strings.ReplaceAll(line, "\t", " "))
+							}
+						}
+						wchan, wchanErr := os.ReadFile(fmt.Sprintf("/proc/%d/wchan", process.pid))
+						roleLogf(cfg, "drain-probe pid=%d start=%d status=%s wchan=%q wchan-error=%v", process.pid, process.start, strings.Join(fields, " "), strings.TrimSpace(string(wchan)), wchanErr)
+					}
 				}
 				draining = false
 			default:
