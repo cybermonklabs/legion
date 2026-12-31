@@ -315,11 +315,7 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 
 func longestLogin(kind config.NATSServiceKind) time.Duration {
 	switch kind {
-	case config.NATSRoleService:
-		return natsgrant.MailLoginLife
-	case config.NATSRoleStorage:
-		return natsgrant.MailLoginLife
-	case config.NATSCatchupStore, config.NATSCatchupAnswer:
+	case config.NATSRoleService, config.NATSRoleStorage, config.NATSCatchupStore, config.NATSCatchupAnswer:
 		return natsgrant.MailLoginLife
 	default:
 		return longestServiceToken
