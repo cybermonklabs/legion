@@ -60,9 +60,9 @@ func TestAKeptResultOfAHiddenCheckIsNotRepeated(t *testing.T) {
 
 func TestAKeptCarryOrDryRunOfAHiddenCheckIsNotRepeated(t *testing.T) {
 	t.Parallel()
-	rig, _, child := openChildOfAHiddenParent(t)
-	apitest.WriteHeadOf(t, rig.Database, apitest.MarksOwnRepo, 70, child, apitest.PrEventOf("opened", apitest.FormerA, 0))
-	apitest.WriteHeadOf(t, rig.Database, apitest.MarksOwnRepo, 70, child, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	rig, parent, child := openChildOfAHiddenParent(t)
+	apitest.WriteHeadOf(t, rig.Database, apitest.MarksOwnRepo, 70, parent, apitest.PrEventOf("opened", apitest.FormerA, 0))
+	apitest.WriteHeadOf(t, rig.Database, apitest.MarksOwnRepo, 70, parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
 	requireWritten(t, "the pass to carry", person.send(t, "/api/v2/issues/"+child+"/results", apitest.ResultBody("k1", "pass", apitest.FormerA, nil), uuid.NewString()),
 		http.StatusCreated)
