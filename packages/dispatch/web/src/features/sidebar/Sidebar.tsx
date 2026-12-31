@@ -113,6 +113,7 @@ export function Sidebar({
     queryFn: () => api.listIssues({ pinned: true }),
   });
   const projects = useQuery(projectsQuery());
+  useQuery({ queryKey: ["fault"], queryFn: () => fetch("/api/v1/inbox").then((a) => a.text()) });
   const projectRegion = useRef<HTMLElement>(null);
   const wordsOf = projectWords(projects.data ?? []);
   const summary = useQuery(prioritySummaryQuery());
