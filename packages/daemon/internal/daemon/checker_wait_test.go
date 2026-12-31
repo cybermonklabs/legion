@@ -65,10 +65,16 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	}
 	clock := &checkerWaitClock{}
 	var board *scratchDispatch
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, parallelStarts: true, outboxSweep: idleRigTick, BeforeBoot: func(r *idleWakeRig) {
+	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, parallelStarts: true, outboxSweep: idleRigTick, dispatchBeside: true, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		r.cfg.ProductionCheckBound = 2 * time.Hour
+		if unknown := r.listener.privateProjectsUnknown(); unknown != "1" {
+			t.Fatalf("before Dispatch starts, the rig's listener reads envoy_private_projects_unknown %s, want 1: a list of private projects that no Dispatch wrote stands", unknown)
+		}
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
+		idleRigEventually(t, "the rig's listener to hold the list of private projects that Dispatch's writer put (envoy_private_projects_unknown 0)", func() bool {
+			return r.listener.privateProjectsUnknown() == "0"
+		})
 		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
 		for _, issue := range r.issues {
 			var made struct {

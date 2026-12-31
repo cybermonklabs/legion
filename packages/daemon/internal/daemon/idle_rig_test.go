@@ -115,6 +115,7 @@ type idleRigOptions struct {
 	unpacedKubeRequests      bool
 	workspaces               bool
 	secondCluster, aimSecond bool
+	dispatchBeside           bool
 	natsURL                  string
 	listenerName             string
 	daemonHooks              func(*overrides)
@@ -193,7 +194,11 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	if listenerName == "" {
 		listenerName = "idlerig"
 	}
-	listener := startIdleRigListener(t, natsURL, listenerName, options.ListenerEnv...)
+	privateProjects := "-private-projects-synced"
+	if options.dispatchBeside {
+		privateProjects = "-private-projects"
+	}
+	listener := startIdleRigListener(t, natsURL, listenerName, privateProjects, options.ListenerEnv...)
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
