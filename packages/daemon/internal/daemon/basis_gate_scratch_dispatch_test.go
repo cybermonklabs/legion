@@ -648,7 +648,8 @@ func (r *personHandoverRig) stoppedBy(root, by string) {
 	})
 	settled(t, r.d, "free the slot of "+root+" under the stop of "+by, func(s api.State) bool { return s.Issues[root].Slot == nil })
 	r.dispatchRowsDone(root)
-	t.Logf("%s is stopped by %s and holds no slot", root, by)
+	r.cleaned(root)
+	t.Logf("%s is stopped by %s, holds no slot, and its tree is cleaned", root, by)
 }
 
 func (r *personHandoverRig) resumedByThePerson(key string) func() string {
