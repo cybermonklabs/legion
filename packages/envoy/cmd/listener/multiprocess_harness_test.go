@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -167,8 +168,12 @@ type mpAnswer struct {
 }
 
 func (p *mpPod) call(method, path, body string) mpAnswer {
+	return p.callWithin(context.Background(), method, path, body)
+}
+
+func (p *mpPod) callWithin(ctx context.Context, method, path, body string) mpAnswer {
 	start := time.Now()
-	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(p.port)+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(p.port)+path, strings.NewReader(body))
 	if err != nil {
 		return mpAnswer{err: err}
 	}
@@ -186,7 +191,11 @@ func (p *mpPod) call(method, path, body string) mpAnswer {
 }
 
 func (p *mpPod) health() (int, listenerwire.Health) {
-	answer := p.call(http.MethodGet, "/healthz", "")
+	return p.healthWithin(context.Background())
+}
+
+func (p *mpPod) healthWithin(ctx context.Context) (int, listenerwire.Health) {
+	answer := p.callWithin(ctx, http.MethodGet, "/healthz", "")
 	if answer.err != nil {
 		return 0, listenerwire.Health{}
 	}
@@ -196,7 +205,11 @@ func (p *mpPod) health() (int, listenerwire.Health) {
 }
 
 func (p *mpPod) active() bool {
-	status, body := p.health()
+	return p.activeWithin(context.Background())
+}
+
+func (p *mpPod) activeWithin(ctx context.Context) bool {
+	status, body := p.healthWithin(ctx)
 	return status == http.StatusOK && body.Status == listenerwire.HealthHealthy && (body.Role == listenerwire.RoleActive || body.Role == "")
 }
 
@@ -823,15 +836,29 @@ func (p *mpPublisher) awaitPublishedThrough(t *testing.T, end time.Time) {
 
 func (p *mpPublisher) quiesce(t *testing.T, serving *mpNATSSession, fault func()) time.Time {
 	t.Helper()
+	return p.quiesceFor(t, serving, true, fault)
+}
+
+func (p *mpPublisher) quiesceSessions(t *testing.T, serving *mpNATSSession, fault func()) time.Time {
+	t.Helper()
+	return p.quiesceFor(t, serving, false, fault)
+}
+
+func (p *mpPublisher) quiesceFor(t *testing.T, serving *mpNATSSession, durable bool, fault func()) time.Time {
+	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	sent := slices.Clone(p.sent)
 	sessions := mpSessionsOf(sent)
-	mpEventually(t, 30*time.Second, "every message published so far delivered and acknowledged, by the durable and by each session's own consumer", func() bool {
+	acknowledged := "by each session's own consumer"
+	if durable {
+		acknowledged = "by the durable and " + acknowledged
+	}
+	mpEventually(t, 30*time.Second, "every message published so far delivered and acknowledged, "+acknowledged, func() bool {
 		if !serving.tookAll(sent) {
 			return false
 		}
-		if p.ackPending() != 0 {
+		if durable && p.ackPending() != 0 {
 			return false
 		}
 		for _, sessionID := range sessions {

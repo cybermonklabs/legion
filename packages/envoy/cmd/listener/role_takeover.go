@@ -950,6 +950,7 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 type roleFrameResult struct {
 	handled  bool
 	ended    bool
+	left     bool
 	nakUntil time.Time
 }
 
@@ -969,7 +970,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 			slog.String("role", role),
 			slog.String("event_id", eventID),
 			slog.Uint64("stream_seq", msg.StreamSeq))
-		return roleFrameResult{handled: true}
+		return roleFrameResult{handled: true, left: true}
 	}
 	_, fence, _ := m.fencedTerm()
 	termCtx, stopTerm, current := m.termContext(ctx)

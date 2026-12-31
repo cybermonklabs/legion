@@ -452,15 +452,20 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 	return exception, nil
 }
 
-func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item contracts.Envelope, reason, recipientSession string, bound int, lost func()) (*listenerReport, bool) {
+func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item contracts.Envelope, reason, recipientSession string, bound int, lost func(owned contracts.Envelope)) (*listenerReport, bool) {
 	client, logger, clk := cfg.client, cfg.logger, cfg.reports.clock
 	item.Topic, item.EventID = strings.Clone(item.Topic), strings.Clone(item.EventID)
+	var forget func()
+	if lost != nil {
+		owned := contracts.Envelope{Topic: item.Topic, EventID: item.EventID}
+		forget = func() { lost(owned) }
+	}
 	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, bound)
 	if err != nil {
 		logger.Error(exceptionPublishFailedLine, slog.String("kind", kind), slog.String("topic", item.Topic),
 			slog.String("event_id", item.EventID), slog.String("error", err.Error()))
-		if lost != nil {
-			lost()
+		if forget != nil {
+			forget()
 		}
 		return nil, false
 	}
@@ -495,7 +500,7 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 				logger.Info(keptExceptionPublishedLine, append(slices.Clip(attrs), slog.String("dedupe_key", exception.DedupeKey), slog.Int("attempts", tries))...)
 			}
 		},
-		lost: lost,
+		lost: forget,
 	}, true
 }
 
@@ -641,11 +646,10 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 		if !cfg.edge.publishesException(item) {
 			cfg.edge.withhold(cfg.logger, item, outcome.exceptionReason)
 		} else {
-			var lost func()
+			var lost func(contracts.Envelope)
 			if outcome.settle == settleKeep {
-				owned := contracts.Envelope{Topic: strings.Clone(item.Topic), EventID: strings.Clone(item.EventID)}
-				attempt := outcome.attempt
-				lost = func() { clearLedgerAttempt(cfg, owned, attempt) }
+				attempt := outcome.attempt.Clone()
+				lost = func(owned contracts.Envelope) { clearLedgerAttempt(cfg, owned, attempt) }
 			}
 			if report, ok := newExceptionReport(cfg, reportKindDelivery, item, outcome.exceptionReason, outcome.sessionID, 0, lost); ok {
 				cfg.reports.send(context.Background(), report)

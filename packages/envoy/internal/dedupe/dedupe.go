@@ -1,6 +1,10 @@
 package dedupe
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 // The ages a record counts for. A delivered record stops repeats for DeliveredAge; an attempt the
 // delivery kept (Keep), which a pair a delivery disposed of for good leaves, for AttemptedAge.
@@ -79,6 +83,16 @@ type Attempt struct {
 	pair     Key
 	key      string
 	revision uint64
+}
+
+func (a Attempt) Clone() Attempt {
+	a.pair = Key{DedupeKey: strings.Clone(a.pair.DedupeKey), SessionID: strings.Clone(a.pair.SessionID)}
+	a.key = strings.Clone(a.key)
+	a.Forwards = slices.Clone(a.Forwards)
+	for i, forward := range a.Forwards {
+		a.Forwards[i] = Forward{Digest: strings.Clone(forward.Digest), Holder: strings.Clone(forward.Holder), Sequence: forward.Sequence}
+	}
+	return a
 }
 
 // Ledger is the delivery ledger the listener's delivery paths ask before they forward a role-lane

@@ -884,7 +884,7 @@ func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
 			uri := testnats.URL(t)
 			handle, _ := recordingHandler()
 			if row.binding {
-				putLeaseRecord(t, uri, row.machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
+				putLeaseRecord(t, uri, row.machineID, deadSubscribedHolderRecord)
 				bindAsADeadHolder(t, uri, row.machineID)
 			}
 			busURI := uri
@@ -1183,13 +1183,13 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	}
 }
 
-// A successor whose subscribe the server never got - its SUB is still unsent when the flush times
-// out - settles for the ack wait's cap and goes on owing its own successor one, though it took a
-// record that reads as a clean hand-back. No mark vouches for that hand-over: a stopping pod
-// writes one only once it has read its successor receiving, and a term whose SUB the server never
-// read records nothing. So the hold does not end at the hand-back delay, and what the durable
-// pushed meanwhile, which went to no subscriber of this machine's, is waited out. A resubscribe
-// that lands later records the term receiving, which clears no debt, so the record this term
+// A successor whose first subscribe the server never got - its SUB still unsent when the flush
+// timed out - is not receiving until a later subscribe lands; then it settles for the ack wait's
+// cap and goes on owing its own successor one, though it took a record that reads as a clean
+// hand-back. No mark vouches for that hand-over: a stopping pod writes one only once it has read
+// its successor receiving, and a subscribe the server never read records nothing. So the hold,
+// which starts at the subscribe that landed, does not end at the hand-back delay. A resubscribe
+// after that records the term receiving again, which clears no debt, so the record this term
 // releases tells the pod after it to wait an ack wait out too.
 func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
@@ -1216,13 +1216,16 @@ func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testin
 	if settling["cap"] != timing.settleCap.String() {
 		t.Fatalf("pod-b's hold = %v, want the ack wait's cap %s: a candidate holds for it until its mark arrives", settling, timing.settleCap)
 	}
-	subscribed := standby.awaitState(t, receiveActive, 15*time.Second)
-
+	standby.logRecord(t, "durable subscribe failed; retrying", 15*time.Second)
+	if state := standby.receiver.report().State; state == receiveActive {
+		t.Fatalf("pod-b is %s after its subscribe failed, want it not receiving until a subscribe lands", state)
+	}
 	relay.arm("", 0)
 	relay.drop()
 	conn := standby.client.Conn
 	waitFor(t, "pod-b to notice the dropped link", func() bool { return !conn.IsConnected() })
 	waitFor(t, "pod-b to reconnect", conn.IsConnected)
+	subscribed := standby.awaitState(t, receiveActive, 15*time.Second)
 	if err := standby.receiver.resubscribe(context.Background()); err != nil {
 		t.Fatalf("resubscribe pod-b: %v", err)
 	}

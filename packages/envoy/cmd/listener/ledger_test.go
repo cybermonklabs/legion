@@ -93,7 +93,7 @@ func TestAPodTakingOverDoesNotForwardARoleMessageTheOldPodDelivered(t *testing.T
 
 	var podAForwards int
 	podA := forwardOn(harness.config, &podAForwards)
-	coreNATSDeliveryHandler(podA)(&natsgo.Msg{Data: data})
+	coreNATSDeliveryHandler(podA)(&natsgo.Msg{Subject: item.Topic, Data: data})
 	podA.roleForwards.settled(t)
 	if podAForwards != 1 {
 		t.Fatalf("pod A forwarded %d times, want 1", podAForwards)
@@ -106,7 +106,7 @@ func TestAPodTakingOverDoesNotForwardARoleMessageTheOldPodDelivered(t *testing.T
 	podBConfig.ledger = testDeliveryLedger(t, harness.client.Conn, "test-machine", "boot-pod-b")
 	var podBForwards int
 	podB := forwardOn(podBConfig, &podBForwards)
-	coreNATSDeliveryHandler(podB)(&natsgo.Msg{Data: data})
+	coreNATSDeliveryHandler(podB)(&natsgo.Msg{Subject: item.Topic, Data: data})
 	podB.roleForwards.settled(t)
 	if podBForwards != 0 {
 		t.Fatalf("pod B forwarded the role message %d times, want none: pod A's delivered record is the machine's", podBForwards)

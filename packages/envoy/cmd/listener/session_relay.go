@@ -642,6 +642,7 @@ type relayRun struct {
 	gain              *bindEvidence
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
+	left              []bus.SessionAcker
 	disowned          bool
 	lost              *bus.SessionPull
 	pull              *bus.SessionPull
@@ -2641,6 +2642,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 			}
+			if taken.left {
+				m.framesMu.Lock()
+				run.left = append(run.left, msg.SessionAcker)
+				m.framesMu.Unlock()
+			}
 			continue
 		}
 		verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, sessionID, m.logger)
@@ -2755,13 +2761,14 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	}
 	detached := pull.Detach(m.handOverCtx)
 	m.readReplies(m.handOverCtx)
+	left := m.takeLeft(run)
 	dropped := m.endFrames(run)
 	var returned int
 	var err error
 	if reason.disowns() {
 		err = detached
 	} else {
-		returned, err = m.release(sessionID, dropped)
+		returned, err = m.release(sessionID, dropped, left)
 		fromPull, pullErr := pull.Release(m.handOverCtx, m.giveBackBound)
 		returned += fromPull
 		err = errors.Join(err, pullErr)
@@ -3154,6 +3161,7 @@ func (m *sessionRelays) forget(run *relayRun, cause relayForgetCause) map[string
 	}
 	run.outstanding = nil
 	run.unanswered = nil
+	run.left = nil
 	run.probe = nil
 	select {
 	case <-run.replied:
@@ -3173,7 +3181,15 @@ func (m *sessionRelays) outstanding(run *relayRun) int {
 	return len(run.outstanding)
 }
 
-func (m *sessionRelays) release(sessionID string, frames map[string]*relayFrame) (int, error) {
+func (m *sessionRelays) takeLeft(run *relayRun) []bus.SessionAcker {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	left := run.left
+	run.left = nil
+	return left
+}
+
+func (m *sessionRelays) release(sessionID string, frames map[string]*relayFrame, left []bus.SessionAcker) (int, error) {
 	dropped := slices.Collect(maps.Values(frames))
 	slices.SortFunc(dropped, func(a, b *relayFrame) int {
 		if order := a.sentAt.Compare(b.sentAt); order != 0 {
@@ -3181,11 +3197,11 @@ func (m *sessionRelays) release(sessionID string, frames map[string]*relayFrame)
 		}
 		return cmp.Compare(a.sentSeq, b.sentSeq)
 	})
-	held := make([]bus.SessionAcker, 0, len(dropped))
+	held := make([]bus.SessionAcker, 0, len(dropped)+len(left))
 	for _, frame := range dropped {
 		held = append(held, frame.acker)
 	}
-	return bus.ReturnMessages("the relay of session "+sessionID, held, m.giveBackBound)
+	return bus.ReturnMessages("the relay of session "+sessionID, append(held, left...), m.giveBackBound)
 }
 
 func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {

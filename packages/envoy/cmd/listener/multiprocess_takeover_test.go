@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -641,14 +642,14 @@ func TestTwoPodsNodeLossHandsOverInOrderWithin15s(t *testing.T) {
 // client holds, the one the machine's durable is received on, in both directions and closes every
 // reconnect it makes under that name, while the delivery lease's own connection - a second socket
 // of the same pod, `envoy-listener-lease pod-a` - goes on renewing the lease record. A message is
-// published every 100 ms from before the cut. The standby must take the lease over and deliver:
-// every message reaches its session exactly once, in publish order, the first published after the
-// cut within 15 s of it; the cut pod must hold the lease again at no poll of the 20 s that
-// follow, while the standby keeps delivering; and once the cut heals the old pod must answer
-// /healthz 200 role standby. Before this round the cut pod renews the record on its own
-// connection for as long as that one is up - answering /healthz 503 `subscription inactive` and
-// delivering nothing meanwhile - so no standby takes over until the pod's self-health monitor
-// kills it, ten minutes on.
+// published every 100 ms from before the cut, made once the sessions took them all, without
+// waiting out the durable's consumerCopyHold. The standby must take the lease over and deliver:
+// every message reaches its session exactly once, in publish order, the first published after
+// the cut within 15 s of it; the cut pod must hold the lease again at no poll answered in the
+// 20 s that follow, while the standby keeps delivering; and once the cut heals the old pod must
+// answer /healthz 200 role standby. Before this round the cut pod renews the record on its own
+// connection while that one is up - answering /healthz 503 `subscription inactive`, delivering
+// nothing - so no standby takes over until its self-health monitor kills it, ten minutes on.
 func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s).
 	uri := mpNATS(t)
@@ -668,7 +669,7 @@ func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 	stop := publisher.every(100*time.Millisecond, sessions...)
 	mpEventually(t, 10*time.Second, "the first messages to arrive", func() bool { return len(publisher.all()) >= 10 })
 	var heal func()
-	cut := publisher.quiesce(t, serving, func() { heal = a.relay.cutConnection(mpReceiveConnection(a.instance)) })
+	cut := publisher.quiesceSessions(t, serving, func() { heal = a.relay.cutConnection(mpReceiveConnection(a.instance)) })
 	t.Cleanup(func() { heal() })
 
 	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
@@ -682,12 +683,14 @@ func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 	}
 	t.Logf("%s logged %s", a.instance, released)
 	var violation string
-	for held := time.Now().Add(20 * time.Second); violation == "" && time.Now().Before(held); testwait.Pause(mpPoll) {
+	held, closeHeld := context.WithTimeout(t.Context(), 20*time.Second)
+	defer closeHeld()
+	for ; violation == "" && held.Err() == nil; testwait.Pause(mpPoll) {
 		record := publisher.stored(t, bus.ListenerStateBucket, bus.ListenerLeaseKey(mpMachine))
 		if record["holder"] != b.instance || record["released"] == true {
 			violation = fmt.Sprintf("%s into the cut the lease record names %v (released %v), want %s holding it",
 				time.Since(cut).Round(time.Millisecond), record["holder"], record["released"], b.instance)
-		} else if a.active() {
+		} else if a.activeWithin(held) {
 			_, body := a.health()
 			violation = fmt.Sprintf("%s into the cut %s reports itself active again: %v", time.Since(cut).Round(time.Millisecond), a.instance, body)
 		}
