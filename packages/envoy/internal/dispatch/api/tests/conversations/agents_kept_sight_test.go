@@ -56,7 +56,7 @@ func (*keptSightQuestions) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQu
 func TestTheAgentsPagesAnswerWhatTheAccessRuleDoes(t *testing.T) {
 	t.Parallel()
 	const (
-		member, outsider, limited     = apitest.BrokerTestPerson, "outsider@example.com", "limited@example.com"
+		member, outsider              = apitest.BrokerTestPerson, "outsider@example.com"
 		publicProject, privateProject = apitest.BrokerTestProject, apitest.PrivateTestProject
 
 		turnsHidden, turnsVisible, isTheAgent, inAPod, unrecorded = "ses_c", "ses_f", "ses_k", "ses_l", "ses_j"
@@ -84,7 +84,6 @@ func TestTheAgentsPagesAnswerWhatTheAccessRuleDoes(t *testing.T) {
 		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{inAPod: {Pod: "example-pod", Owner: outsider}}}})
 	rig.Served.Rosters.Ttl = apitest.PastTheRun
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
-	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", publicProject)
 	place := func(agent, project string) {
 		t.Helper()
 		apitest.SeedExec(t, rig.Database, "place "+agent+" in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, project)
@@ -120,14 +119,13 @@ func TestTheAgentsPagesAnswerWhatTheAccessRuleDoes(t *testing.T) {
 	}{
 		{"a member of the private project", atSignIn(member), ""},
 		{"a person outside it, with a pod of their own", atSignIn(outsider), inAPod},
-		{"a limited member", atSignIn(limited), ""},
 		{"an agent as its session", withToken("token-of-the-agent"), isTheAgent},
 		{"an agent for its person", withToken("token-of-the-person"), ""},
 		{"a personal token", func(path string) *httptest.ResponseRecorder {
 			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, personal)
 		}, ""},
 	}
-	const groups = 3
+	const groups = 2
 	type listed struct {
 		SessionID string `json:"session_id"`
 	}

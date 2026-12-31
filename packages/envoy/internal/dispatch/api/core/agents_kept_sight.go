@@ -76,15 +76,15 @@ func (s *Server) keptVisibleSessions(ctx context.Context, ids []string, viewer m
 
 func (s *Server) keptSight(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	sights, group := &s.KeptSights, string(access.VisibilityArgument(viewer))
-	now, renewed := s.Clock().Now(), s.Rosters.Ttl
+	now, renewAfter := s.Clock().Now(), s.Rosters.Ttl
 	sights.mu.Lock()
 	sight := sights.groups[group]
 	if sight == nil {
 		sight = &groupSight{kept: &sightQuestion{}}
 	}
-	if sight.asking == nil && now.Sub(sight.kept.begun) >= renewed {
+	if sight.asking == nil && now.Sub(sight.kept.begun) >= renewAfter {
 		for other, unused := range sights.groups {
-			if unused.asking == nil && now.Sub(unused.kept.begun) >= 2*renewed {
+			if unused.asking == nil && now.Sub(unused.kept.begun) >= 2*renewAfter {
 				delete(sights.groups, other)
 			}
 		}
@@ -96,7 +96,7 @@ func (s *Server) keptSight(ctx context.Context, ids []string, viewer model.Viewe
 	}
 	kept, asking := sight.kept, sight.asking
 	sights.mu.Unlock()
-	if now.Sub(kept.begun) < 2*renewed {
+	if now.Sub(kept.begun) < 2*renewAfter {
 		return kept.seen, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
