@@ -251,7 +251,18 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	}
 	waitBackground()
 	waitIntakes()
-	if waitUntilIdle(drained, pool, probes) {
+	idle := make(chan bool, 1)
+	go func() { idle <- waitUntilIdle(drained, pool, probes) }()
+	byExit, stopWaiting := c.WithDeadline(context.Background(), exitDeadline)
+	defer stopWaiting()
+	gaveUp := false
+	select {
+	case ok := <-idle:
+		gaveUp = !ok
+	case <-byExit.Done():
+		gaveUp = true
+	}
+	if !gaveUp {
 		waitForOutbox(c, outboxStopped, exitDeadline)
 		deregister()
 		closePool(pool, probes)
