@@ -131,11 +131,11 @@ Either stop ends a task worker that runs a process also while a launch confirms 
 Neither stop ends a task worker with no process whose launch is not settled (`settleBeforeMove`, `internal/daemon/task_launch.go`): while a launch of the worker is under way, the stop waits, charging nothing, and its next retry tries again; and a worker whose launch recorded no process is searched for first, so the stop ends the process the search adopts, or finds the launch released, and waits only while the search cannot tell.
 Either stop is bounded where the old tree's close would have ended the turn, at the old root's linger expiry (`linger_hours`):
 a turn that ends within the linger ends on its own, and one still running at the expiry is stopped there.
-Once the old root no longer lingers (it was reopened, say), there is no close left to wait for, and the stop falls back to the stop timeout (`worker_stop_timeout_seconds`) from then (`carriedStopDeadline`):
-a role still in a turn is stopped that long after, losing only the tool call in flight.
+Once the old root no longer lingers (it was reopened, say), no close of the old tree comes: its tree close rows finish without acting (`workflow.StopActs`), and nothing else bounds the stop.
+The stop does not cut a turn: it waits until the turn ends on its own, trying again at each retry of its row, and a start of the new tree waits with it, charging nothing (`stopCarried`, `internal/daemon/outbox.go`).
 Either way the claim keeps the issue's branch and its session, which the new tree's start resumes: a phase worker's with its phase's resume task, and the issue's own architect's, now its root's, with the task the start of a carried root gives it;
 the relabel itself leaves the pod and the work on its disk as they are (above), and the launch's usual checks can still replace a pod that is not live; the workspace is provisioned again from that branch only in a new pod, where the launch found no Sandbox or replaced its pod.
-A turn that hangs inside the linger is the operator's to stop sooner:
+A turn that hangs is the operator's to stop, sooner than the linger's expiry, or at all once the old root no longer lingers:
 `legion claims stop` ends it at once, losing that turn, with the claim already re-pointed to the new tree, and `legion claims retry` relaunches its session there.
 A Sandbox the old tree left `Running` whose home is the launch's tree, none of whose claims runs any more, is relabelled and keeps its pod (above); one whose issue has no home is relabelled and suspended in one patch fenced to the uid and resourceVersion it read, so the launch waits its pod out, except that a start that waits for its pod's round waits for that round first while the pod lives;
 while a claim of the old tree still runs, the launch is refused, naming it.
