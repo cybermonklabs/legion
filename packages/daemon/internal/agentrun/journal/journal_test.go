@@ -1306,3 +1306,24 @@ func TestADebtBelongsToItsConversation(t *testing.T) {
 		t.Fatalf("Owed = %+v, want the failed turn %s of this conversation", debt, own.ID)
 	}
 }
+
+func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.Read("turn-1", "read"))
+	for _, message := range []string{"read", "new", "new"} {
+		r.must(r.Owe(message, "legion"))
+	}
+	r.wantMessage("after Owe", "read", Message{State: MessageStarted, Turn: "turn-1", Proof: launcherwire.ProofRead})
+	r.wantMessage("after Owe", "new", Message{State: MessageOwed, Actor: "legion"})
+
+	r.at = start.Add(messageLife + time.Second)
+	r.must(r.NewRun("run-2"))
+	r.wantMessage("in a new run after the life of a message", "new", Message{State: MessageOwed, Actor: "legion"})
+	r.end(r.begin("new"), launcherwire.EndReasonInterrupted)
+	r.at = r.at.Add(messageLife + time.Second)
+	r.must(r.NewRun("run-3"))
+	if got := r.Message("new").State; got != MessageOwed {
+		t.Errorf("after a turn that was interrupted before its proof the message is %q, want owed", got)
+	}
+}

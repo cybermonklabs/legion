@@ -50,6 +50,7 @@ type entry struct {
 	Deferred  bool               `json:"deferred,omitempty"`
 	Stopped   bool               `json:"stopped,omitempty"`
 	Dropped   bool               `json:"dropped,omitempty"`
+	Own       bool               `json:"own,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
 	Went      time.Time          `json:"went,omitzero"`
 	Window    Window             `json:"window,omitzero"`
