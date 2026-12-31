@@ -132,8 +132,10 @@ func TestEachJobThatEndsAfterItsTurnGivesItsResultOnce(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			program, _ := prepare(t)
-			check(t, ended(program, rows(t, tc.rows)), tc.want, tc.never...)
+			program, settings := prepare(t)
+			sent := rows(t, tc.rows)
+			keepEnds(t, settings, sent)
+			check(t, ended(program, sent), tc.want, tc.never...)
 		})
 	}
 }
@@ -171,6 +173,32 @@ func output(id, data string) string {
 
 func exit(id, code, signal string) string {
 	return `{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call_update","toolCallId":"` + id + `","status":"completed","_meta":{"terminal_exit":{"exit_code":` + code + `,"signal":` + signal + `,"terminal_id":"` + id + `"}}}}`
+}
+
+// keepEnds writes the ends of the commands into the conversation, as Codex does before it says that one ended.
+func keepEnds(t *testing.T, settings codex.Settings, sent []acpclient.Update) {
+	t.Helper()
+	var session acp.SessionId
+	var rows []string
+	for _, u := range sent {
+		if strings.Contains(string(u.SessionID), ":subagent:") {
+			continue
+		}
+		var line struct {
+			Update struct {
+				Call   string `json:"toolCallId"`
+				Status string `json:"status"`
+			} `json:"update"`
+		}
+		if err := json.Unmarshal(u.Raw, &line); err != nil {
+			t.Fatal(err)
+		}
+		if line.Update.Status == "completed" || line.Update.Status == "failed" {
+			session = u.SessionID
+			rows = append(rows, `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"`+line.Update.Call+`","process_id":"45447"}}}`)
+		}
+	}
+	keep(t, settings, "rollout-2026-12-30T05-36-53-"+string(session)+".jsonl", rows...)
 }
 
 func updates(t *testing.T, params ...string) []acpclient.Update {
@@ -232,6 +260,7 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		over []string
 		said bool
 	}{
+		"nobody can read the conversation":             {[]string{}, over, true},
 		"during the last request":                      {[]string{told(false, runsOn), end}, over, true},
 		"before a further request":                     {[]string{told(false, runsOn), end, told(false, exited)}, over, false},
 		"the model heard of it before its row":         {[]string{told(false, runsOn), told(false, exited), end}, over, false},
@@ -242,13 +271,19 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		"during the last request, after a compaction":  {[]string{told(true, runsOn), end}, over, true},
 		"before a compaction":                          {[]string{told(false, runsOn), end, told(true, `{}`)}, over, false},
 		"during the last request, in which Codex died": {[]string{told(false, runsOn), end}, nil, true},
-		"a conversation without a file":                {nil, over, false},
+		"a conversation without a file":                {nil, over, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			program, settings := prepare(t)
-			if tc.rows != nil {
-				keep(t, settings, "rollout-2026-12-30T05-36-53-"+root+".jsonl", tc.rows...)
+			const file = "rollout-2026-12-30T05-36-53-" + root + ".jsonl"
+			switch {
+			case len(tc.rows) > 0:
+				keep(t, settings, file, tc.rows...)
+			case tc.rows != nil:
+				if err := os.MkdirAll(filepath.Join(settings.Home, "sessions", "2026", "12", "30", file), 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := ended(program, updates(t, status("active"), command("call_1", "make test"), output("call_1", "MARK42e1\n"), exit("call_1", "0", "null"))); len(got) != 0 {
 				t.Fatalf("in the turn, which can still tell the model: %+v", got)
@@ -294,8 +329,10 @@ func TestACommandThatSearchesReadsOrListsGivesItsResult(t *testing.T) {
 				t.Log(when)
 				check(t, got, []want{{"job:call_1", tc.holds}})
 			}
-			program, _ := prepare(t)
-			if got := ended(program, updates(t, slices.Concat([]string{status("active"), tc.start}, tc.ends, []string{status("idle")})...)); len(got) != 0 {
+			program, settings := prepare(t)
+			sent := updates(t, slices.Concat([]string{status("active"), tc.start}, tc.ends, []string{status("idle")})...)
+			keepEnds(t, settings, sent)
+			if got := ended(program, sent); len(got) != 0 {
 				t.Errorf("got %+v from a command that ended in its own turn", got)
 			}
 		})
@@ -550,8 +587,9 @@ func TestTheJobsThatRunOnAreThoseWhoseEndsCome(t *testing.T) {
 	}
 }
 
-// codex-acp ends the turn that runs with an error of its own when Codex dies, and says unknown of each
-// subagent, also of one that ended before. That one alone can also have left Codex's memory.
+// codex-acp ends the turn that runs with an error of its own when Codex dies. Before that it says failed of each
+// command that this turn started, and unknown of each subagent, also of one that ended before. That one alone can
+// also have left Codex's memory.
 func TestTheDeathOfCodexIsSaidOnceAndTakesItsJobs(t *testing.T) {
 	t.Parallel()
 	const unknown = `{"state":"unknown"}`
@@ -568,6 +606,8 @@ func TestTheDeathOfCodexIsSaidOnceAndTakesItsJobs(t *testing.T) {
 		lost   int
 	}{
 		"in a turn": {[]string{status("active"), command("call_2", "sleep 300")}, fails(1001), []string{status("active")}, true, 3},
+		"in a turn, whose command failed first": {[]string{status("active"), command("call_2", "sleep 300"),
+			`{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"failed"}}`}, fails(1001), []string{status("active")}, true, 3},
 		"in a turn, and Codex does not start again": {[]string{status("active"), command("call_2", "sleep 300")}, func(program *codex.Codex) {
 			fails(1001)(program)
 			fails(1001)(program)

@@ -109,7 +109,7 @@ func (r *liveRun) diesAlone(t *testing.T) {
 	if err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(r.host.processes[len(r.host.processes)-1].cmd.Process.Pid)).Run(); err != nil {
 		t.Fatalf("kill Codex below its adapter: %v", err)
 	}
-	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ")
+	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ", "command `sleep 25`")
 }
 
 // tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
