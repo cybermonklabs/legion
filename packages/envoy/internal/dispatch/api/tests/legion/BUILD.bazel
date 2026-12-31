@@ -12,6 +12,7 @@ go_test(
         "agent_state_test.go",
         "agent_states_test.go",
         "claim_going_mutation_test.go",
+        "converted_merger_relaunch_test.go",
         "delegation_attribution_test.go",
         "delegation_fixture_test.go",
         "delegation_forbidden_test.go",
