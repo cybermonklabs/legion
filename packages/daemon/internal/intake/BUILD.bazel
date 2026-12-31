@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:export_data.bzl", "go_export_data")
 
 # gazelle:build_tags odatrace
 
@@ -9,7 +8,6 @@ CHECK_STATES_TESTS = [
 
 _SOURCE_WALK = [
     "TestIntakeSpellsNoConsumerNameItself",
-    "TestTheVocabularyNamesEveryFactType",
 ]
 
 _PARENT_CHANGE_HINT = [
@@ -38,7 +36,6 @@ go_library(
         "label_setter.go",
         "own_write_ahead.go",
         "own_write_order.go",
-        "owners.go",
         "position.go",
         "rank.go",
         "reads.go",
@@ -173,7 +170,6 @@ go_test(
         "own_wakes_external_test.go",
         "own_wakes_test.go",
         "own_write_asker_test.go",
-        "owners_test.go",
         "per_session_copies_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
@@ -259,7 +255,6 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelock",
-        "//packages/daemon/internal/typedsource",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/clock",
@@ -274,7 +269,6 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/subjectforms",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testforeigndelivery",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsinprocess",
@@ -302,12 +296,6 @@ go_test_part(
     shared = True,
 )
 
-go_export_data(
-    name = "intake_source_exports",
-    testonly = True,
-    dep = ":intake",
-)
-
 # keep
 go_test_part(
     name = "intake_source_walk_test",
@@ -318,12 +306,9 @@ go_test_part(
         "-test.run",
         anchored(_SOURCE_WALK),
     ],
-    data = [
-        ":go_files",
-        ":intake_source_exports",
-    ],
+    data = [":go_files"],
     deadline = 60,
-    env = {"GO_EXPORT_DATA": "$(rlocationpath :intake_source_exports)"},
+    env = {},
     services = [],
     tags = [],
 )
