@@ -39,9 +39,6 @@ func probeWritable(t *testing.T, connection *gws.Conn, artifactID string) bool {
 	return flag == 1
 }
 
-// admission dials one socket of query's page, reads whether the socket and token are writable,
-// and closes it. It returns once service has dropped that socket: until then a re-check the caller
-// runs next still finds it writable and closes it, and counts one more closed socket.
 func admission(t *testing.T, service *Service, serverURL, artifactID string, query url.Values, token string) (socket, authenticated bool) {
 	t.Helper()
 	before := schemaSockets(service)
