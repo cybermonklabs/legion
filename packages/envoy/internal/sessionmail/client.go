@@ -179,6 +179,31 @@ func (c *Client) mark(ctx context.Context, request GiveRequest) (Given, error) {
 	return result, nil
 }
 
+// SetPlace asks the read service to repair a wrong place. A repeat needs no pending request id: a place that is right by
+// then stays as it is.
+func (c *Client) SetPlace(ctx context.Context, requestID, session string) (PlaceSet, error) {
+	var result PlaceSet
+	if !ValidRequestID(requestID) || !native.ValidNativeSessionID(session) {
+		return result, &Failure{Kind: NotSent}
+	}
+	if err := c.ask(ctx, native.CatchupOperatorSetPlaceSubject, requestID, struct {
+		RequestID string `json:"request_id"`
+		Session   string `json:"session"`
+	}{requestID, session}, &result); err != nil {
+		return PlaceSet{}, err
+	}
+	switch result.Status {
+	case "set", "right":
+		if result.Place == nil || result.Place.Seq == nil || result.Place.LogSeq == nil {
+			return PlaceSet{}, &Failure{Kind: Invalid}
+		}
+	case "not_there", "not_known_here":
+	default:
+		return PlaceSet{}, &Failure{Kind: Later, Code: result.Status}
+	}
+	return result, nil
+}
+
 // ValidRequestID accepts the wire's 32 lowercase hexadecimal digits.
 func ValidRequestID(id string) bool { return noticePattern.MatchString(id) }
 

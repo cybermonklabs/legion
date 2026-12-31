@@ -2,7 +2,8 @@
 
 `envoy-admin session report` asks the read service what waits for one session and why.
 `envoy-admin session give-again` asks it to mark handled messages for delivery again.
-Both use the operator's login; neither reads a mailbox nor edits a store.
+`envoy-admin session set-place` asks it to repair a session's record whose place is wrong.
+All three use the operator's login; none reads a mailbox or edits a store.
 The read service and the rights for these requests must be deployed before these commands can answer.
 
 ## Read a report
@@ -74,7 +75,7 @@ A request with a missing or wrong rights header cannot appear in `reasons`, sinc
 | `gap_not_written` | A gap is owed but its record cannot be written, so no page goes out. Restore the session-record writes before retrying the report. |
 | `newer_record` | The named session's record is newer than this service understands. Run a compatible read-service build. |
 | `look_open` | The service waits for mail of the named session while it is still live; other mail goes on. Repeat the report after that session ends. |
-| `place_wrong` | The record of the session named in the reason is wrong. The read service's `set_place` request repairs it; this command cannot send that request yet. |
+| `place_wrong` | The record of the session named in the reason is wrong. [Set its place](#set-a-wrong-place) with that session's id. |
 | `build_refused` | The hub's build is refused. Deploy the supported hub build before mail can go out. |
 | `store_settings` | The session-record store has undeclared settings. Correct them through the store's provisioner. |
 | Any other word | Keep the exact word with the session id when investigating. A new reason does not make this command discard the report. |
@@ -124,6 +125,26 @@ Leaving `--request-id` out is a new wish: it gets a new id and can start the str
 Only the mailbox's last id is remembered; an older id counts as a new wish.
 The command never repeats a request automatically.
 
+## Set a wrong place
+
+```sh
+envoy-admin session set-place session-example --servers tls://hub.example.test:4222 --token-file /run/operator/token
+```
+
+Use it only where the report has `place_wrong`, and for the session that the reason names, which can be a replaced one.
+A place is wrong when it lies above every copy of its mailbox, so the session would wait for numbers that new copies reach only much later.
+
+| Answer | Meaning and next action |
+| --- | --- |
+| `set` | The place now stands just below the first copy that is still stored. Everything that is still stored comes again, and the agent is told once that mail may be missing. |
+| `right` | The place is not wrong now, so this try wrote nothing. A repeat after a lost answer gets this too. To show handled mail again, use give-again. |
+| `not_there` | Fan-out names a copy that is gone and has not ended by age, so the store has lost something. This try wrote nothing. Follow the store's loss-recovery procedure first. |
+| `not_known_here` | No store on the new path knows this name. This try wrote nothing. |
+
+If a set-place request has no answer, the place may have been set.
+The command says so, and the same command again tells how the place stands.
+It needs no request id: a place that is right by then stays as it is.
+
 ## Alarms
 
 These are the session-mail service's alarm conditions.
@@ -137,7 +158,7 @@ For a fleet alarm, use an affected session from the service's logs.
 | Too many heartbeats are refused | More than 5% of at least 20 heartbeats in 5 minutes fail. | Check sign-in, the hub and the service's refusal reasons. |
 | Too many calls for mail fail | More than 5% of at least 20 calls of one kind in 5 minutes fail. | Check that call's service, rights and hub. A wait for old mail with a retry time does not count. |
 | A session's mail waits | Its oldest owed copy is over 15 minutes old while its host is free. | Follow the report's reasons and compare the oldest time with the copies in `at_host`, which the host has not confirmed. |
-| `place_wrong` | The wrong place persists for 1 minute. | Have the read service's `set_place` request sent for the session that the reason names; this command cannot send it yet. Do not edit the record or use give-again as repair. |
+| `place_wrong` | The wrong place persists for 1 minute. | [Set the place](#set-a-wrong-place) of the session that the reason names. Do not edit the record or use give-again as repair. |
 | `newest_not_there` | The row's newest copy is above the store's last number for a minute, or the leader twice shows another session's copy there. | Stop fan-out and follow the store's loss-recovery procedure. |
 | `list_foreign` | A newer unknown list entry stands in the log. | Check the list writer and store identities; follow recovery if writes were lost. |
 | `list_passed_over` | Fan-out passed a list that remains in the log. | Check the slice and the service's repeated list write. Do not replace a list by hand. |
@@ -156,7 +177,7 @@ For a fleet alarm, use an affected session from the service's logs.
 
 ## After a restore or a loss
 
-Use the deployment's store-recovery procedure and its writer hold; these two commands perform no restore.
+Use the deployment's store-recovery procedure and its writer hold; these commands perform no restore.
 Every recovery that may lose confirmed writes gives the restored stores new identities before readers resume.
 Keep the hold until the required store checks and identity changes finish.
 Never let two empty-disk servers outvote the server that still has the writes.
@@ -172,15 +193,15 @@ An empty-disk server joins automatically only while both others are up and curre
 A session registered after a backup and ended before its restore can disappear from all records.
 Later direct mail to it then has no mailbox and no recipient; a successor can miss it.
 A session still running registers again at its next heartbeat.
-Path and move-record recovery require the deployment's separate move procedure; this build provides neither that procedure nor a command that sets a place back.
+Path and move-record recovery require the deployment's separate move procedure; this build does not provide that procedure.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | A report or marking result was read successfully. |
-| 1 | The request was refused or was not sent, or give-again could not mark the stretch. |
+| 0 | A report or marking result was read successfully, or the place is set or right. |
+| 1 | The request was refused or was not sent, give-again could not mark the stretch, or set-place answered `not_there` or `not_known_here`. |
 | 2 | Arguments are wrong; no service request was sent. |
-| 3 | The request was sent, but no answer came: the wait ended, or the connection was lost. A give-again may have taken effect. |
+| 3 | The request was sent, but no answer came: the wait ended, or the connection was lost. A give-again or a set-place may have taken effect. |
 | 4 | The answer was cut off, incomplete or invalid. |
 | 5 | The answer uses a status this build does not know; use a compatible command build. |

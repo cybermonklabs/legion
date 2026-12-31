@@ -164,6 +164,20 @@ func OutcomeText(outcome Outcome) string {
 	return out.String()
 }
 
+// PlaceSetText formats what became of a request to repair session's place.
+func PlaceSetText(session string, set PlaceSet) string {
+	switch set.Status {
+	case "set":
+		return fmt.Sprintf("set: session: %s place: %s log_seq: %s\nEverything that is still stored comes again, and the agent is told once that mail may be missing.\n", session, num(set.Place.Seq), num(set.Place.LogSeq))
+	case "right":
+		return fmt.Sprintf("right: session: %s place: %s log_seq: %s\nThe place is not wrong, so this try wrote nothing. A try before it can have set it.\nTo show handled mail again, use give-again.\n", session, num(set.Place.Seq), num(set.Place.LogSeq))
+	case "not_there":
+		return fmt.Sprintf("not_there: session: %s\nFan-out names a copy that is gone and has not ended by age, so the store has lost something.\nThis try wrote nothing. Follow the store's loss-recovery procedure first.\n", session)
+	default:
+		return notKnown + "This try wrote nothing.\n"
+	}
+}
+
 func progressText(out *strings.Builder, progress List[Progress]) {
 	switch {
 	case progress == nil:

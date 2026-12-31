@@ -11,10 +11,11 @@ import (
 
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
-// The subjects of an operator's two calls to the catch-up service.
+// The subjects of an operator's three calls to the catch-up service.
 const (
 	CatchupOperatorReportSubject    = CatchupPrefix + "report.operator"
 	CatchupOperatorGiveAgainSubject = CatchupPrefix + "give_again.operator"
+	CatchupOperatorSetPlaceSubject  = CatchupPrefix + "set_place.operator"
 )
 
 func ValidSubjectToken(token string) bool {

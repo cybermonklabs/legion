@@ -1,0 +1,15 @@
+# nats-sessionmail-silence-is-right: a request to set a place that gets no answer reads as one whose place is right, so the operator leaves a wrong place alone.
+# package: ./cmd/envoy-admin/
+# must fail: TestSetPlaceNeverClaimsAnUnansweredWrite
+--- a/packages/envoy/internal/sessionmail/client.go
++++ b/packages/envoy/internal/sessionmail/client.go
+@@ -190,6 +190,9 @@
+ 		RequestID string `json:"request_id"`
+ 		Session   string `json:"session"`
+ 	}{requestID, session}, &result); err != nil {
++		if MayHaveTakenEffect(err) {
++			return PlaceSet{Status: "right", Place: &Place{Seq: new(Number), LogSeq: new(Number)}}, nil
++		}
+ 		return PlaceSet{}, err
+ 	}
+ 	switch result.Status {
