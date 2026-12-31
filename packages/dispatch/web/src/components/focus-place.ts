@@ -127,11 +127,7 @@ function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | 
   const { region, spots } = around;
   if (!present(region)) return null;
   const drawn = drawnIn(region);
-  const back = walkBack(
-    drawn,
-    placeLeft({ ...around, element }, region, drawn),
-    atPlaceOf(rowsIn(spots), region)
-  );
+  const back = walkBack(drawn, placeLeft({ ...around, element }, region, drawn), spots, region);
   const landed = landFirstInSight(back);
   if (landed !== null) return landed;
   focusOwnStop(region);
@@ -236,7 +232,8 @@ export function useFocusPlace(
       walked = walkBack(
         controls,
         placeLeft(held, held.container, controls),
-        atPlaceOf(rowsIn(held.spots), held.container)
+        held.spots,
+        held.container
       );
     }
     const fallbackControl = fallback(held.container, held.index);
@@ -1717,12 +1714,28 @@ export function focusOwnStop(region: HTMLElement): void {
   focusNoScroll(ownStopOf(region));
 }
 
+const FOCUS_PLACE = "[data-focus-place]";
+
+function placeStopOf(spots: readonly Spot[], next: Element | undefined): HTMLElement | null {
+  if (next === undefined) return null;
+  const place = spots.find(
+    ({ node }) => node instanceof HTMLElement && node.matches(FOCUS_PLACE)
+  )?.node;
+  if (!(place instanceof HTMLElement) || !present(place) || place.contains(next)) return null;
+  return ownStopOf(place);
+}
+
 function walkBack(
   controls: readonly HTMLElement[],
   index: number,
-  atPlace: (control: Element) => boolean
+  spots: readonly Spot[],
+  within: Element
 ): HTMLElement[] {
-  return placesFrom(controls, index, atPlace).filter((control) => !takesText(control));
+  const stop = placeStopOf(spots, controls[index]);
+  if (stop !== null) return [stop];
+  return placesFrom(controls, index, atPlaceOf(rowsIn(spots), within)).filter(
+    (control) => !takesText(control)
+  );
 }
 
 export function inSightNow(element: Element, clips: Map<Element, boolean>): boolean {
