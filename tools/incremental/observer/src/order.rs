@@ -153,6 +153,10 @@ impl Heard {
 
     /// Whether the kernel can still be at it.
     pub fn is_on_its_way(&self) -> bool {
+        #[cfg(test)]
+        if scene::is_in(self.call.tid) {
+            return !self.is_over();
+        }
         if !self.is_over() && self.way.get_or_init(|| Way::of(&self.call)).is_over() {
             self.is_over.store(true, SeqCst);
         }
@@ -167,13 +171,20 @@ impl Heard {
     /// Waits until something is so of it, or it is over. Says whether that came in time.
     fn until(&self, is_so: impl Fn() -> bool) -> bool {
         let began = Instant::now();
-        while !self.is_over() && !is_so() {
-            if began.elapsed() >= mem::MADE_WITHIN {
-                return false;
+        let is_in_time = loop {
+            if self.is_over() || is_so() {
+                break true;
             }
+            if began.elapsed() >= mem::MADE_WITHIN {
+                break false;
+            }
+            #[cfg(test)]
+            scene::waits_for(self.call.tid, Some(began));
             std::thread::sleep(Duration::from_micros(50));
-        }
-        true
+        };
+        #[cfg(test)]
+        scene::waits_for(self.call.tid, None);
+        is_in_time
     }
 }
 
@@ -212,6 +223,43 @@ fn changes_names(call: &Call) -> bool {
         | SYS_symlinkat | SYS_mkdir | SYS_mkdirat | SYS_mknod | SYS_mknodat | SYS_unlink | SYS_unlinkat | SYS_rmdir
         | SYS_chmod | SYS_fchmodat | SYS_fchmodat2 | SYS_chown | SYS_lchown | SYS_fchownat => true,
         _ => false,
+    }
+}
+
+/// For the scenes, in which a thread of the work stands in the recorder's own code while its call is on its way, and not in the kernel.
+#[cfg(test)]
+pub mod scene {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::LazyLock;
+
+    static IN: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Mutex::default);
+    /// Since when a call waits for the one of such a thread.
+    static WAITS: LazyLock<Mutex<HashMap<i32, Instant>>> = LazyLock::new(Mutex::default);
+
+    pub fn is_in_its_call(tid: i32, is_in: bool) {
+        let mut all = IN.lock().unwrap();
+        if is_in {
+            all.insert(tid)
+        } else {
+            all.remove(&tid)
+        };
+    }
+
+    pub fn is_in(tid: i32) -> bool {
+        IN.lock().unwrap().contains(&tid)
+    }
+
+    pub fn waits_for(tid: i32, since: Option<Instant>) {
+        let mut all = WAITS.lock().unwrap();
+        match since {
+            Some(since) => drop(all.entry(tid).or_insert(since)),
+            None => drop(all.remove(&tid)),
+        }
+    }
+
+    pub fn has_waited_for(tid: i32, long: Duration) -> bool {
+        WAITS.lock().unwrap().get(&tid).is_some_and(|since| since.elapsed() >= long)
     }
 }
 
