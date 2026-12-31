@@ -162,7 +162,7 @@ class Alarm {
 
   stop(): void {
     const pending = Atomics.notify(this.cell, 0) > 0;
-    if (!pending || monotonicNow() >= this.at) this.reach();
+    if (pending && monotonicNow() >= this.at) this.reach();
   }
 
   private reach(): void {
