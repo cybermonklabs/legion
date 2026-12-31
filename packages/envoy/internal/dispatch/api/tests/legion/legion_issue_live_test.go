@@ -926,6 +926,7 @@ func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 						"token":   {Kind: "session", Owner: &owner, Credential: &model.Credential{TokenID: uuid.NewString(), TokenName: "a token that lists no project"}},
 					}
 					second := map[string]string{"browser": "token", "token": "browser"}[first]
+					world.subscribe(t, model.BrowserActor("alice"), row.view(world))
 					conns := map[string]*testserver.FakeLiveConn{}
 					for _, who := range []string{first, second} {
 						conns[who] = world.subscribe(t, callers[who], row.view(world))
