@@ -402,6 +402,21 @@ func TestRound3LegacySessionResponseBytes(t *testing.T) {
 			t.Logf("legacy-body %s %q", tc.name, body)
 		})
 	}
+	for _, check := range []struct {
+		query string
+		id    string
+		total int
+	}{
+		{"limit=1", "ses_a", 1},
+		{"limit=1&include=unresponsive", "ses_a", 2},
+		{"limit=1&include=unresponsive&ids=ses_b", "ses_b", 1},
+	} {
+		page := readSessionPage(t, server, "/v1/sessions?"+check.query)
+		if !slices.Equal(page.ids, []string{check.id}) || page.total != check.total {
+			t.Errorf("GET /v1/sessions?%s = %+v, want %s and total %d", check.query, page, check.id, check.total)
+		}
+		t.Logf("query %q returned rows=%v, total=%d", check.query, page.ids, page.total)
+	}
 }
 
 func TestRound3SessionListAboveBoundAndIgnoredTokens(t *testing.T) {
@@ -460,7 +475,9 @@ func TestRound3UnknownPrivateProjectsWithPrivateTopicOnVisibleRow(t *testing.T) 
 	rig := newPrivateRigWith(t, privateRigOptions{now: now.Now})
 	rig.makePrivate(t, "PRIV")
 	for i, id := range []string{"ses_a", "ses_b"} {
-		register(t, rig.deps, id, session.SessionEntry{MachineID: fmt.Sprintf("box-%d", i+1), Projects: []string{"INFRA"}})
+		register(t, rig.deps, id, session.SessionEntry{
+			MachineID: fmt.Sprintf("box-%d", i+1), Dir: "/tree/" + id, Title: "fixture " + id, Projects: []string{"INFRA"},
+		})
 	}
 	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: "ses_b", MachineID: "box-2"}, []string{privTopic}); err != nil {
 		t.Fatal(err)
@@ -483,15 +500,8 @@ func TestRound3UnknownPrivateProjectsWithPrivateTopicOnVisibleRow(t *testing.T) 
 	if _, readable := rig.private.current(); readable {
 		t.Fatal("control failed to expire the private-project list")
 	}
-	for _, query := range []string{"", "?limit=1", "?limit=2", "?machine=box-1", "?exclude_ids=ses_b", "?ids=ses_a"} {
+	for _, query := range []string{"", "?limit=1", "?limit=2", "?machine=box-1", "?exclude_ids=ses_b"} {
 		response := rig.call(t, http.MethodGet, reader, "/v1/sessions"+query, "")
-		if query == "?ids=ses_a" {
-			if rows := listed(t, response); len(rows) != 1 || rows["ses_a"].SessionID != "ses_a" {
-				t.Errorf("legacy selector control should show the safe row: %s", response.Body.String())
-			}
-			t.Logf("query %q returned %d and showed only ses_a", query, response.Code)
-			continue
-		}
 		var problem struct {
 			Code   string `json:"code"`
 			Reason string `json:"reason"`
@@ -507,6 +517,24 @@ func TestRound3UnknownPrivateProjectsWithPrivateTopicOnVisibleRow(t *testing.T) 
 			t.Errorf("GET /v1/sessions%s = %d %v %s, want 503 private_projects_unknown with Retry-After: 1 and no total or link",
 				query, response.Code, header, response.Body.String())
 		}
+	}
+	for _, check := range []struct {
+		query string
+		total int
+	}{
+		{"?ids=ses_a", noTotal},
+		{"?dir=ses_a", noTotal},
+		{"?title=ses_a", noTotal},
+		{"?dir=ses_a&limit=1", 1},
+		{"?title=ses_a&limit=1", 1},
+	} {
+		target := "/v1/sessions" + check.query
+		response := rig.call(t, http.MethodGet, reader, target, "")
+		page := sessionPageOf(t, response.Result(), target)
+		if !slices.Equal(page.ids, []string{"ses_a"}) || page.total != check.total {
+			t.Errorf("GET %s = %+v, want ses_a and total %d", target, page, check.total)
+		}
+		t.Logf("query %q returned %d, rows=%v, total=%d", check.query, response.Code, page.ids, page.total)
 	}
 }
 
@@ -593,6 +621,7 @@ func TestRound3SessionListQueryBoundaryAtHTTP(t *testing.T) {
 		wantTotal   string
 	}{
 		{"at_10000", strings.Repeat("ignored=1&", 9999) + "limit=1", 200, "", "2"},
+		{"at_10000_with_empty_segments", "limit=1" + strings.Repeat("&", 9999), 200, "", "2"},
 		{"over_10000_with_limit", "limit=1&" + strings.Repeat("ignored=1&", 9999) + "ignored=1", 400, "", ""},
 		{"over_10000_with_only_unknown_keys", strings.Repeat("ignored=1&", 10000) + "ignored=1", 400, "", ""},
 		{"strict_key_after_raw_semicolon", "dir=x;limit=1", 400, "limit", ""},
