@@ -123,7 +123,7 @@ func (s *Server) rankOrdersUnder(ctx context.Context, tx pgx.Tx, seeds, also []s
 // the bound turns a write that keeps losing its locks into WRITE_CONFLICT, which applied nothing, in
 // place of a wait without end. A move between equal neighbours, which tries the keys of every project
 // of its run, loses to creates most often; waves of 24 creates and 6 moves showed up to 18.
-const lockBackOffs = 100
+const lockBackOffs = 101
 
 // LockBackOffSeries counts the writes refused because they backed off more than lockBackOffs times.
 type LockBackOffSeries struct {
