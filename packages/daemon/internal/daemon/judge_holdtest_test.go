@@ -505,7 +505,7 @@ func TestJudgeTheRealReadersAndTheKeyOverTheEndOfADaemon(t *testing.T) {
 	if len(sent) != 2 || sent[0].Text != sent[1].Text || sent[0].IdempotencyKey != sent[1].IdempotencyKey {
 		t.Fatalf("before and after the end of the daemon the agent was sent %+v, want the same words under one key", sent)
 	}
-	for _, word := range []string{"PLAN-ONE", "/pod-a/acme/widgets/", guidanceWords} {
+	for _, word := range []string{"PLAN-ONE", "directory /pod-a/", guidanceWords} {
 		if !strings.Contains(sent[0].Text, word) {
 			t.Fatalf("the words are %q, want them to say %q", sent[0].Text, word)
 		}
@@ -517,7 +517,7 @@ func TestJudgeTheRealReadersAndTheKeyOverTheEndOfADaemon(t *testing.T) {
 	wantRowDone(t, j.pool, id)
 	sent = j.told.sent
 	if len(sent) != 4 || !strings.Contains(sent[2].Text, "PLAN-TWO") || strings.Contains(sent[2].Text, "PLAN-ONE") ||
-		!strings.Contains(sent[3].Text, "/pod-b/acme/widgets/") {
+		!strings.Contains(sent[3].Text, "directory /pod-b/") {
 		t.Fatalf("after the changes the agent was sent %+v, want the second plan's text and then the new directory", sent[2:])
 	}
 	if sent[2].IdempotencyKey == sent[0].IdempotencyKey || sent[3].IdempotencyKey == sent[2].IdempotencyKey || sent[3].IdempotencyKey == sent[0].IdempotencyKey {
