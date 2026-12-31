@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -178,17 +179,17 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, why := testserver.AuthRefusal(response, route.Caller); refused {
-			t.Fatalf("%s %s states %s but refuses the %s with %s: %s", route.Method, route.Pattern, api.CallerKindNameForTest(route.Caller.Kind), caller.name, why, response.Body.String())
+			t.Fatalf("%s %s states %s but refuses the %s with %s: %s", route.Method, route.Pattern, requestkit.CallerKindNameForTest(route.Caller.Kind), caller.name, why, response.Body.String())
 		}
 		if caller.personless && response.Code == http.StatusInternalServerError {
-			t.Fatalf("%s %s states %s and answers the %s 500: %s", route.Method, route.Pattern, api.CallerKindNameForTest(route.Caller.Kind), caller.name, response.Body.String())
+			t.Fatalf("%s %s states %s and answers the %s 500: %s", route.Method, route.Pattern, requestkit.CallerKindNameForTest(route.Caller.Kind), caller.name, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route core.ApiRouteForTest, caller authProbe) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, _ := testserver.AuthRefusal(response, route.Caller); !refused {
-			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, api.CallerKindNameForTest(route.Caller.Kind), caller.name, response.Code, response.Body.String())
+			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, requestkit.CallerKindNameForTest(route.Caller.Kind), caller.name, response.Code, response.Body.String())
 		}
 	}
 	expectAnswer := func(t *testing.T, route core.ApiRouteForTest, caller authProbe, response *httptest.ResponseRecorder, status int, code apicode.Code) {
@@ -198,7 +199,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
 		if response.Code != status || !code.IsZero() && !apitest.AnswersCode(body.Code, code) {
-			t.Fatalf("%s %s states %s but answers the %s %d %s, want %d %s", route.Method, route.Pattern, api.CallerKindNameForTest(route.Caller.Kind), caller.name,
+			t.Fatalf("%s %s states %s but answers the %s %d %s, want %d %s", route.Method, route.Pattern, requestkit.CallerKindNameForTest(route.Caller.Kind), caller.name,
 				response.Code, response.Body.String(), status, code)
 		}
 	}
@@ -437,7 +438,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
 			default:
-				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, api.CallerKindNameForTest(rule.Kind))
+				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, requestkit.CallerKindNameForTest(rule.Kind))
 			}
 		})
 	}

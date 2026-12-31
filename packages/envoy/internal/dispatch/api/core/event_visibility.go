@@ -289,7 +289,7 @@ func VisibleVersionAuthors(ctx context.Context, source string, authors []model.A
 	return slices.DeleteFunc(slices.Clone(authors), hidden)
 }
 
-func visibleArtifactVersion(ctx context.Context, project string, version model.Version) model.Version {
+func VisibleArtifactVersion(ctx context.Context, project string, version model.Version) model.Version {
 	version.Authors = VisibleVersionAuthors(ctx, project, version.Authors)
 	return version
 }
@@ -307,7 +307,7 @@ func VisibleArtifactAttribution(ctx context.Context, artifact model.Artifact) mo
 	artifact.Approval = visibleArtifactApproval(ctx, artifact.Project, artifact.Approval)
 	var copied bool
 	for i, version := range artifact.Versions {
-		visible := visibleArtifactVersion(ctx, artifact.Project, version)
+		visible := VisibleArtifactVersion(ctx, artifact.Project, version)
 		if len(visible.Authors) == len(version.Authors) {
 			continue
 		}

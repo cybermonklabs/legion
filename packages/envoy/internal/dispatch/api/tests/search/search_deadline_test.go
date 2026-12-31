@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -46,7 +47,7 @@ import (
 func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 	t.Parallel()
 	const bound, fallback, left = 3 * time.Second, time.Second, 200 * time.Millisecond
-	const span, passed = bound + fallback, core.SearchAfterPageBoundForTest - left
+	const span, passed = bound + fallback, searchkit.SearchAfterPageBoundForTest - left
 	if passed <= span {
 		t.Fatalf("the clock moves %s, want past the search's %s deadline", passed, span)
 	}
@@ -120,7 +121,7 @@ func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 //nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest).
 func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T) {
 	const bound, fallback, left = 3 * time.Second, time.Second, 200 * time.Millisecond
-	const span, passed = bound + fallback, core.SearchAfterPageBoundForTest - left
+	const span, passed = bound + fallback, searchkit.SearchAfterPageBoundForTest - left
 	if passed <= span {
 		t.Fatalf("the clock moves %s, want past the search's %s deadline", passed, span)
 	}
@@ -257,7 +258,7 @@ func (p *pageEndsPastTheDeadline) now() time.Time {
 }
 
 func (p *pageEndsPastTheDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, pageStatementKey{}, p.armed.Load() && strings.Contains(data.SQL, core.SearchHeadlineSelectSQLForTest))
+	return context.WithValue(ctx, pageStatementKey{}, p.armed.Load() && strings.Contains(data.SQL, searchkit.SearchHeadlineSelectSQLForTest))
 }
 
 func (p *pageEndsPastTheDeadline) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {

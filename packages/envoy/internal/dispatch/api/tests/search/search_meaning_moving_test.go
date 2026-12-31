@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -71,10 +72,10 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 			api.ServerDetachedForTest(f.Served).Wait()
 			shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
 			if !readsVault && strings.HasSuffix(form.target, "&project=VAULT") {
-				if shape != core.SearchShapeKeywordForTest {
-					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, core.SearchShapeKeywordForTest)
+				if shape != searchkit.SearchShapeKeywordForTest {
+					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, searchkit.SearchShapeKeywordForTest)
 				}
-			} else if !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+			} else if !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 				t.Fatalf("%s as %s ran as %q, want the arms over meaning_vectors", form.target, login, shape)
 			}
 		}

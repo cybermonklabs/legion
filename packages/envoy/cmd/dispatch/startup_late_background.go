@@ -5,7 +5,9 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -23,7 +25,7 @@ func (state *startupState) startLateBackgroundLoops() {
 		runner.startJob(jobGitHubSnippetEvictions, func() { background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority) })
 	}
 	runner.startJob(jobSuggestionOutcomeSweep, func() {
-		api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake, boot.SuggestionOutcomePeriod)
+		asks.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake, boot.SuggestionOutcomePeriod)
 	})
 	runner.startJob(jobCheckStates, func() {
 		background.RunCheckStates(ctx, leases.jobs[jobCheckStates], checkStatesWake)
@@ -43,10 +45,10 @@ func (state *startupState) startLateBackgroundLoops() {
 		})
 	})
 	runner.startJob(jobDeliveryChangesAge, func() { delivery.RunWaitingAge(ctx, database.Pool, state.met, clock.Real()) })
-	maintenanceInterval := cmp.Or(boot.MaintenanceSweepInterval, api.MaintenanceSweepInterval)
+	maintenanceInterval := cmp.Or(boot.MaintenanceSweepInterval, usecases.MaintenanceSweepInterval)
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
 	runner.startJob(jobMaintenanceSweep, func() {
-		api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
+		usecases.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
 	})
 	runner.startJob(jobDeliveryResume, func() {
 		conversations.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.SettleDeliveries)

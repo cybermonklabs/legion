@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -145,7 +146,7 @@ func TestTheFirstPartOfTheRoundTripCorpusHoldsItsRepliesAndWordingsAtACut(t *tes
 	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+corpus.ask))
 	apitest.RequireSeedCount(t, "long-ask replies", len(read.Replies), 1000)
 	apitest.RequireSeedCount(t, "long-ask edits", len(read.Edits), 1000)
-	comments := apitest.RoundTripSeedRead[core.CommentReadForTest](t, handler, at("/api/v1/comments/"+corpus.comment))
+	comments := apitest.RoundTripSeedRead[conversationkit.CommentReadForTest](t, handler, at("/api/v1/comments/"+corpus.comment))
 	apitest.RequireSeedCount(t, "comment thread replies", len(comments.Replies), 1000)
 }
 

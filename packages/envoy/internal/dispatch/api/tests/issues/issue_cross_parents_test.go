@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,10 +61,10 @@ func TestEveryCutRootIsAnIssueWhoseParentIsInAnotherProject(t *testing.T) {
 	if roots == 0 {
 		t.Fatal("no reader of the cut chains has a cut root, so the tree decides nothing")
 	}
-	scans := planScansOfIssues(t, database, `select key from issues c where `+core.IssueCrossParentSQLForTest("c"), nil,
+	scans := planScansOfIssues(t, database, `select key from issues c where `+apiissues.IssueCrossParentSQLForTest("c"), nil,
 		"set local enable_seqscan = off", "set local enable_bitmapscan = off")
 	if !slices.Equal(scans, []string{"issues_cross_parents"}) {
-		t.Errorf("a read of issues where %s reads %v, want issues_cross_parents alone: the index's predicate and the statement's differ", core.IssueCrossParentSQLForTest("c"), scans)
+		t.Errorf("a read of issues where %s reads %v, want issues_cross_parents alone: the index's predicate and the statement's differ", apiissues.IssueCrossParentSQLForTest("c"), scans)
 	}
 }
 
@@ -98,7 +99,7 @@ func cutRootsReadTheCrossParentsIndex(t *testing.T, profile issuelistseed.Profil
 	var hidden string
 	if err := database.Pool.QueryRow(t.Context(), `
 		select split_part(parent_key, '-', 1) from issues
-		where `+core.IssueCrossParentSQLForTest("issues")+`
+		where `+apiissues.IssueCrossParentSQLForTest("issues")+`
 		group by 1 order by count(*) desc, 1 limit 1`).Scan(&hidden); err != nil {
 		t.Fatalf("read the project the most issues of other projects hang under: %v", err)
 	}
@@ -155,7 +156,7 @@ func hiddenOf(t *testing.T, database *store.Store, sees map[string]bool) []strin
 }
 
 func cutRootsStatement() string {
-	return `with recursive ` + strings.ReplaceAll(core.V2CutRootsForTest, "$19", "$1") + ` select key from v2_cut_roots order by key`
+	return `with recursive ` + strings.ReplaceAll(apiissues.V2CutRootsForTest, "$19", "$1") + ` select key from v2_cut_roots order by key`
 }
 
 func resolveCutRootReader(t *testing.T, database *store.Store, login string) model.Viewer {

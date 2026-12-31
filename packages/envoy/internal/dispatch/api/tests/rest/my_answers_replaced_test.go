@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -99,10 +100,10 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 		&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
 	}, func() error {
 		listed := displaymodel.MyAnswerRow{MyAnswerItem: row.MyAnswerItem}
-		listed.EditedAt, listed.WaitingOnPerson, listed.Root = apiform.TimestampPtr(editedAt), core.DerefForTest(person), core.DerefForTest(root)
+		listed.EditedAt, listed.WaitingOnPerson, listed.Root = apiform.TimestampPtr(editedAt), documentkit.DerefForTest(person), documentkit.DerefForTest(root)
 		listed.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 		if issueKey != nil {
-			listed.Owner.Issue, listed.Project = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}, core.DerefForTest(issueProject)
+			listed.Owner.Issue, listed.Project = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}, documentkit.DerefForTest(issueProject)
 		} else {
 			listed.Owner.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
 		}

@@ -55,7 +55,7 @@ func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 	return s.recordSessionUse(ctx, use)
 }
 
-func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
+func (s *Server) WriteAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
 	NoteActorSession(r, session, supplied)
 	return s.recordNamedSession(r.Context(), caller, session)
 }

@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -46,7 +46,7 @@ func TestTheMaintenancePassInstallsTheWriteCountsTriggersOnceNoLockHoldsThem(t *
 
 	passCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	api.MaintenancePassForTest(passCtx, database.Pool)
+	usecases.MaintenancePassForTest(passCtx, database.Pool)
 	if passCtx.Err() != nil {
 		t.Fatal("a maintenance pass behind a holder of embeddings did not end within ten seconds")
 	}
@@ -61,12 +61,12 @@ func TestTheMaintenancePassInstallsTheWriteCountsTriggersOnceNoLockHoldsThem(t *
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	api.MaintenancePassForTest(ctx, database.Pool)
+	usecases.MaintenancePassForTest(ctx, database.Pool)
 	start, installed, err := store.EmbeddingsWriteCountsTriggersInstalled(ctx, database.Pool)
 	if err != nil || !installed || start.IsZero() {
 		t.Fatalf("after a pass with no holder, the triggers are installed: %t at %s, %v; want true with a coverage start", installed, start, err)
 	}
-	api.MaintenancePassForTest(ctx, database.Pool)
+	usecases.MaintenancePassForTest(ctx, database.Pool)
 	if again, _, err := store.EmbeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || !again.Equal(start) {
 		t.Fatalf("after a third pass the coverage start is %s, %v; want %s", again, err, start)
 	}

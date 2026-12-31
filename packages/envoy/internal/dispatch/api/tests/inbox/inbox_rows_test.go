@@ -13,7 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -80,26 +82,26 @@ func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
 		for _, item := range readUnifiedInboxAs(t, handler, "alice", "").Items {
 			switch {
 			case item.Ask != nil && item.Ask.ID == askID:
-				got["unified ask"] = core.DerefForTest(item.Ask.Issue.Status)
+				got["unified ask"] = documentkit.DerefForTest(item.Ask.Issue.Status)
 			case item.Thread != nil && item.Thread.ThreadID == root.ID:
-				got["unified thread"] = core.DerefForTest(item.Thread.IssueStatus)
+				got["unified thread"] = documentkit.DerefForTest(item.Thread.IssueStatus)
 			}
 		}
-		got["reply"] = core.DerefForTest(apitest.ThreadRowV2(t, apitest.GetMyThreadsV2(t, handler, "alice", ""), root.ID).IssueStatus)
+		got["reply"] = documentkit.DerefForTest(apitest.ThreadRowV2(t, apitest.GetMyThreadsV2(t, handler, "alice", ""), root.ID).IssueStatus)
 		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if listed.Code != http.StatusOK {
 			t.Fatalf("inbox: status=%d body=%s", listed.Code, listed.Body.String())
 		}
-		for _, ask := range apitest.DecodeBody[[]core.InboxAskForTest](t, listed) {
+		for _, ask := range apitest.DecodeBody[[]inbox.InboxAskForTest](t, listed) {
 			if ask.ID == askID {
-				got["v1 ask"] = core.DerefForTest(ask.Issue.Status)
+				got["v1 ask"] = documentkit.DerefForTest(ask.Issue.Status)
 			}
 		}
 		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID, nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read ask: status=%d body=%s", read.Code, read.Body.String())
 		}
-		got["v2 ask"] = core.DerefForTest(apitest.DecodeBody[displaymodel.AskV2](t, read).Issue.Status)
+		got["v2 ask"] = documentkit.DerefForTest(apitest.DecodeBody[displaymodel.AskV2](t, read).Issue.Status)
 		want := map[string]string{"unified ask": status, "unified thread": status, "reply": status, "v1 ask": status, "v2 ask": status}
 		if !maps.Equal(got, want) {
 			t.Fatalf("issue status on the rows = %v, want %v", got, want)
@@ -218,7 +220,7 @@ func TestAgentStateStillCountsAnAcceptedSendsUnreadReply(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read alice's mark on s1: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if got := apitest.DecodeBody[core.MarkV2ForTest](t, read).UnreadReplies; got == nil || *got != 1 {
+	if got := apitest.DecodeBody[inbox.MarkV2ForTest](t, read).UnreadReplies; got == nil || *got != 1 {
 		t.Fatalf("the mark on s1 is %s, want 1 unread reply: the badge still counts an accepted Send's reply", read.Body.String())
 	}
 	if page := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=agent"); apitest.ThreadsTotalV2(t, page) != 1 || len(page.Items) != 1 || page.Items[0].ThreadID != root.ID {

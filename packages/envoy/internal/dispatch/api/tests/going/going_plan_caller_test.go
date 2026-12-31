@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -212,7 +213,7 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 			} else {
 				planner, run := w.PlannerClaims(t, time.Hour)
 				end()
-				core.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
+				going.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
 			}
 			w.Unchanged(t, before)
 			var state, reason, row string
@@ -225,7 +226,7 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 			}
 			wantState, wantReason := "failed", apicode.AgentWriteNotApproved.FrameName()
 			if tc.browser {
-				wantState, wantReason = "stopped", core.GoingGrantSessionEndedForTest
+				wantState, wantReason = "stopped", going.GoingGrantSessionEndedForTest
 			}
 			if state != wantState || !strings.HasPrefix(reason, wantReason) || row != "approved" || landings != 0 {
 				t.Fatalf("the run is %s %q, its change %s with %d landings; want it %s %s, the change unwritten",
@@ -244,8 +245,8 @@ func TestARowCheckTellsAnApprovalTheIssuerCannotConfirmFromAnEndedSignIn(t *test
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	run := strings.TrimPrefix(w.ApproveClose(t, issue), apitest.CommandBarRuns+"/")
 	check := func() *apirefusal.AgentRefusal {
-		if err := core.ServerConfirmGoingApprovalForTest(w.Server.Server, ctx, w.Db.Pool, run, 1, apitest.CommandWitnessAlice); err != nil {
-			return core.ServerGoingRowCheckRefusalForTest(w.Server.Server, run, "the reviewer's sign-in is no longer current", err)
+		if err := going.ServerConfirmGoingApprovalForTest(w.Server.Server, ctx, w.Db.Pool, run, 1, apitest.CommandWitnessAlice); err != nil {
+			return going.ServerGoingRowCheckRefusalForTest(w.Server.Server, run, "the reviewer's sign-in is no longer current", err)
 		}
 		return nil
 	}
@@ -282,7 +283,7 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", ""},
 		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", ""},
 		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed"},
-		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", core.GoingRowRefusedWordsForTest},
+		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", going.GoingRowRefusedWordsForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

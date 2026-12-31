@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -358,10 +359,10 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 		}
 		pr := timeline.PRs[index]
 		if pr.Priority == nil || *pr.Priority != "P0" {
-			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority %s, want P0 from M0", seed.Name(seed.M0c), cmp.Or(core.DerefForTest(pr.Priority), "none"))
+			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority %s, want P0 from M0", seed.Name(seed.M0c), cmp.Or(documentkit.DerefForTest(pr.Priority), "none"))
 		}
 		if pr.PriorityFrom == nil || *pr.PriorityFrom != seed.M0 {
-			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority_from %s, want %s", seed.Name(seed.M0c), seed.KeyName(core.DerefForTest(pr.PriorityFrom)), seed.Name(seed.M0))
+			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority_from %s, want %s", seed.Name(seed.M0c), seed.KeyName(documentkit.DerefForTest(pr.PriorityFrom)), seed.Name(seed.M0))
 		}
 		if counted := timeline.FacetCounts["priority"]["P0"]; counted != 1 {
 			t.Errorf("the delivery timeline's priority facet counts %d pull requests under P0 (%v), want acme/widgets#1, the pull request of %s", counted, timeline.FacetCounts["priority"], seed.Name(seed.M0c))

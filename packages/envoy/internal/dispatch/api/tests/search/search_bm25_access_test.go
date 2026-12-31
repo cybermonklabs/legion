@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -33,12 +34,12 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 		kinds            []string
 		rankedTitle      bool
 	}{
-		{"body", apitest.ProjectAccessWord, core.SearchListKeywordForTest, []string{"issue", "document", "comment", "ask", "message"}, false},
-		{"few titles", apitest.ProjectAccessWord, core.SearchListTitleForTest, []string{"issue", "document"}, false},
-		{"ranked titles", apitest.ProjectAccessWord, core.SearchListTitleForTest, []string{"issue", "document"}, true},
-		{"newest", "the -ferryboat", core.SearchListKeywordForTest, []string{"issue", "document", "comment", "ask", "message"}, false},
+		{"body", apitest.ProjectAccessWord, searchkit.SearchListKeywordForTest, []string{"issue", "document", "comment", "ask", "message"}, false},
+		{"few titles", apitest.ProjectAccessWord, searchkit.SearchListTitleForTest, []string{"issue", "document"}, false},
+		{"ranked titles", apitest.ProjectAccessWord, searchkit.SearchListTitleForTest, []string{"issue", "document"}, true},
+		{"newest", "the -ferryboat", searchkit.SearchListKeywordForTest, []string{"issue", "document", "comment", "ask", "message"}, false},
 	} {
-		for path := range core.SearchBM25PathsForTest {
+		for path := range searchkit.SearchBM25PathsForTest {
 			t.Run(fmt.Sprintf("%s on path %d", tc.name, path), func(t *testing.T) {
 				requireBM25ReadRejectsPrivate(t, f, document.ID, viewer, tc.text, tc.list, tc.kinds, tc.rankedTitle, path)
 			})
@@ -47,12 +48,12 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 }
 
 func requireBM25ReadRejectsPrivate(t *testing.T, f testserver.ProjectAccessFixture, document string, viewer model.Viewer,
-	text, list string, kinds []string, rankedTitle bool, path core.SearchBM25PathForTest,
+	text, list string, kinds []string, rankedTitle bool, path searchkit.SearchBM25PathForTest,
 ) {
 	t.Helper()
 	ctx := context.Background()
-	parameters := authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice")
-	statement := core.SearchStatementsBm25ReadForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))[path]
+	parameters := authorOnItsPath(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice")
+	statement := searchkit.SearchStatementsBm25ReadForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters))))[path]
 	if rankedTitle {
 		statement = rankedTitleScansAlone(t, statement, parameters, "issue", "document")
 	}
@@ -70,16 +71,16 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f testserver.ProjectAccessFixtu
 			private[document] = true
 		}
 		found := false
-		for i, id := range core.SearchBM25ReadIdsForTest(&control) {
-			if core.SearchBM25ReadListsForTest(&control)[i] == list && core.SearchBM25ReadKindsForTest(&control)[i] == kind && private[id] {
+		for i, id := range searchkit.SearchBM25ReadIdsForTest(&control) {
+			if searchkit.SearchBM25ReadListsForTest(&control)[i] == list && searchkit.SearchBM25ReadKindsForTest(&control)[i] == kind && private[id] {
 				found = true
 			}
 		}
 		if !found {
 			t.Errorf("control did not expose a private %s in %s", kind, list)
 		}
-		for i, id := range core.SearchBM25ReadIdsForTest(&got) {
-			if core.SearchBM25ReadListsForTest(&got)[i] == list && core.SearchBM25ReadKindsForTest(&got)[i] == kind && private[id] {
+		for i, id := range searchkit.SearchBM25ReadIdsForTest(&got) {
+			if searchkit.SearchBM25ReadListsForTest(&got)[i] == list && searchkit.SearchBM25ReadKindsForTest(&got)[i] == kind && private[id] {
 				t.Errorf("read exposed private %s %s in %s", kind, id, list)
 			}
 		}
@@ -109,25 +110,25 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	}
 	kinds, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	for _, query := range []string{apitest.ProjectAccessWord, "the -ferryboat"} {
-		for path := range core.SearchBM25PathsForTest {
+		for path := range searchkit.SearchBM25PathsForTest {
 			t.Run(fmt.Sprintf("%s on path %d", query, path), func(t *testing.T) {
-				parameters := authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice")
-				statement := core.SearchStatementsBm25ReadForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))[path]
+				parameters := authorOnItsPath(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice")
+				statement := searchkit.SearchStatementsBm25ReadForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters))))[path]
 				requirePublicCommentKept(t, ctx, f, statement, path, parameters, publicComment)
 			})
 		}
 	}
 }
 
-func requirePublicCommentKept(t *testing.T, ctx context.Context, f testserver.ProjectAccessFixture, statement string, path core.SearchBM25PathForTest,
-	parameters core.SearchParametersForTest, publicComment string) {
+func requirePublicCommentKept(t *testing.T, ctx context.Context, f testserver.ProjectAccessFixture, statement string, path searchkit.SearchBM25PathForTest,
+	parameters searchkit.SearchParametersForTest, publicComment string) {
 	t.Helper()
 	without := bm25ReadWithoutOwnerFilter(t, statement)
 	control := bm25ReadAnswerOf(t, ctx, f.Database, without, path, parameters)
 	got := bm25ReadAnswerOf(t, ctx, f.Database, statement, path, parameters)
-	contains := func(read core.SearchBM25ReadForTest) bool {
-		for i, id := range core.SearchBM25ReadIdsForTest(&read) {
-			if core.SearchBM25ReadListsForTest(&read)[i] == core.SearchListKeywordForTest && core.SearchBM25ReadKindsForTest(&read)[i] == "comment" && id == publicComment {
+	contains := func(read searchkit.SearchBM25ReadForTest) bool {
+		for i, id := range searchkit.SearchBM25ReadIdsForTest(&read) {
+			if searchkit.SearchBM25ReadListsForTest(&read)[i] == searchkit.SearchListKeywordForTest && searchkit.SearchBM25ReadKindsForTest(&read)[i] == "comment" && id == publicComment {
 				return true
 			}
 		}
@@ -150,15 +151,15 @@ func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
 	}
-	p := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "VAULT-1", OwnKeys: []string{"VAULT-1"}, Limit: core.SearchDefaultLimitForTest,
+	p := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "VAULT-1", OwnKeys: []string{"VAULT-1"}, Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
-	statement := core.SearchStatementsKeywordForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&p))))
-	predicate := core.SearchProjectScopeOfReadableForTest(core.SearchOneProjectForTest, "i.project_key")
+	statement := searchkit.SearchStatementsKeywordForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&p))))
+	predicate := searchkit.SearchProjectScopeOfReadableForTest(searchkit.SearchOneProjectForTest, "i.project_key")
 	if !strings.Contains(statement, predicate) {
 		t.Fatal("named-key statement has no access predicate for the control to remove")
 	}
 	var counted int64
-	arguments := core.SearchBM25StatementArgumentsForTest(core.SearchQueryArgumentsForTest(ctx, p), *core.NewSearchBM25ReadForTest(core.SearchBM25ReadFieldsForTest{Matched: &counted}), true)
+	arguments := searchkit.SearchBM25StatementArgumentsForTest(searchkit.SearchQueryArgumentsForTest(ctx, p), *searchkit.NewSearchBM25ReadForTest(core.SearchBM25ReadFieldsForTest{Matched: &counted}), true)
 	control := apitest.ReadStatementAnswer(t, ctx, f.Database, strings.Replace(statement, predicate, "true", 1), arguments, nil)
 	if !slices.Contains(control.Items, "issue/VAULT-1") {
 		t.Fatalf("control did not expose VAULT-1: %v", control.Items)

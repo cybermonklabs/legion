@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
@@ -50,7 +51,7 @@ func TestTheThirdPartOfTheRoundTripCorpusHoldsTheLongAsksAnswers(t *testing.T) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheFirstPartOfTheRoundTripCorpusHoldsTheCommentThread(t *testing.T) {
 	handler, corpus := openRoundTripPart(t, 1)
-	comments := apitest.RoundTripSeedRead[core.CommentReadForTest](t, handler, "/api/v1/comments/"+corpus.comment)
+	comments := apitest.RoundTripSeedRead[conversationkit.CommentReadForTest](t, handler, "/api/v1/comments/"+corpus.comment)
 	apitest.RequireSeedCount(t, "comment thread replies", len(comments.Replies), 1000)
 }
 

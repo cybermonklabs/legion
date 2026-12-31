@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -53,15 +54,15 @@ func TestASearchFindsATitleWordWrittenBetweenSlashes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := testserver.ReadBM25ForTest(ctx, tx, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: q, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), time.Minute)
+	read, err := testserver.ReadBM25ForTest(ctx, tx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), time.Minute)
 	_ = tx.Rollback(ctx)
 	if err != nil {
 		t.Fatalf("read %q: %v", q, err)
 	}
 	var titled []string
-	for i := range core.SearchBM25ReadIdsForTest(&read) {
-		if core.SearchBM25ReadListsForTest(&read)[i] == core.SearchListTitleForTest {
-			titled = append(titled, core.SearchBM25ReadKindsForTest(&read)[i]+"/"+core.SearchBM25ReadIdsForTest(&read)[i])
+	for i := range searchkit.SearchBM25ReadIdsForTest(&read) {
+		if searchkit.SearchBM25ReadListsForTest(&read)[i] == searchkit.SearchListTitleForTest {
+			titled = append(titled, searchkit.SearchBM25ReadKindsForTest(&read)[i]+"/"+searchkit.SearchBM25ReadIdsForTest(&read)[i])
 		}
 	}
 	if !slices.Equal(titled, []string{"issue/" + spec.Key}) {
@@ -87,19 +88,19 @@ func slashTitleLists(t *testing.T, database *store.Store, q string, builtin bool
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: q, Limit: core.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	(*core.SearchParametersBuiltinForTest(&parameters)) = builtin
+	(*searchkit.SearchParametersBuiltinForTest(&parameters)) = builtin
 	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
 	if err != nil {
 		t.Fatalf("read %q (built-in %v): %v", q, builtin, err)
 	}
-	for i := range core.SearchBM25ReadIdsForTest(&read) {
-		switch core.SearchBM25ReadListsForTest(&read)[i] {
-		case core.SearchListTitleForTest:
-			titled = append(titled, core.SearchBM25ReadKindsForTest(&read)[i]+"/"+core.SearchBM25ReadIdsForTest(&read)[i])
-		case core.SearchListKeywordForTest:
-			keyword = append(keyword, core.SearchBM25ReadKindsForTest(&read)[i]+"/"+core.SearchBM25ReadIdsForTest(&read)[i])
+	for i := range searchkit.SearchBM25ReadIdsForTest(&read) {
+		switch searchkit.SearchBM25ReadListsForTest(&read)[i] {
+		case searchkit.SearchListTitleForTest:
+			titled = append(titled, searchkit.SearchBM25ReadKindsForTest(&read)[i]+"/"+searchkit.SearchBM25ReadIdsForTest(&read)[i])
+		case searchkit.SearchListKeywordForTest:
+			keyword = append(keyword, searchkit.SearchBM25ReadKindsForTest(&read)[i]+"/"+searchkit.SearchBM25ReadIdsForTest(&read)[i])
 		}
 	}
 	return titled, keyword
@@ -204,18 +205,18 @@ func TestAWordBetweenSlashesFindsNoTitleItsReaderMayNotRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: q, Limit: core.SearchDefaultLimitForTest,
+			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimitForTest,
 				Who: model.Actor{Kind: "user", ID: reader.login}, Viewer: viewer})
-			(*core.SearchParametersBuiltinForTest(&parameters)) = builtin
+			(*searchkit.SearchParametersBuiltinForTest(&parameters)) = builtin
 			read, err := testserver.ReadBM25ForTest(t.Context(), tx, parameters, time.Minute)
 			_ = tx.Rollback(t.Context())
 			if err != nil {
 				t.Fatalf("read %q as %s (built-in %v): %v", q, reader.login, builtin, err)
 			}
 			var titled []string
-			for i := range core.SearchBM25ReadIdsForTest(&read) {
-				if core.SearchBM25ReadListsForTest(&read)[i] == core.SearchListTitleForTest {
-					titled = append(titled, core.SearchBM25ReadKindsForTest(&read)[i]+"/"+core.SearchBM25ReadIdsForTest(&read)[i])
+			for i := range searchkit.SearchBM25ReadIdsForTest(&read) {
+				if searchkit.SearchBM25ReadListsForTest(&read)[i] == searchkit.SearchListTitleForTest {
+					titled = append(titled, searchkit.SearchBM25ReadKindsForTest(&read)[i]+"/"+searchkit.SearchBM25ReadIdsForTest(&read)[i])
 				}
 			}
 			slices.Sort(titled)

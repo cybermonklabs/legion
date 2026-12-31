@@ -10,17 +10,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func contentReviews(t *testing.T, handler http.Handler, id string) []core.ArtifactReviewRead {
+func contentReviews(t *testing.T, handler http.Handler, id string) []documentkit.ArtifactReviewRead {
 	t.Helper()
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id+"/reviews", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("reviews: %d %s", read.Code, read.Body)
 	}
-	return apitest.DecodeBody[[]core.ArtifactReviewRead](t, read)
+	return apitest.DecodeBody[[]documentkit.ArtifactReviewRead](t, read)
 }
 
 func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
@@ -40,7 +42,7 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("read: %d %s", read.Code, read.Body)
 		}
-		artifact := apitest.DecodeBody[core.ArtifactRead](t, read)
+		artifact := apitest.DecodeBody[documentkit.ArtifactRead](t, read)
 		approval := artifact.Approval
 		if approval == nil || approval.State != state || approval.ContentSHA256 == nil || *approval.ContentSHA256 != h1 || approval.ContentSHA256Source == nil || *approval.ContentSHA256Source != "insert" {
 			t.Fatalf("approval = %#v", approval)
@@ -49,7 +51,7 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("version: %d %s", read.Code, read.Body)
 		}
-		got := apitest.DecodeBody[core.ArtifactVersionText](t, read)
+		got := apitest.DecodeBody[documents.ArtifactVersionText](t, read)
 		if got.SHA256 == nil || *got.SHA256 != hash {
 			t.Fatalf("version sha256 = %v, want %s", got.SHA256, hash)
 		}

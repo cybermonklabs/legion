@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -81,7 +81,7 @@ func (h backlogMoveHistory) Write(t testing.TB, random *rand.Rand, key, status s
 	move := func(seq int, to string, mover bool, changed ...string) {
 		current = to
 		add(seq, "issue.updated", seededIssuePayload(t, to, changed...), mover)
-		if slices.Contains(core.PriorityBacklogStatusesForTest, to) {
+		if slices.Contains(apiMoveIssues.PriorityBacklogStatusesForTest, to) {
 			login := backlogMoveOtherLogin
 			if mover {
 				login = backlogMoveMoverLogin
@@ -181,7 +181,7 @@ func seedBacklogMoveCorpus(t *testing.T) backlogMoveCorpus {
 		return key
 	}
 	backlogStatus := func(index int) string {
-		return core.PriorityBacklogStatusesForTest[index%len(core.PriorityBacklogStatusesForTest)]
+		return apiMoveIssues.PriorityBacklogStatusesForTest[index%len(apiMoveIssues.PriorityBacklogStatusesForTest)]
 	}
 
 	root := addIssue("todo", nil, backlogMoveHistory{events: 60, recorded: true}, backlogMoveFleetPriority)
@@ -235,7 +235,7 @@ func seedBacklogMoveCorpus(t *testing.T) backlogMoveCorpus {
 func (c backlogMoveCorpus) standingInBacklog() int {
 	listed := 0
 	for _, status := range c.statuses {
-		if slices.Contains(core.PriorityBacklogStatusesForTest, status) {
+		if slices.Contains(apiMoveIssues.PriorityBacklogStatusesForTest, status) {
 			listed++
 		}
 	}
@@ -493,7 +493,7 @@ func TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex(t *testing.T) {
 	movedListed := 0
 	for _, issue := range withIndex.Listing {
 		var want *backlogMove
-		if move, moved := corpus.moves[issue.Key]; moved && slices.Contains(core.PriorityBacklogStatusesForTest, issue.Status) {
+		if move, moved := corpus.moves[issue.Key]; moved && slices.Contains(apiMoveIssues.PriorityBacklogStatusesForTest, issue.Status) {
 			want = &move
 		}
 		if requireBacklogMoveCells(t, "the listing with ?moved=true", issue.Key, want, issue.MovedAt, issue.MovedBy) {

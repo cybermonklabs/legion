@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -481,8 +482,8 @@ func TestAWriteThatCommitsInTimeAsksNothing(t *testing.T) {
 		open       time.Duration
 		statements int64
 	}{
-		{open: api.SignInCommitAgeForTest, statements: 3},
-		{open: api.SignInCommitAgeForTest + time.Nanosecond, statements: 5},
+		{open: usecases.SignInCommitAgeForTest, statements: 3},
+		{open: usecases.SignInCommitAgeForTest + time.Nanosecond, statements: 5},
 	} {
 		t.Run(row.open.String(), func(t *testing.T) {
 			t.Parallel()
@@ -523,7 +524,7 @@ func TestAWriteThatCommitsInTimeAsksNothing(t *testing.T) {
 func TestAWriteThatAsksNothingCommitsWithinARevocationsTime(t *testing.T) {
 	t.Parallel()
 	for name, latest := range map[string]time.Duration{
-		"a sign-in or a personal token": identity.IdentityCacheTTL + api.SignInCommitAgeForTest,
+		"a sign-in or a personal token": identity.IdentityCacheTTL + usecases.SignInCommitAgeForTest,
 		"a broker token":                oauthwire.MaxValidFor + access.DefaultCredentialCheckForTest,
 	} {
 		if latest >= apitest.RevokedWithin {

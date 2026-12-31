@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -134,7 +136,7 @@ func (s *Server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	answer, refusal, err := s.takeParentApproval(r.Context(), r.PathValue("key"), core.Deref(actor.Project), recorded, input)
+	answer, refusal, err := s.takeParentApproval(r.Context(), r.PathValue("key"), documentkit.Deref(actor.Project), recorded, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -192,7 +194,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key, project string, ac
 			if target.kind == "requirement" {
 				childDoc, err = parentApprovalSpec(ctx, tx, key)
 			} else {
-				childDoc, _, err = s.VerificationDocument(ctx, tx, key, "")
+				childDoc, _, err = checkkit.Of(s.Server).VerificationDocument(ctx, tx, key, "")
 			}
 			if err != nil {
 				return parentJudgment{}, err
@@ -203,7 +205,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key, project string, ac
 				}
 				continue
 			}
-			latest, err := core.SettledVersionNumber(ctx, tx, childDoc.ID)
+			latest, err := documentkit.SettledVersionNumber(ctx, tx, childDoc.ID)
 			if err != nil {
 				return parentJudgment{}, err
 			}
@@ -236,7 +238,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key, project string, ac
 				if target.kind == "requirement" {
 					parentDoc, err = parentApprovalSpec(ctx, tx, parent)
 				} else {
-					parentDoc, _, err = s.VerificationDocument(ctx, tx, parent, "")
+					parentDoc, _, err = checkkit.Of(s.Server).VerificationDocument(ctx, tx, parent, "")
 				}
 				if err != nil {
 					return parentJudgment{}, err

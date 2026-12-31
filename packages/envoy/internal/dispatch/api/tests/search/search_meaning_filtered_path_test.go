@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,7 +40,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			code := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: count})
 			w.requireAnswer(t, code, w.exactCodeAnswer(kind, project, filter), "")
 			walked := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: count - 1})
-			w.requireAnswer(t, walked, w.countedAnswer(kind, project, filter, count-1), core.SearchCauseFilterBudget)
+			w.requireAnswer(t, walked, w.countedAnswer(kind, project, filter, count-1), searchkit.SearchCauseFilterBudget)
 			requireFilteredDifference(t, code, walked)
 		})
 	})
@@ -48,7 +49,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 		w := newFilteredWorld(t)
 		eachFiltered(t, filteredFilters, every, func(t *testing.T, kind string, filter filteredFilter, project string) {
 			walked := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
-			w.requireAnswer(t, walked, w.walkAnswer(kind, project, filter), core.SearchCauseFilterBudget)
+			w.requireAnswer(t, walked, w.walkAnswer(kind, project, filter), searchkit.SearchCauseFilterBudget)
 			if beyond := w.row(t, kind, filteredFar, 7).label(); !slices.Contains(walked.named, beyond) {
 				t.Errorf("%s answered %v, without %s, which passes past the walk's depth nearest rows", walked.what, walked.named, beyond)
 			}
@@ -62,7 +63,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 		w := newFilteredWorld(t)
 		eachFiltered(t, filteredFilters, every, func(t *testing.T, kind string, filter filteredFilter, project string) {
 			got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
-			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), core.SearchCauseFilterBudget)
+			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), searchkit.SearchCauseFilterBudget)
 			if missed := w.row(t, kind, filteredFar, filteredFarFrom).label(); slices.Contains(got.named, missed) {
 				t.Errorf("%s answered %s, a passing row its first graph search does not reach", got.what, missed)
 			}
@@ -76,7 +77,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			rank := func(keywordsOnly bool, degraded string) float64 {
 				t.Helper()
 				running := w.prepare(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
-				(*core.SearchParametersTextForTest(&running.parameters)), (*core.SearchParametersKeywordsOnlyForTest(&running.parameters)) = missed.marker, keywordsOnly
+				(*searchkit.SearchParametersTextForTest(&running.parameters)), (*searchkit.SearchParametersKeywordsOnlyForTest(&running.parameters)) = missed.marker, keywordsOnly
 				w.launch(t.Context(), running)
 				ran := testwait.Receive(t, "the search for "+missed.marker, running.answered)
 				api.ServerDetachedForTest(w.served).Wait()
@@ -105,7 +106,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 				t.Fatalf("FNEAR's %s slice passes %d rows, want more than T %d and fewer than the depth %d", kind, count, exact, filteredDepth)
 			}
 			got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: exact})
-			cause := core.SearchCauseFilterBudget
+			cause := searchkit.SearchCauseFilterBudget
 			if project == filteredNear {
 				cause = ""
 			}
@@ -155,15 +156,15 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 					kind, len(walked), slices.Contains(walked, changed), counted)
 			}
 			got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
-			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), core.SearchCauseFilterBudget)
+			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), searchkit.SearchCauseFilterBudget)
 			var indexed bool
 			if err := w.database.Pool.QueryRow(t.Context(), `select written_at < $3 and search @@ plainto_tsquery('english', $2)
 				from search_items where kind = $1 and id = $4`, kind, changed.marker, since, changed.id).Scan(&indexed); err != nil || !indexed {
 				t.Fatalf("the edited %s has no older indexed word match: %t, %v", kind, indexed, err)
 			}
 			running := w.prepare(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
-			(*core.SearchParametersTextForTest(&running.parameters)) = changed.marker
-			(*core.SearchParametersSinceForTest(&running.parameters)) = &since
+			(*searchkit.SearchParametersTextForTest(&running.parameters)) = changed.marker
+			(*searchkit.SearchParametersSinceForTest(&running.parameters)) = &since
 			w.served.MeaningVectorExactWindows = filteredAmpleRows
 			w.launch(t.Context(), running)
 			ran := testwait.Receive(t, "the search for the edited "+kind, running.answered)
@@ -189,7 +190,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 				t.Fatalf("FNEAR's %s walk hands up %v, not every row a pass could count, %v", kind, walked, code)
 			}
 			got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: w.count(kind, filteredFar, filter), rows: 1})
-			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), core.SearchCauseFilterBudget)
+			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), searchkit.SearchCauseFilterBudget)
 			requireFilteredPass(t, got, kind, core.MeaningFilteredRowBoundForTest)
 		})
 	})
@@ -210,7 +211,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 		t.Run("with the index missing", func(t *testing.T) {
 			eachFiltered(t, filteredFilters, projects, func(t *testing.T, kind string, filter filteredFilter, project string) {
 				got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: w.count(kind, filteredFar, filter)})
-				w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), core.SearchCauseFilterBudget)
+				w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), searchkit.SearchCauseFilterBudget)
 				requireFilteredPass(t, got, kind, core.MeaningFilteredIndexesMissingForTest)
 			})
 		})
@@ -256,27 +257,27 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			return "public." + store.MeaningGraphName("meaning_vectors_p_"+strings.ToLower(filteredFar), kind)
 		}
 		for _, state := range []struct{ name, cause string }{
-			{"its graph dropped", core.SearchCauseGraphMissing},
-			{"its graph not recorded warm", core.SearchCauseGraphCold},
-			{"its graph swapped by a rebuild", core.SearchCauseGraphHeld},
+			{"its graph dropped", searchkit.SearchCauseGraphMissing},
+			{"its graph not recorded warm", searchkit.SearchCauseGraphCold},
+			{"its graph swapped by a rebuild", searchkit.SearchCauseGraphHeld},
 		} {
 			t.Run(state.name, func(t *testing.T) {
 				t.Parallel()
 				w := newFilteredWorld(t)
 				switch state.cause {
-				case core.SearchCauseGraphMissing:
+				case searchkit.SearchCauseGraphMissing:
 					apitest.SeedExec(t, w.database, "drop FFAR's document and comment graphs", `drop index `+graph("document")+`, `+graph("comment"))
-				case core.SearchCauseGraphCold:
+				case searchkit.SearchCauseGraphCold:
 					apitest.SeedExec(t, w.database, "forget FFAR's document and comment graphs were read",
 						`delete from public.meaning_vectors_residency where graph_oid in (to_regclass($1), to_regclass($2))`, graph("document"), graph("comment"))
-				case core.SearchCauseGraphHeld:
+				case searchkit.SearchCauseGraphHeld:
 					w.served.MeaningArmsInline = true
 				}
 				author := filteredFilters[slices.IndexFunc(filteredFilters, func(filter filteredFilter) bool { return filter.name == "author" })]
 				eachFiltered(t, []filteredFilter{author}, every, func(t *testing.T, kind string, filter filteredFilter, project string) {
 					search := func(exact int64) filteredResult {
 						of := filteredSearchOf{kind: kind, filter: filter, project: project, exact: exact}
-						if state.cause != core.SearchCauseGraphHeld {
+						if state.cause != searchkit.SearchCauseGraphHeld {
 							return w.search(t, of)
 						}
 						got := w.searchHeld(t, of, func(answered <-chan filteredRan) (drive, finish func()) {

@@ -22,6 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -291,14 +294,14 @@ func (s *roundTripSeed) Finish(t *testing.T, handler http.Handler, database *sto
 	return c
 }
 
-func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) (askroutes.AskRead, core.CommentReadForTest) {
+func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) (askroutes.AskRead, conversationkit.CommentReadForTest) {
 	t.Helper()
 	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+c.ask))
 	apitest.RequireSeedCount(t, "long-ask replies", len(read.Replies), n)
 	apitest.RequireSeedCount(t, "long-ask edits", len(read.Edits), n)
 	apitest.RequireSeedCount(t, "long-ask answers", len(read.Answers), n)
 	requireRoundTripListedAsksHold(t, handler, c, n, at)
-	comments := apitest.RoundTripSeedRead[core.CommentReadForTest](t, handler, at("/api/v1/comments/"+c.comment))
+	comments := apitest.RoundTripSeedRead[conversationkit.CommentReadForTest](t, handler, at("/api/v1/comments/"+c.comment))
 	apitest.RequireSeedCount(t, "comment thread replies", len(comments.Replies), n)
 	for _, reply := range slices.Concat(read.Replies, comments.Replies) {
 		if len(reply.Deliveries) != 1 || reply.Deliveries[0].FirstTriedAt == nil || reply.Deliveries[0].StoppedAt == nil {
@@ -375,7 +378,7 @@ func requireRoundTripListedAsksHold(t *testing.T, handler http.Handler, c thread
 
 func requireRoundTripInboxHolds(t *testing.T, handler http.Handler, n int, at func(path string) string) {
 	t.Helper()
-	inbox := apitest.RoundTripSeedRead[[]core.InboxAskForTest](t, handler, at("/api/v1/inbox?project=RINB"))
+	inbox := apitest.RoundTripSeedRead[[]inbox.InboxAskForTest](t, handler, at("/api/v1/inbox?project=RINB"))
 	apitest.RequireSeedCount(t, "open Inbox asks", len(inbox), n)
 	for _, ask := range inbox {
 		apitest.RequireSeedCount(t, "replies in Inbox ask "+ask.ID, len(ask.Thread.Replies), 2)
@@ -390,7 +393,7 @@ func seedDocumentAskAlone(t *testing.T, handler http.Handler, question string) {
 	createRoundTripAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": question, "actor": apitest.SessionActor(), "anchor": map[string]any{"artifact": document.ID, "quote": "No issue."},
 	})
-	inbox := apitest.RoundTripSeedRead[[]core.InboxAskForTest](t, handler, "/api/v1/inbox?project=RDOC")
+	inbox := apitest.RoundTripSeedRead[[]inbox.InboxAskForTest](t, handler, "/api/v1/inbox?project=RDOC")
 	apitest.RequireSeedCount(t, "RDOC Inbox asks", len(inbox), 1)
 	if inbox[0].Issue != nil || len(inbox[0].Thread.Replies) != 0 {
 		t.Fatalf("RDOC's Inbox ask has issue %+v and %d replies, want none of either", inbox[0].Issue, len(inbox[0].Thread.Replies))
@@ -617,7 +620,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 		t.Fatalf("read the routed ask without replies: %d %s", emptyResponse.Code, emptyResponse.Body.String())
 	}
 	emptyRead := apitest.DecodeBody[askroutes.AskRead](t, emptyResponse)
-	if core.DerefForTest(emptyRead.RouteStatus) != "live" || core.DerefForTest(emptyRead.RouteHolder) != "s1" || len(emptyRead.Replies) != 0 {
+	if documentkit.DerefForTest(emptyRead.RouteStatus) != "live" || documentkit.DerefForTest(emptyRead.RouteHolder) != "s1" || len(emptyRead.Replies) != 0 {
 		t.Fatalf("routed ask without replies: reach=%+v replies=%+v", emptyRead.AskReach, emptyRead.Replies)
 	}
 	requireReadStages(t, measureRead(t, names, descriptions, emptySent),
@@ -638,7 +641,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	testserver.SettledCommentDeliveries(t, database, comment.ID)
 	target := "/api/v1/asks/" + askID
 	warm := apitest.RoundTripSeedRead[askroutes.AskRead](t, unrecorded, target)
-	if core.DerefForTest(warm.RouteStatus) != "live" || len(warm.Replies) != 1 || len(warm.Replies[0].Mentions) == 0 || len(warm.Replies[0].Deliveries) == 0 {
+	if documentkit.DerefForTest(warm.RouteStatus) != "live" || len(warm.Replies) != 1 || len(warm.Replies[0].Mentions) == 0 || len(warm.Replies[0].Deliveries) == 0 {
 		t.Fatalf("the routed ask needs a fresh live roster, a reply, a mention and a delivery: reach=%+v replies=%+v", warm.AskReach, warm.Replies)
 	}
 	unknown := apitest.DispatchRequest(t, noListener, http.MethodGet, target, nil, "alice")
@@ -675,7 +678,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 				t.Errorf("stage statements after a refused roster = %v, want %v; exchanges: %v", measurement.stages, stagesAfterARefusal, measurement.exchanges)
 			}
 			if roster == "fresh roster" {
-				if got := apitest.DecodeBody[testserver.AskReachRead](t, response); core.DerefForTest(got.RouteStatus) != "live" || core.DerefForTest(got.RouteHolder) != "s1" {
+				if got := apitest.DecodeBody[testserver.AskReachRead](t, response); documentkit.DerefForTest(got.RouteStatus) != "live" || documentkit.DerefForTest(got.RouteHolder) != "s1" {
 					t.Errorf("fresh roster answered %v, want live s1", got)
 				}
 				live = len(read.Trips)

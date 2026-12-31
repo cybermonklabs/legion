@@ -37,6 +37,9 @@ var ErrSweepCutoff = errors.New("the sweep pass reached its cutoff")
 
 type ownTimeError struct{ error }
 
+// ownTime marks an error of a step that a sweep gave its own time, so the sweep's cutoff does not hide it.
+func OwnTime(err error) error { return ownTimeError{err} }
+
 func (e ownTimeError) Unwrap() error { return e.error }
 
 func SweepPassError(ctx context.Context, err error) error {

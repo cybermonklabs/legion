@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,7 +29,7 @@ func (s *Server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 	ctx, cancel := s.Clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
 	var references refs.References
-	err := s.InSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
+	err := graphkit.Of(s.Server).InSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
 		var err error
 		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.Clock(), started: started, bound: bound}, who, issueKey, s.Deps.Origins)
 		return err

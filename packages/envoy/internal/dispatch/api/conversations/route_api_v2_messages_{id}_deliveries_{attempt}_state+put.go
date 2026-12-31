@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -39,11 +40,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
 			"accepted": reflect.TypeFor[AcceptDeliveryStateInput](),
 		}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: core.AcceptedDelivery{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: AcceptedDelivery{}},
 		Scope: core.ScopeSessionForAPI,
 		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, laterPostRefusal, deliveryMissingRefusal,
+			core.UndeclaredKeyRefusal, conversationkit.MessageMissingRefusal, laterPostRefusal, deliveryMissingRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},

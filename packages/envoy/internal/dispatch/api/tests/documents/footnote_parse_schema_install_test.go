@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
@@ -25,7 +25,7 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := core.FootnoteParseOfForTest(markdown, "document", true)
+	before := graphkit.FootnoteParseOfForTest(markdown, "document", true)
 	if len(before.Nested) == 0 {
 		t.Fatalf("before the install the parse of %q places no nested block, so the row proves nothing", markdown)
 	}
@@ -36,11 +36,11 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := core.NestedBlocksForTest(markdown, installed)
+	want := graphkit.NestedBlocksForTest(markdown, installed)
 	if slices.Equal(want, before.Nested) {
 		t.Fatalf("the install leaves the nested blocks of %q as they were, %v, so the row proves nothing", markdown, want)
 	}
-	if got := core.FootnoteParseOfForTest(markdown, "document", true).Nested; !slices.Equal(got, want) {
+	if got := graphkit.FootnoteParseOfForTest(markdown, "document", true).Nested; !slices.Equal(got, want) {
 		t.Errorf("after the install the parse places the nested blocks %v, want the installed schema's %v", got, want)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -72,7 +74,7 @@ func (s *Server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	withBody := slices.Contains(query.Include, "body")
-	columns := core.HandoffColumns
+	columns := legionkit.HandoffColumns
 	if withBody {
 		columns += ", body"
 	}
@@ -89,11 +91,11 @@ func (s *Server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	handoffs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (handoffV2, error) {
 		if !withBody {
-			summary, err := core.ScanHandoff(row)
+			summary, err := legionkit.ScanHandoff(row)
 			return handoffV2{HandoffSummary: summary}, err
 		}
 		var body string
-		summary, err := core.ScanHandoff(row, &body)
+		summary, err := legionkit.ScanHandoff(row, &body)
 		return handoffV2{HandoffSummary: summary, Body: &body}, err
 	})
 	if err != nil {
@@ -103,7 +105,7 @@ func (s *Server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 	if withBody && texttrees.Wanted(r) {
 		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
 			for index := range handoffs {
-				core.ShapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
+				documentkit.ShapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
 			}
 		})
 	}

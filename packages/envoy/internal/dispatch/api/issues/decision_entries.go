@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
@@ -389,16 +390,16 @@ func (s *Server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 		return nil, nil
 	}
 	var keys []decisionEntryNode
-	var texts map[decisionEntryNode]core.DrawnText
+	var texts map[decisionEntryNode]graphkit.DrawnText
 	for _, entry := range entries {
 		if entry.Document == nil || !strings.Contains(entry.Text, "[^") {
 			continue
 		}
 		if texts == nil {
-			texts = map[decisionEntryNode]core.DrawnText{}
+			texts = map[decisionEntryNode]graphkit.DrawnText{}
 		}
 		keys = append(keys, entry.Node)
-		texts[entry.Node] = core.DrawnText{
+		texts[entry.Node] = graphkit.DrawnText{
 			Block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
 			Text:  entry.Text,
 		}
@@ -406,8 +407,8 @@ func (s *Server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	var budget core.FootnoteDocuments
-	called, _, err := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
+	var budget graphkit.FootnoteDocuments
+	called, _, err := graphkit.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
 	budget.WarnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
 	return called, err
 }

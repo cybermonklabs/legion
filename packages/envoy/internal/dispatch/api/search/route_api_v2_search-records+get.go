@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -44,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
 			"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (wide, " +
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
-			strconv.Itoa(core.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
+			strconv.Itoa(searchkit.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 			"kind is missing, author, read from the items of the author the search names for each kind of which at most " +
 			strconv.Itoa(contracts.SearchKindDepth) + " match, and as narrow for any other, or builtin, matched in the text index over " +
@@ -56,7 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
 			"record an older build stored); a cold_dropped step, its outcome timed_out, holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
-			strconv.Itoa(core.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
+			strconv.Itoa(searchkit.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
 			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +
 			"held the process's extended-budget place, holds path besides (document or comment), its us the pass's " +
 			"time, and its outcome ok (a complete count), row_bound (it read past its row bound), timed_out (its " +
@@ -102,7 +103,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue keeps only the project of a number, and names none - only to a caller who sees that project " +
 			"where it keeps one, and only to a caller that is not a restricted member where it keeps none, and, " +
 			"once any project is private, only to the one who made it or to a caller who sees every " +
-			"project; and the record of a search of issues that answered a key directly (shape " + core.SearchShapeIssueKey +
+			"project; and the record of a search of issues that answered a key directly (shape " + searchkit.SearchShapeIssueKey +
 			") only to a caller who may see a project the key can name and " +
 			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
 			"beside the projects the search named, each project the key can name that projects does not list; " +
@@ -128,7 +129,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" (default " + strconv.Itoa(fallback) + ") and offset; total " +
 			"the exact count of the records the window and the filters keep, whatever the position. searched_at " +
 			"is when the search began, and its record is stored once it has answered, up to " +
-			core.SearchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
+			searchkit.SearchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
 			"should end that window at least the search's own time plus that long before now." +
 			" The response is {items, total, limit, offset}. A read-only token with a cut gets 403 " +
 			contracts.DispatchAsOfTokenNotServed + ".",

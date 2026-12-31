@@ -15,7 +15,8 @@ import (
 	"testing/iotest"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -239,7 +240,7 @@ func TestAKeyedUploadAnsweredBeforeItsBodyIsReadWholeIsNoLongerCounted(t *testin
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	part := api.KeyedBodyInMemoryForTest + 512<<10
+	part := requestkit.KeyedBodyInMemoryForTest + 512<<10
 	if _, err := writer.Write(whole[:part]); err != nil {
 		t.Fatal(err)
 	}

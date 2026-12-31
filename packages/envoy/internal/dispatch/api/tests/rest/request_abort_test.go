@@ -36,7 +36,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -280,7 +283,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		rig.release(t, holder)
 		answer := testwait.Receive(t, "the create past its near-copy check's bound to answer", answered)
 		apitest.RequireCreatedIssue(t, answer)
-		if check, want := testserver.CreatedSuggestions(t, answer).NearCopyCheck, core.NearCopyCheckNotMadeForTest(bound); check != want {
+		if check, want := testserver.CreatedSuggestions(t, answer).NearCopyCheck, graphkit.NearCopyCheckNotMadeForTest(bound); check != want {
 			t.Errorf("near_copy_check = %q, want %q", check, want)
 		}
 		requireRouteStatus(t, rig.logged.String()[from:], http.MethodPost, route, http.StatusCreated)
@@ -417,7 +420,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		if answer.Code != http.StatusCreated {
 			t.Fatalf("the detached upload answered %d %s, want 201 with its committed version", answer.Code, answer.Body.String())
 		}
-		uploaded := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, answer)
+		uploaded := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, answer)
 		var stored string
 		if err := rig.database.Pool.QueryRow(context.Background(),
 			`select convert_from(content, 'UTF8') from artifact_versions where artifact_id = $1 and number = $2`,
@@ -477,12 +480,12 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 		comment := apitest.CreateReferenceAPIComment(t, rig.handler, issue.Key, "See dispatch://CUTS/artifact/"+document.Slug+"#b-"+blocks[0].ID)
 		target := "/api/v1/references?" + url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}}.Encode()
 		node := document.RefKey + "#" + blocks[0].ID
-		excerptOf := func(t *testing.T, answer *httptest.ResponseRecorder) core.GraphExcerptReadForTest {
+		excerptOf := func(t *testing.T, answer *httptest.ResponseRecorder) graphkit.GraphExcerptReadForTest {
 			t.Helper()
 			var listed struct {
 				Edges []struct {
-					Node    model.GraphNode               `json:"node"`
-					Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
+					Node    model.GraphNode                   `json:"node"`
+					Excerpt *graphkit.GraphExcerptReadForTest `json:"excerpt"`
 				} `json:"edges"`
 			}
 			if err := json.Unmarshal(answer.Body.Bytes(), &listed); err != nil {
@@ -494,9 +497,9 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 				}
 			}
 			t.Fatalf("the references list %s lists no excerpt of %s", answer.Body.String(), node)
-			return core.GraphExcerptReadForTest{}
+			return graphkit.GraphExcerptReadForTest{}
 		}
-		requireCut := func(t *testing.T, name string, excerpt core.GraphExcerptReadForTest, hidden []int) {
+		requireCut := func(t *testing.T, name string, excerpt graphkit.GraphExcerptReadForTest, hidden []int) {
 			t.Helper()
 			if excerpt.Text != cut {
 				t.Fatalf("%s: the excerpt is %q, want the stored cut %q", name, excerpt.Text, cut)
@@ -650,7 +653,7 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 			return socket{
 				database: rig.Database, table: "artifacts", statement: "with current_viewer as materialized",
 				read: func() {
-					due := opened.Add(api.RoomReadIntervalForTest)
+					due := opened.Add(requestkit.RoomReadIntervalForTest)
 					apitest.AwaitArmedAt(t, fake, "the socket's first read of its project", due)
 					fake.Set(due)
 				},

@@ -33,13 +33,13 @@ type ServerSearchState struct {
 	MeaningFirstHelperOffShared bool                                                                   `json:"-" dispatch:"private"`
 	MeaningConn0OffShared       bool                                                                   `json:"-" dispatch:"private"`
 	AfterMeaningQueueLocks      func(ctx context.Context)                                              `json:"-" dispatch:"private"`
-	BeforeMeaningItem           func(ctx context.Context, item meaningItemSeen) []string               `json:"-" dispatch:"private"`
-	MeaningFilteredTuning       func(graph string, budget meaningFilteredBudget) meaningFilteredBudget `json:"-" dispatch:"private"`
-	MeaningFilteredSeen         func(event meaningFilteredEvent)                                       `json:"-" dispatch:"private"`
+	BeforeMeaningItem           func(ctx context.Context, item MeaningItemSeen) []string               `json:"-" dispatch:"private"`
+	MeaningFilteredTuning       func(graph string, budget MeaningFilteredBudget) MeaningFilteredBudget `json:"-" dispatch:"private"`
+	MeaningFilteredSeen         func(event MeaningFilteredEvent)                                       `json:"-" dispatch:"private"`
 	MeaningItemRewrite          func(sql string) string                                                `json:"-" dispatch:"private"`
 	MeaningColdUnderTimeLeft    bool                                                                   `json:"-" dispatch:"private"`
 	MeaningMissingLeftOut       bool                                                                   `json:"-" dispatch:"private"`
-	MeaningSlots                meaningSlots                                                           `json:"-" dispatch:"private"`
+	MeaningSlots                MeaningSlots                                                           `json:"-" dispatch:"private"`
 	MeaningSlotsOnce            sync.Once                                                              `json:"-" dispatch:"private"`
 	SuggestionTimeout           time.Duration                                                          `json:"-" dispatch:"private"`
 	BeforeCrossProjectRead      func(ctx context.Context) error                                        `json:"-" dispatch:"private"`
@@ -60,4 +60,6 @@ type ServerSearchState struct {
 	SearchReadSettled           atomic.Pointer[store.SearchRead]                                       `json:"-" dispatch:"private"`
 }
 
-type meaningSetting struct{ name, value, restore string }
+type meaningSetting struct {
+	Name, Value, Restore string `json:"-" dispatch:"private"`
+}

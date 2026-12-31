@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -228,7 +229,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	})
 
 	at := opened
-	for past := opened.Add(api.RoomReadIntervalForTest + heartbeat); at.Before(past); {
+	for past := opened.Add(requestkit.RoomReadIntervalForTest + heartbeat); at.Before(past); {
 		at = at.Add(heartbeat)
 		apitest.AwaitArmedAt(t, fake, "the heartbeat while the admission waits", at)
 		checked := api.ServerHeartbeatChecksForTest(rig.Served).Load()

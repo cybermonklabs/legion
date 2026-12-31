@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -31,7 +32,7 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 
 	atNewest := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1").CI
 	want := &model.CheckCI{
-		Run: "go-checks", State: model.CIStateNoResult, Case: core.CiCaseAbsentForTest,
+		Run: "go-checks", State: model.CIStateNoResult, Case: checkkit.CiCaseAbsentForTest,
 		Detail: fmt.Sprintf("No CI run named go-checks is on %s, the head of acme/widgets#71.", ciEachHeadH2),
 		Line:   "- Check c1 (before_merge): CI run go-checks has no result (absent)",
 		Commit: ciEachHeadH2, Repo: "acme/widgets",
@@ -48,7 +49,7 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 		Run: "go-checks", State: model.CIStatePass, Case: "success",
 		Detail: fmt.Sprintf("CI run go-checks concluded success at %s, the head of acme/widgets#70.", ciEachHeadH1),
 		Line:   fmt.Sprintf("- Check c1 (before_merge): pass at %s, from CI run go-checks. The server builds at the head.", ciEachHeadH1),
-		Commit: ciEachHeadH1, Repo: "acme/widgets", Result: core.CiResultIDPrefixForTest + "81", URL: apitest.CiRunURL(81),
+		Commit: ciEachHeadH1, Repo: "acme/widgets", Result: checkkit.CiResultIDPrefixForTest + "81", URL: apitest.CiRunURL(81),
 	}
 	if !reflect.DeepEqual(atH1.CI, want) {
 		t.Errorf("the read at H1 answers ci %+v, want the read at H1 %+v", atH1.CI, want)
@@ -97,7 +98,7 @@ func TestAReadAtASHA256HeadAnswersACheckFromStoredCI(t *testing.T) {
 			body = apitest.DecodeBody[apitest.IssueResults](t, response)
 		}
 		check := apitest.CheckOf(t, body, "c1")
-		if check.CI == nil || check.CI.Commit != head || check.CI.Result != core.CiResultIDPrefixForTest+"81" ||
+		if check.CI == nil || check.CI.Commit != head || check.CI.Result != checkkit.CiResultIDPrefixForTest+"81" ||
 			check.CI.State != model.CIStatePass || check.PassStands.Answer != model.PassStandsYes {
 			t.Errorf("GET %s at %s: ci=%+v pass_stands=%+v, want stored run 81 passing there", path, head, check.CI, check.PassStands)
 		}
@@ -127,7 +128,7 @@ func TestAReadAtASHA256HeadAnswersItsCheckCIProves(t *testing.T) {
 		Run: "go-checks", State: model.CIStatePass, Case: "success",
 		Detail: fmt.Sprintf("CI run go-checks concluded success at %s, the head of acme/widgets#70.", sha256Head),
 		Line:   fmt.Sprintf("- Check c1 (before_merge): pass at %s, from CI run go-checks. The server builds at the head.", sha256Head),
-		Commit: sha256Head, Repo: "acme/widgets", Result: core.CiResultIDPrefixForTest + "81", URL: apitest.CiRunURL(81),
+		Commit: sha256Head, Repo: "acme/widgets", Result: checkkit.CiResultIDPrefixForTest + "81", URL: apitest.CiRunURL(81),
 	}
 	for _, read := range []struct {
 		what  string

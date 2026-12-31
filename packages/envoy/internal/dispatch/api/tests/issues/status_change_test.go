@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -338,9 +339,9 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 	`, child).Scan(&id, &createdAt, &nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read the comment the status change left on %s: %v", child, err)
 	}
-	if core.DerefForTest(nodeKind) != graphstore.KindComment || core.DerefForTest(nodeAddress) != id {
+	if documentkit.DerefForTest(nodeKind) != graphstore.KindComment || documentkit.DerefForTest(nodeAddress) != id {
 		t.Fatalf("the comment %s on %s names the node (%q, %q), want (%q, %q)",
-			id, child, core.DerefForTest(nodeKind), core.DerefForTest(nodeAddress), graphstore.KindComment, id)
+			id, child, documentkit.DerefForTest(nodeKind), documentkit.DerefForTest(nodeAddress), graphstore.KindComment, id)
 	}
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.Database.Pool, graphstore.KindComment, id)
 	if err != nil || !held {

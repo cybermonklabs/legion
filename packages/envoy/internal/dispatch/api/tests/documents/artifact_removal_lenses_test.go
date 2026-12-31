@@ -11,7 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -135,7 +137,7 @@ func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	}
 	tuplesOut := func(address string) int64 {
 		t.Helper()
-		kind, id, _ := core.DecodeNodeAddressForTest(address)
+		kind, id, _ := graphkit.DecodeNodeAddressForTest(address)
 		return apitest.CountRows(t, rig.Database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2`, refs.StoredKindOf(kind), id)
 	}
 	type write struct {
@@ -153,8 +155,8 @@ func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 			{map[string]any{"state": graphstore.StateOvertaken}, http.StatusOK, ""},
 		}},
 		{"pointers", [2]write{
-			{map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerAppendForTest, "to": "botec"}, http.StatusBadRequest, "INVALID_POINTER"},
-			{map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": "trade-off", "to": "botec"}, http.StatusOK, ""},
+			{map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerAppendForTest, "to": "botec"}, http.StatusBadRequest, "INVALID_POINTER"},
+			{map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": "trade-off", "to": "botec"}, http.StatusOK, ""},
 		}},
 	}
 

@@ -17,6 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -265,7 +267,7 @@ func TestIssueComponentsFromEverySource(t *testing.T) {
 	tree := readTree(t, handler)
 	sources := []string{}
 	for _, source := range tree.Sources {
-		sources = append(sources, source.Repo+"@"+source.Branch+" "+core.DerefForTest(source.LastCommit))
+		sources = append(sources, source.Repo+"@"+source.Branch+" "+documentkit.DerefForTest(source.LastCommit))
 	}
 	if want := []string{"legion/arch@main " + apitest.ShaOne, "acme/infra@main " + apitest.ShaInfra}; !reflect.DeepEqual(sources, want) {
 		t.Fatalf("tree sources = %q, want %q", sources, want)
@@ -423,7 +425,7 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: begin: %v", edit.name, err)
 		}
-		if err := core.WriteIssueComponentsForTest(ctx, tx, upserted, "CORE", edit.input); err != nil {
+		if err := issuekit.WriteIssueComponentsForTest(ctx, tx, upserted, "CORE", edit.input); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
 		}
@@ -496,7 +498,7 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 			return calls
 		}
 		before := recomputes("before the edit")
-		if err := core.WriteIssueComponentsForTest(ctx, tx, edited, "CORE", edit.input); err != nil {
+		if err := issuekit.WriteIssueComponentsForTest(ctx, tx, edited, "CORE", edit.input); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
 		}

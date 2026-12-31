@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -103,7 +104,7 @@ func TestTheMaintenancePassDeletesTheExpiredContinuationAndKeepsTheLiveOne(t *te
 	expired := seedIssueContinuations(t, database, 1, "-1 second")
 	live := seedIssueContinuations(t, database, 1, "15 minutes")
 	requireIssueContinuationsLeft(t, database, "before the pass", slices.Concat(expired, live), nil)
-	api.MaintenancePassForTest(t.Context(), database.Pool)
+	usecases.MaintenancePassForTest(t.Context(), database.Pool)
 	requireIssueContinuationsLeft(t, database, "after one pass", live, expired)
 }
 
@@ -118,9 +119,9 @@ func TestOnePassOfTheContinuationSweepDeletesAtMostOneThousandOldestFirst(t *tes
 	expired := seedIssueContinuations(t, database, issues.IssueContinuationSweepLimitForTest+1, "-1 second")
 	live := seedIssueContinuations(t, database, 1, "15 minutes")
 	last := expired[issues.IssueContinuationSweepLimitForTest:]
-	api.MaintenancePassForTest(t.Context(), database.Pool)
+	usecases.MaintenancePassForTest(t.Context(), database.Pool)
 	requireIssueContinuationsLeft(t, database, "after the first pass", slices.Concat(last, live), expired[:issues.IssueContinuationSweepLimitForTest])
-	api.MaintenancePassForTest(t.Context(), database.Pool)
+	usecases.MaintenancePassForTest(t.Context(), database.Pool)
 	requireIssueContinuationsLeft(t, database, "after the second pass", live, expired)
 }
 
@@ -138,7 +139,7 @@ func TestAFailedContinuationSweepStillLetsTheNextSweepRun(t *testing.T) {
 	if err := issues.SweepIssueContinuationsForTest(t.Context(), database.Pool); err == nil {
 		t.Fatal("the continuation sweep answered no error with issue_continuations renamed away, so no pass here runs past its failure")
 	}
-	api.MaintenancePassForTest(t.Context(), database.Pool)
+	usecases.MaintenancePassForTest(t.Context(), database.Pool)
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
 		t.Fatalf("after a pass whose continuation sweep failed the records %v are left, want the one inside its 90 days alone, %s", left, records[1])
 	}
@@ -179,16 +180,16 @@ func TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure(t *testing.T) {
 				Start: func(string) { deletes++ },
 			}
 			pool := storetest.Traced(t, database.Pool, trace, nil)
-			pass, stop := core.WithSweepCutoffForTest(t.Context(), ticks, api.MaintenanceSweepInterval)
+			pass, stop := core.WithSweepCutoffForTest(t.Context(), ticks, usecases.MaintenanceSweepInterval)
 			defer stop()
 			if c.before {
-				ticks.Advance(api.MaintenanceSweepInterval)
+				ticks.Advance(usecases.MaintenanceSweepInterval)
 			}
 			logged := apitest.CaptureLog(t)
 			if c.during {
-				stopTheDeleteThatWaitsOnARow(t, database, expired[0], ticks, func() { api.MaintenancePassForTest(pass, pool) })
+				stopTheDeleteThatWaitsOnARow(t, database, expired[0], ticks, func() { usecases.MaintenancePassForTest(pass, pool) })
 			} else {
-				api.MaintenancePassForTest(pass, pool)
+				usecases.MaintenancePassForTest(pass, pool)
 			}
 			if deletes != c.deletes {
 				t.Errorf("the pass started %d deletes of the continuations, want %d", deletes, c.deletes)
@@ -200,7 +201,7 @@ func TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure(t *testing.T) {
 				return
 			}
 			requireIssueContinuationsLeft(t, database, "after the stopped pass", expired, nil)
-			api.MaintenancePassForTest(t.Context(), database.Pool)
+			usecases.MaintenancePassForTest(t.Context(), database.Pool)
 			requireIssueContinuationsLeft(t, database, "after the next pass", nil, expired)
 		})
 	}
@@ -234,7 +235,7 @@ func stopTheDeleteThatWaitsOnARow(t *testing.T, database *store.Store, id string
 		pass()
 	}()
 	testwait.Eventually(t, "the delete to wait on the held row", waits(true))
-	ticks.Advance(api.MaintenanceSweepInterval)
+	ticks.Advance(usecases.MaintenanceSweepInterval)
 	testwait.Receive(t, "the pass to end at its cutoff while the row is held", ended)
 	testwait.Eventually(t, "PostgreSQL to end the delete", waits(false))
 	if err := holder.Rollback(t.Context()); err != nil {

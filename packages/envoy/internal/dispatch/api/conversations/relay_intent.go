@@ -13,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,7 +47,7 @@ func (s *Server) RelayIntent(
 		}
 	}()
 	ctx = store.OnRelayPool(ctx)
-	earlier := core.Deref(intent.LastError)
+	earlier := documentkit.Deref(intent.LastError)
 	outcome, err := s.tryIntent(ctx, intent, turn, fence, false, &sendMade)
 	if isUndecodable(err) && !intent.GivesUp() {
 		now, clockErr := s.relayNow(ctx)

@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -162,7 +163,7 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 				return nil
 			}
 			advice := api.ServerWriteAdviceForTest(served, ctx, tx, "POST /api/v1/issues/{key}/asks", issueKey, model.Actor{Kind: "session", ID: "session-lost"},
-				core.AdviceAsksForTest{}, model.IssueStatusTriage, "ask.opened", true)
+				documentkit.AdviceAsksForTest{}, model.IssueStatusTriage, "ask.opened", true)
 			if !tx.failed {
 				t.Fatalf("the %s read never sent its end", read)
 			}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -491,7 +492,7 @@ func (r *AsOfRig) Callers(t *testing.T) []apitest.AsOfReader {
 		r.Broker.Says(said.caller.Token, said.answer)
 		actor, _, err := api.ServerBrokerTokenActorForTest(r.Served, r.key.Presenting(t, http.MethodGet, "/api/v1/whoami", said.caller.Token, nil))
 		if err != nil || actor.Credential == nil || actor.Credential.ReadOnly != said.readOnly ||
-			actor.Credential.Holds(model.ScopePerson) != said.caller.Person || core.DerefForTest(actor.Owner) != said.caller.Login || !actor.Credential.Cut.IsZero() {
+			actor.Credential.Holds(model.ScopePerson) != said.caller.Person || documentkit.DerefForTest(actor.Owner) != said.caller.Login || !actor.Credential.Cut.IsZero() {
 			t.Fatalf("%s: Dispatch's actor is %+v (%v), want a credential read-only %t, holding person %t, naming the person %q, with no cut",
 				said.caller.Name, actor, err, said.readOnly, said.caller.Person, said.caller.Login)
 		}

@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -47,7 +48,7 @@ func requireEveryKindCovered(t *testing.T, report model.SearchCoverage) int64 {
 func requireCoverageIdentity(t *testing.T, report model.SearchCoverage, identity, place, name string) {
 	t.Helper()
 	if report.Identity == nil || *report.Identity != identity || report.Place == nil || *report.Place != place || report.Model == nil || *report.Model != name {
-		t.Fatalf("identity, place, model = %v, %v, %v, want %q, %q, %q", core.DerefForTest(report.Identity), core.DerefForTest(report.Place), core.DerefForTest(report.Model), identity, place, name)
+		t.Fatalf("identity, place, model = %v, %v, %v, want %q, %q, %q", documentkit.DerefForTest(report.Identity), documentkit.DerefForTest(report.Place), documentkit.DerefForTest(report.Model), identity, place, name)
 	}
 }
 

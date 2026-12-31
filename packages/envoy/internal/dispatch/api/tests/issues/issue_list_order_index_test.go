@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -131,7 +132,7 @@ func deparsedIssueStatusCase(t *testing.T, database *store.Store) string {
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range []string{
 		`create temporary table i (like issues)`,
-		`create index list_order_status_case on i ((` + core.IssueStatusCaseForTest + `))`,
+		`create index list_order_status_case on i ((` + issuekit.IssueStatusCaseForTest + `))`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

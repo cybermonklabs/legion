@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -118,7 +119,7 @@ func TestEveryAnswerCarriesNosniffAndAMediaType(t *testing.T) {
 				caller = "a caller that takes none"
 			}
 			t.Run(answer.name+", "+caller, func(t *testing.T) {
-				response := answerUnder(t, api.CompressAnswersForTest(answer.serve), "/", encoding)
+				response := answerUnder(t, requestkit.CompressAnswersForTest(answer.serve), "/", encoding)
 				if response.Code != answer.code {
 					t.Fatalf("status=%d body=%s, want %d", response.Code, response.Body.String(), answer.code)
 				}
@@ -279,7 +280,7 @@ func BenchmarkCompressingAnAnswer(b *testing.B) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(answer)
 	}
-	compressing := api.CompressAnswersForTest(written)
+	compressing := requestkit.CompressAnswersForTest(written)
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("Accept-Encoding", "gzip")
 
@@ -343,7 +344,7 @@ func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		sink := &failAfterArmedWriter{ResponseRecorder: httptest.NewRecorder(), err: trailerErr}
-		handler := accesslog.HandlerOn("/api/v1/issues/{key}/comments", api.CompressAnswersForTest(func(w http.ResponseWriter, _ *http.Request) {
+		handler := accesslog.HandlerOn("/api/v1/issues/{key}/comments", requestkit.CompressAnswersForTest(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			if _, err := w.Write(payload); err != nil {

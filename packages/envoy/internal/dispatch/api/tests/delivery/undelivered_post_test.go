@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -400,7 +401,7 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message for a role", "before")
 				s := testserver.DirectServer(deps)
 				post := testserver.SeedKeptAttempt(t, s, database, issue.Key, kind, "role:"+servedRole).Post
-				for core.DerefForTest(testserver.IntentOfPost(t, database, post.ID).LastError) != receiptTimeout {
+				for documentkit.DerefForTest(testserver.IntentOfPost(t, database, post.ID).LastError) != receiptTimeout {
 					requireRelayed(t, s, post.ID)
 				}
 				row.end(t, database, &refuses, post.ID)

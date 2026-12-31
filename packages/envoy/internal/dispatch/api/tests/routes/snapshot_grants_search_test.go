@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -173,7 +174,7 @@ func TestASearchOfAProjectGivenToItsReaderHoldsWhatItFindsByMeaning(t *testing.T
 			}
 			var ended []string
 			for _, step := range records[1].Steps {
-				if step.Name == core.SearchStepStatementForTest {
+				if step.Name == searchkit.SearchStepStatementForTest {
 					ended = append(ended, step.Outcome)
 				}
 			}
@@ -226,9 +227,9 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 				t.Fatalf("%s as %s: %d %s, want 200", check.path, apitest.SnapshotReader, response.Code, response.Body.String())
 			}
 			made := apitest.DecodeBody[displaymodel.Suggestions](t, response)
-			if made.Outcome != core.RelatedNoneForTest {
+			if made.Outcome != searchkit.RelatedNoneForTest {
 				t.Errorf("%s as %s answered outcome %q, want %q, a check made that offers nothing: %s",
-					check.path, apitest.SnapshotReader, made.Outcome, core.RelatedNoneForTest, response.Body.String())
+					check.path, apitest.SnapshotReader, made.Outcome, searchkit.RelatedNoneForTest, response.Body.String())
 			}
 			if made.SearchQuery != "" {
 				t.Errorf("%s as %s searched for %q, want no word: the words are counted over the rows of %s, which the reader lost before the check's transactions",
@@ -295,9 +296,9 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s as %s: %d %s, want 200", path, apitest.SnapshotReader, response.Code, response.Body.String())
 		}
-		if made := apitest.DecodeBody[displaymodel.Suggestions](t, response); made.Search != core.RelatedMeaningAndKeywordsForTest || made.Outcome != core.RelatedNoneForTest {
+		if made := apitest.DecodeBody[displaymodel.Suggestions](t, response); made.Search != searchkit.RelatedMeaningAndKeywordsForTest || made.Outcome != searchkit.RelatedNoneForTest {
 			t.Errorf("%s as %s answered search %q, outcome %q, want %q and %q, the meaning stage's answer offering nothing: %s",
-				path, apitest.SnapshotReader, made.Search, made.Outcome, core.RelatedMeaningAndKeywordsForTest, core.RelatedNoneForTest, response.Body.String())
+				path, apitest.SnapshotReader, made.Search, made.Outcome, searchkit.RelatedMeaningAndKeywordsForTest, searchkit.RelatedNoneForTest, response.Body.String())
 		}
 		for _, secret := range []string{taken, snapshotSearchSecret} {
 			if strings.Contains(response.Body.String(), secret) {
@@ -337,9 +338,9 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, body, "", ""), apitest.SnapshotReader))
 		hook.RequireActed(t, path+" as "+apitest.SnapshotReader, &takeErr)
 		got := apitest.CrossRouteSuggestions(t, path+" as "+apitest.SnapshotReader, response)
-		if got.Search != core.RelatedMeaningAndKeywordsForTest {
+		if got.Search != searchkit.RelatedMeaningAndKeywordsForTest {
 			t.Fatalf("%s as %s answered search %q, want %q: only the meaning stage's answer offers other projects' questions",
-				path, apitest.SnapshotReader, got.Search, core.RelatedMeaningAndKeywordsForTest)
+				path, apitest.SnapshotReader, got.Search, searchkit.RelatedMeaningAndKeywordsForTest)
 		}
 		if len(got.OtherProjects) != 0 {
 			t.Errorf("%s as %s, who lost %s after the cross-project leg read its grants, was offered %+v, want nothing",
@@ -365,7 +366,7 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 // open. The owner's check after that says answered, the control that the answer was written.
 func TestARelatedAskCarriesTheStateOfTheSnapshotThatFoundIt(t *testing.T) {
 	t.Parallel()
-	hook := &apitest.BetweenTheStagesReads{After: core.RelatedKeywordQueryForTest, Acted: make(chan struct{})}
+	hook := &apitest.BetweenTheStagesReads{After: searchkit.RelatedKeywordQueryForTest, Acted: make(chan struct{})}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Clock: clocktest.Held()})
 	apitest.SeedSnapshotReader(t, rig.Database)
 	ask := apitest.CreateSearchAsk(t, rig.Handler, rig.Issue(t, apitest.PrivateTestProject, "Storage planning", nil),

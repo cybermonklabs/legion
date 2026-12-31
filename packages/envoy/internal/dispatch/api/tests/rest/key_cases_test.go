@@ -15,7 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -40,10 +43,10 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	const project = "KEYCASE"
 	apitest.CreateSuggestionProject(t, handler, project)
-	words := core.LineWordsForForTest([]string{"INFRA", "CORE"}, text.Origins{})
+	words := checkkit.LineWordsForForTest([]string{"INFRA", "CORE"}, text.Origins{})
 	titleKeys := `select coalesce((select array_agg(m[1] order by n)
-	                 from regexp_matches($1::text, '` + core.DuplicateTitleKeyPatternForTest + `', 'g') with ordinality r(m, n)), '{}'),
-	              ` + core.DuplicateNamesAnotherIssueForTest("$1::text") + `
+	                 from regexp_matches($1::text, '` + graphkit.DuplicateTitleKeyPatternForTest + `', 'g') with ordinality r(m, n)), '{}'),
+	              ` + graphkit.DuplicateNamesAnotherIssueForTest("$1::text") + `
 	         from (select 'ZZ-9 is another issue'::text as title, 'ZZ-9'::text as key) i`
 	verification := testserver.NewBrokerTokenRig(t)
 	verifier := testserver.NewBrokerCaller(t)
@@ -105,7 +108,7 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 
 			if c.Input == strings.ToUpper(c.Input) {
 				lexeme := strings.ToLower(c.Input)
-				kept, _ := core.NearCopyScoreTermsForTest(core.RelatedTermsForTest{Terms: []core.RelatedTermForTest{{Lexeme: lexeme, IDF: 1}}}, map[string]bool{})
+				kept, _ := graphkit.NearCopyScoreTermsForTest(searchkit.RelatedTermsForTest{Terms: []searchkit.RelatedTermForTest{{Lexeme: lexeme, IDF: 1}}}, map[string]bool{})
 				if dropped := len(kept) == 0; dropped != c.IssueKey {
 					t.Errorf("nearCopyScoreTerms leaves out the lexeme %q: %t, want issue_key %t", lexeme, dropped, c.IssueKey)
 				}
@@ -124,8 +127,8 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 					c.Input, namesAnother, len(c.AsWord) > 0, c.AsWord)
 			}
 
-			if dropped := core.LineWordsKeepForTest(words, c.Input) != c.Input; dropped != c.ResultWord {
-				t.Errorf("a result line keeps %q of %q: it drops the input %t, want result_word %t", core.LineWordsKeepForTest(words, c.Input), c.Input, dropped, c.ResultWord)
+			if dropped := checkkit.LineWordsKeepForTest(words, c.Input) != c.Input; dropped != c.ResultWord {
+				t.Errorf("a result line keeps %q of %q: it drops the input %t, want result_word %t", checkkit.LineWordsKeepForTest(words, c.Input), c.Input, dropped, c.ResultWord)
 			}
 		})
 	}

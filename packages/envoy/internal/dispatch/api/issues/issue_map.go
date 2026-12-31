@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -19,22 +20,22 @@ import (
 var issueMapWalkStatement = `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-		       ` + core.IssueClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
+		       ` + issuekit.IssueClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
 		from issues i where i.parent_key = $1 and i.key <> $1
 		union all
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-		       ` + core.IssueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
+		       ` + issuekit.IssueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
 		from map_subtree s
 		join lateral (
 			select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-			       ` + core.IssueClaimColumns + `, i.updated_at
+			       ` + issuekit.IssueClaimColumns + `, i.updated_at
 			from issues i where i.parent_key = s.key
 			offset 0
 		) i on true
 		where s.depth < ` + core.ParentDepthCapSQL + ` and not (i.key = any(s.path))
 	)
 	select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-	       ` + core.IssueClaimColumns + `, i.updated_at, i.depth
+	       ` + issuekit.IssueClaimColumns + `, i.updated_at, i.depth
 	from map_subtree i limit $2`
 
 var issueMapPrioritiesStatement = `
@@ -98,7 +99,7 @@ func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	first.Queue(issueMapWalkStatement, key, s.IssueMapWalkLimit+1).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var node issueMapNode
-			var claim core.ClaimScan
+			var claim issuekit.ClaimScan
 			var depth int
 			if err := rows.Scan(&node.Key, &node.Parent, &node.Title, &node.Status,
 				&node.Priority, &node.Rank, &claim.Actor, &claim.At, &node.UpdatedAt, &depth); err != nil {

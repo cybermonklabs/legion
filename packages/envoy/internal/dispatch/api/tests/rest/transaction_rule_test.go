@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -789,7 +790,7 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 		}
 		close(written)
 		<-resume
-		return core.CommitMarkingUnknown(ctx, tx)
+		return documentkit.CommitMarkingUnknown(ctx, tx)
 	})
 	testwait.Receive(t, "the request's final write to finish before COMMIT", written)
 	request.End()
@@ -798,7 +799,7 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("commit = %v, want the original cancellation", err)
 	}
-	var unknown *core.CommitUnknownErrorForTest
+	var unknown *documentkit.CommitUnknownErrorForTest
 	if errors.As(err, &unknown) {
 		t.Fatalf("the API marked a rolled-back COMMIT that was never sent as unknown: %v", err)
 	}
