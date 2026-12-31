@@ -126,6 +126,7 @@ class Reach:
         """The stage is over, and what it had in its hands can go."""
         self._is_known = False  # whether it is heard what runs, and some of it was the project's
         self._is_too_much = False
+        self._is_open = False  # whether a thread goes on that can still leave something
         self._before = self._things()
         self._after: Things | None = None
         # The code that ran. While it is here, nothing else gets its address.
@@ -177,8 +178,9 @@ class Reach:
             if is_alone:
                 self._turn.release()
 
-    def end(self) -> None:
+    def end(self, *, is_open: bool) -> None:
         heard.end()
+        self._is_open = is_open
 
     def is_in_a_fork(self) -> None:
         heard.end()
@@ -471,7 +473,7 @@ class Reach:
 
     def leaves(self) -> tuple[set[Name], set[int]] | None:
         """What the stage changed for those after it. None where nobody knows that."""
-        if self._is_unknown() or self._after is None:
+        if self._is_open or self._is_unknown() or self._after is None:
             return None
         names, things = self._after.changed_since(self._before)
         names = {one for one in names if not self._is_part(*one)}

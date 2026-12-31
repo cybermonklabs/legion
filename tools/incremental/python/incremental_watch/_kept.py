@@ -94,6 +94,7 @@ class Kept:
         self._thread = 0
         self._threads: Set[int] = _NOBODY  # as the stage began
         self._threads_of_imports: Set[int] = _NOBODY  # which go on
+        self._looked: set[int] = set()  # the other threads that looked at something
         self._sent: dict[int, object] = {}
         self._variables: dict[bytes, bytes] = {}
         self._changed: set[bytes] = set()
@@ -115,6 +116,7 @@ class Kept:
         self._for_imports.clear()
         self._variables_for_imports.clear()
         self._thread = threading.get_ident()
+        self._looked.clear()
         self._threads = sys._current_frames().keys()
         self._threads_of_imports &= self._threads
 
@@ -127,12 +129,24 @@ class Kept:
         """What is changed here is not what the stage's own process has."""
         self._reach.is_in_a_fork()
 
-    def pause(self) -> None:
+    def pause(self, own: tuple[str, ...]) -> None:
         """The stage is over. The host can change variables from here on."""
-        self._reach.end()
+        self._reach.end(is_open=self._goes_on(own))
         before, now = self._variables, _variables()
         is_same = now == before
         self._changed = set() if is_same else {name for name, _ in now.items() - before.items()}
+
+    def _goes_on(self, own: tuple[str, ...]) -> bool:
+        """Whether another thread that looked at something is still in code that can keep it. One
+        that waits for work is in the standard library alone."""
+        if not self._looked:
+            return False
+        for thread, frame in sys._current_frames().items():
+            while thread in self._looked and frame is not None:
+                if self._kind_of(frame, own) in (_LIBRARY, _PROJECT, _SETS):
+                    return True
+                frame = frame.f_back
+        return False
 
     def asked_by(self, path: str, frame: types.FrameType | None, own: tuple[str, ...]) -> None:
         """A library that looks at a file can keep it too: those on the way to the look count.
@@ -175,7 +189,8 @@ class Kept:
     def _on_the_way(self, frame: types.FrameType | None, own: tuple[str, ...]) -> _Askers:
         kinds, askers = self._kinds, _Askers(set(), set(), set(), set(), [])
         # Who started another thread is not to be seen from there.
-        if threading.get_ident() != self._thread:
+        if (thread := threading.get_ident()) != self._thread:
+            self._looked.add(thread)
             askers.imports.update(self._threads_of_imports)
             askers.imports.update(
                 address(one) for one in self._spaces().values() if _is_being_imported(one)

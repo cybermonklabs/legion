@@ -46,7 +46,7 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
 @pytest.fixture
 def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finish]:
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
-    monkeypatch.setattr(_stage, "_ended", None)
+    monkeypatch.setattr(_stage, "_ended", ())
     monkeypatch.setattr(_stage, "_kept", _kept.Kept(_hooks.is_of_project))
     watch.install(own=[root / "host"])
 
