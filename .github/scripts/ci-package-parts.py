@@ -3,6 +3,10 @@
 A control of the listener compiles and links its own copy of a large test binary, so together they
 take a part of their own. The list of required tests gives labels and no rule class, so a name tells
 a control there. The plan has no list and no file contents: it sees the patches that controls apply.
+
+The Dispatch command's memory tests each take the whole runner, so they run one after another. In
+the plans that would keep all of the command's tests in one part, they and its results rules tests
+have a part of their own, and neither needs the earlier releases that others of its tests build.
 """
 
 import json
@@ -25,7 +29,8 @@ BUS = ENVOY + '/internal/bus'
 TELEMETRY = ENVOY + '/internal/dispatch/telemetry'
 CONTROLS = f'//{PROGRAMS}/listener:control_'
 CONTROL_PATCHES = PROGRAMS + '/listener/faults/'
-PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'dispatch', 'controls', 'other'}
+MEMORY = tuple(f'//{PROGRAMS}/dispatch:{name}' for name in ('dispatch_full_margin_memory_', 'dispatch_memory_', 'results_rules_'))
+PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'memory', 'api', 'events', 'vets', 'dispatch', 'controls', 'other'}
 
 
 def inside(package, root):
@@ -59,7 +64,7 @@ def plan(packages):
         cipher_daemon = PROGRAMS + '/cipherd' in packages and touches('packages/daemon')
         if (dispatch and not cipher_daemon and PROGRAMS + '/listener' not in packages and
                 {ENVOY, ENVOY + '/internal/dispatch/delivery'} <= packages):
-            return ['programs', 'vets', 'other']
+            return ['programs', 'vets', 'memory', 'other']
         if cipher_daemon:
             return ['tools', 'other']
         if {PROGRAMS + '/listener', CLIENT, BUS} <= packages:
@@ -67,7 +72,7 @@ def plan(packages):
         if dispatch and {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'api', 'other']
         if dispatch and {PROGRAMS + '/listener', ENVOY + '/loadtest'} <= packages:
-            return ['programs', 'vets', 'other']
+            return ['programs', 'vets', 'memory', 'other']
         if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'other']
         if plugins and {'', 'scripts', CLIENT, BUS} <= packages:
@@ -107,6 +112,9 @@ def plan(packages):
         parts.append('events')
     if server and ENVOY in packages:
         parts.append('vets')
+    if dispatch and set(parts) in ({'programs', 'vets'}, {'tools', 'programs'}, {'tools', 'programs', 'vets'},
+                                    {'layout', 'web', 'programs', 'vets'}):
+        parts.append('memory')
     return parts + ['other'] if parts else []
 
 
@@ -114,6 +122,8 @@ def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
     package = label[2:].partition(':')[0]
     if 'dispatch' in parts and package == PROGRAMS + '/dispatch':
         return 'dispatch'
+    if 'memory' in parts and label.startswith(MEMORY):
+        return 'memory'
     if listener_on_tools and package == PROGRAMS + '/listener':
         return 'tools'
     if separate_listener and package == PROGRAMS + '/listener':
@@ -161,7 +171,7 @@ def divide(labels, parts):
     separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
     rest = [name for name in parts if name != 'controls']
-    share_api = (separate_listener and set(rest) == {'tools', 'programs', 'vets', 'other'} and
+    share_api = (separate_listener and set(rest) - {'memory'} == {'tools', 'programs', 'vets', 'other'} and
                  {ENVOY + '/loadtest', ENVOY + '/internal/dispatch/store'} <=
                  {label[2:].partition(':')[0] for label in labels})
     listener_on_tools = (set(rest) == {'tools', 'other'} and

@@ -42,7 +42,7 @@ class RoutingTest(unittest.TestCase):
         issue = '//packages/envoy/internal/dispatch/api/tests/issues:issues_test'
         sibling = '//packages/envoy/internal/dispatch/apiclient:client_test'
         vet = '//packages/envoy:go_vet_linux'
-        self.assert_parts(tools=['//:guard'], programs=[DISPATCH, issue, API],
+        self.assert_parts(tools=['//:guard'], programs=[DISPATCH, issue, API], memory=[],
                           vets=[listener, vet], other=[sibling, store, load])
         parts = ['tools', 'programs', 'vets', 'other']
         labels = [DISPATCH, load, store, API, issue]
@@ -55,6 +55,27 @@ class RoutingTest(unittest.TestCase):
                 groups = ROUTER['divide'](labels, [part for part in parts if part != missing])
                 self.assertEqual([API, issue], groups['other'][-2:])
         self.assertEqual([API, issue], ROUTER['divide'](labels, [*parts, 'api'])['api'])
+
+    def test_memory_and_results_rules_tests_of_the_dispatch_command_run_apart(self):
+        command = '//packages/envoy/cmd/dispatch:'
+        memory = [command + name for name in ('dispatch_full_margin_memory_other_test_shard_2',
+                                              'dispatch_memory_stored_headings_test',
+                                              'results_rules_ambiguous_event_test')]
+        rest = ['//packages/envoy/cmd/dispatch-seed:results_rules_test',
+                *(command + name for name in ('dispatch_basebuild_test', 'dispatch_named_later_test',
+                                              'event_store_boot_test', 'results_ci_test'))]
+        root = '//:guard'
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        load = '//packages/envoy/loadtest:cluster_test'
+        store = '//packages/envoy/internal/dispatch/store:store_test'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(tools=[root], programs=rest, memory=memory, other=[store])
+        self.assert_parts(tools=[root], programs=[*rest, API], memory=memory, vets=[listener, vet], other=[store, load])
+        self.assert_parts(layout=LAYOUT, web=[WEB], programs=rest, memory=memory, vets=[vet], other=[API])
+        self.assert_parts(programs=rest, memory=memory, vets=[vet], other=[API])
+        self.assert_parts(programs=rest, memory=memory, vets=[vet], other=['//packages/envoy/internal/dispatch/delivery:delivery_test'])
+        self.assertEqual(['tools', 'programs', 'other'], ROUTER['plan']({'', 'packages/envoy/cmd/listener'}))
+        self.assertEqual(sorted(memory + rest), ROUTER['divide'](sorted(memory + rest), ['programs', 'vets', 'other'])['programs'])
 
     def test_full_web_server_plan_shares_root_checks_with_vets(self):
         parts = ['tools', 'api', 'other', 'programs', 'scripts', 'events', 'infra', 'vets', 'web', 'layout']
@@ -171,7 +192,7 @@ class RoutingTest(unittest.TestCase):
     def test_dispatch_with_an_api_subpackage(self):
         delivery = '//packages/envoy/internal/dispatch/api/tests/delivery:test'
         sibling = '//packages/envoy/internal/dispatch/apiv2:test'
-        self.assert_parts(programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'], other=[delivery])
+        self.assert_parts(programs=[DISPATCH], memory=[], vets=['//packages/envoy:go_vet_linux'], other=[delivery])
         self.assert_parts(programs=[DISPATCH], api=[delivery],
                           other=['//packages/envoy/internal/bus:test', sibling])
         server = 'packages/envoy/cmd/dispatch'
@@ -249,7 +270,7 @@ class RoutingTest(unittest.TestCase):
     def test_dispatch_with_delivery_and_vets(self):
         delivery = '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_4'
         vet = '//packages/envoy:go_vet_linux'
-        self.assert_parts(programs=[DISPATCH], vets=[vet], other=[delivery])
+        self.assert_parts(programs=[DISPATCH], memory=[], vets=[vet], other=[delivery])
         packages = {label[2:].partition(':')[0] for label in (DISPATCH, delivery, vet)}
         for package in packages:
             with self.subTest(sibling=package + '-old'):
@@ -296,7 +317,7 @@ class RoutingTest(unittest.TestCase):
         listener = '//packages/envoy/cmd/listener:listener_test'
         load = '//packages/envoy/loadtest:cluster_test'
         vet = '//packages/envoy:go_vet_linux'
-        self.assert_parts(programs=[DISPATCH], vets=[listener, vet], other=[load])
+        self.assert_parts(programs=[DISPATCH], memory=[], vets=[listener, vet], other=[load])
         packages = {label[2:].partition(':')[0] for label in (DISPATCH, listener, load)}
         for package in packages:
             with self.subTest(sibling=package + '-old'):
@@ -410,7 +431,7 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(ROUTER['plan']({listener}), [])
         self.assertEqual(ROUTER['plan']({'', listener + '-old'}), [])
         self.assertEqual(ROUTER['plan']({'', listener, 'packages/envoy/cmd/dispatch'}),
-                         ['tools', 'programs', 'other'])
+                         ['tools', 'programs', 'memory', 'other'])
 
     def test_root_scripts_and_api_split_checks_from_server(self):
         self.assert_parts(tools=['//:check', '//scripts:guard'], other=[API])
@@ -420,7 +441,7 @@ class RoutingTest(unittest.TestCase):
 
     def test_root_and_dispatch_command(self):
         self.assert_parts(tools=['//:ci_required_test', '//docs/site:typecheck'],
-                          programs=sorted([DISPATCH, '//packages/envoy/cmd/dispatch-seed:dispatch-seed_test']),
+                          programs=sorted([DISPATCH, '//packages/envoy/cmd/dispatch-seed:dispatch-seed_test']), memory=[],
                           other=sorted(['//packages/envoy:go_vet_linux',
                                         '//packages/envoy/internal/dispatch/store:store_bm25_ranker_test']))
         self.assertEqual(ROUTER['plan']({'', 'packages/envoy/cmd/dispatch-seed'}), [])
@@ -436,14 +457,14 @@ class RoutingTest(unittest.TestCase):
             self.assertNotIn('programs', ROUTER['plan'](packages))
 
     def test_scripts_and_dispatch_command(self):
-        self.assert_parts(tools=['//docs/site:check', '//scripts:control'], programs=[DISPATCH],
+        self.assert_parts(tools=['//docs/site:check', '//scripts:control'], programs=[DISPATCH], memory=[],
                           other=['//packages/envoy/internal/dispatch/store:store_test', '//packages/envoy:go_vet_linux'])
         for packages in [{'scripts', 'packages/envoy/cmd/dispatch-old'}, {'scripts-old', 'packages/envoy/cmd/dispatch'}]:
             with self.subTest(packages=packages):
                 self.assertEqual(ROUTER['plan'](packages), [])
 
     def test_dispatch_api_and_cross_platform_vets(self):
-        self.assert_parts(layout=LAYOUT, web=[WEB], programs=[DISPATCH],
+        self.assert_parts(layout=LAYOUT, web=[WEB], programs=[DISPATCH], memory=[],
                           vets=['//packages/envoy:go_vet_cipher_no_google', '//packages/envoy:go_vet_darwin',
                                 '//packages/envoy:go_vet_linux'],
                           other=[API, '//packages/envoy:receiver_image_test'])
