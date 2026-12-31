@@ -124,6 +124,10 @@ export const BROKER_REDIAL_OUTAGE_GAP_MS = 60_000;
 export const BROKER_REDIAL_POLL_MS = 1_000;
 
 const DUE_SLACK_MS = 50;
+const TEST_BROKER_REDIAL_WAIT = Symbol.for("legion.test.nats-broker-redial-wait");
+type RedialTestGlobal = typeof globalThis & {
+  [TEST_BROKER_REDIAL_WAIT]?: typeof brokerRedialWaitMs;
+};
 
 export function brokerRedialWaitBounds(wait: number): { lowestMs: number; highestMs: number } {
   const highestMs = Math.min(
@@ -149,6 +153,8 @@ export function brokerRedialDelays(
   now: () => number = Date.now,
   pollMs: number = BROKER_REDIAL_POLL_MS
 ): () => number {
+  const waitMs =
+    (globalThis as RedialTestGlobal)[TEST_BROKER_REDIAL_WAIT] ?? brokerRedialWaitMs;
   let lastCall = Number.NEGATIVE_INFINITY;
   let dialedAt = 0;
   let dueAt = Number.NEGATIVE_INFINITY;
@@ -192,7 +198,7 @@ export function brokerRedialDelays(
     rushedInWait = false;
     waits += 1;
     dialedAt = at;
-    dueAt = at + brokerRedialWaitMs(waits, random);
+    dueAt = at + waitMs(waits, random);
     return 0;
   };
 }

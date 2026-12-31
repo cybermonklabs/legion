@@ -250,6 +250,61 @@ const untraded = {
 } as const;
 
 describe("natsConnectionOptions' redials", () => {
+  function handler() {
+    const redial = natsConnectionOptions({
+      servers: ["nats://127.0.0.1:4222"],
+      name: "test",
+      credential: untraded,
+    }).reconnectDelayHandler;
+    if (redial === undefined) throw new Error("the broker's redial handler is missing");
+    return redial;
+  }
+
+  test("broker connection options keep the production redial bounds", () => {
+    const now = jest.spyOn(Date, "now");
+    const draw = jest.spyOn(Math, "random");
+    try {
+      for (const [random, gaps] of [
+        [0, [2_000, 4_000, 8_000, 10_000, 10_000]],
+        [1 - 1e-12, [4_000, 8_000, 16_000, 20_000, 20_000]],
+      ] as const) {
+        let at = 1_000_000;
+        now.mockReturnValue(at);
+        draw.mockReturnValue(random);
+        const redial = handler();
+        expect(redial()).toBe(0);
+        for (const gap of gaps) {
+          now.mockReturnValue(at + gap - 100);
+          expect(redial()).toBe(gap);
+          at += gap;
+          now.mockReturnValue(at);
+          expect(redial()).toBe(0);
+        }
+      }
+    } finally {
+      draw.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  test("a callout scenario can give broker connection options a shorter redial wait", () => {
+    const key = Symbol.for("legion.test.nats-broker-redial-wait");
+    const globals = globalThis as typeof globalThis & { [key]?: () => number };
+    const now = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+    globals[key] = () => 250;
+    try {
+      const redial = handler();
+      expect(redial()).toBe(0);
+      now.mockReturnValue(1_000_100);
+      expect(redial()).toBe(250);
+      now.mockReturnValue(1_000_250);
+      expect(redial()).toBe(0);
+    } finally {
+      delete globals[key];
+      now.mockRestore();
+    }
+  });
+
   // If this test fails because it is brittle, delete it.
   test("each call makes a handler of its own, which one connection's outage does not move", () => {
     const options = () =>
