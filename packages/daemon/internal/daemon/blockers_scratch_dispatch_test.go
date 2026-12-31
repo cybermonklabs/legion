@@ -800,6 +800,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return s.Issues[child].Tree == child && (slices.Contains(s.Admission.Active, child) || (slices.Contains(s.Admission.Waiting, child) && named))
 	})
 	t.Logf("the state once %s closed and its tree finished, handing over %s, held in it on %s:\n%s", free, child, elsewhere, body)
+	t.Fatalf("DIAG: dump the daemon log at the handover; active=%v slot=%+v", state.Admission.Active, state.Issues[child].Slot)
 	checked(child, "once its finished tree handed it over", state, body)
 	childStartsNothingNew("after its finished tree handed it over", body)
 
