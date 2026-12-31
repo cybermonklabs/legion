@@ -243,7 +243,7 @@ func TestKnownImportedPullRecoversAcrossRenameAndRefusesReplacement(t *testing.T
 }
 
 func TestConflictingBindingCannotRefreshAnImportedOriginal(t *testing.T) {
-	for _, source := range []string{"launch", "opening", "launch-other-task", "renamed-launch"} {
+	for _, source := range []string{"launch", "opening", "launch-other-task", "renamed-launch", "renamed-sibling-binding"} {
 		t.Run(source, func(t *testing.T) {
 			checkImportedMergeRepositoryProof(t, "conflicting-"+source)
 		})
@@ -264,7 +264,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 		rig.ServeRepositoryRead(currentRepository)
 	}
 	placementRepository := repository
-	if proof == "conflicting-renamed-launch" {
+	if proof == "conflicting-renamed-launch" || proof == "conflicting-renamed-sibling-binding" {
 		placementRepository = "acme/widgets-renamed"
 	}
 	if proof == "renamed-opening" || proof == "conflicting-opening" {
@@ -407,7 +407,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 	var observedRepositoryID, observedPullID any
 	switch proof {
 	case "absent", "renamed-launch", "renamed-opening", "renamed-binding", "renamed-updated-opening", "renamed-retired", "renamed-historical-report",
-		"conflicting-launch", "conflicting-opening", "conflicting-launch-other-task", "conflicting-renamed-launch":
+		"conflicting-launch", "conflicting-opening", "conflicting-launch-other-task", "conflicting-renamed-launch", "conflicting-renamed-sibling-binding":
 		observedRepository, observedAt = nil, nil
 	case "stale":
 		observedAt, observedRepositoryID, observedPullID = at.Add(-time.Second), repositoryID, originalID
@@ -451,6 +451,26 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 		apitest.SeedExec(t, rig.Database, "make the conflicting replacement a checked candidate without repository proof", `
 			update pull_request_heads set pull_repository_id = $2, pull_request_id = $3
 			where repo = $1 and number = 73`, repository, replacementRepoID, replacementPullID)
+		if proof == "conflicting-renamed-sibling-binding" {
+			apitest.SeedExec(t, rig.Database, "bind the original identity at the current name alongside the conflicting former binding", `
+				insert into workflow_task_pull_requests (repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
+				select $1, 73, issue_key, task_key, $3, $4 from workflow_task_slots
+				where issue_key = $2 and task_id = 'build'`, placementRepository, rig.Issue.Key, repositoryID, originalID)
+			apitest.SeedExec(t, rig.Database, "let both bindings identify the same original pull",
+				`update workflow_task_pull_requests set original_pull_request_id = $2 where repo = $1 and number = 73`, repository, originalID)
+			offers, err := delivery.ListStalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(offers, func(offer delivery.PullRequestHead) bool {
+				return offer.Repo == placementRepository && offer.Number == 73 &&
+					offer.PullRepositoryID == repositoryID && offer.PullRequestID == originalID
+			}) {
+				t.Fatalf("agreeing bindings must offer recovery for %s#73 with original IDs: %+v", placementRepository, offers)
+			}
+			apitest.SeedExec(t, rig.Database, "restore the conflicting former binding",
+				`update workflow_task_pull_requests set original_pull_request_id = $2 where repo = $1 and number = 73`, repository, replacementPullID)
+		}
 		offers, err := delivery.ListStalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
 		if err != nil {
 			t.Fatal(err)

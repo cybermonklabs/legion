@@ -181,6 +181,12 @@ const currentImportedTaskPullPlacements = `
 const taskPullBindingMatchesImport = `(b.repo = lower(l.placement->>'repository')
 	or (b.task_key = l.task_key and b.original_repository_id::text = nullif(l.placement->>'repository_id', '0')))`
 
+const currentImportedTaskPullBindings = `
+	select min(b.original_repository_id) as repository_id, min(b.original_pull_request_id) as pull_id,
+	       bool_or(b.original_repository_id <> h.pull_repository_id or b.original_pull_request_id <> h.pull_request_id) as conflicting
+	from workflow_task_pull_requests b
+	where b.issue_key = h.issue_key and b.number = h.number and ` + taskPullBindingMatchesImport
+
 const legacyTaskPullsNeedingRepositoryProof = `
 	from pull_request_heads h` + store.PullRequestRepositoryProofJoins + `
 	where (h.state = 'open' or (h.state = 'merged' and h.base_ref <> '' and h.merge_commit_sha <> ''))
@@ -192,9 +198,11 @@ const legacyTaskPullsNeedingRepositoryProof = `
 		  and b.original_repository_id = h.pull_repository_id and b.original_pull_request_id = h.pull_request_id
 		  and not exists (
 			select from (` + currentImportedTaskPullPlacements + `) l
+			left join lateral (` + currentImportedTaskPullBindings + `) binding on true
 			where ` + taskPullBindingMatchesImport + `
 			  and (coalesce(l.placement->>'repository_id', '0') not in ('0', h.pull_repository_id::text)
-			    or coalesce(l.placement->>'pull_id', '0') not in ('0', h.pull_request_id::text)))
+			    or coalesce(l.placement->>'pull_id', '0') not in ('0', h.pull_request_id::text)
+			    or binding.conflicting is true))
 		  and not exists (
 			select from events e cross join lateral (values (e.payload->'opening_github_reference')) subject(ref)
 			where e.issue_key = h.issue_key and e.type in ('issue.created', 'issue.updated')
@@ -203,12 +211,7 @@ const legacyTaskPullsNeedingRepositoryProof = `
 			    or coalesce(ref->>'pull_id', '0') not in ('0', h.pull_request_id::text))))
 	       or (h.state = 'merged' and exists (
 		select from (` + currentImportedTaskPullPlacements + `) l
-		left join lateral (
-			select min(b.original_repository_id) as repository_id, min(b.original_pull_request_id) as pull_id,
-			       bool_or(b.original_repository_id <> h.pull_repository_id or b.original_pull_request_id <> h.pull_request_id) as conflicting
-			from workflow_task_pull_requests b
-			where b.issue_key = h.issue_key and b.number = h.number and ` + taskPullBindingMatchesImport + `
-		) binding on true
+		left join lateral (` + currentImportedTaskPullBindings + `) binding on true
 		left join lateral (
 			select ref->>'repository_id' as repository_id, ref->>'pull_id' as pull_id
 			from events e cross join lateral (values (e.payload->'opening_github_reference')) subject(ref)
