@@ -914,8 +914,7 @@ What each part is for:
   The owner of a `default` or `owner-alone` issue can change only the text of its work task:
   `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
   `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
-  refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
-  default work task's text to change".
+  refuses it, the answer gives Dispatch's reason.
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
