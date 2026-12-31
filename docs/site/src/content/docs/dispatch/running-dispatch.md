@@ -760,19 +760,21 @@ nothing and met no failure: for example, the sweep before NATS connects, an arch
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to.
 
-The architecture import reads a source only when the source's row says a read is owed. An event
-that says the source may have changed marks it owed in the transaction that records the event:
-a push of the source's branch, a save of the source in Settings, and a **Refresh**
-(`dispatch architecture-sync`). A push makes the source due at once, also during the wait after a
-read GitHub did not answer. A save of a new source, a save of a source owed no read, and a save
-during a read of the source make the source due 5 minutes after that save; a later save keeps that
-time, so saves within those 5 minutes share one read. A save leaves a source that a push or a
-**Refresh** made due at once due at once, and a save during the wait after a read GitHub did not
-answer makes the source due 5 minutes after the save at most. A grant of the App's access (an
-installation's creation or unsuspension, new permissions accepted on it, or repositories added to
-it) leaves a separate mark on every source of that installation or account, or only on the
-repositories added, for the next read already owed. A
-source whose last read GitHub answered by refusing the App's access is read on that mark alone,
+The architecture import reads a source only when the source's row says a read is owed. A push
+of the source's branch or a Settings save that needs a new import marks it owed in the transaction
+that records the event. A **Refresh** (`dispatch architecture-sync`) marks it owed before trying
+to claim the read. A save keeps a successful import of an enabled source when its access check
+confirms the same installation, branch and commit and the source has no active read, owed read
+or pending grant.
+A push makes the source due at once, also during the wait after a read GitHub did not answer.
+When a save marks a new source, a source owed no read, or a source with a read in progress, it
+makes the source due 5 minutes later. A later save keeps that time, so saves within those 5
+minutes share one read. A save keeps a source due at once after a push or a **Refresh** and
+shortens the wait after a read GitHub did not answer to at most 5 minutes. A grant of the App's
+access (an installation's creation or unsuspension, new permissions accepted on it, or
+repositories added to it) leaves a separate mark on every source of that installation or account,
+or only on the repositories added, for the next read already owed. A source whose last read GitHub
+answered by refusing the App's access is read on that mark alone,
 once that answer is 5 minutes old: a grant that restores the access is found within minutes. A
 source whose access stays refused is read on such a grant, on an event that marks it, or when the
 hourly mark below finds no answer for 24 hours. An end of the App's access (an installation
@@ -800,8 +802,8 @@ code the server of that read answers (`SOURCE_ACCESS` for a missing installation
 branch); with no such answer, it then
 claims the source and reads the branch head again. A read still writing at that time, which its
 claim allows until the claim's 5 minutes end, loses its claim to the **Refresh** and writes
-nothing, and the **Refresh**'s own read writes the answer. A save in Settings ends that cover, so
-the Refresh then answers with the read the save owes, never with the row the save cleared.
+nothing, and the **Refresh**'s own read writes the answer. A save in Settings during a read ends
+that cover, so the Refresh then answers with the read the save owes.
 Each server claims owed sources, oldest mark first, with up to four reads at once: after a mark it
 wrote commits, and each minute. A source whose row another transaction holds locked is skipped
 until the next claim. A claim holds the source for 5 minutes by the database's clock, and its read
@@ -847,11 +849,11 @@ at once or after such a wait, runs until 2 minutes after its own claim, even whe
 that began just after the stopped read's claim can fail with its timeout while its read goes on
 and writes the answer. If its call ends before it claims, it fails with the timeout, and the
 first claim after the stopped read's claim ends reads the source.
-So a source is read when an event marks it (a push, a save in Settings, a **Refresh**), when a grant
-reaches it 5 minutes or more after GitHub refused the App's access to it, when the hourly mark finds
-no answer of GitHub for 24 hours (and, while the push intake's hold is live, no refusal of its
-notes), after a read GitHub did not answer at its retry time, and after a read a database error
-stopped once that read's claim ends.
+So a source is read when an event marks it (a push, a save that needs a new import, a **Refresh**),
+when a grant reaches it 5 minutes or more after GitHub refused the App's access to it, when the
+hourly mark finds no answer of GitHub for 24 hours (and, while the push intake's hold is live, no
+refusal of its notes), when GitHub failed to answer a read and its retry is due, and when the claim
+ends for a read stopped by a database error.
 A read of an unchanged branch head makes an installation lookup and a head lookup, mints a token
 or reads the repository only when the server holds none of them cached (a token lasts an hour, and
 the default branch is read again after an hour). It lists the `.dispatch` folder too when the last

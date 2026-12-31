@@ -222,9 +222,10 @@ The reconcile checks such a row again only after a write changes it.
 Each architecture worker marks sources on startup and hourly using the database clock.
 It marks enabled sources not owed already that have never answered, that the release before marked by clearing `succeeded_at`, or that last answered at least 24 hours ago, but, while the push intake's hold is live, no source whose last read refused its notes at the tree it read: the release before then reads such a source only on a push, a save in Settings or a Refresh.
 With no live hold (no NATS client, or an intake that stopped), no push reaches the worker, and the mark reads such a source once its last answer is 24 hours old, where the release before reads it at each pass.
-Pushes, saves in Settings and Refresh mark a source sooner.
+Pushes, Refresh and saves that need a new import mark a source sooner.
 A push makes the source due at once, also during the wait after a failed read.
-A save of a new source, of a source owed no read, or during a read makes the source due 5 minutes after that save; a later save keeps that time, so saves within those 5 minutes share one read.
+A Settings save can keep a successful import when its access check confirms the imported commit and the source owes no read.
+When a save marks a new source, a source owed no read, or a source with a read in progress, it makes the source due 5 minutes later. A later save keeps that time, so saves within those 5 minutes share one read.
 The end of GitHub App access invalidates stored authority. The source's next read checks current access.
 A GitHub App grant (an installation created or unsuspended, new permissions accepted, or repositories added) marks the sources for their next existing read. Adding repositories to an installation marks only the repositories named in the event.
 A source whose last read GitHub refused for the App's access is read on its grant mark alone, once that refusal is 5 minutes old, so a grant that restores access is found within minutes.
