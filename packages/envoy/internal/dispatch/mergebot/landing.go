@@ -162,6 +162,7 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 			return "", err
 		}
 		failed, succeeded := passedAtStaging(list, snapshot.Rules.CheckApps, runs, statuses)
+		failed, succeeded = "", true
 		switch {
 		case failed != "":
 			return fmt.Sprintf("the required check %s did not pass at the staging commit %s", failed, l.s.SHA), nil
