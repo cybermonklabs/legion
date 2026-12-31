@@ -47,6 +47,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	listedResume := !taskSynchronize && fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
 		authorizedStoppedTodo(*issue, listedMove) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
+		markFirstEvent(ctx, issue.Key, fact.Seq)
 		previousParent := ""
 		if issue.Parent != nil {
 			previousParent = *issue.Parent

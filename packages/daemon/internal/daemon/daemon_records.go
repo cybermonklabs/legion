@@ -374,6 +374,13 @@ func (s projectRecords) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, 
 	return s.Store.DropStatusWritesOfKinds(ctx, tx, issue, kinds...)
 }
 
+func (s projectRecords) DropWaitingLeftHandOver(ctx context.Context, tx pgx.Tx, issue, tree string, linger uint64) (bool, error) {
+	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
+		return false, nil
+	}
+	return s.Store.DropWaitingLeftHandOver(ctx, tx, issue, tree, linger)
+}
+
 func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {
 	if !s.ownsKey(record.OutboxKindDesignGatesPublish, issue.Key) {
 		return nil, nil

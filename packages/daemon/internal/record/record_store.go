@@ -746,6 +746,7 @@ type Store interface {
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error
 	DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error
 	DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue string, kinds ...StatusRowKind) error
+	DropWaitingLeftHandOver(ctx context.Context, tx pgx.Tx, issue, tree string, linger uint64) (bool, error)
 
 	DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error)
 

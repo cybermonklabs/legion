@@ -342,6 +342,18 @@ func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
 
+// TreeLeave is the evidence of one Dispatch issue event, Issue, that a tree member's Dispatch parent
+// and ancestors are outside its tree. The native issue worker reads it from an issue.updated event it
+// applies no status from: an edit that leaves the parent as it was, or a parent move made together
+// with a status move. Admission alone applies it, as it applies the same evidence in a DispatchIssue,
+// and applies nothing else of the event. It applies nothing to an issue whose record already took the
+// event's sequence.
+type TreeLeave struct {
+	Issue DispatchIssue
+}
+
+func (f TreeLeave) namedIssue() (string, bool) { return f.Issue.Key, true }
+
 type DispatchArtifactKind string
 
 const (

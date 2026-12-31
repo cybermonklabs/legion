@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -287,8 +288,8 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		if err != nil {
 			return err
 		}
-		if hint.ParentChanged {
-			if _, err := q.applyTaskParentChange(ctx, snapshot, hint, readEvent); err != nil {
+		if hint.ParentChanged || hint.Kind == "issue.updated" {
+			if err := q.applyTaskTreeEvidence(ctx, snapshot, hint, readEvent); err != nil {
 				return err
 			}
 		}
@@ -356,35 +357,57 @@ func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, a
 	return nil
 }
 
-func (q *taskIssueQueue) applyTaskParentChange(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
-	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
-	if err != nil || !change.ParentChanged {
-		return false, err
+func (q *taskIssueQueue) applyTaskTreeEvidence(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
+	if !snapshot.Open || len(q.lifecycleHandlers) == 0 || q.work.records == nil || !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
+		return nil
 	}
-	if !snapshot.Open || fact.StatusChanged || change.RemovedLabel || len(q.lifecycleHandlers) == 0 || q.work.records == nil ||
-		!claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
-		return true, nil
-	}
-	recorded, err := store.ReadOnly(ctx, q.work.pool, "read the issue whose Dispatch parent moved", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+	recorded, err := store.ReadOnly(ctx, q.work.pool, "read the issue whose Dispatch event may move it out of its tree", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, hint.Issue)
 	})
-	if err != nil || recorded == nil {
-		return true, err
+	if err != nil || recorded == nil || !hint.ParentChanged && !mayLeaveItsTree(*recorded) {
+		return err
+	}
+	change, fact, err := intake.ReadTaskIssueChange(ctx, readEvent, hint)
+	if err != nil || change.RemovedLabel || !change.ParentChanged && !fact.AncestorsKnown {
+		return err
 	}
 	if snapshot.Revision > fact.Seq {
 		superseded, err := intake.TaskParentSuperseded(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision)
 		if err != nil || superseded {
-			return true, err
+			return err
 		}
 	}
-	if !snapshot.PositionalPlan() {
-		fact.Blockers = nil
+	if change.ParentChanged && !fact.StatusChanged {
+		if !snapshot.PositionalPlan() {
+			fact.Blockers = nil
+		}
+		if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
+			return err
+		}
+		_, err = intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact, q.lifecycleHandlers...)
+		return err
 	}
-	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
-		return true, err
+	if left, err := q.eventShowsLeft(ctx, *recorded, fact); err != nil || !left {
+		return err
 	}
-	_, err = intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact, q.lifecycleHandlers...)
-	return true, err
+	_, err = intake.ApplyFact(ctx, q.work.pool, "tree-leave", intake.DispatchEventID(hint.Event), intake.TreeLeave{Issue: fact}, q.lifecycleHandlers...)
+	return err
+}
+
+func mayLeaveItsTree(issue record.Issue) bool {
+	return !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase != "" && issue.Phase != phase.Done && issue.StoppedBy == ""
+}
+
+func (q *taskIssueQueue) eventShowsLeft(ctx context.Context, member record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if !fact.AncestorsKnown || fact.Parent == "" && !fact.ParentKnown {
+		return false, nil
+	}
+	if q.work.engine == nil {
+		return true, nil
+	}
+	return store.ReadOnly(ctx, q.work.pool, "read whether a Dispatch event puts "+member.Key+" outside its tree", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return q.work.engine.LeftTree(ctx, tx, member, fact.Parent, fact.Ancestors)
+	})
 }
 
 const (

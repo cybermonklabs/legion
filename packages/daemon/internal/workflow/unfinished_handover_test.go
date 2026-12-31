@@ -79,55 +79,92 @@ func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
 
 // TestALingerQueuesNoSecondHandOverOfAMemberItsRootsCloseHandedOver: a root's done hands over at once
 // a member whose recorded Dispatch parent is in another tree, marked HandOverLeft. Until that write
-// runs, the member is still in the tree, so the linger's expiry reads it as unfinished again. It
-// queues no second hand-over of it. A sibling under the root is the control that the expiry hands
-// members over at all.
+// runs, the member is still in the tree, so the linger's expiry reads it as unfinished again, and it
+// leaves one hand-over of it queued. Where no lane has begun to write the close's row, the expiry
+// takes it over: it drops that row and queues its own, with the member's status at the expiry, so a
+// later refusal or drop of the close's row cannot leave the member with no hand-over at all. Where a
+// lane holds the close's row, the expiry keeps it and queues none. A sibling under the root is the
+// control that the expiry hands members over at all.
 func TestALingerQueuesNoSecondHandOverOfAMemberItsRootsCloseHandedOver(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	now := time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, nil, testCore)
-	root, member, sibling, elsewhere := "LEGION-208", "LEGION-210", "LEGION-211", "LEGION-400"
-	rootKey, elsewhereKey := root, elsewhere
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 7,
-		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	seedIssue(t, pool, record.Issue{Key: elsewhere, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: elsewhere, Project: "LEGION", Title: "another tree", Phase: phase.Admitted, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", Rank: "T", LastDispatchSeq: 1})
-	for _, seeded := range []struct {
-		key    string
-		parent *string
+	for _, tc := range []struct {
+		name                 string
+		leased               bool
+		wantLeft, wantStatus string
 	}{
-		{key: member, parent: &elsewhereKey},
-		{key: sibling, parent: &rootKey},
+		{name: "the close's hand-over waits for a lane", wantLeft: "false", wantStatus: "in_progress"},
+		{name: "a lane holds the close's hand-over", leased: true, wantLeft: "true", wantStatus: "todo"},
 	} {
-		seedIssue(t, pool, record.Issue{Key: seeded.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: root, Parent: seeded.parent, Project: "LEGION", Title: seeded.key, Phase: phase.Admitted, Generation: 7,
-			Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
-	}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			now := time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC)
+			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+				Clock: func() time.Time { return now }}, nil, testCore)
+			root, member, sibling, elsewhere := "LEGION-208", "LEGION-210", "LEGION-211", "LEGION-400"
+			rootKey, elsewhereKey := root, elsewhere
+			seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: root, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 7,
+				Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			seedIssue(t, pool, record.Issue{Key: elsewhere, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: elsewhere, Project: "LEGION", Title: "another tree", Phase: phase.Admitted, Generation: 1,
+				Status: "in_progress", DispatchStatus: "in_progress", Rank: "T", LastDispatchSeq: 1})
+			for _, seeded := range []struct {
+				key    string
+				parent *string
+			}{
+				{key: member, parent: &elsewhereKey},
+				{key: sibling, parent: &rootKey},
+			} {
+				seedIssue(t, pool, record.Issue{Key: seeded.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+					Tree: root, Parent: seeded.parent, Project: "LEGION", Title: seeded.key, Phase: phase.Admitted, Generation: 7,
+					Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
+			}
 
-	apply := applyFacts(t, pool, engine)
-	apply("closed-by-hand", intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed",
-		Status: "done", Title: "root", Rank: "U"})
-	recordTheStatusAMoveShows(t, pool, root, "done")
-	var left int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
-		and payload->>'kind' = 'hand-over' and payload->>'handOverLeft' = 'true'`, member).Scan(&left); err != nil {
-		t.Fatal(err)
-	}
-	if rows := queuedStatusRows(t, pool, member); len(rows) != 1 || left != 1 {
-		t.Fatalf("premise: the status writes of %s at its root's close = %+v, %d marked HandOverLeft; want one hand-over, marked", member, rows, left)
-	}
-	if rows := queuedStatusRows(t, pool, sibling); len(rows) != 0 {
-		t.Fatalf("premise: the status writes of %s at its root's close = %+v, want none before the linger ends", sibling, rows)
-	}
+			apply := applyFacts(t, pool, engine)
+			apply("closed-by-hand", intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed",
+				Status: "done", Title: "root", Rank: "U"})
+			recordTheStatusAMoveShows(t, pool, root, "done")
+			if rows := handOverRowsOf(t, pool, member); len(rows) != 1 || rows[0] != [2]string{"true", "todo"} {
+				t.Fatalf("premise: the hand-overs of %s at its root's close = %v, want one marked HandOverLeft, observed todo", member, rows)
+			}
+			if rows := queuedStatusRows(t, pool, sibling); len(rows) != 0 {
+				t.Fatalf("premise: the status writes of %s at its root's close = %+v, want none before the linger ends", sibling, rows)
+			}
+			if tc.leased {
+				if _, err := pool.Exec(context.Background(), `update outbox set lease_token = 'lane', lease_until = now() + interval '1 hour'
+					where kind = 'dispatch_status' and issue = $1`, member); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recordTheStatusAMoveShows(t, pool, member, "in_progress")
 
-	apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
+			apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
 
-	assertHandedOver(t, pool, sibling, root, 7)
-	assertHandedOver(t, pool, member, root, 7)
+			assertHandedOver(t, pool, sibling, root, 7)
+			assertHandedOver(t, pool, member, root, 7)
+			if rows := handOverRowsOf(t, pool, member); len(rows) != 1 || rows[0] != [2]string{tc.wantLeft, tc.wantStatus} {
+				t.Fatalf("the hand-overs of %s after the linger = %v (HandOverLeft, observed); want one, %s and %s", member, rows, tc.wantLeft, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func handOverRowsOf(t *testing.T, pool *pgxpool.Pool, key string) [][2]string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select coalesce(payload->>'handOverLeft', 'false'), coalesce(payload->>'observedStatus', '')
+		from outbox where kind = 'dispatch_status' and issue = $1 and payload->>'kind' = 'hand-over' order by id`, key)
+	if err != nil {
+		t.Fatalf("read the hand-overs of %s: %v", key, err)
+	}
+	written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var got [2]string
+		return got, row.Scan(&got[0], &got[1])
+	})
+	if err != nil {
+		t.Fatalf("read the hand-overs of %s: %v", key, err)
+	}
+	return written
 }
 
 func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent string) {

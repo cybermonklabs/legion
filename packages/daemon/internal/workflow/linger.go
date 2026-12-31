@@ -1237,9 +1237,19 @@ func (e *Engine) queueHandOver(ctx context.Context, tx pgx.Tx, root, child recor
 		return err
 	}
 	if pending != nil && !pending.Cancelled && pending.Tree == root.Tree && pending.Generation == root.Generation {
-		e.logOnCommit(ctx, "workflow: a finished root's hand-over of its child is already queued; it queues no second one", "issue", child.Key,
-			"tree", root.Key, "linger", root.Generation)
-		return nil
+		retaken := false
+		if !left {
+			if retaken, err = e.store.DropWaitingLeftHandOver(ctx, tx, child.Key, root.Tree, root.Generation); err != nil {
+				return err
+			}
+		}
+		if !retaken {
+			e.logOnCommit(ctx, "workflow: a finished root's hand-over of its child is already queued; it queues no second one", "issue", child.Key,
+				"tree", root.Key, "linger", root.Generation)
+			return nil
+		}
+		e.logOnCommit(ctx, "workflow: a finished root's linger takes over the hand-over its close queued for a member whose Dispatch parent was outside the tree, which no lane had begun to write",
+			"issue", child.Key, "tree", root.Key, "linger", root.Generation)
 	}
 	if err := e.store.PutHandover(ctx, tx, record.Handover{Issue: child.Key, Tree: root.Tree, Generation: root.Generation}); err != nil {
 		return err

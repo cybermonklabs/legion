@@ -503,15 +503,17 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 	}
 }
 
-// TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn drives a person's parent-only
-// edit of the running member nativeParkChild through the native issue worker, while its root is live.
-// Dispatch's event names only the parent as changed, so the notification carries no lifecycle, and
-// before this the worker read it only to wake queued roots. A move to no parent, or under a member of
-// another live tree, makes the member a tree of its own at generation 2, and the live root's close
-// then waits neither on its work nor on it as an open child. A move under its sibling, a hidden parent
-// whose visible ancestors hold its root, and a parent change a later event moved back, keep it in
-// its tree at generation 1. The sibling, which never moved, is the control that the root's close
-// can see a member in both its work and its open children.
+// TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn drives a person's edit of the
+// running member nativeParkChild through the native issue worker, while its root is live. A
+// parent-only event carries no lifecycle, and before this the worker read it only to wake queued
+// roots. A move to no parent, or under a member of another live tree, makes the member a tree of its
+// own at generation 2, and the live root's close then waits neither on its work nor on it as an open
+// child. So does one patch that moves the parent and the status together, a parent-only move while
+// the record holds a status of the daemon's own that Dispatch does not show yet, and a title edit
+// whose ancestors show the parent the daemon already recorded outside the tree. A move under its
+// sibling, a hidden parent whose visible ancestors hold its root, and a parent change a later event
+// moved back, keep it in its tree at generation 1. The sibling, which never moved, is the control
+// that the root's close can see a member in both its work and its open children.
 func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const elsewhere, elsewhereChild = "LEGION-300", "LEGION-301"
@@ -525,7 +527,15 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 		events   map[int64]json.RawMessage
 		revision int64
 		leaves   bool
+		ordinary bool
+		combined bool
+		drift    bool
 	}{
+		{name: "a title edit after its parent left", events: map[int64]json.RawMessage{1002: nativeStatusMove(nativeParkChild, 2, person, "in_progress",
+			map[string]any{"parent": elsewhereChild, "changed": []string{"title"}, "ancestors": []string{elsewhereChild, elsewhere}})}, revision: 2, leaves: true, ordinary: true},
+		{name: "a parent move in one patch with in review", events: map[int64]json.RawMessage{1002: nativeStatusMove(nativeParkChild, 2, person, "needs_review",
+			map[string]any{"parent": elsewhereChild, "changed": []string{"parent", "status"}, "ancestors": []string{elsewhereChild, elsewhere}})}, revision: 2, leaves: true, combined: true},
+		{name: "no parent while the record holds a status Dispatch does not show yet", events: map[int64]json.RawMessage{1002: move(2, nil, []string{})}, revision: 2, leaves: true, drift: true},
 		{name: "no parent", events: map[int64]json.RawMessage{1002: move(2, nil, []string{})}, revision: 2, leaves: true},
 		{name: "a parent in another live tree", events: map[int64]json.RawMessage{1002: move(2, elsewhereChild, []string{elsewhereChild, elsewhere})},
 			revision: 2, leaves: true},
@@ -573,13 +583,29 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 			queue := nativeStopQueue(t, pool, records, nativeParkBoard(tc.events), admit.Handlers(records, "LEGION", engine, admission)...)
 			queue.work.engine, queue.work.admission = engine, admission
 			snapshot := dispatch.WorkflowSnapshot{Issue: nativeParkChild, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: tc.revision}
+			if tc.ordinary || tc.combined {
+				snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: elsewhereChild, TaskKey: "default/child"}
+			}
+			if tc.combined {
+				snapshot.Status = "needs_review"
+			}
+			if tc.drift {
+				if _, err := pool.Exec(ctx, `update issues set status = 'testing' where key = $1`, nativeParkChild); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.ordinary {
+				if _, err := pool.Exec(ctx, `update issues set parent = $1 where key = $2`, elsewhereChild, nativeParkChild); err != nil {
+					t.Fatal(err)
+				}
+			}
 			queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
 			if before := readIssue(t, pool, nativeParkChild); before == nil || before.Tree != nativeParkRoot || before.Generation != 1 {
-				t.Fatalf("premise: %s before the parent-only event = %+v, want it in %s at generation 1", nativeParkChild, before, nativeParkRoot)
+				t.Fatalf("premise: %s before the event = %+v, want it in %s at generation 1", nativeParkChild, before, nativeParkRoot)
 			}
 
-			if err := queue.reconcile(ctx, intake.IssueHint{Issue: nativeParkChild, Kind: "issue.updated", Revision: 2, Event: 1002, ParentChanged: true}); err != nil {
-				t.Fatalf("reconcile the parent-only event of %s: %v", nativeParkChild, err)
+			if err := queue.reconcile(ctx, intake.IssueHint{Issue: nativeParkChild, Kind: "issue.updated", Revision: 2, Event: 1002, ParentChanged: !tc.ordinary}); err != nil {
+				t.Fatalf("reconcile the event of %s: %v", nativeParkChild, err)
 			}
 
 			moved := readIssue(t, pool, nativeParkChild)

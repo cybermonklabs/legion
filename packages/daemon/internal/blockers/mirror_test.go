@@ -85,7 +85,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.CheckBound{}, intake.RetroReport{}, intake.ListenerWake{},
 		intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
-		intake.GoalCheckDue{},
+		intake.GoalCheckDue{}, intake.TreeLeave{Issue: intake.DispatchIssue{Key: "LEGION-905", Seq: 4, Status: "in_progress", Blockers: []string{"LEGION-900"}}},
 	} {
 		rows = append(rows, row{fact: fact})
 	}

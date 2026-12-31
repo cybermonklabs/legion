@@ -207,8 +207,11 @@ func (e *Engine) ParentOutsideTree(ctx context.Context, tx pgx.Tx, member record
 
 // LeftTree reports whether an event puts member outside its tree: none of the event's ancestors is
 // the tree's root or an issue the daemon records in that tree, and its parent is outside the tree
-// (ParentOutsideTree). Dispatch shows a parent the daemon cannot see as null but keeps its visible
-// ancestors, so a hidden parent beneath the tree keeps member in it.
+// (ParentOutsideTree). Dispatch shows a parent the daemon cannot see as null, and removes from the
+// ancestors only the keys of projects the daemon cannot see, so a hidden parent beneath the tree
+// keeps member in it. The tree's own issues are of the daemon's project, which Dispatch never hides
+// from it, and the ancestors are the whole parent chain, so a null parent with none of them among
+// the ancestors is outside the tree, whether it is no parent or one the daemon cannot see.
 func (e *Engine) LeftTree(ctx context.Context, tx pgx.Tx, member record.Issue, parent string, ancestors []string) (bool, error) {
 	outside, err := e.ParentOutsideTree(ctx, tx, member, parent)
 	if err != nil || !outside {
@@ -239,7 +242,7 @@ func (e *Engine) TellLeftTree(ctx context.Context, tx pgx.Tx, member *record.Iss
 }
 
 func leftTheTree(member record.Issue, tree, parent string) record.Notice {
-	where := "Dispatch shows it with no parent"
+	where := "no issue of this tree is above it in Dispatch, which shows no parent of it that Legion can see"
 	if parent != "" {
 		where = fmt.Sprintf("its parent in Dispatch is %s, which is outside this tree", parent)
 	}

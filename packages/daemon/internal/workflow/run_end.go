@@ -33,6 +33,8 @@ type factRuns struct {
 	taskPullObservation string
 	listedResumeIssue   string
 	listedResumeSeq     int64
+	firstEventIssue     string
+	firstEventSeq       int64
 }
 
 type afterStart struct {
@@ -95,6 +97,20 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 func DispatchResumeAtListedSeq(ctx context.Context, key string, seq int64) bool {
 	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
 	return runs != nil && seq > 0 && runs.listedResumeIssue == key && runs.listedResumeSeq == seq
+}
+
+// DispatchEventFirstInFact reports whether the workflow took the Dispatch event of key at seq in
+// this fact as one the issue's record had not applied before it. Admission reads it to judge the
+// event's evidence of the issue's tree after the workflow recorded the event's sequence.
+func DispatchEventFirstInFact(ctx context.Context, key string, seq int64) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && seq > 0 && runs.firstEventIssue == key && runs.firstEventSeq == seq
+}
+
+func markFirstEvent(ctx context.Context, key string, seq int64) {
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		runs.firstEventIssue, runs.firstEventSeq = key, seq
+	}
 }
 
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {

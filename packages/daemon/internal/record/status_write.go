@@ -15,7 +15,8 @@ var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow,
 // that a person's handover of a stopped root names, which the writer checks before it attributes
 // the todo. HandOverLeft marks the hand-over a root's done queues for a member whose Dispatch parent
 // is outside the tree: the writer drops it unless the member still carries the legion label, is not
-// stopped, and has its recorded parent outside the tree while the tree lingers.
+// stopped, and, while the tree lingers, has a parent outside the tree in the Dispatch read the write
+// is made against. The tree's linger expiry takes over such a row that no lane has begun to write.
 type StatusWrite struct {
 	Kind            StatusRowKind `json:"kind"`
 	Status          string        `json:"status"`

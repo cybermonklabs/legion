@@ -2024,7 +2024,7 @@ func (r *outbox) leftHandOverStands(ctx context.Context, row record.OutboxRow, p
 		if root, err = r.records.Issue(ctx, tx, payload.HandOverTree); err != nil {
 			return err
 		}
-		parent := intake.ParentKey(member.Parent)
+		parent := intake.ParentKey(read.Parent)
 		if parent == "" {
 			return nil
 		}
@@ -2043,7 +2043,7 @@ func (r *outbox) leftHandOverStands(ctx context.Context, row record.OutboxRow, p
 	case member.StoppedBy != "":
 		why = "the member is stopped"
 	case !outside && root != nil && record.Lingering(*root, r.now()):
-		why = "the member's recorded parent is no longer outside the tree"
+		why = "the member's parent in the Dispatch read the write is made against is no longer outside the tree"
 	default:
 		return true, nil
 	}

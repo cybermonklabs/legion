@@ -969,9 +969,11 @@ func TestAMemberWhoseDispatchParentLeavesItsTreeRunsAsATreeOfItsOwn(t *testing.T
 		known       bool
 		ancestors   []string
 		noAncestors bool
+		drift       bool
 		leaves      bool
 	}{
-		{name: "no parent, on the event that moved it", parent: "", known: true, ancestors: []string{}, leaves: true},
+		{name: "no parent, or a parent whose whole chain Dispatch hides, which it writes alike as a null with no ancestors", parent: "", known: true, ancestors: []string{}, leaves: true},
+		{name: "no parent, while the record holds a status of the daemon's own that Dispatch does not show yet", parent: "", known: true, ancestors: []string{}, drift: true, leaves: true},
 		{name: "a parent in another live tree", parent: ltElsewhereChild, known: true, ancestors: []string{ltElsewhereChild, ltElsewhere}, leaves: true},
 		{name: "a null on an event that did not move the parent, as Dispatch writes a parent it does not show", parent: "", known: false, ancestors: []string{ltRoot}, leaves: false},
 		{name: "a parent the daemon does not record", parent: "LEGION-999", known: true, ancestors: []string{"LEGION-999"}, leaves: false},
@@ -985,6 +987,11 @@ func TestAMemberWhoseDispatchParentLeavesItsTreeRunsAsATreeOfItsOwn(t *testing.T
 			pool, admission, engine, worker := seedLeavingTree(t, 3)
 			seedMirrorChild(t, pool, ltMember, "in_progress", ltRoot)
 			seedMirrorChild(t, pool, ltSibling, "in_progress", ltRoot)
+			if row.drift {
+				if _, err := pool.Exec(context.Background(), `update issues set status = 'testing' where key = $1`, ltMember); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			applyMirrored(t, pool, admission, "moved", intake.DispatchIssue{Key: ltMember, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 				Status: "in_progress", Title: ltMember, Parent: row.parent, ParentKnown: row.known, Ancestors: row.ancestors, AncestorsKnown: !row.noAncestors,
@@ -1050,9 +1057,13 @@ func TestAMemberWhoseDispatchParentLeavesItsTreeRunsAsATreeOfItsOwn(t *testing.T
 					t.Fatalf("the handed-over root %s = %#v, %v; want generation 2 with its gate carried", ltMember, handed, err)
 				}
 			})
-			if notices := leftTreeNotices(t, pool); len(notices) != 1 || !strings.Contains(notices[0], ltMember+" left the tree of "+ltRoot) ||
-				!strings.Contains(notices[0], "Its run goes with it.") {
+			notices := leftTreeNotices(t, pool)
+			if len(notices) != 1 || !strings.Contains(notices[0], ltMember+" left the tree of "+ltRoot) || !strings.Contains(notices[0], "Its run goes with it.") {
 				t.Fatalf("the notices to %s = %q, want one saying %s left it with its run", ltRoot, notices, ltMember)
+			}
+			if where := "no issue of this tree is above it in Dispatch, which shows no parent of it that Legion can see"; row.parent == "" &&
+				(!strings.Contains(notices[0], where) || strings.Contains(notices[0], "with no parent")) {
+				t.Fatalf("the notice to %s = %q, want it to say %q: Dispatch writes a hidden parent and no parent alike", ltRoot, notices[0], where)
 			}
 			seeds := pwPayloads[record.ReparentSeed](t, pool, ltMember)
 			if row.parent == "" && len(seeds) != 0 {

@@ -115,16 +115,18 @@ func TestAnOutboxHandOverReadmitsOnlyOnTheMoveItsEventProves(t *testing.T) {
 // TestARootsCloseTimeHandOverIsWrittenOnlyWhileTheMemberStillLeftItsTree: a root's done queues a
 // hand-over of a member whose recorded Dispatch parent is in another tree (HandOverLeft). The outbox
 // runs it later. It writes the todo only where the member still carries the legion label, is not
-// stopped, and still has its recorded parent outside the tree. A member moved back under the old
-// tree, unlabelled or stopped meanwhile is left unwritten and its hand-over fence is dropped. A move
-// back after the linger window passed is written: the linger's expiry queued no second hand-over of
-// a member whose hand-over was already queued.
+// stopped, and has its parent outside the tree in the Dispatch read the write is made against. A
+// member moved back under the old tree, unlabelled or stopped meanwhile is left unwritten and its
+// hand-over fence is dropped. Where Dispatch shows a move the daemon has not recorded yet, the read
+// decides, in both directions. A move back after the linger window passed is written: the linger's
+// expiry queued no second hand-over of a member whose hand-over a lane was writing.
 func TestARootsCloseTimeHandOverIsWrittenOnlyWhileTheMemberStillLeftItsTree(t *testing.T) {
 	t.Parallel()
 	const root, member, elsewhere = "LEGION-207", "LEGION-208", "LEGION-230"
 	for _, tc := range []struct {
 		name      string
 		parent    string
+		shown     string
 		unlabeled bool
 		stopped   bool
 		lingerEnd time.Duration
@@ -132,6 +134,8 @@ func TestARootsCloseTimeHandOverIsWrittenOnlyWhileTheMemberStillLeftItsTree(t *t
 	}{
 		{name: "control: the member's parent is still outside the tree", parent: elsewhere, lingerEnd: time.Hour, writes: true},
 		{name: "the member moved back under the old root", parent: root, lingerEnd: time.Hour},
+		{name: "the member moved back in Dispatch before the daemon read the move", parent: elsewhere, shown: root, lingerEnd: time.Hour},
+		{name: "the member's parent moved out in Dispatch before the daemon read the move", parent: root, shown: elsewhere, lingerEnd: time.Hour, writes: true},
 		{name: "the member lost its legion label", parent: elsewhere, unlabeled: true, lingerEnd: time.Hour},
 		{name: "the member is stopped", parent: elsewhere, stopped: true, lingerEnd: time.Hour},
 		{name: "the member moved back after the linger window passed", parent: root, lingerEnd: -time.Hour, writes: true},
@@ -171,7 +175,11 @@ func TestARootsCloseTimeHandOverIsWrittenOnlyWhileTheMemberStillLeftItsTree(t *t
 			if tc.unlabeled {
 				labels = []string{}
 			}
-			client := &outboxDispatch{issue: dispatch.Issue{Key: member, Project: "LEGION", Title: member, Status: "in_progress", Parent: &parent, Rank: "B", LastSeq: 4,
+			shown, shownSeq := parent, int64(4)
+			if tc.shown != "" {
+				shown, shownSeq = tc.shown, 5
+			}
+			client := &outboxDispatch{issue: dispatch.Issue{Key: member, Project: "LEGION", Title: member, Status: "in_progress", Parent: &shown, Rank: "B", LastSeq: shownSeq,
 				ResolvedRepo: "acme/widgets", Labels: labels, HandedOver: !tc.unlabeled}}
 			write := record.HandOverStatusWrite("todo", "in_progress", root, 1)
 			write.HandOverLeft = true
