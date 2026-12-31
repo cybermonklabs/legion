@@ -40,17 +40,17 @@ func (search totalSearch) answer(t *testing.T, lists core.SearchKeywordListsForT
 	change(&fields)
 	parameters := keywordListSearch{name: search.name, fields: fields, kinds: search.kinds}.parameters(t, lists)
 	ctx := core.WithHeldViewer(context.Background(), fields.Viewer)
-	var response displaymodel.SearchResponse
+	var page core.SearchPageForTest
 	var err error
 	if search.meaning {
-		response, err = api.ServerRunMeaningSearchForTest(search.served, ctx, parameters, core.ReadyEmbeddingForTest(apitest.QueryVector()))
+		page, err = api.ServerRunMeaningSearchForTest(search.served, ctx, parameters, core.ReadyEmbeddingForTest(apitest.QueryVector()))
 	} else {
-		response, err = api.ServerRunKeywordSearchForTest(search.served, ctx, parameters, core.SearchStatementBound)
+		page, err = api.ServerRunKeywordSearchForTest(search.served, ctx, parameters, core.SearchStatementBound)
 	}
 	if err != nil {
 		t.Fatalf("%s: %v", search.name, err)
 	}
-	return response
+	return page.SearchResponse
 }
 
 func (search totalSearch) requireOldTotal(t *testing.T) displaymodel.SearchResponse {

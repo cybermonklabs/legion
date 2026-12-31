@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -238,8 +239,8 @@ const (
 	SearchKeywordListScanForTest = searchKeywordListScan
 )
 
-func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin bool, lists searchKeywordLists) (reads, keywordPages, meaningPages []string) {
-	set := kinds.statementsAround(missing, builtin, lists)
+func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin, rerank bool, lists searchKeywordLists) (reads, keywordPages, meaningPages []string) {
+	set := SearchParameters{Kinds: kinds, missingIndexes: missing, builtin: builtin, rerank: rerank, lists: lists}.statements()
 	for _, texts := range [][searchBM25Paths]string{set.bm25Read, set.bm25ReadSeveral, set.bm25ReadUntil, set.bm25ReadSeveralUntil} {
 		reads = append(reads, texts[:]...)
 	}
@@ -1343,6 +1344,39 @@ const SearchStepSlowestWalkForTest = searchStepSlowestWalk
 type SearchWindowForTest = searchWindow
 
 var DuplicateLatestDocumentVectorSQLForTest = duplicateLatestDocumentVectorSQL
+
+const SearchStepRerankForTest = searchStepRerank
+
+// SearchKeysViewerSQLForTest is the statement that reads whether each issue key of a search names a
+// project its caller reads, from which the search decides about the reranker.
+var SearchKeysViewerSQLForTest = searchEngineAndKeysReadingSQL
+
+type SearchPageForTest = searchPage
+
+type SearchPageFieldsForTest struct {
+	SearchResponse displaymodel.SearchResponse
+	Inputs         []rerank.Input
+	PassageIDs     []string
+	Leads          int
+}
+
+func NewSearchPageForTest(f SearchPageFieldsForTest) *searchPage {
+	return &searchPage{SearchResponse: f.SearchResponse, inputs: f.Inputs, passageIDs: f.PassageIDs, leads: f.Leads}
+}
+
+func SearchPageInputsForTest(v *searchPage) *[]rerank.Input { return &v.inputs }
+
+var SearchRerankingFinishPageForTest = SearchReranking.finishPage
+
+var (
+	BestRerankPassageForTest             = bestRerankPassage
+	RerankOpeningForTest                 = rerankOpening
+	RerankPassagesForTest                = rerankPassages
+	RerankTermsForTest                   = rerankTerms
+	SearchPageExcerptRerankInputsForTest = (*searchPage).excerptRerankInputs
+)
+
+var SearchKeyProjectsAloneForTest = searchKeyProjectsAlone
 
 type SearchExactNumberSourceFieldsForTest struct {
 	Fields []string
