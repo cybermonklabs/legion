@@ -954,8 +954,8 @@ legion_bin=${prebuilt_legion:-$work/bin/legion}
 readonly natsd_bin fixturebuckets_bin dispatch_bin oidc_issuer_bin listener_bin legion_bin
 if [[ -z "$prebuilt_natsd" || -z "$prebuilt_fixturebuckets" || -z "$prebuilt_dispatch" || -z "$prebuilt_oidc_issuer" ]]; then
   (cd "$repo_root/packages/envoy" &&
-    { [[ -n "$prebuilt_natsd" ]] || go build -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
-    { [[ -n "$prebuilt_fixturebuckets" ]] || go build -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
+    { [[ -n "$prebuilt_natsd" ]] || go build $(scripts/nats-server-stamp.sh) -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
+    { [[ -n "$prebuilt_fixturebuckets" ]] || go build $(scripts/nats-server-stamp.sh) -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
     { [[ -n "$prebuilt_dispatch" ]] || go build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch; } &&
     { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
     fail "natsd, fixturebuckets, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"

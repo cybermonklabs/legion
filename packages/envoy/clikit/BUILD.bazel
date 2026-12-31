@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "clikit",
     srcs = [
@@ -11,6 +13,7 @@ go_library(
         "program.go",
         "settings.go",
         "settings_prod.go",
+        "settings_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/clikit",
     visibility = ["//visibility:public"],
@@ -28,6 +31,7 @@ go_test(
         "output_test.go",
         "program_test.go",
         "settings_prod_test.go",
+        "settings_testhooks_test.go",
     ],
     deps = [
         ":clikit",

@@ -20,12 +20,13 @@ import {
 import { MODE_LABELS } from "../conversation/delivery";
 import { type StateLook, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
 import { spanWords } from "./activity";
+import { PlanLine } from "./activity-rows";
 import { AgentImagesBlock } from "./agent-images-part";
 import { CodeDiff } from "./assistant-ui/code-diff";
 import { TerminalBlock } from "./assistant-ui/terminal-block";
 import { ToolFallback } from "./assistant-ui/tool-fallback";
 import type { ToolFields, ToolThreadPart } from "./conversation";
-import { readNativeQuestion } from "./native-question";
+import { askQuestionOf } from "./native-question";
 import { useRowFocus, useToolRowOpen } from "./tool-run-store";
 
 export type ToolPartProps = ToolCallMessagePartProps &
@@ -335,11 +336,26 @@ function QuestionPart({ part, tool }: SlotProps): ReactNode {
   );
 }
 
+function PlanPart({ part, tool }: SlotProps): ReactNode {
+  const shown = tool.result?.kind === "plan" ? tool.result : undefined;
+  return shown?.changes === undefined ? (
+    <PlainPart part={part} tool={tool} />
+  ) : (
+    <PlanLine
+      changes={shown.changes}
+      omitted={shown.changesOmitted}
+      status={tool.status}
+      toolCallId={part.toolCallId}
+    />
+  );
+}
+
 const TOOL_SLOTS: Partial<Record<AgentStreamToolKind, (props: SlotProps) => ReactNode>> = {
   edit: EditPart,
   execute: ExecutePart,
   fetch: FetchPart,
   other: PlainPart,
+  plan: PlanPart,
   question: QuestionPart,
   read: ReadPart,
   search: SearchPart,
@@ -349,16 +365,12 @@ export const ThreadTakesReplies = createContext(true);
 
 function PlainPart({ part, tool }: SlotProps): ReactNode {
   const replies = useContext(ThreadTakesReplies);
-  const asking = useAuiState(
-    (state) =>
-      !tool.kindSent &&
-      part.toolName === "ask" &&
-      part.result === undefined &&
-      state.message.status?.type !== "running"
-  );
+  const streaming = useAuiState((state) => state.message.status?.type === "running");
+  const answered = part.result !== undefined;
   const question = useMemo(
-    () => (asking ? readNativeQuestion(part.argsText) : undefined),
-    [asking, part.argsText]
+    () =>
+      tool.kindSent ? undefined : askQuestionOf(part.toolName, part.argsText, answered, streaming),
+    [tool.kindSent, part.toolName, part.argsText, answered, streaming]
   );
   return (
     <ToolRow

@@ -202,6 +202,45 @@ func TestWithSocketSessionNeedsASocket(t *testing.T) {
 	}
 }
 
+func TestCodexIsKnownByTheNamesOfItsNativeBinary(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		comm, exe string
+		codex     bool
+	}{
+		{comm: "codex", codex: true},
+		{exe: "/opt/codex/vendor/x86_64-unknown-linux-musl/bin/codex", codex: true},
+		{exe: "/opt/codex/vendor/x86_64-pc-windows-msvc/bin/codex.exe", codex: true},
+		{comm: "codex-x86_64-un", codex: true},
+		{comm: "codex-aarch64-u", codex: true},
+		{comm: "codex-x86_64-app", codex: true},
+		{comm: "codex-aarch64-ap", codex: true},
+		{exe: "/usr/lib/node_modules/@openai/codex/bin/codex-x86_64-unknown-linux-musl", codex: true},
+		{exe: "/usr/lib/node_modules/@openai/codex/bin/codex-aarch64-unknown-linux-musl", codex: true},
+		{exe: "/usr/lib/node_modules/@openai/codex/bin/codex-aarch64-unknown-linux-gnu", codex: true},
+		{exe: "/usr/lib/node_modules/@openai/codex/bin/codex-x86_64-apple-darwin", codex: true},
+		{exe: "/usr/lib/node_modules/@openai/codex/bin/codex-aarch64-apple-darwin", codex: true},
+		{exe: "/usr/lib/node_modules/@openai/codex/bin/codex-x86_64-pc-windows-msvc.exe", codex: true},
+		{exe: "/usr/lib/node_modules/@openai/codex/bin/codex-aarch64-pc-windows-msvc.exe", codex: true},
+		{exe: "/usr/lib/node_modules/@openai/codex/bin/codex-x86_64-unknown-linux-musl (deleted)", codex: true},
+		{comm: "codex-home"},
+		{exe: "/usr/local/bin/codex-home"},
+		{comm: "codex-"},
+		{comm: "codex-x86_64-u"},
+		{comm: "codex-code-mode"},
+		{exe: "/opt/codex/vendor/x86_64-unknown-linux-musl/bin/codex-code-mode-host"},
+		{exe: "/usr/lib/node_modules/@openai/codex/bin/codex-x86_64-un"},
+		{exe: "/usr/lib/node_modules/@openai/codex/bin/codex-x86_64-unknown-linux-musl.old"},
+		{comm: "codexx"},
+	} {
+		ancestry := agentsessiontest.Case{Processes: []agentsession.Process{{PID: 42, Comm: c.comm, Exe: c.exe}}}.Ancestry()
+		got := agentsession.Detect(agentsessiontest.Case{Env: map[string]string{"CODEX_THREAD_ID": agentsessiontest.SessionB}}.Lookup(), ancestry)
+		if want := map[bool]agentsession.Harness{true: agentsession.Codex}[c.codex]; got.Harness != want {
+			t.Errorf("comm %q, executable %q: harness %q (reason %q), want %q", c.comm, c.exe, got.Harness, got.Reason, want)
+		}
+	}
+}
+
 func TestSessionID(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{

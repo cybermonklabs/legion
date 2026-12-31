@@ -1,0 +1,14 @@
+# nats-private-daemon-hears-the-delete: the named login may hear the subject that it may only publish to delete its earlier reader.
+# package: ./infra/core/
+# must fail: TestPrivateProjectsDaemonHoldsADaemonsRightsAlone/hear_the_delete_of_the_earlier_reader
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -149,7 +149,7 @@
+ 		func(e string) bool {
+ 			return slices.Contains(daemon.Publish, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
+ 		},
+-		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || e == daemonEngineSubjects })
++		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || natsgrant.DeletesDaemonEarlierConsumer(e) || e == daemonEngineSubjects })
+ }
+ 
+ func grantRefusal(u User, publishes, hears func(entry string) bool) (field, entry string, wide bool) {

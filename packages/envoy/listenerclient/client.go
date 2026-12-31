@@ -73,8 +73,6 @@ type Options struct {
 	// Managed says the caller runs under a socket or the Go harness: with no bearer it sends
 	// nothing unless a trade for OwnerSession succeeds.
 	Managed bool
-	// NoRetry makes every call a single attempt.
-	NoRetry bool
 	// Transport carries the requests; nil is http.DefaultTransport.
 	Transport http.RoundTripper
 }
@@ -116,11 +114,11 @@ type Result[T any] struct {
 
 // Client calls one listener with one credential. It is safe for concurrent use.
 type Client struct {
-	base            *url.URL
-	http            *http.Client
-	agent, session  string
-	traded, noRetry bool
-	credentials     *credentialRecord
+	base           *url.URL
+	http           *http.Client
+	agent, session string
+	traded         bool
+	credentials    *credentialRecord
 }
 
 // String describes the client without credential data.
@@ -139,7 +137,7 @@ func New(ctx context.Context, o Options) (*Client, error) {
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
 		return nil, localError("INVALID_LISTENER_URL", "the listener address must be an http or https URL without credentials, a query or a fragment")
 	}
-	c := &Client{base: base, agent: o.UserAgent, noRetry: o.NoRetry, credentials: &credentialRecord{}}
+	c := &Client{base: base, agent: o.UserAgent, credentials: &credentialRecord{}}
 	transport, session, traded, err := credentialTransport(ctx, o, c.credentials)
 	if err != nil {
 		return nil, err
@@ -282,9 +280,6 @@ func decode[T any](c *Client, method, key string, raw Result[struct{}], fault *E
 // its session copy is refilling.
 func (c *Client) request(ctx context.Context, method, target string, body []byte, key string, wait func(Result[struct{}]) time.Duration, refills int) (Result[struct{}], *Error) {
 	attempts := 2
-	if c.noRetry {
-		attempts, refills = 1, 0
-	}
 	var latest Result[struct{}]
 	var fault, unknown *Error
 	for attempt := 1; ; attempt++ {

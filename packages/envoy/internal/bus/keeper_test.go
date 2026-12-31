@@ -412,19 +412,20 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	watcher := testnats.Connect(t, cluster.URL())
 	t.Cleanup(watcher.Close)
 	var missingRequests atomic.Int32
-	const marker = "envoy.keeper.test.missing-bucket-marker"
-	markers := make(chan *nats.Msg, 1)
-	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
-		t.Fatalf("watch the marker: %v", err)
-	}
 	for _, subject := range []string{"$JS.API.STREAM.UPDATE.KV_" + missing, "$JS.API.STREAM.CREATE.KV_" + missing} {
 		if _, err := watcher.Subscribe(subject, func(*nats.Msg) { missingRequests.Add(1) }); err != nil {
 			t.Fatalf("watch %s: %v", subject, err)
 		}
 	}
+	const marker = "envoy.keeper.test.missing-bucket-marker"
+	markers := make(chan *nats.Msg, 1)
+	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
+		t.Fatalf("watch the marker: %v", err)
+	}
 	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch: %v", err)
 	}
+	cluster.AwaitInterest(t, marker)
 
 	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), WithKeepInterval(testKeepInterval), WithLogger(logs.logger), heldKeeperStepGuard(t))
 	opened := client.JS()
@@ -522,6 +523,7 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch: %v", err)
 	}
+	cluster.AwaitInterest(t, marker)
 	sent := func() int {
 		n, _, err := updates.Pending()
 		if err != nil {
