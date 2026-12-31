@@ -167,6 +167,7 @@ func goingAPIOperations(
 		Same:          goingAPIName(route.Going.Same),
 		Beyond:        route.Going.Beyond,
 		Edits:         route.Going.Edits,
+		Evented:       route.Going.Evented,
 		Copied:        goingAPICopied(route.Going.Copied),
 	}
 	if len(route.Body.Arms) == 0 {

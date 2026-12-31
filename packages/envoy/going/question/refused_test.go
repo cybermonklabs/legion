@@ -1,6 +1,7 @@
 package question
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -45,6 +46,36 @@ func TestAReadThatIsRefusedForAnyReasonIsSaidAndTheAnswerGoesOn(t *testing.T) {
 		}
 		if steps := run.named(FrameStep); steps == 0 || !strings.Contains(strings.Join(stepLabels(run), "\n"), label) {
 			t.Errorf("%s: the refused read shows no step: %v", c.reason, stepLabels(run))
+		}
+	}
+}
+
+func TestTheEndOfAReadSaysWhyItFailedAndASearchCountsItsHits(t *testing.T) {
+	for _, c := range []struct {
+		name, label string
+		read        Read
+		want        string
+	}{
+		{name: "a read that answered", label: "Read DEMO-12", read: Read{Status: 200, Body: []byte(`{"key":"DEMO-12"}`)},
+			want: `{"label":"Read DEMO-12","step":3,"call":1,"state":"done"}`},
+		{name: "a read of nothing there", label: "Read DEMO-404", read: Read{Status: 404},
+			want: `{"label":"Read DEMO-404","step":3,"call":1,"state":"done"}`},
+		{name: "no access", label: "Read DEMO-12", read: Read{Status: 403},
+			want: `{"label":"Read DEMO-12","step":3,"call":1,"state":"done","failed":"Could not read DEMO-12: you may not read it"}`},
+		{name: "a read the server refused", label: "Searched the web for “ferries”", read: Read{Unread: "the address is not public"},
+			want: `{"label":"Searched the web for “ferries”","step":3,"call":1,"state":"done","failed":"Could not search the web for “ferries”: the address is not public"}`},
+		{name: "a label of no known verb", label: "Noted it", read: Read{Status: 500},
+			want: `{"label":"Noted it","step":3,"call":1,"state":"done","failed":"Could not finish “Noted it”: Dispatch could not answer it now"}`},
+		{name: "a search", label: "Searched Dispatch for “board”", read: Read{Status: 200, Body: []byte(`{"items":[{"id":"DEMO-1"},{"id":"DEMO-2"},{"id":"DEMO-3"}]}`)},
+			want: `{"label":"Searched Dispatch for “board”","step":3,"call":1,"state":"done","count":3,"noun":"hit"}`},
+		{name: "a search of no hits", label: "Searched Dispatch for “x”", read: Read{Status: 200, Body: []byte(`{"items":[]}`)},
+			want: `{"label":"Searched Dispatch for “x”","step":3,"call":1,"state":"done","count":0,"noun":"hit"}`},
+		{name: "a read of a list", label: "Read the issues in DEMO", read: Read{Status: 200, Body: []byte(`{"items":[{"id":"DEMO-1"}]}`)},
+			want: `{"label":"Read the issues in DEMO","step":3,"call":1,"state":"done"}`},
+	} {
+		got, err := json.Marshal(EndedStep(c.label, 3, 1, c.read))
+		if err != nil || string(got) != c.want {
+			t.Errorf("%s: the step's end = %s, %v, want %s", c.name, got, err, c.want)
 		}
 	}
 }

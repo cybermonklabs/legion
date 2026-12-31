@@ -495,6 +495,30 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 	return row.Item == now.Item && !now.Deleted
 }
 
+// CallChangedNothing says whether a call row's 2xx answer shows that its write changed nothing:
+// the route declares that each change it makes appends an event, the call did not only try its
+// change, and the answer's write_recipients is a complete record that names no event.
+func CallChangedNothing(lookups Lookups, row Row, answer json.RawMessage) bool {
+	call, err := parseCall(row.Arguments)
+	if err != nil {
+		return false
+	}
+	operation, _, err := callOperation(lookups, call)
+	if err != nil || !operation.Evented || call.Body[goingapi.TrialMember] == true {
+		return false
+	}
+	var written struct {
+		Recipients *struct {
+			Known    bool              `json:"known"`
+			EventIDs []json.RawMessage `json:"event_ids"`
+		} `json:"write_recipients"`
+	}
+	if json.Unmarshal(answer, &written) != nil || written.Recipients == nil {
+		return false
+	}
+	return written.Recipients.Known && written.Recipients.EventIDs != nil && len(written.Recipients.EventIDs) == 0
+}
+
 // CallEffect is what a call row's landing records: the record it made where it made one, the
 // members it wrote with their values before and after, and the call that takes it back where the
 // route's declaration states one: the one it names for a member the row's body holds, or else its

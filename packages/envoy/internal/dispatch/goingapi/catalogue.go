@@ -40,8 +40,9 @@ import (
 // and this one where the catalogue holds no such write; Beyond, beside Same, names the body members
 // that only this write carries ("include_children"), so the bar offers it too, for a change that
 // asks for one of them; Edits says the write changes a document's text by a batch the bar
-// builds from a person's words; and Copied names the body members a write takes from the record
-// its path names.
+// builds from a person's words; Evented says each change the write makes appends an event, so
+// a write that answers 2xx and names no event in its write_recipients changed nothing; and Copied
+// names the body members a write takes from the record its path names.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -67,6 +68,7 @@ type Declared struct {
 	Same          string
 	Beyond        []string
 	Edits         Edits
+	Evented       bool
 	Copied        Copied
 }
 
@@ -236,9 +238,9 @@ type Parameter struct {
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
 // Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
-// Same, Beyond, Edits and Copied are as the route declares them, Records naming each read, Copied
-// its read and Same a write by the name of its operation in the catalogue, and Of a served
-// pattern; Needs holds the arm's.
+// Same, Beyond, Edits, Evented and Copied are as the route declares them, Records naming each
+// read, Copied its read and Same a write by the name of its operation in the catalogue, and Of a
+// served pattern; Needs holds the arm's.
 type Operation struct {
 	Name          string
 	Method        string
@@ -274,6 +276,7 @@ type Operation struct {
 	Same          string
 	Beyond        []string
 	Edits         Edits
+	Evented       bool
 	Copied        Copied
 }
 

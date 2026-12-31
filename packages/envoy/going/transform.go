@@ -661,6 +661,19 @@ func readPage(ref StepRef, result Result) (resultPage, error) {
 		return resultPage{}, fmt.Errorf("going: step %d's result is no JSON, so it holds no rows a chain reads", ref.Step)
 	}
 	page := resultPage{ref: ref, result: result}
+	if ref.Total != "" {
+		object, _ := body.(map[string]any)
+		total, counted := nonnegativeJSONInt(object["total"])
+		if !counted {
+			return resultPage{}, fmt.Errorf("going: step %d's result gives no total, so it holds no count to show: read the rows, or a read the server counts", ref.Step)
+		}
+		row := map[string]any{ref.Total: json.Number(strconv.Itoa(total))}
+		for field, value := range ref.With {
+			row[field] = value
+		}
+		page.rows = []map[string]any{row}
+		return page, nil
+	}
 	list, err := rowsOf(body, ref)
 	if err != nil {
 		return resultPage{}, err
