@@ -55,8 +55,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"INVALID_UPDATED_SINCE, INVALID_KEYWORDS_ONLY, or INVALID_QUERY as applicable. Older pages can still " +
 		"send these filters here. If indexed text would exceed the PostgreSQL search-vector size limit, the " +
 		"keyword index uses the opening part of the text.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).search(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).search(arg0, arg1)
 	},
 	Successor:    core.DeletedFor(http.MethodGet, "/search-results"),
 	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},

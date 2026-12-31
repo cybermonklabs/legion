@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -46,8 +45,8 @@ type workflowIssueAskRead struct {
 }
 
 type workflowIssueWaitRead struct {
-	apiMoveCore.WorkflowIssueWait `dispatch:"private"`
-	Answer                        *displaymodel.AskAnswerWithTree `json:"answer"`
+	core.WorkflowIssueWait `dispatch:"private"`
+	Answer                 *displaymodel.AskAnswerWithTree `json:"answer"`
 }
 
 type workflowPeopleRead struct {

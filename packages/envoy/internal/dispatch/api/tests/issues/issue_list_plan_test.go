@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -224,7 +224,7 @@ func TestTheProjectListRunsNoSubqueryPerProject(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
 	viewer := model.Viewer{Open: true, Sees: []string{"LIST", "OTHER"}}
-	plan, text := apitest.AnalyzePlan(t, fixture.database, apiMoveAccess.ProjectListQueryForTest, access.VisibilityArgument(viewer))
+	plan, text := apitest.AnalyzePlan(t, fixture.database, apiaccess.ProjectListQueryForTest, access.VisibilityArgument(viewer))
 	for _, node := range plan.EveryNode() {
 		if node.Relationship == "SubPlan" {
 			t.Errorf("the project list runs %s as a subplan, want one grouped read for every project:\n%s", node.Name(), text)

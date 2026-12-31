@@ -30,8 +30,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		planEventText + " Returns the stored plan with 200. " +
 		"Invalid fields, unknown needs or attesters, duplicate attesters and attester places below 1 return 400 PLAN_INPUT. " +
 		"A plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).putIssuePlan(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).putIssuePlan(arg0, arg1)
 	},
 	GoingExempt: goingWriteLegionRecord,
 	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/plans/{id}"),

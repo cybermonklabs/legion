@@ -17,8 +17,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Description: "Test hook: answer whether the read check of the write routes of a message, comment, ask or result admits the caller to the row {id} of {kind} (message, comment, ask or result): {admitted: true|false}. " +
 		"It resolves the caller as those routes resolve it and reads the sight rule of that kind for it, as they do; it writes nothing and answers nothing of the row. " +
 		"An id no row holds answers admitted false. Any other {kind} answers 404 NOT_FOUND. An approve-only token may call it.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).getReadCheck(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: s}).getReadCheck(arg0, arg1)
 	},
 	TestHook:    true,
 	ID:          &core.IdRoute{Reason: "a test hook's row id, which the read check reads whole"},

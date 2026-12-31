@@ -1,7 +1,7 @@
 package main
 
 import (
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -41,7 +41,7 @@ func (state *startupState) configureWakes() {
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
 	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.EventsChannel)
-	checkStatesWake := wakeFor(jobCheckStates, apiMoveDelivery.CheckStatesOwedChannel)
+	checkStatesWake := wakeFor(jobCheckStates, apidelivery.CheckStatesOwedChannel)
 	factsEventsWake := wakeFor(jobLegionFacts, events.EventsChannel)
 	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
 	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)

@@ -36,12 +36,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Sight:   core.SightPathForAPI,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
 		core.CommentQuoteDescription() + "\n\n" + deliveryCallbackDescription,
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).replyComment(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).replyComment(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
-	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-		(&Server{Server: apiMoveServer}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
+	Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+		(&Server{Server: s}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/comments/{id}/replies"),
 	WriteClass: core.ScopeProjectForAPI,

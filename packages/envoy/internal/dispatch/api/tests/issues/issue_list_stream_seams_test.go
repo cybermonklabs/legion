@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -44,7 +44,7 @@ func readIssuesByKey(ctx context.Context, tx pgx.Tx, keys []string, moved bool) 
 		return issues, nil
 	}
 	batch := &pgx.Batch{}
-	apiMoveIssues.QueueIssuesByKeyForTest(batch, keys, moved, &issues)
+	apiissues.QueueIssuesByKeyForTest(batch, keys, moved, &issues)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}

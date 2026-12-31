@@ -25,11 +25,11 @@ var RoutePatchV1CommentsId = core.DeclareRoute(core.RouteDecl{
 		"NOT_AUTHOR for another author and returns 404 COMMENT_NOT_FOUND for a missing comment. This PATCH " +
 		"holds the edit to no revision: it writes over whatever the comment holds. PUT " +
 		"/api/v2/comments/{id}/body holds the edit to the body its editor read.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).editComment(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).editComment(arg0, arg1)
 	},
-	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-		(&Server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
+	Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+		(&Server{Server: s}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:  core.SuccessorIs(http.MethodPatch, "/comments/{id}"),
 	WriteClass: core.ScopeProjectForAPI,

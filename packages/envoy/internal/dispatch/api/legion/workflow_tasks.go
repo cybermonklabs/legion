@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -26,9 +25,9 @@ import (
 )
 
 type IssueWorkflowRead struct {
-	apiMoveCore.IssueWorkflowSnapshot `dispatch:"private"`
-	People                            workflowPeopleRead     `json:"people"`
-	Asks                              []workflowIssueAskRead `json:"asks" nullable:"false"`
+	core.IssueWorkflowSnapshot `dispatch:"private"`
+	People                     workflowPeopleRead     `json:"people"`
+	Asks                       []workflowIssueAskRead `json:"asks" nullable:"false"`
 }
 
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {

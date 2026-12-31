@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 
@@ -21,13 +20,13 @@ import (
 const deliverySweepWorkers = 4
 
 func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait func()) {
-	if len(owed) == 0 || apiMoveCore.SweepStopped(ctx) {
+	if len(owed) == 0 || core.SweepStopped(ctx) {
 		return func() {}
 	}
 	slog.Info("dispatch: resume side questions a process left owed", "questions", len(owed))
 	sending := context.WithoutCancel(ctx)
-	if apiMoveCore.SweepCutoffFrom(ctx).Clock != nil {
-		sending = context.WithValue(sending, apiMoveCore.SweepCutoffKey{}, apiMoveCore.SweepCutoff{})
+	if core.SweepCutoffFrom(ctx).Clock != nil {
+		sending = context.WithValue(sending, core.SweepCutoffKey{}, core.SweepCutoff{})
 	}
 	workers := min(deliverySweepWorkers, len(owed))
 	pending := make(chan string, workers)
@@ -37,7 +36,7 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 		ready <- struct{}{}
 		sends.Go(func() {
 			for definitionID := range pending {
-				if !apiMoveCore.SweepStopped(ctx) {
+				if !core.SweepStopped(ctx) {
 					worker, err := poolguard.ForConcurrentRead(sending)
 					if err == nil {
 						err = s.ResumeSideQuestion(worker, definitionID)
@@ -53,7 +52,7 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 	sends.Go(func() {
 		defer close(pending)
 		for _, definitionID := range owed {
-			if apiMoveCore.SweepStopped(ctx) {
+			if core.SweepStopped(ctx) {
 				return
 			}
 			select {
@@ -61,7 +60,7 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 				return
 			case <-ready:
 			}
-			if apiMoveCore.SweepStopped(ctx) {
+			if core.SweepStopped(ctx) {
 				return
 			}
 			pending <- definitionID
@@ -91,7 +90,7 @@ func (s *Server) OwedSideQuestions(ctx context.Context) ([]string, error) {
 	return questions, nil
 }
 
-const lapsedSideQuestion = apiMoveCore.SideQuestionClaimable + ` and (agent_answer is not null or created_at + $1::interval <= now())`
+const lapsedSideQuestion = core.SideQuestionClaimable + ` and (agent_answer is not null or created_at + $1::interval <= now())`
 
 func (s *Server) SettleLapsedSideQuestions(ctx context.Context) error {
 	var total int64

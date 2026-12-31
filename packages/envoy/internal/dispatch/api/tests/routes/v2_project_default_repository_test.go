@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -141,7 +141,7 @@ func TestV2PatchRefusesAProjectScopedCredentialTheDefaultRepository(t *testing.T
 
 	refused := rig.Serve(caller.Presenting(t, http.MethodPatch, path, token, map[string]any{"default_repository": "acme/widgets"}))
 	if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() ||
-		refused.Header().Get("WWW-Authenticate") != apiMoveCore.InsufficientScopeChallengeForTest(model.ScopeSettings) || !strings.Contains(text, "default_repository") {
+		refused.Header().Get("WWW-Authenticate") != apicore.InsufficientScopeChallengeForTest(model.ScopeSettings) || !strings.Contains(text, "default_repository") {
 		t.Fatalf("a project-scoped token: status=%d body=%s, want 403 %s naming settings and default_repository",
 			refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.Name())
 	}

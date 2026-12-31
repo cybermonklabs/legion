@@ -13,8 +13,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightUntilPrivateForAPI,
 	Description: "List every project's architecture sources, by project and then in the order each project added them.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listArchitectureSources(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listArchitectureSources(arg0, arg1)
 	},
 	Successor: core.DeletedFor(http.MethodGet, "/projects/{key}/architecture-sources").WhenNone("/projects"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

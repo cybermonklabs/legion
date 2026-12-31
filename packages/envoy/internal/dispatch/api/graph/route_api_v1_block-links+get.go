@@ -23,8 +23,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"tuple store holds no row of. Both blocks must still be current. A block[] pointer appears only while the target " +
 		"has an allowed type. An invalid document reference returns 400 INVALID_REFERENCE. A missing document " +
 		"returns 404 NOT_FOUND.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getBlockLinks(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getBlockLinks(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/block-links"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

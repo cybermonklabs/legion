@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -74,7 +74,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := func(version, query string, inside bool) (string, core.PageForTest[apiMoveLegion.LegionObservationItemForTest]) {
+	read := func(version, query string, inside bool) (string, core.PageForTest[apilegion.LegionObservationItemForTest]) {
 		t.Helper()
 		path := "/api/" + version + "/projects/" + apitest.BrokerTestProject + "/legion/observations?from=2026-12-20T08:00:00Z&to=2026-12-20T10:00:00Z" + query
 		response := rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
@@ -82,7 +82,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 			response = rig.AsPerson(t, http.MethodGet, path, nil)
 		}
 		apitest.RequireTaken(t, "GET "+path, response, http.StatusOK)
-		return response.Body.String(), apitest.DecodeBody[core.PageForTest[apiMoveLegion.LegionObservationItemForTest]](t, response)
+		return response.Body.String(), apitest.DecodeBody[core.PageForTest[apilegion.LegionObservationItemForTest]](t, response)
 	}
 	public := map[string]string{}
 	for _, version := range []string{"v1", "v2"} {
@@ -177,7 +177,7 @@ func TestLegionObservationsAreHeldToSightInBatches(t *testing.T) {
 	hidden, otherHidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden work", nil), rig.Issue(t, apitest.PrivateTestProject, "More hidden work", nil)
 	seen := rig.Issue(t, apitest.BrokerTestProject, "Visible work", nil)
 	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	const stored = 2*apiMoveLegion.LegionObservationsBatchForTest + 1
+	const stored = 2*apilegion.LegionObservationsBatchForTest + 1
 	apitest.LegionExec(t, rig.Database, `insert into legion_observations (project, issue_key, field, value, observed_at)
 		select $1::text, $2::text, $3::text, jsonb_build_object('cap', 2, 'p0Holders', place % 2, 'active', jsonb_build_array((array[$4::text, $5::text])[1 + place % 2])),
 			$6::timestamptz + place * interval '1 second'
@@ -194,7 +194,7 @@ func TestLegionObservationsAreHeldToSightInBatches(t *testing.T) {
 		response := testserver.ReadObservationsAs(t, rig, version, "")
 		statements.armed.Store(false)
 		apitest.RequireTaken(t, version+" reads the admissions", response, http.StatusOK)
-		answer := apitest.DecodeBody[core.PageForTest[apiMoveLegion.LegionObservationItemForTest]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[apilegion.LegionObservationItemForTest]](t, response)
 		var got []string
 		for _, item := range answer.Items {
 			got = append(got, string(item.Value))
@@ -203,8 +203,8 @@ func TestLegionObservationsAreHeldToSightInBatches(t *testing.T) {
 			t.Errorf("%s gives %d admissions, %d in all:\n%s\nwant\n%s", version, len(got), answer.Total, strings.Join(got[:min(len(got), 5)], "\n"), strings.Join(want, "\n"))
 		}
 	}
-	if most := statements.most.Load(); most != apiMoveLegion.LegionObservationsBatchForTest {
-		t.Errorf("one statement gave the server %d observations, want at most the %d of one batch", most, apiMoveLegion.LegionObservationsBatchForTest)
+	if most := statements.most.Load(); most != apilegion.LegionObservationsBatchForTest {
+		t.Errorf("one statement gave the server %d observations, want at most the %d of one batch", most, apilegion.LegionObservationsBatchForTest)
 	}
 }
 
@@ -230,7 +230,7 @@ func TestLegionObservationsAreReadFromOneSnapshot(t *testing.T) {
 			for _, want := range []int{1, 2} {
 				response := testserver.ReadObservationsAs(t, rig, version, "")
 				apitest.RequireTaken(t, version+" reads the changes", response, http.StatusOK)
-				if answer := apitest.DecodeBody[core.PageForTest[apiMoveLegion.LegionObservationItemForTest]](t, response); answer.Total != want || len(answer.Items) != want {
+				if answer := apitest.DecodeBody[core.PageForTest[apilegion.LegionObservationItemForTest]](t, response); answer.Total != want || len(answer.Items) != want {
 					t.Errorf("an answer counts %d changes and gives %d, want %d: %s", answer.Total, len(answer.Items), want, response.Body)
 				}
 			}

@@ -30,8 +30,8 @@ var RoutePostV1ProjectsKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"process answered is not covered. Edits a room accepts before its replacement closes do not reach storage.\n\n" +
 		"If the configured bucket rejects the file, Dispatch gives 502 FILE_STORE_UNAVAILABLE and writes no " +
 		"version.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).uploadProjectArtifact(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).uploadProjectArtifact(arg0, arg1)
 	},
 	Replay:        core.UploadReplayV1,
 	BodyLimit:     core.UploadBodyLimit,
