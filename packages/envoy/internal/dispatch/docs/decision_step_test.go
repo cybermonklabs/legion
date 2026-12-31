@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -273,7 +274,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the step's lock: %v", err)
 	}
-	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, decisionStepLock); err != nil {
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
 		t.Fatalf("take the step's lock: %v", err)
 	}
 	if owed, err := graphcensus.ObjectsOwed(ctx, database); err != nil || owed {
@@ -291,8 +292,8 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 	owedCtx := testwait.Context(t)
 	owedDeadline, _ := owedCtx.Deadline()
-	bounds, waits := &waitBounds{}, recordLockWaits(t, database)
-	traced := waits.store(t, bounds)
+	bounds := &waitBounds{wait: &lockWaitBounds{lock: sentStatement(stepPhasesLock.take(advisorystore.Exclusive))}}
+	traced := storetest.TracedStore(t, database, bounds)
 	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", store.RoleStatementTimeout)
 	since := bounds.mark()
 	booted := make(chan error, 1)
@@ -318,13 +319,13 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
 	}
 	var released bool
-	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {
+	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, advisorystore.DecisionStepKey).Scan(&released); err != nil || !released {
 		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
 	}
 	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
 		t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
 	}
-	waits.requireNone(t, "the boot's wait for the step's lock")
+	bounds.wait.requireNone(t, "the boot's wait for the step's lock")
 	if !askNodeStands(t, database, ask) {
 		t.Fatalf("the ask of %s has no node after the boot, want its phase 1 to have written it", issue)
 	}
@@ -387,6 +388,51 @@ func readRetired(t *testing.T, database *store.Store, document string) bool {
 		t.Fatalf("read whether %s is retired: %v", document, err)
 	}
 	return retired
+}
+
+// A take of the decision step's lock that fails closes its connection's session, the wait and the
+// try alike: the server can grant the lock as the take fails, as when a cancel races the grant, and
+// the shared pool keeps a connection whose request's client ended its statement, so a connection
+// that went back to the pool could hold the lock. Here the wait fails under a lock_timeout while
+// another session holds the lock, and the try on a context that has ended.
+func TestAFailedTakeOfTheDecisionStepsLockClosesItsSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	holder, err := database.Pool.Dedicated(ctx, "test-decision-step-holder")
+	if err != nil {
+		t.Fatalf("open the connection that holds the step's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
+		t.Fatalf("take the step's lock: %v", err)
+	}
+	step := NewDecisionStep(database, catchUpCommit, nil)
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, take := range []struct {
+		name string
+		wait bool
+		ctx  context.Context
+	}{
+		{"a wait that its lock_timeout ends", true, ctx},
+		{"a try on an ended context", false, ended},
+	} {
+		conn, err := step.acquireStepConn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.conn.Exec(ctx, `set lock_timeout = '100ms'`); err != nil {
+			t.Fatalf("bound the step's lock wait: %v", err)
+		}
+		if locked, err := conn.lock(take.ctx, &stepPhasesLock, take.wait); err == nil {
+			t.Fatalf("%s answered locked=%t and no error, want a failure", take.name, locked)
+		}
+		if !conn.conn.Conn().IsClosed() {
+			t.Errorf("%s left its connection's session open, so the pool could take it back holding the lock", take.name)
+		}
+		conn.release(nil)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

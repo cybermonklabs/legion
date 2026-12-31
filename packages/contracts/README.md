@@ -45,6 +45,8 @@ Change the source and regenerate; never edit these by hand.
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
   `listenerwire/delivery_ready_generated.go` (the `delivery_ready` wake report, `DeliveryReady`,
   and its reader `DecodeDeliveryReady`, from `src/legion-wake-report.ts`),
+  `listenerwire/dispatch_endpoints_generated.go` (the bodies of the endpoints that the listener
+  serves for Dispatch, from `src/envoy-dispatch-endpoints.ts`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
   `role_calls_generated.go`, `role_chain_generated.go`, `marks_generated.go` and
   `roles_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
@@ -77,6 +79,9 @@ Change the source and regenerate; never edit these by hand.
   cached action, and each Bun target that reads an assembled document takes its output as the
   overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
   `//packages/contracts:typecheck` uses that overlay and runs `bun x --no-install tsgo --noEmit`.
+  Other packages compile these sources with stricter flags of their own.
+  `//packages/contracts:typecheck_readers` therefore checks the sources, without their tests, with all of those strictness flags together (`tsconfig.readers.json`), but not with each package's own libraries and types; a package that adds a stricter flag adds it there.
+  `src/dispatch-api-owned.ts` is left out: it compares zod's types with the document's, no other package compiles it, and `exactOptionalPropertyTypes` tells `x?: T | undefined` from `x?: T`.
   The local `bun run typecheck` script still regenerates the API first.
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles/openapifilestest` package.
 

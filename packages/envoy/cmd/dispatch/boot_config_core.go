@@ -76,8 +76,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.PprofAddr, err = pprofAddress(env)
 	problems.invalid("DISPATCH_PPROF_PORT", err)
 	boot = collectBootDocsCore(env, boot, problems)
-	boot.OutboxLaneWindow, err = outboxLaneWindow(env)
-	problems.invalid(outboxLaneWindowSetting, err)
+	boot = collectBootOutboxCore(env, boot, problems)
 	if !boot.NATSDisabled {
 		var credentialErr *settingFileError
 		boot.NATSCredential, boot.NATSSeedRead, credentialErr = resolveNATSCredential(env)
@@ -92,14 +91,18 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	}
 	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
 	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
+	_, err = bus.LoadMessageIDKey(env.lookup)
+	problems.invalid(bus.MessageIDKeyFileEnvVar, err)
 	if problems.stop() {
 		return boot
 	}
 	boot.RoleHolderWindows = roleHolderWindows(env, problems)
 	boot = collectBootTextversionsCore(env, boot, problems)
 	boot = collectBootDocumentsCore(env, boot, problems)
+	boot = collectBootVersionsCore(env, boot, problems)
 	boot = collectBootTextversionsPause(env, boot, problems)
 	boot = collectBootSearchHedge(env, boot, problems)
+	boot = collectBootSearchMeaning(env, boot, problems)
 	boot = collectBootIssuesStreamBound(env, boot, problems)
 	boot = collectBootSearchCore(env, boot, problems)
 	return boot
@@ -144,6 +147,19 @@ func fillOff(env settingValues, name string) (bool, error) {
 		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
+
+func meaningVectorArms(env settingValues) (bool, error) {
+	switch value := env.get("DISPATCH_MEANING_VECTOR_ARMS"); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q (expected on or off)", value)
+	}
+}
+
+var errHedgeBesideTheArms = errors.New("DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set: with the arms on, a search already runs its keyword read beside its vector arms on a second connection, and the hedge would repeat that read on a third; unset DISPATCH_SEARCH_HEDGE_AFTER or set DISPATCH_MEANING_VECTOR_ARMS=off")
 
 func settingOn(env settingValues, name string) (bool, error) {
 	switch value := env.get(name); value {
