@@ -234,9 +234,6 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	case err == nil && prior.RequestHash != claim.RequestHash:
 		writeJSONError(w, http.StatusConflict, "this task call id already names another exact request")
 		return
-	case err == nil && prior.Answer != "":
-		writeTaskAnswer(w, request.TargetSession, taskID, prior.Answer)
-		return
 	case err == nil && (prior.Claimed || prior.ReadOnly):
 		writeTaskTaken(w, request.TargetSession, taskID)
 		return
