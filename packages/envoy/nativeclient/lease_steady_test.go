@@ -179,6 +179,7 @@ func (p steadyPlay) plays(t *testing.T) (went map[string][]float64, waits map[st
 var steadyBounds = map[string]int{"claim": 40, "read": 100, "release": 75, "page": 60}
 
 func TestLeaseNoSteadyFaultMakesItsCallsGoRound(t *testing.T) {
+	t.Parallel()
 	verbs, every := []string{"claim", "read", "release", "page"}, 251
 	if os.Getenv("LATE") != "" {
 		every = 17
@@ -225,6 +226,7 @@ func TestLeaseNoSteadyFaultMakesItsCallsGoRound(t *testing.T) {
 }
 
 func TestLeaseK10ALateLookEndsNoPause(t *testing.T) {
+	t.Parallel()
 	phases := []float64{90, 95, 100}
 	if os.Getenv("LATE") != "" {
 		phases = nil
@@ -289,6 +291,7 @@ func TestLeaseK10AHeartbeatEachSecond(t *testing.T) {
 }
 
 func TestLeaseTwoAnswersInTurnMakeNoCallGoRound(t *testing.T) {
+	t.Parallel()
 	verbs, every := []string{"claim", "read", "release", "page"}, 1009
 	if os.Getenv("LATE") != "" {
 		every = 53

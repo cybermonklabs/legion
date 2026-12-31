@@ -96,6 +96,7 @@ var orderStarts = map[string]string{
 }
 
 func TestLeaseEveryOrderOfAFewEvents(t *testing.T) {
+	t.Parallel()
 	depth := 4
 	if os.Getenv("LATE") != "" {
 		depth = 5

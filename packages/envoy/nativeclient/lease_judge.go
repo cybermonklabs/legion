@@ -219,7 +219,11 @@ func (l *lease) judgesRefusal(t *leaseTry, isLast bool, now time.Time) {
 		l.serves(t, now)
 	}
 	isTwins := who == leaseTwin || l.known.who == leaseTwin
-	if isLast && t.call.word == l.word.number && t.knew < l.known.epoch && l.known.who.isTaken() && l.known.holder != t.answer.holder && isTwins && !l.isToldPending() {
+	isDoubtful := isTwins && !(l.isToldPending() && l.known.who.isPending())
+	if l.known.holder == t.answer.holder {
+		isDoubtful = l.known.who == leaseOther && !l.known.yields && l.mayWinFrom(t.answer)
+	}
+	if isLast && t.call.word == l.word.number && t.knew < l.known.epoch && l.known.who.isTaken() && isDoubtful {
 		l.word.unsure = l.now(now)
 	}
 }
@@ -368,9 +372,10 @@ func (l *lease) decides(now time.Time) {
 	if !l.isWishOpen() || l.isBarred() {
 		return
 	}
-	who, isServed := l.known.who, l.word.served.order != 0 && !l.isUnsure(now)
+	who, served, last := l.known.who, l.word.served.order, l.claimOfWord()
+	isServed := served != 0 && !l.isUnsure(now) && (last == nil || last.order < served || last.answer.isDefinite())
 	switch {
-	case l.word.held, isServed && l.word.served.order == l.orders && l.epoch() != 0:
+	case l.word.held, isServed && served == l.orders && l.epoch() != 0:
 	case l.givesWay(), l.isBeaten(now), isServed && (who.isTaken() && l.countsForWish() || l.asksWho() && l.isUnknownTooLong(now)):
 		if who.isPending() || who.isTaken() && !l.holdsAgainstUs() {
 			if l.isForcing() || who.isPending() && l.word.served.order == 0 {

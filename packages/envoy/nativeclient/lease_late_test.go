@@ -105,6 +105,7 @@ var lateBounds = map[string]map[string]int{
 }
 
 func TestLeaseNoPatternOfLateAnswersMakesItsCallsGoRound(t *testing.T) {
+	t.Parallel()
 	starts, rounds := 6, 25
 	if os.Getenv("LATE") != "" {
 		starts, rounds = 48, 63
