@@ -1,6 +1,6 @@
 /** @stack real the list's rows are the server's agents, and a document's line is a live document's */
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject } from "./api";
+import { createAsk, createIssue, createProject, requestApproval } from "./api";
 import { pressMenuItem } from "./ask-card";
 import { setDefaultFont } from "./default-font";
 import { DOCUMENT_PAGES } from "./document-pages";
@@ -9,6 +9,7 @@ import { asSession } from "./inbox-threads";
 import { hiddenParts, highlightedRow, openFresh, refPicker } from "./ref-picker";
 import { ANCHOR } from "./reference-surfaces";
 import { resetDatabase } from "./reset";
+import { searchable, searchPath } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 import { signIn } from "./users";
 
@@ -45,6 +46,15 @@ async function declineNote(page: Page): Promise<Locator> {
   return page.getByRole("dialog", { name: "Decline to answer" }).getByRole("textbox");
 }
 
+async function changesReason(page: Page): Promise<Locator> {
+  await seedAsk();
+  const plan = await createIssue({ project: "CORE", spec: "The plan.", title: "A plan" });
+  await requestApproval(plan.primary_artifact_id, {}, asSession(ada));
+  await page.goto(`/issues/${plan.key}`);
+  await page.getByRole("button", { exact: true, name: "Request changes" }).click();
+  return page.getByRole("dialog", { name: "Request changes" }).getByLabel("Reason");
+}
+
 async function newIssueSpec(page: Page): Promise<Locator> {
   await seedAsk();
   await page.goto("/projects/CORE");
@@ -56,6 +66,8 @@ async function newIssueSpec(page: Page): Promise<Locator> {
     .getByRole("dialog", { name: "Create issue" })
     .getByRole("textbox", { name: "Spec (optional)" });
 }
+
+const lastRow = (list: Locator) => list.getByRole("option").last();
 
 function seenOfTheField(field: Locator): Promise<{ lastLine: boolean; whole: boolean }> {
   return field.evaluate((node: HTMLTextAreaElement) => {
@@ -94,6 +106,16 @@ for (const { open, place, sizes } of [
     ],
   },
   {
+    open: changesReason,
+    place: "Request changes, which no scroll moves",
+    sizes: [
+      { font: 16, height: 390, whole: true, width: 844 },
+      { font: 24, height: 700, whole: true, width: 1280 },
+      { font: 32, height: 700, whole: true, width: 1280 },
+      { font: 32, height: 844, whole: true, width: 390 },
+    ],
+  },
+  {
     open: async (page: Page) => (await answerCard(page)).getByLabel("Your answer"),
     place: "an answer box, over which the Comment form stays at the top of the page",
     sizes: [
@@ -103,11 +125,12 @@ for (const { open, place, sizes } of [
   },
 ]) {
   // SLOW(>=2s): the place is opened once, and its list three times in each of its windows.
-  test(`in ${place}, the list leaves the line being typed in sight, first and last in the box`, async ({
+  test(`in ${place}, the list is whole in the window and leaves the line being typed in sight, first and last in the box`, async ({
     page,
   }) => {
     const field = await open(page);
     await expect(field).toBeVisible();
+    await page.mouse.move(1, 1);
     for (const { font, height, whole, width } of sizes) {
       const where = `${width}x${height}, ${font} px`;
       await page.setViewportSize({ height, width });
@@ -118,7 +141,10 @@ for (const { open, place, sizes } of [
         await expect
           .poll(() => seenOfTheField(field), { message: `${where}, ${JSON.stringify(text)}` })
           .toMatchObject(whole ? { lastLine: true, whole } : { lastLine: true });
-        await expect(highlightedRow(list), where).toBeInViewport();
+        await expect(list, `${where}, ${JSON.stringify(text)}`).toBeInViewport({ ratio: 0.99 });
+        await field.press("ArrowUp");
+        await expect(lastRow(list), where).toHaveAttribute("aria-selected", "true");
+        await expect(highlightedRow(list), where).toBeInViewport({ ratio: 0.99 });
         await field.fill("");
       }
     }
@@ -126,7 +152,7 @@ for (const { open, place, sizes } of [
 }
 
 // SLOW(>=2s): two pages are drawn with large letters, and the list of each stays open while the window grows.
-test("an open list takes the room that a taller window gives, in an answer box and over an agent's composer", async ({
+test("an open list takes the room that a taller window gives, in an answer box and over an agent's composer, which shows its last row in a lower one", async ({
   page,
 }) => {
   const card = await answerCard(page);
@@ -151,29 +177,47 @@ test("an open list takes the room that a taller window gives, in an answer box a
     await expect.poll(tall, { message: where }).toBe(most);
     await expect.poll(() => hiddenParts(list), { message: where }).toEqual([]);
   }
+  const list = refPicker(page);
+  await expect(list.getByRole("option", { name: /^bob\b/ })).toBeAttached();
+  const opened = await list.evaluate((node) => node.clientHeight);
+  const chosen = () => lastRow(list).getAttribute("aria-selected");
+  if ((await chosen()) !== "true") await page.keyboard.press("ArrowUp");
+  await expect.poll(chosen).toBe("true");
+  await page.setViewportSize({ height: 600, width: 1280 });
+  await expect.poll(() => list.evaluate((node) => node.clientHeight)).toBeLessThan(opened);
+  await expect(highlightedRow(list)).toBeInViewport({ ratio: 0.99 });
 });
 
-// SLOW(>=2s): the agents are held back, and the list grows after the reader has scrolled.
+// SLOW(>=2s): the agents and a search are held back, and the list grows after the reader has scrolled.
 test("rows that come late bring the longer list into the window, but not once the reader has scrolled away from it", async ({
   page,
 }) => {
   const held: (() => void)[] = [];
-  await page.route(isAgentList, async (route) => {
-    await new Promise<void>((resolve) => held.push(resolve));
-    await route.continue().catch(() => undefined);
-  });
+  await page.route(
+    (url) => isAgentList(url) || searchPath(url),
+    async (route) => {
+      await new Promise<void>((resolve) => held.push(resolve));
+      await route.continue().catch(() => undefined);
+    }
+  );
   const release = () => {
     for (const go of held.splice(0)) go();
   };
   const question = Array.from({ length: 40 }, (_, at) => `Reason ${at + 1}.`).join("\n\n");
   const card = await answerCard(page, question);
+  const lamps = await createIssue({ project: "CORE", title: "Quayside lamps" });
+  await searchable("quayside", "issue", lamps.key);
   await page.setViewportSize({ height: 700, width: 1280 });
   const field = card.getByLabel("Your answer");
   const top = () => field.evaluate((node) => Math.round(node.getBoundingClientRect().top));
-  for (const away of [false, true]) {
+  for (const { away, late, text } of [
+    { away: false, late: "Hal", text: "@" },
+    { away: true, late: "Hal", text: "@" },
+    { away: true, late: lamps.title, text: "#quayside" },
+  ]) {
     await page.reload();
-    const list = await openFresh(field, "@");
-    await expect(list.getByRole("option", { name: "Hal" })).toHaveCount(0);
+    const list = await openFresh(field, text);
+    await expect(list.getByRole("option", { name: late })).toHaveCount(0);
     const opened = await top();
     if (away) {
       await page.mouse.move(640, 200);
@@ -190,8 +234,8 @@ test("rows that come late bring the longer list into the window, but not once th
       })
       .toBe(true);
     release();
-    await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
-    if (away) expect(await top()).toBe(last);
+    await expect(list.getByRole("option", { name: late })).toBeAttached();
+    if (away) expect(await top(), text).toBe(last);
     else await expect(list).toBeInViewport({ ratio: 0.99 });
   }
 });

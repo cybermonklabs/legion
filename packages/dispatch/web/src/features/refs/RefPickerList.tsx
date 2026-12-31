@@ -298,7 +298,6 @@ export function RefPickerList({
   id,
   layoutAbove,
   onTake,
-  pageStill = false,
   picker,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
@@ -306,7 +305,6 @@ export function RefPickerList({
   id?: string;
   layoutAbove?: string;
   onTake: (insertion: RefPickerInsertion) => void;
-  pageStill?: boolean;
   picker: RefPicker;
   words?: RefPickerWords;
 }): ReactNode {
@@ -316,6 +314,7 @@ export function RefPickerList({
   const tooltips = useTooltips();
   const placed = useRef<
     | {
+        id: string | undefined;
         index: number;
         layoutAbove: string | undefined;
         rows: readonly RefPickerRow[];
@@ -326,7 +325,7 @@ export function RefPickerList({
   const activeIndex =
     picker.activeId === undefined ? -1 : picker.rows.findIndex((row) => row.id === picker.activeId);
   const follows = useListUnderField({
-    field: pageStill ? undefined : field,
+    field,
     layoutAbove,
     list,
     open: picker.open,
@@ -349,15 +348,18 @@ export function RefPickerList({
       return;
     }
     placed.current = {
+      id: picker.activeId,
       index: activeIndex,
       layoutAbove,
       rows: picker.rows,
       words,
     };
     if (activeOption.current === null) return;
-    if (pageStill || !follows(previous?.index !== activeIndex)) showInList(activeOption.current);
-    else placeInView(activeOption.current, { block: "nearest" });
-  }, [picker.open, activeIndex, picker.rows, layoutAbove, pageStill, follows, words]);
+    const moved =
+      previous !== undefined && previous.index !== activeIndex && previous.id !== picker.activeId;
+    if (follows(moved)) placeInView(activeOption.current, { block: "nearest" });
+    else showInList(activeOption.current);
+  }, [picker.open, picker.activeId, activeIndex, picker.rows, layoutAbove, follows, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);
@@ -404,7 +406,7 @@ export function RefPickerList({
         {sessionLine(one)}
       </span>
       {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
-      <span className="sr-only"> {words.kinds[one.kind]}</span>
+      {one.kind === "date" ? null : <span className="sr-only"> {words.kinds[one.kind]}</span>}
     </ListboxRow>
   );
   return (

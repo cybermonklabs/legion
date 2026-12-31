@@ -14,15 +14,31 @@ interface Drawn {
   readonly line: number;
   list: number;
   port: number;
+  readonly still?: "fixed" | "static";
 }
 
-function UnderField({ foot, rows }: { readonly foot: number; readonly rows: number }): ReactNode {
+function UnderField({
+  foot,
+  rows,
+  still,
+}: {
+  readonly foot: number;
+  readonly rows: number;
+  readonly still: Drawn["still"];
+}): ReactNode {
   const field = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const option = useRef<HTMLDivElement>(null);
   useListUnderField({ field, layoutAbove: "", list, open: true, option });
   return (
-    <div data-testid="port" style={{ overflowY: "auto", scrollPaddingBottom: foot }}>
+    <div
+      data-testid="port"
+      style={{
+        overflowY: still === undefined ? "auto" : "visible",
+        position: still ?? "static",
+        scrollPaddingBottom: foot,
+      }}
+    >
       <div data-testid="head" style={{ position: "sticky" }} />
       <textarea aria-label="Text" ref={field} />
       <div aria-label={`${rows} rows`} ref={list} role="listbox" tabIndex={-1} />
@@ -85,13 +101,13 @@ function drawn(sizes: Drawn) {
     document.querySelector(y < (sizes.head ?? 0) ? '[data-testid="head"]' : "textarea")
   );
   restores.push(() => point.mockRestore());
-  const { foot = 0 } = sizes;
-  const view = render(<UnderField foot={foot} rows={1} />);
+  const { foot = 0, still } = sizes;
+  const view = render(<UnderField foot={foot} rows={1} still={still} />);
   restores.push(() => view.unmount());
   const field = view.getByRole("textbox");
   const list = view.getByRole("listbox");
   return {
-    again: () => view.rerender(<UnderField foot={foot} rows={2} />),
+    again: () => view.rerender(<UnderField foot={foot} rows={2} still={still} />),
     places: () => ({
       field: field.getBoundingClientRect().top,
       list: list.getBoundingClientRect().height,
@@ -145,6 +161,32 @@ test("a line that would go under a sticky box stops at its foot, and the list ta
   });
   const clear = drawn({ ...box, foot: 50, head: 60 });
   expect(clear.places()).toEqual({ field: 70, list: 200, listFoot: 350 });
+});
+
+test("a list in a box that no scroll moves ends at the window's edge, and keeps a quarter of its height past it", () => {
+  const box = { field: 40, line: 0, list: 200, port: 300, still: "fixed" } as const;
+  const edge = window.innerHeight;
+  for (const { list, listFoot, room } of [
+    { list: 100, listFoot: edge, room: 100 },
+    { list: 20, listFoot: edge, room: 20 },
+    { list: 50, listFoot: edge + 80, room: -30 },
+  ]) {
+    const above = edge - box.field - room;
+    const { places } = drawn({ ...box, above });
+    expect(places(), `${room} px of room`).toEqual({ field: above, list, listFoot });
+    restores.splice(0).forEach((restore) => {
+      restore();
+    });
+  }
+});
+
+test("where no scroll lifts the list, it takes the room that is kept at the foot of the window", () => {
+  const { style } = document.documentElement;
+  style.scrollPaddingBottom = "160px";
+  restores.push(() => style.removeProperty("scroll-padding-bottom"));
+  const above = window.innerHeight - 340;
+  const { places } = drawn({ above, field: 40, line: 0, list: 200, port: 300, still: "static" });
+  expect(places()).toEqual({ field: above, list: 200, listFoot: window.innerHeight - 100 });
 });
 
 test("a list that was cut takes the room of a taller window", () => {

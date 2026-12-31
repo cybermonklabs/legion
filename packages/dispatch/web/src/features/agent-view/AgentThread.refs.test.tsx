@@ -194,8 +194,9 @@ function drawnRows(): string[] {
   return within(list)
     .queryAllByRole("option")
     .map((option) => {
-      const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
-      return `${pickerTestKind(kind)}: ${option.querySelector("span span")?.textContent ?? ""}`;
+      const kind = option.getAttribute("data-ref-kind");
+      const label = option.querySelector("span span")?.textContent ?? "";
+      return kind === "date" ? label : `${pickerTestKind(kind as RefPickerKind)}: ${label}`;
     });
 }
 
@@ -207,6 +208,7 @@ test("each of the three doors opens the picker over the live composer", async ()
   await waitFor(() =>
     expect(drawnRows().sort()).toEqual([
       "Agents: Planner",
+      "Date",
       "People: alice@example.com",
       "Roles: planner",
     ])
@@ -229,13 +231,12 @@ test("the highlighted row stays in the list's view when agents that come later m
   const agents = Promise.withResolvers<(typeof planner)[]>();
   const input = renderThread(undefined, agents.promise);
   await type(user, input, "@");
-  await waitFor(() => expect(drawnRows()).toEqual(["People: alice@example.com"]));
-  const person = screen.getByRole("option", { name: /^alice/ });
-  expect(person).toHaveAttribute("aria-selected", "true");
-  const shown = spyOn(person, "scrollIntoView");
+  await waitFor(() => expect(drawnRows()).toEqual(["People: alice@example.com", "Date"]));
+  const chosen = screen.getByRole("option", { selected: true });
+  const shown = spyOn(chosen, "scrollIntoView");
   agents.resolve([planner]);
   await waitFor(() => expect(drawnRows()[0]).toBe("Agents: Planner"));
-  expect(person).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("option", { selected: true })).toBe(chosen);
   await waitFor(() => expect(shown).toHaveBeenCalledWith({ block: "nearest" }));
 });
 
