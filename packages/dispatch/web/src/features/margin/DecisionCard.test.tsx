@@ -20,6 +20,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import type { ReferenceTargetsAnswer } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArtifactText,
@@ -31,7 +32,6 @@ import type {
   IssueDecisions,
   IssueDetails,
   ReferenceTarget,
-  ReferenceTargets,
 } from "../../api/types";
 import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
@@ -1205,7 +1205,7 @@ function tie({ block, ref }: (typeof SHAPED)[number]): DecisionLink {
 
 test("a refused read of the statements' names is told after the decisions' region and outside it, and the Retry names the statements and clears the alert", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<ReferenceTargets>();
+  const held = Promise.withResolvers<ReferenceTargetsAnswer>();
   const names = spyOn(api, "getReferenceTargets")
     .mockReturnValueOnce(held.promise)
     .mockImplementation(async (refs) => ({

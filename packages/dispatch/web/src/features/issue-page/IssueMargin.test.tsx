@@ -28,7 +28,12 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
-import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
+import {
+  issueQuery,
+  type ReferenceTargetsAnswer,
+  referenceTargetsQuery,
+  userStateQuery,
+} from "../../api/queries";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
 import type {
   Actor,
@@ -42,7 +47,6 @@ import type {
   IssueDetails,
   MessageWithTrees,
   Priorities,
-  ReferenceTargets,
   UserState,
 } from "../../api/types";
 import { pageFailedText } from "../../theme/classes";
@@ -371,7 +375,7 @@ function titleReads(titles: Mock<typeof api.getReferenceTargets>, address: strin
 function issueNames(
   refs: readonly string[],
   titles: Readonly<Record<string, string>>
-): ReferenceTargets {
+): ReferenceTargetsAnswer {
   return {
     targets: Object.entries(titles).flatMap(([key, name]) => {
       const ref = buildDispatchReference({ key, kind: "issue" });
@@ -1300,7 +1304,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
     edges,
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   }));
-  const held = Promise.withResolvers<ReferenceTargets>();
+  const held = Promise.withResolvers<ReferenceTargetsAnswer>();
   const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
     refs.includes(newcomer) ? held.promise : issueNames(refs, { "CORE-5": "Ship the release" })
   );
@@ -1334,7 +1338,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
       "Blocks drew a title its failed read holds no answer for"
     ).not.toHaveTextContent("Ship the release");
 
-    const retried = Promise.withResolvers<ReferenceTargets>();
+    const retried = Promise.withResolvers<ReferenceTargetsAnswer>();
     titles.mockImplementationOnce(() => retried.promise);
     act(() => retry.focus());
     await user.keyboard("{Enter}");
@@ -1380,7 +1384,7 @@ test("Blocked by keeps the titles it drew while the names read of a changed list
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
-  const held = Promise.withResolvers<ReferenceTargets>();
+  const held = Promise.withResolvers<ReferenceTargetsAnswer>();
   const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
     refs.includes(added) ? held.promise : issueNames(refs, { "CORE-3": "Fix the build" })
   );
@@ -1519,7 +1523,7 @@ test("a read that fails again in the same words is said again, while Retry keeps
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(readFailure());
-  const retried = Promise.withResolvers<ReferenceTargets>();
+  const retried = Promise.withResolvers<ReferenceTargetsAnswer>();
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
   const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
@@ -1583,7 +1587,7 @@ test("a read that failed on its first load keeps its Retry, with the focus, whil
     const titlesRetry = await waitFor(() =>
       blockedBy().getByRole("button", { name: CONTROL_LABELS.retry })
     );
-    const titlesHeld = Promise.withResolvers<ReferenceTargets>();
+    const titlesHeld = Promise.withResolvers<ReferenceTargetsAnswer>();
     titles.mockImplementationOnce(() => titlesHeld.promise);
     act(() => titlesRetry.focus());
     await user.keyboard("{Enter}");
@@ -1696,7 +1700,7 @@ test("Blocks says the titles it could not read, and its Retry draws them and han
   const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(
     new ApiError(500, { code: "INTERNAL", error: "read failed" })
   );
-  const answered = Promise.withResolvers<ReferenceTargets>();
+  const answered = Promise.withResolvers<ReferenceTargetsAnswer>();
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
   const blocksRow = () => within(detailsRow(PROPERTY_LABELS.blocks));
 
@@ -1784,7 +1788,7 @@ test("while the Blocked by editor is open, the titles' Retry hands its focus to 
   const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(
     new ApiError(500, { code: "INTERNAL", error: "read failed" })
   );
-  const answered = Promise.withResolvers<ReferenceTargets>();
+  const answered = Promise.withResolvers<ReferenceTargetsAnswer>();
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
   const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
 
@@ -1830,7 +1834,7 @@ test("on a closed issue, the titles' Retry hands its focus to the first issue th
   const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(
     new ApiError(500, { code: "INTERNAL", error: "read failed" })
   );
-  const answered = Promise.withResolvers<ReferenceTargets>();
+  const answered = Promise.withResolvers<ReferenceTargetsAnswer>();
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
   const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
 

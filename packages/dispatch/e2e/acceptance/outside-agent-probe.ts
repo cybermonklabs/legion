@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
 
+import { everyComment } from "../../web/src/api/comment-pages";
+import type { CommentWithTrees } from "../../web/src/api/types";
+
 const BunWebSocket = WebSocket as unknown as new (
   url: string,
   options: { readonly headers: Record<string, string>; readonly protocols: string }
@@ -745,23 +748,19 @@ async function main(): Promise<void> {
       const wanted = words.join(" ");
       if (issue === "" || wanted === "")
         throw new Unreadable("comment-find needs an issue and a text");
-      const comments: unknown[] = [];
-      let answer: Answer;
-      let page: readonly unknown[];
-      do {
-        answer = await call(
+      const comments = await everyComment(async ({ limit, offset }) => {
+        const answer = await call(
           "GET",
           dispatch(
-            `/api/v2/issues/${encodeURIComponent(issue)}/comments?limit=200&offset=${comments.length}`
+            `/api/v2/issues/${encodeURIComponent(issue)}/comments?limit=${limit}&offset=${offset}`
           )
         );
-        const { body } = answer;
-        const items: unknown =
-          typeof body === "object" && body !== null ? Reflect.get(body, "items") : undefined;
-        page = Array.isArray(items) ? items : [];
-        comments.push(...page);
-      } while (page.length === 200);
-      print({ ...flat(answer), ...commentAuthor(comments, wanted) });
+        if (answer.status !== 200) {
+          throw new Unreadable(`the comments of ${issue} answered ${JSON.stringify(flat(answer))}`);
+        }
+        return answer.body as { items: CommentWithTrees[]; total: number };
+      });
+      print({ status: 200, ...commentAuthor(comments, wanted) });
       return;
     }
     case "receive": {

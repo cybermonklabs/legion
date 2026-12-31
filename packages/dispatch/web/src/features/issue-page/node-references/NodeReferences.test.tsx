@@ -7,13 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { graphNode } from "../../../__tests__/graph-fixture";
 import { api } from "../../../api/client";
-import { referenceTargetsQuery } from "../../../api/queries";
+import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../../api/queries";
 import type {
   CommentWithTrees,
   GraphEdge,
   GraphReferences,
   ReferenceTarget,
-  ReferenceTargets,
 } from "../../../api/types";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
@@ -683,7 +682,7 @@ test("a citing block whose names read has not answered, or answered it gone, is 
     ...ANSWER,
     edges: [task.edge],
   });
-  const held = Promise.withResolvers<ReferenceTargets>();
+  const held = Promise.withResolvers<ReferenceTargetsAnswer>();
   getReferenceTargets.mockImplementationOnce(() => held.promise);
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })

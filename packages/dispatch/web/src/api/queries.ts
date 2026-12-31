@@ -417,7 +417,7 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
       const answers = await Promise.all(
         referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
       );
-      return { targets: answers.flatMap((answer) => answer.targets ?? []) };
+      return { targets: answers.flatMap((answer) => answer.targets) };
     },
   });
 };
