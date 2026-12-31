@@ -173,12 +173,16 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A removal that nobody asks for at that moment takes no number for a topic that a waiting follow asks for, and leaves it at the listener (`removeUnawaited`).
   Such removals are the end of a role or of a task subagent, what a start takes out of the row, and a request that goes on after a kill.
   So a follow that still waits is not carried out where the topic was unfollowed after it, and its answer says so.
+  An unsubscribe that names no topic ends each follow that still waits, too (`awaited`).
   The numbers are in memory only: a restart gives each saved follow its saved time, and sends each unfollow again that the listener has not confirmed.
   A host saves that time when the follow is asked for (`adoptFollows`), not when its registration is answered: the registration can wait behind another one, and a saved follow without a time counts as older than every removal.
   A host names exact topics to the listener, in an unsubscribe and in a registration.
   `removalTopics` makes the list of an unsubscribe once, with the base of a wildcard and both spellings, and `removeTopics` leaves out what is followed again and sends nothing where nothing is left.
   A list that the client widened would take off a base that is still followed beside its wildcard, or bring one back that was unfollowed.
   A removal that the listener has not confirmed is a debt, and each host says for each kind of removal where that debt is saved or why it has none.
+  The listener's answer ends the debt of each topic that the call named, unless the topic was followed again since (`isFollowedAgain`).
+  A follow that only waits does not keep that debt, since it saves its own state when it is carried out.
+  A topic that the call left out keeps its debt.
   The saved list of owed unfollows also names the topics that only a running task subagent follows, since a crash would leave them at the listener.
   In memory the delivery ledger keeps the two apart (`relayedSubjects`), so the end of a subagent clears no unfollow that the session still owes.
   A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
@@ -1288,6 +1292,8 @@ Every other unsubscribe has the 12 seconds under both.
 `createListenerModel({ age })` sets the rule for one row, and `HARNESS_LISTENER=older` sets it for each row and search that names none.
 The judge (`test/harness-invariants.ts`) sees what the user did, the listener's row, what each host shows and what it saved, and nothing of how a host orders its calls.
 A crash or a stop can cut an act off, and the judge then settles it by what was saved when the next process started, or at that end where none did.
+Each follow, unfollow and removal in its schedule carries the names it was asked for (`named`).
+So a removal of a wide form ends its base topic in the judge's reading only where nobody asked for that topic by its own name.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.

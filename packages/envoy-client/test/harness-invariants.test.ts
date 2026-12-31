@@ -76,6 +76,7 @@ function act(
     readonly at?: number;
     readonly session?: string;
     readonly saves?: number;
+    readonly named?: readonly string[];
   } = {}
 ): ScheduleEntry {
   return {
@@ -83,6 +84,7 @@ function act(
     process,
     ...(options.session === undefined ? {} : { session: options.session }),
     ...(options.saves === undefined ? {} : { saves: options.saves }),
+    ...(options.named === undefined ? {} : { named: options.named }),
     topics,
     at: options.at ?? 0,
     calls,
@@ -451,6 +453,69 @@ describe("an act a crash or a hang leaves pending is judged", () => {
         quiet: false,
       })
     ).toEqual([["acts-settle", T]]);
+  });
+});
+
+describe("a removal of a wide form beside a topic that was asked for by its own name", () => {
+  const WIDE = `${T}.>`;
+  const wideFollow = act("follow", "p1", 0, [T, WIDE], { named: [WIDE] });
+  const ownFollow = act("follow", "p1", 1, [T], { named: [T] });
+  const wideUnfollow = act("unfollow", "p1", 2, [T, WIDE], { named: [WIDE] });
+  const calls = [
+    call(0, "p1", "subscribe", [T, WIDE]),
+    call(1, "p1", "subscribe", [T, WIDE]),
+    call(2, "p1", "unsubscribe", [WIDE]),
+  ];
+  const kept = { topics: [AGENT, T] };
+  const lost = { topics: [AGENT] };
+  const seen = (row: { topics: string[] }, ...acts: readonly ScheduleEntry[]) =>
+    found({ schedule: [start("p1"), ...acts], log: calls, row });
+
+  test("leaves the topic: its place on the row is no debt, and its loss is a violation", () => {
+    const removal: ScheduleEntry = {
+      kind: "removal",
+      process: "p1",
+      topics: [T, WIDE],
+      named: [WIDE],
+      at: 0,
+      calls: 2,
+    };
+    for (const wide of [wideUnfollow, removal]) {
+      expect({
+        kept: seen(kept, wideFollow, ownFollow, wide),
+        lost: seen(lost, wideFollow, ownFollow, wide),
+      }).toEqual({ kept: [], lost: [["followed-survives", T]] });
+    }
+  });
+
+  test("ends a topic that nobody asked for by its own name, or whose own follow has ended or failed", () => {
+    const ownUnfollow = act("unfollow", "p1", 1, [T], { named: [T] });
+    const failed = act("follow", "p1", 1, [T], { named: [T], outcome: "failed" });
+    const follows = [[], [failed], [ownFollow, ownUnfollow, wideFollow]];
+    expect(follows.map((each) => seen(kept, wideFollow, ...each, wideUnfollow))).toEqual(
+      follows.map(() => [["debt-applied", T]])
+    );
+  });
+
+  test("goes by the saved names where a crash cut the topic's own follow off", () => {
+    const cutOff = act("follow", "p1", 1, [T], { named: [T], outcome: "pending" });
+    const judged = (asked: string[]) =>
+      found({
+        schedule: [
+          start("p1"),
+          wideFollow,
+          cutOff,
+          crash("p1", { topics: [T, WIDE], asked }),
+          start("p2", "done", { topics: [T, WIDE], asked }),
+          act("unfollow", "p2", 2, [T, WIDE], { named: [WIDE] }),
+        ],
+        log: [...calls.slice(0, 2), call(2, "p2", "unsubscribe", [WIDE])],
+        row: kept,
+      });
+    expect({ saved: judged([T, WIDE]), notSaved: judged([WIDE]) }).toEqual({
+      saved: [],
+      notSaved: [["debt-applied", T]],
+    });
   });
 });
 

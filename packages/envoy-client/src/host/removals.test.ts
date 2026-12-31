@@ -885,6 +885,29 @@ describe("a session's own removal", () => {
     expect(f.cleared).toEqual([[TEAM]]);
   });
 
+  test("clears the debt of a topic for which a newer follow only waits, also where that follow is given up", async () => {
+    for (const givesUp of [false, true]) {
+      const turns = createTopicTurns();
+      const f = ownRemoval(turns, [ISSUE, TEAM]);
+      const removing = f.ask();
+      const waiting = turns.wait([OTHER_ISSUE], ASKED);
+      if (givesUp) waiting.end();
+      f.answer.resolve("committed");
+      await removing;
+      expect(f.cleared).toEqual([[ISSUE, TEAM]]);
+    }
+  });
+
+  test("keeps the debt of a topic that the call left out for a follow that waits", async () => {
+    const turns = createTopicTurns();
+    const f = ownRemoval(turns, [ISSUE, TEAM]);
+    turns.wait([ISSUE], ASKED);
+    f.followed.add(ISSUE);
+    f.answer.resolve("committed");
+    expect(await f.ask()).toMatchObject({ went: [TEAM], stayed: [ISSUE] });
+    expect(f.cleared).toEqual([[TEAM]]);
+  });
+
   test("clears its debt though the same topic was removed once more before its answer", async () => {
     const turns = createTopicTurns();
     const f = ownRemoval(turns, [ISSUE, TEAM]);
@@ -1124,6 +1147,16 @@ describe("a follow that waits for its answer", () => {
     expect(turns.isAwaited(topic)).toBe(false);
     turns.wait([topic], 3);
     expect(turns.isAwaited(topic)).toBe(true);
+  });
+
+  test("is listed with each topic that it still waits for, in the spelling it was asked in", () => {
+    const turns = createTopicTurns();
+    const waiting = turns.wait([OTHER_TOPIC, TEAM], 1);
+    expect(turns.awaited()).toEqual([OTHER_ISSUE, OTHER_TOPIC, TEAM]);
+    turns.remove([ISSUE]);
+    expect(turns.awaited()).toEqual([OTHER_TOPIC, TEAM]);
+    waiting.end();
+    expect(turns.awaited()).toEqual([]);
   });
 
   test("is awaited by name only where it names the topic itself, in either spelling", () => {
