@@ -863,3 +863,27 @@ func TestOneNoticeEndsWhatLiesBeforeTheConsumersStart(t *testing.T) {
 		})
 	}
 }
+
+func TestAFrameOnAReplacedRecordWithAnOlderConfirmationStandsForItsGapAlone(t *testing.T) {
+	t.Parallel()
+	front := func(sequence uint64) ExpiryKey {
+		return ExpiryKey{StreamID: FrontKeyStream(positionStream), Sequence: sequence}
+	}
+	copied := &KnownExpiry{StreamID: positionStream}
+	copied.Notice(front(5))
+	told, _ := copied.Report(anyExpiryAccess, ExpiryReportKey(1), time.Time{})
+	if told == nil {
+		t.Fatal("UNKNOWN: the first front gap is not told")
+	}
+	copied.Confirm(told.Key)
+	if at := copied.ConfirmedPosition(positionStream); at != 5 {
+		t.Fatalf("UNKNOWN: the listener's copy has the confirmed front %d, want 5", at)
+	}
+	e := copied.replacedUnread(3)
+	e.ReportFront(anyExpiryAccess, front(9), false, time.Time{})
+	e.Confirm(front(9))
+	report, _ := e.Report(anyExpiryAccess, ExpiryReportKey(8), time.Time{})
+	if report == nil || !slices.Contains(report.Notices, ExpiryKey{StreamID: DamagedRecordStream, Sequence: 3}) {
+		t.Fatalf("the session confirmed the front gap of 9 before its record was replaced, its client showed nothing for the frame, and it is then told %+v, want the replaced record; the record is %+v", report, e)
+	}
+}
