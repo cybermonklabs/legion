@@ -47,6 +47,12 @@ func (g *rig) stopsRunning(issue string) {
 	delete(g.store.running, issue)
 }
 
+func (g *rig) treeOpens(tree string) {
+	g.store.mu.Lock()
+	defer g.store.mu.Unlock()
+	delete(g.store.closed, tree)
+}
+
 func (g *rig) launchMoved(tree string) error {
 	g.launcher(movedTester)
 	spec := testSpec(g.t, movedTester, claim.RoleTester, labelledChild)
@@ -588,4 +594,107 @@ func (g *rig) keepsTheChildsSandbox() string {
 		return "the root of the child's home " + home + " waits for its slot"
 	}
 	return ""
+}
+
+// The moved child's launch in its own tree reads, in the one read its relabel of the Sandbox decides on, a child in no
+// tree whose worker still runs in the old tree. Right after that read the child's tree opens and that worker stops.
+// The launch is refused there, as a Sandbox that still runs roles, and ends no pod: it would end the pod only on the
+// child in no tree of the first state and the stopped worker of the second, which no single read showed. The next
+// launch, with the child in its tree and nobody left in the old one, relabels the Sandbox and keeps the pod.
+func TestAWorkerThatStopsAsTheMovedChildsTreeOpensDuringItsLaunchTakesNoPodWithIt(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	s, p := g.movedChild()
+	g.homeOf(labelledChild, "")
+	g.runsIn(labelledChild, testTree)
+	g.store.afterHomeRead(func() {
+		g.store.afterHomeRead(func() {
+			g.homeOf(labelledChild, labelledChild)
+			g.stopsRunning(labelledChild)
+		})
+	})
+	if err := g.launchMoved(labelledChild); err == nil || !strings.Contains(err.Error(), "still runs roles") {
+		t.Fatalf("the child's launch that read its worker still in the old tree = %v, want it refused while that worker runs", err)
+	}
+	g.requireTheChildsPod(s, p, testTree)
+	if err := g.launchMoved(labelledChild); err != nil {
+		t.Fatalf("the child's next launch, in its tree with nobody left in the old one: %v", err)
+	}
+	g.requireTheChildsPod(s, p, labelledChild)
+}
+
+// A launch of a tree the moved child left is refused on the state of the one read it decides on: a wait
+// (runtime.ErrPreviousTreeInUse) where that read shows the child waiting to enter a tree of its own that is not yet
+// live, else runtime.ErrLaunchOfLeftTree. In each row the child's own tree opens or ends right after that read. The
+// read is the refusal's, before the launch reads the Sandbox (refuseLeftTree), or, for a child that moves out of the
+// launch's tree after that refusal, the read that the relabel of the Sandbox decides on. The Sandbox and its pod stay
+// in the old tree.
+func TestALaunchOfATreeTheMovedChildLeftIsRefusedOnTheStateOfOneRead(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		atRelabel, liveAtRead bool
+		want                  error
+	}{
+		"the refusal before the Sandbox is read, the child's own tree opening after the read": {want: runtime.ErrPreviousTreeInUse},
+		"the refusal before the Sandbox is read, the child's own tree ending after the read":  {liveAtRead: true, want: runtime.ErrLaunchOfLeftTree},
+		"the refusal at the Sandbox's relabel, the child's own tree opening after the read":   {atRelabel: true, want: runtime.ErrPreviousTreeInUse},
+		"the refusal at the Sandbox's relabel, the child's own tree ending after the read":    {atRelabel: true, liveAtRead: true, want: runtime.ErrLaunchOfLeftTree},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			s, p := g.movedChild()
+			ownTree := func(live bool) {
+				if live {
+					g.treeOpens(labelledChild)
+				} else {
+					g.store.close(labelledChild)
+				}
+			}
+			ownTree(row.liveAtRead)
+			changes := func() { ownTree(!row.liveAtRead) }
+			launchTree := testTree
+			if row.atRelabel {
+				launchTree = "LEGION-300"
+				g.homeOf(labelledChild, launchTree)
+				g.store.afterHomeRead(func() {
+					g.homeOf(labelledChild, labelledChild)
+					g.store.afterHomeRead(changes)
+				})
+			} else {
+				g.store.afterHomeRead(changes)
+			}
+			if err := g.launchMoved(launchTree); !errors.Is(err, row.want) {
+				t.Fatalf("the launch of tree %s, which the child left = %v, want %v", launchTree, err, row.want)
+			}
+			g.requireTheChildsPod(s, p, testTree)
+		})
+	}
+}
+
+// The orphan sweep keeps a child's Sandbox, labelled with its root's tree, that it would delete only on two states
+// together. The root waits for its slot after its tree's cleanup, and the child stays with it. The sweep reads under
+// the Sandbox's turn; before it reads the child's home, the root is admitted, which opens its tree again, and the
+// child leaves every tree. In the first state the Sandbox belongs to the tree on its label, and in the second that
+// tree is live: each keeps the Sandbox, and the sweep keeps it.
+func TestTheOrphanSweepKeepsASandboxThatOnlyTwoStatesTogetherWouldDelete(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := childSpec(t)
+	spec.Tree = testTree
+	g.spawn(spec)
+	g.store.close(testTree)
+	g.store.rootWaits(testTree, true)
+	g.homeOf(labelledChild, testTree)
+	sandboxName := SandboxName(childToken)
+	s, p := g.sandbox(sandboxName).UID, g.pod(sandboxName).UID
+	g.store.beforeHomeRead(func() {
+		g.store.rootWaits(testTree, false)
+		g.treeOpens(testTree)
+		g.homeOf(labelledChild, "")
+	})
+	if err := g.sweepChild(); err != nil {
+		t.Fatal(err)
+	}
+	g.requireTheChildsPod(s, p, testTree)
 }
