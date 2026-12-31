@@ -9,6 +9,10 @@ import { startBusyTurn } from "./host-records-terminal";
 
 const IN_THE_TURN_MS = 5_000;
 
+/**
+ * Another session's message and a topic post come while the base release's agent is in a turn, and are handled.
+ * From 2.1.326 on Claude Code stores each as a note of the plugin, a row of a type of its own. After the upgrade neither shows again.
+ */
 export async function cardsInATurn(scenarios: Scenarios, host: Host): Promise<void> {
   const { model, relay, rig } = scenarios;
   const topic = `notifications.team.host-records-in-a-turn-${randomUUID()}`;
