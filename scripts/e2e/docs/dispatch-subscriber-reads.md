@@ -13,12 +13,12 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 Runs on any Linux host with `go`, `bun` (and this repository's `bun install`), `jq`, `curl`, `psql` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md)), with no Docker and no root.
 
 The run builds `./cmd/listener` and `./cmd/dispatch` (unless `LISTENER_BIN` and `DISPATCH_BIN` name prebuilt ones) and `./internal/testnats/cmd/fixturebuckets`.
-It starts a nats-server of its own with JetStream, provisions it with the buckets a listener copies, creates a database of its own on the server `LEGION_TEST_PG_DSN` names, and starts the listener and Dispatch with NATS on, each on a port the kernel chose and held until it serves.
+It starts a nats-server of its own with JetStream, provisions it with the operator-managed buckets, creates a database of its own on the server `LEGION_TEST_PG_DSN` names, and starts the listener and Dispatch with NATS on, each on a port the kernel chose and held until it serves.
 Between them sits [`lib/recording-proxy.ts`](../lib/recording-proxy.ts), Dispatch's `ENVOY_URL`, which forwards every request to the listener and, while its recording is on, appends each one to `recorded-requests.txt` in the evidence directory as `METHOD PATH?QUERY`.
 `POST /__record/on` and `POST /__record/off` switch the recording, and `GET /__record/in-flight` answers how many forwarded requests are still unanswered; the proxy forwards none of the three.
 
 The run makes project `SUBS`, an issue in it and a project document, and registers one session with the listener, as a plugin's heartbeat does, following the issue's topic and the document's.
-Once Dispatch lists the session as the issue's subscriber and no request through the proxy is in flight, it turns the recording on, reads `GET /api/v1/issues/{key}/subscribers`, `GET /api/v2/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and `GET /api/v2/artifacts/{id}/subscribers`, each of which must list the session, removes the session from the issue with `DELETE /api/v1/issues/{key}/subscribers/{session_id}`, which must answer 202, and turns the recording off.
+Once Dispatch lists the session as the issue's subscriber and no request through the proxy is in flight, it turns the recording on, reads `GET /api/v1/issues/{key}/subscribers`, `GET /api/v2/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and `GET /api/v2/artifacts/{id}/subscribers`, each of which must list the session, removes the session from the issue with `DELETE /api/v2/issues/{key}/subscribers/{session_id}`, which must answer 202, and turns the recording off.
 
 ## How it fails
 
