@@ -42,9 +42,9 @@ func ThreadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, 
 	return *rootID, "", nil
 }
 
-func WriteThreadRootless(w http.ResponseWriter, r *http.Request, commentID string) {
-	core.WriteError(w, r, apicode.ThreadRootless, fmt.Sprintf(
-		"comment %s's thread has no root comment within %d replies above it", commentID, recipients.MaxDepth))
+func ThreadRootless(commentID string) error {
+	return core.Errorf(apicode.ThreadRootless,
+		"comment %s's thread has no root comment within %d replies above it", commentID, recipients.MaxDepth)
 }
 
 func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
@@ -65,14 +65,14 @@ func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, fol
 	return true, nil
 }
 
-type commentThreadFollower struct {
+type CommentThreadFollower struct {
 	SessionID string `json:"session_id"`
 	Title     string `json:"title" description:"The newest title the session stamped on anything it wrote; empty where it stamped none."`
-	How       string `json:"how" enum:"explicit,writer,document,spec" description:"Why the thread reaches the session: explicit, it followed the thread (PUT /api/v1/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it; spec, the spec of the comment's issue credits it and nothing else names it, listed only while that issue has no route and no session claimant."`
+	How       string `json:"how" enum:"explicit,writer,document,spec" description:"Why the thread reaches the session: explicit, it followed the thread (PUT /api/v2/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it; spec, the spec of the comment's issue credits it and nothing else names it, listed only while that issue has no route and no session claimant."`
 }
 
 type commentThreadFollowers struct {
-	Followers []commentThreadFollower `json:"followers" nullable:"false"`
+	Followers []CommentThreadFollower `json:"followers" nullable:"false"`
 }
 
 func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Request) {
@@ -97,10 +97,10 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if root == "" {
-		WriteThreadRootless(w, r, id)
+		s.WriteHandlerError(w, r, ThreadRootless(id))
 		return
 	}
-	followers, err := readCommentThreadFollowers(ctx, pool, root)
+	followers, err := ReadCommentThreadFollowers(ctx, pool, root)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -121,15 +121,15 @@ var (
 	specCreditsQuery      = recipients.PrimaryDocumentAuthors("$1::text[]")
 )
 
-func readCommentThreadFollowers(ctx context.Context, q core.Queryer, root string) ([]commentThreadFollower, error) {
-	followers := []commentThreadFollower{}
+func ReadCommentThreadFollowers(ctx context.Context, q core.Queryer, root string) ([]CommentThreadFollower, error) {
+	followers := []CommentThreadFollower{}
 	left := map[string]bool{}
 	var issueKey, claimant string
 	var route *string
 	thread := []string{root}
 	batch := &pgx.Batch{}
 	batch.Queue(threadRecipientsQuery, thread).Query(func(rows pgx.Rows) error {
-		var follower commentThreadFollower
+		var follower CommentThreadFollower
 		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
 			followers = append(followers, follower)
 			return nil
@@ -159,7 +159,7 @@ func readCommentThreadFollowers(ctx context.Context, q core.Queryer, root string
 			return nil, err
 		}
 	}
-	followers = slices.DeleteFunc(followers, func(follower commentThreadFollower) bool { return left[follower.SessionID] })
+	followers = slices.DeleteFunc(followers, func(follower CommentThreadFollower) bool { return left[follower.SessionID] })
 	sessions := make([]string, len(followers))
 	for index, follower := range followers {
 		sessions[index] = follower.SessionID
@@ -174,7 +174,7 @@ func readCommentThreadFollowers(ctx context.Context, q core.Queryer, root string
 	return followers, nil
 }
 
-func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers []commentThreadFollower) ([]commentThreadFollower, error) {
+func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers []CommentThreadFollower) ([]CommentThreadFollower, error) {
 	listed := make(map[string]bool, len(followers))
 	for _, follower := range followers {
 		listed[follower.SessionID] = true
@@ -187,7 +187,7 @@ func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers
 	if _, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
 		if !listed[sessionID] {
 			listed[sessionID] = true
-			followers = append(followers, commentThreadFollower{SessionID: sessionID, How: recipients.HowSpec})
+			followers = append(followers, CommentThreadFollower{SessionID: sessionID, How: recipients.HowSpec})
 		}
 		return nil
 	}); err != nil {
