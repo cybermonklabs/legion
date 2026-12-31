@@ -4,7 +4,7 @@
 # must fail: TestAConnectionThatOpensWhileTheTablesAreMadeIsPrepared
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -193,7 +193,7 @@
+@@ -195,7 +195,7 @@
  	left := make([]error, len(taken))
  	var preparing sync.WaitGroup
  	for i := range taken {

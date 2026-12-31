@@ -460,6 +460,11 @@ type Config struct {
 	// production start, one whose store (BROKER_SECRETS_STORE) is no development store, is
 	// refused naming it.
 	AirlockTestIAMCredentialsURL string
+	// BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL: the token exchange a tailscale-federation secret is
+	// minted at, in place of https://api.tailscale.com/api/v2/oauth/token-exchange, so a release of
+	// one mints at a stand-in Tailscale. For the broker's local stack alone: a production start,
+	// one whose store (BROKER_SECRETS_STORE) is no development store, is refused naming it.
+	AirlockTestTailscaleTokenURL string
 	// BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS: the <host>:<port> of the cluster API an azure-login
 	// secret's TokenRequest mint is made at, in place of the address in KUBERNETES_SERVICE_HOST
 	// and KUBERNETES_SERVICE_PORT, so a release of such a secret mints at a stand-in cluster
@@ -649,6 +654,27 @@ type Config struct {
 	// api://AzureADTokenExchange and a one-hour lifetime. Only one Entra identity may trust this
 	// ServiceAccount subject: a released token can sign in to any identity that does.
 	AzureTokenFile string
+	// BROKER_TAILSCALE_TOKEN_FILE: the path of the broker pod's projected ServiceAccount token that
+	// each tailscale-federation secret's mint trades for a Tailscale access token. Read anew at each
+	// mint, so a rotated token is used without a restart, and not at boot. Unset (the default),
+	// every such mint is refused; an unreadable file, or one that holds no JSON Web Token, refuses
+	// that mint. Give the projection the audience of the federated identity the secret names, by
+	// default api.tailscale.com/<client id>: Tailscale refuses a token of any other audience. Set it
+	// with BROKER_TAILSCALE_FEDERATION_SECRET or not at all: the start is refused with one alone.
+	TailscaleTokenFile string
+	// BROKER_TAILSCALE_FEDERATION_SECRET: the one tailscale-federation agent secret the broker mints
+	// for and the one client id that secret may name, as one <SECRET NAME>=<client id> pair, such as
+	// TAILNET_READ_TOKEN=exampleCNTRL-exampleCNTRL. The name is the stored secret's agent-secret
+	// name, uppercase or dotted, not its store id or its slug, and never a profile's: a profile of
+	// the bound secret mints under its source's binding. A client id is no secret, so a stored value
+	// alone choosing it would let whoever may create an agent secret have the broker mint that
+	// identity's token for a secret of their own. A mint happens only where this pair and the stored
+	// value agree; any other is refused with secrets.ErrMintNotBound, logged class=binding, before
+	// the broker reads the token file or asks Tailscale. The pair is one because the projected token
+	// has the audience of one identity. A pair whose secret the store does not hold refuses nothing
+	// at the start. Unset (the default), every such mint is refused. Set it with
+	// BROKER_TAILSCALE_TOKEN_FILE or not at all: the start is refused with one alone.
+	TailscaleFederationSecret secrets.TailscaleBinding
 	// BROKER_AZURE_ISSUER: the issuer of the cluster's ServiceAccount tokens, for example
 	// https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher.
 	// An azure-login secret other than the one BROKER_AZURE_LOGIN_SECRET names, or a profile of
@@ -1110,8 +1136,9 @@ type Config struct {
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
-	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SESSION_PROFILES,
-	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
+	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
+	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
+	// BROKER_NATS_NATIVE_INSTALL: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1186,6 +1213,10 @@ type Config struct {
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
 	// machine id and requires * and a Kubernetes ServiceAccount, and each drill uses the CONNECT
 	// user of its kind's name;
+	// connection-cut, the auth service's own login that ends connections whose right has ended, whose
+	// grant lists the hub's connections and ends them (natsgrant.ConnectionCut): it takes no machine id
+	// and requires * and a Kubernetes ServiceAccount, uses the CONNECT user connection-cut, and is refused
+	// while the writer hold is held;
 	// session-move, the tool that moves a session's mail to its other path, which calls
 	// /v1/nats/sessions with its platform token as the operator does: its entry takes no machine id
 	// and requires *, and has no grant, so the hub refuses its connection;
@@ -1254,7 +1285,8 @@ type Config struct {
 	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
-	// refusing every client but the operator until a row that verifies is written.
+	// refusing every client but the operator and the connection-cut login until a row that verifies is
+	// written.
 	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
 	// answers every client but the operator and the topology service without a stream create, update,
 	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
@@ -1282,6 +1314,14 @@ type Config struct {
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
 	// paths and for their lists of projects.
+	//
+	// BROKER_NATS_SERVER_NAMES is the name of every server of the hub, and of no other, parted by commas,
+	// each as the server reports its server_name. The cut of a connection whose right has ended needs it and
+	// a connection-cut entry in BROKER_NATS_SERVICES, and the broker refuses to start with one of the two
+	// alone. With both, it also needs NATS_SERVICE_TOKEN_FILE, the file with the pod's own token for the
+	// audience of BROKER_NATS_K8S_AUDIENCE, by which the broker signs in at the hub to list and end
+	// connections. Without both, no connection is cut, the operator can end no pod and no account, and the
+	// start says so in one log line.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
@@ -1536,6 +1576,8 @@ type NATSCallout struct {
 	HoldPoolSize, PathPoolSize             int
 	Account                                string
 	ClickHouseIssuer                       string
+	ServerNames                            []string
+	ServiceTokenFile                       string
 	SessionPaths                           NATSSessionPaths
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool
@@ -1940,6 +1982,23 @@ func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
 		bindings[name] = version
 	}
 	return bindings, nil
+}
+
+func parseTailscaleFederationSecret(setting, value string) (secrets.TailscaleBinding, error) {
+	if value == "" {
+		return secrets.TailscaleBinding{}, nil
+	}
+	name, clientID, ok := strings.Cut(value, "=")
+	if !ok {
+		return secrets.TailscaleBinding{}, fmt.Errorf("%s must be one <SECRET NAME>=<client id> pair, such as TAILNET_READ_TOKEN=exampleCNTRL-exampleCNTRL", setting)
+	}
+	if _, err := policy.NameToSlug(name); err != nil {
+		return secrets.TailscaleBinding{}, fmt.Errorf("%s must be one <SECRET NAME>=<client id> pair, and its left side, which is not printed, is %w: write the stored secret's name as a session would ask for it, such as TAILNET_READ_TOKEN, not its store id or its slug", setting, err)
+	}
+	if !secrets.ValidTailscaleClientID(clientID) {
+		return secrets.TailscaleBinding{}, fmt.Errorf("%s must bind %s to the client id of one Tailscale federated identity, letters, digits and '-', and no tskey- key", setting, name)
+	}
+	return secrets.TailscaleBinding{Secret: name, ClientID: clientID}, nil
 }
 
 func scopeAppRepositories(accounts map[identity.Account]api.Account, setting, value string) error {
@@ -3116,6 +3175,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ProjectAccessTokenFile:           strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
 		AzureTokenFile:                   orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
 		AzureIssuer:                      strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
+		TailscaleTokenFile:               strings.TrimSpace(getenv("BROKER_TAILSCALE_TOKEN_FILE")),
 		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
 		EnvoyWakeTokenFile:               strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_TOKEN_FILE")),
 		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
@@ -3125,6 +3185,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
+	cfg.AirlockTestTailscaleTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL"))
 	var testSwitchErr error
 	if cfg.AirlockTestKubernetesAddress, testSwitchErr = parseAirlockTestKubernetesAddress(getenv("BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
@@ -3308,6 +3369,15 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
+	}
+	if cfg.TailscaleFederationSecret, err = parseTailscaleFederationSecret("BROKER_TAILSCALE_FEDERATION_SECRET", strings.TrimSpace(getenv("BROKER_TAILSCALE_FEDERATION_SECRET"))); err != nil {
+		return Config{}, err
+	}
+	switch bound := cfg.TailscaleFederationSecret.Secret != ""; {
+	case bound && cfg.TailscaleTokenFile == "":
+		return Config{}, errors.New("BROKER_TAILSCALE_FEDERATION_SECRET is set and BROKER_TAILSCALE_TOKEN_FILE is not: the broker trades its own projected ServiceAccount token from that file for the bound secret's Tailscale token, so set both or neither")
+	case !bound && cfg.TailscaleTokenFile != "":
+		return Config{}, errors.New("BROKER_TAILSCALE_TOKEN_FILE is set and BROKER_TAILSCALE_FEDERATION_SECRET is not: that pair names the one secret the broker trades the file's token for, so set both or neither")
 	}
 	if cfg.SlackChainKMSKey = getenv("BROKER_SLACK_CHAIN_KMS_KEY"); cfg.SlackChainKMSKey != "" && !slackChainKeyName.MatchString(cfg.SlackChainKMSKey) {
 		return Config{}, errors.New("BROKER_SLACK_CHAIN_KMS_KEY must be a full Cloud KMS CryptoKey resource name")

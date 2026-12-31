@@ -140,7 +140,7 @@ func (o *Observer) Mount(methods []string) {
 
 type observerKey struct{}
 
-// WithObserver is ctx carrying observer, so each route's line (Handler, Refused) of a request
+// WithObserver is ctx carrying observer, so each route's line (HandlerOn, Refused) of a request
 // whose context is built on it also times that request. A server sets it once, as the base
 // context every request's context is built on (cmd/dispatch's newHTTPServer), so a request costs
 // nothing to carry it. A request whose context carries none is timed by nothing, which is how

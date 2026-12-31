@@ -62,10 +62,13 @@ type IssueWriter struct {
 
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
 	writer, noted, err := s.ResolveRequestWriter(r, supplied)
-	if err == nil {
-		NoteActorSession(r, noted, supplied)
+	if err != nil {
+		return IssueWriter{}, err
 	}
-	return writer, err
+	if err := s.writeAsSession(r, writer.Caller, noted, supplied); err != nil {
+		return IssueWriter{}, err
+	}
+	return writer, nil
 }
 
 func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, string, error) {
@@ -610,7 +613,7 @@ func (s *Server) queueReopenAboveEvents(
 			return nil, nil, nil, err
 		}
 		joined.explain(&payload)
-		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
+		updated, err := s.queueIssueChangeEvent(ledger, model.IssueUpdated, ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
 		if err != nil {
 			return nil, nil, nil, err
 		}
