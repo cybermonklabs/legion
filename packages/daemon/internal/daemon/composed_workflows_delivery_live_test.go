@@ -269,7 +269,13 @@ func (f *composedOutside) deliveryListener() *statesListener {
 
 func (f *composedOutside) openDeliveryPull(listener *statesListener, issue, branch, base string) composedPull {
 	f.t.Helper()
-	head := f.gitHome.Commit(f.t, branch, map[string]string{branch + ".txt": "work for " + issue + "\n"}, "Produce "+branch)
+	f.gitHome.Commit(f.t, branch, map[string]string{branch + ".txt": "work for " + issue + "\n"}, "Produce "+branch)
+	return f.openDeliveryPullAtBranch(listener, issue, branch, base)
+}
+
+func (f *composedOutside) openDeliveryPullAtBranch(listener *statesListener, issue, branch, base string) composedPull {
+	f.t.Helper()
+	head := f.gitHome.Head(f.t, branch)
 	status, answer := dispatchAnswerWith(f.t, f.home.github, http.MethodPost, "/repos/"+composedSourceRepo+"/pulls", map[string]string{
 		"head": branch, "base": base, "title": issue + " " + branch, "body": issue,
 	}, func(*http.Request) {})
@@ -328,12 +334,17 @@ func (f *composedOutside) landDeliveryPull(listener *statesListener, label strin
 		landed.Parents[1].SHA != pull.head || f.gitHome.Head(f.t, pull.base) != landed.SHA {
 		f.t.Fatalf("the repository did not land the exact head %s into %s: HTTP %d %s", pull.head, pull.base, status, answer)
 	}
+	return f.observeFinalizedDeliveryPull(listener, label, pull, landed.SHA, protected)
+}
+
+func (f *composedOutside) observeFinalizedDeliveryPull(listener *statesListener, label string, pull composedPull, merge string, protected bool) composedFinalization {
+	f.t.Helper()
 	object := maps.Clone(pull.object)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	object["state"], object["merged"], object["merge_commit_sha"] = "closed", true, landed.SHA
+	object["state"], object["merged"], object["merge_commit_sha"] = "closed", true, merge
 	object["merged_at"], object["closed_at"], object["updated_at"] = now, now, now
 	f.deliveryObservation(listener, "closed", pull, object)
-	want := composedFinalization{Repository: composedSourceRepo, Number: pull.number, Head: pull.head, Merge: landed.SHA,
+	want := composedFinalization{Repository: composedSourceRepo, Number: pull.number, Head: pull.head, Merge: merge,
 		State: "merged", Base: pull.base, Protected: protected}
 	var event scratchEvent
 	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
@@ -355,7 +366,7 @@ func (f *composedOutside) landDeliveryPull(listener *statesListener, label strin
 		}
 		return false
 	}) {
-		composedCapture(f.t, f.name+"-"+label+"-unknown.json", map[string]any{"issue": pull.issue, "git_merge": landed.SHA, "finalization": "UNKNOWN"})
+		composedCapture(f.t, f.name+"-"+label+"-unknown.json", map[string]any{"issue": pull.issue, "git_merge": merge, "finalization": "UNKNOWN"})
 		f.t.Fatalf("UNKNOWN: Dispatch did not publish an attributed pull_request.finalized for %s/%s#%d", pull.issue, composedSourceRepo, pull.number)
 	}
 	composedCapture(f.t, f.name+"-"+label+"-finalization.json", event)

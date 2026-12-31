@@ -526,6 +526,10 @@ func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatc
 	r.taken = append(r.taken, "PutAttestation "+key)
 	return nil
 }
+func (r *statusRecorder) PutPullRequestAttestation(_ context.Context, key string, _ dispatch.AttestationKey, _ dispatch.StepPullRequest, _ string, _ dispatch.AttestationWrite) error {
+	r.taken = append(r.taken, "PutPullRequestAttestation "+key)
+	return nil
+}
 func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument, _ *bool) error {
 	r.taken = append(r.taken, "PutDesignGates "+key)
 	return nil

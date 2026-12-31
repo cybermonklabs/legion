@@ -9,10 +9,12 @@ import (
 	"reflect"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -61,20 +63,23 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	recordType, writeType := reflect.TypeFor[record.AttestationRecord](), reflect.TypeFor[dispatch.AttestationWrite]()
-	keys := map[string]bool{"Generation": true, "Task": true, "Attester": true, "Place": true}
+	requestMetadata := map[string]bool{
+		"Generation": true, "Task": true, "Attester": true, "Place": true, "PullRequest": true, "RequestKey": true,
+	}
 	for i := range recordType.NumField() {
 		field := recordType.Field(i)
 		mirror, inBody := writeType.FieldByName(field.Name)
 		switch {
-		case keys[field.Name] && inBody:
-			t.Errorf("record.AttestationRecord's %s keys the route and is a member of the body too", field.Name)
-		case !keys[field.Name] && (!inBody || mirror.Type != field.Type || mirror.Tag.Get("json") != field.Tag.Get("json")):
+		case requestMetadata[field.Name] && inBody:
+			t.Errorf("record.AttestationRecord's %s is request metadata and a member of the body", field.Name)
+		case !requestMetadata[field.Name] && (!inBody || mirror.Type != field.Type || mirror.Tag.Get("json") != field.Tag.Get("json")):
 			t.Errorf("record.AttestationRecord's %s %s %q has no mirror in dispatch.AttestationWrite (present: %t)",
 				field.Name, field.Type, field.Tag.Get("json"), inBody)
 		}
 	}
-	if recordType.NumField() != writeType.NumField()+len(keys) {
-		t.Fatalf("record.AttestationRecord has %d fields, dispatch.AttestationWrite %d beside the %d of the key", recordType.NumField(), writeType.NumField(), len(keys))
+	if recordType.NumField() != writeType.NumField()+len(requestMetadata) {
+		t.Fatalf("record.AttestationRecord has %d fields, dispatch.AttestationWrite has %d body fields and the request has %d metadata fields",
+			recordType.NumField(), writeType.NumField(), len(requestMetadata))
 	}
 
 	pool := isolatedOutboxPool(t)
@@ -143,6 +148,109 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 			"actor": map[string]any{"kind": "session", "id": "legion-daemon:LEGION"}}}
 	if len(taken) != 1 || !reflect.DeepEqual(taken[0], want) {
 		t.Fatalf("Dispatch took %+v, want the one write %+v", taken, want)
+	}
+}
+
+func TestTheOutboxPublishesTheSavedPullAttestation(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const key = "saved-native-attestation"
+	const path = "/api/v2/issues/LEGION-208/pull-request-attestations/2/build/review/1/example-org/source/17"
+	payload := record.AttestationRecord{
+		Generation: 2, Task: "build", Attester: "review", Place: 1,
+		Step: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Entry: 3, Attempt: 1,
+		SourceHead: "1111111111111111111111111111111111111111",
+		ReadHead:   "2222222222222222222222222222222222222222",
+		Verdict:    "pass", Report: "721d7191-d136-45d5-9b66-ab40c26f09f1",
+		PullRequest: &record.StepPullRequest{Repo: "example-org/source", Number: 17},
+		RequestKey:  key,
+	}
+	row, err := record.NewOutboxRow(issue, payload, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const committed = `{"code":"KEY_COMMITTED","error":"the write landed and its reply is unavailable"}`
+	for _, test := range []struct {
+		name    string
+		status  int
+		reply   string
+		echo    string
+		wantErr bool
+	}{
+		{name: "reply", status: http.StatusOK, reply: `{}`, echo: key},
+		{name: "committed without reply", status: http.StatusConflict, reply: committed, echo: key},
+		{name: "commit without matching key", status: http.StatusConflict, reply: committed, echo: "another-write", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				requests.Add(1)
+				if got := req.Header.Get("Idempotency-Key"); req.Method != http.MethodPut || req.URL.Path != path || got != key {
+					t.Errorf("Dispatch received %s %s with key %q, want PUT %s with key %q", req.Method, req.URL.Path, got, path, key)
+				}
+				var write dispatch.AttestationWrite
+				if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
+					t.Errorf("decode the attestation write: %v", err)
+				} else if write.Step != payload.Step || write.Entry != 3 || write.Attempt != 1 ||
+					write.SourceHead != payload.SourceHead || write.ReadHead != payload.ReadHead || write.Verdict != "pass" || write.Report != payload.Report {
+					t.Errorf("Dispatch received %+v, want the saved attestation decision", write)
+				}
+				w.Header().Set("Idempotency-Key", test.echo)
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.reply)
+			}))
+			t.Cleanup(server.Close)
+			runner := &outbox{dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil)}
+			if err := runner.run(t.Context(), row); (err != nil) != test.wantErr {
+				t.Errorf("publish the saved attestation: got %v, want error %t", err, test.wantErr)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Errorf("Dispatch received %d requests, want one", got)
+			}
+		})
+	}
+}
+
+func TestNativePullAttestationReplayKeepsTheFirstSavedRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	putOutboxIssue(t, pool, records, attestationIssue)
+	snapshot := dispatch.WorkflowSnapshot{Issue: attestationIssue.Key, PullAttestations: []report.TaskPullAttestation{{
+		Generation: 2, Task: "build", Attester: "review", Step: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Attempt: 1,
+		SourceHead: "1111111111111111111111111111111111111111",
+		ReadHead:   "2222222222222222222222222222222222222222",
+		Receipt:    "check-receipt", Producer: "build-attempt", Verdict: report.TaskPass,
+		Repository: "example-org/source", PullRequest: 17,
+	}}}
+	first := &workflowRuntime{pool: pool, records: records}
+	if err := first.queueNativePullAttestations(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	original := queuedAttestations(t, pool)
+	if len(original) != 1 {
+		t.Fatalf("queued %d original requests, want one", len(original))
+	}
+	var payload record.AttestationRecord
+	if err := json.Unmarshal(original[0].Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.RequestKey != "native-attestation:check-receipt:build-attempt" ||
+		payload.PullRequest == nil || payload.PullRequest.Repo != "example-org/source" || payload.PullRequest.Number != 17 {
+		t.Fatalf("the saved request lost its original key or pull: %+v", payload)
+	}
+
+	// The same receipt and input still name the saved write after a new workflow read.
+	snapshot.PullAttestations[0].Task = "renamed-build"
+	snapshot.PullAttestations[0].Repository = "example-org/renamed"
+	restarted := &workflowRuntime{pool: pool, records: record.NewStore()}
+	if err := restarted.queueNativePullAttestations(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if after := queuedAttestations(t, pool); !reflect.DeepEqual(after, original) {
+		t.Fatalf("replaying the decision changed the saved request or queued a second one: %+v", after)
 	}
 }
 

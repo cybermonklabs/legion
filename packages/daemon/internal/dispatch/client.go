@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -531,6 +532,20 @@ func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key Attes
 	path := fmt.Sprintf("/api/v1/issues/%s/attestations/%d/%s/%s/%d", url.PathEscape(issue), key.Generation,
 		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)
 	return c.request(ctx, http.MethodPut, path, attestationWrite{AttestationWrite: write, Actor: c.actor(issue)}, nil)
+}
+
+func (c *HTTPClient) PutPullRequestAttestation(ctx context.Context, issue string, key AttestationKey, pull StepPullRequest, requestKey string, write AttestationWrite) error {
+	repository, err := ghrepo.Parse("pull request repository", pull.Repo)
+	if err != nil {
+		return fmt.Errorf("write Dispatch attestation of %s: %w", issue, err)
+	}
+	if pull.Number < 1 {
+		return fmt.Errorf("write Dispatch attestation of %s: invalid pull request %q #%d", issue, pull.Repo, pull.Number)
+	}
+	path := fmt.Sprintf("/api/v2/issues/%s/pull-request-attestations/%d/%s/%s/%d/%s/%s/%d",
+		url.PathEscape(issue), key.Generation, url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place,
+		url.PathEscape(repository.Owner()), url.PathEscape(repository.Name()), pull.Number)
+	return c.requestKeyed(ctx, http.MethodPut, path, requestKey, attestationWrite{AttestationWrite: write, Actor: c.actor(issue)}, nil)
 }
 
 func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) error {

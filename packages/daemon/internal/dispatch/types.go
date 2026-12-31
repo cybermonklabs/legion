@@ -57,6 +57,7 @@ type Client interface {
 	PutStepCommits(ctx context.Context, key, id string, write StepWrite, commits StepCommits) error
 	PutPlan(ctx context.Context, key, id string, plan PlanWrite) error
 	PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error
+	PutPullRequestAttestation(ctx context.Context, issue string, key AttestationKey, pull StepPullRequest, requestKey string, write AttestationWrite) error
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
 	OutageJoin(ctx context.Context, join OutageJoin) (string, error)
 	OutageEnd(ctx context.Context, project string, item, effect int64) error
