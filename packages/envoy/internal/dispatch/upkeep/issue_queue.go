@@ -46,7 +46,7 @@ func PlanIssueQueue(start IssueQueueStart, marks []IssueTextMark, current *strin
 		previous = *start.StoredHash
 	}
 	enqueue := func(hash *string, mark *IssueTextMark) {
-		satisfied := start.VectorHash != nil && *start.VectorHash == *hash
+		satisfied := start.VectorHash != nil
 		outcome := "repair"
 		if mark != nil {
 			outcome = "queued"
