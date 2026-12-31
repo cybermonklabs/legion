@@ -436,30 +436,46 @@ func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 
 func TestAReopenedIssueShowsACopyOfAnEarlierWordingAsBeforeItsClose(t *testing.T) {
 	t.Parallel()
-	rig := newOutsideRig(t)
-	alice := apitest.OutsidePerson("alice")
-	issue := apitest.CreateOutsideIssue(t, rig.handler, "EARLIER", "A copy of a reworded question", "A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?"))
-	rig.Settle(t, issue.Spec)
-	copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID
-	rig.Settle(t, copied)
-	alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
-		map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}, http.StatusOK)
-	rig.Settle(t, issue.Spec)
-	shown := func() string {
-		t.Helper()
-		return apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, copied), "way")
-	}
-	before := shown()
-	if !strings.Contains(before, "copied_from=") {
-		t.Fatalf("the copy reads %s before the close, want copied_from= in it", before)
-	}
+	for _, route := range []struct {
+		method, member string
+		path           func(key string) string
+	}{
+		{http.MethodPatch, "status", func(key string) string { return "/api/v2/issues/" + key }},
+		{http.MethodPut, "state", apitest.IssueStatePath},
+	} {
+		t.Run(route.method, func(t *testing.T) {
+			t.Parallel()
+			rig := newOutsideRig(t)
+			alice := apitest.OutsidePerson("alice")
+			issue := apitest.CreateOutsideIssue(t, rig.handler, "EARLIER", "A copy of a reworded question", "A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?"))
+			rig.Settle(t, issue.Spec)
+			copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID
+			rig.Settle(t, copied)
+			alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
+				map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}, http.StatusOK)
+			rig.Settle(t, issue.Spec)
+			shown := func() string {
+				t.Helper()
+				return apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, copied), "way")
+			}
+			before := shown()
+			if !strings.Contains(before, "copied_from=") {
+				t.Fatalf("the copy reads %s before the close, want copied_from= in it", before)
+			}
 
-	for _, status := range []string{"done", "todo"} {
-		alice.Must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": status}, http.StatusOK)
-	}
-
-	if after := shown(); after != before {
-		t.Errorf("the copy reads %s once its issue opened again, want %s as before the close", after, before)
+			move := func(status string) {
+				t.Helper()
+				alice.Must(t, rig.handler, route.method, route.path(issue.Key), map[string]any{route.member: status}, http.StatusOK)
+			}
+			move("done")
+			if closed := shown(); strings.Contains(closed, "copied_from=") {
+				t.Errorf("the copy reads %s while its issue is closed, want no closed question named as its source", closed)
+			}
+			move("todo")
+			if after := shown(); after != before {
+				t.Errorf("the copy reads %s once its issue opened again, want %s as before the close", after, before)
+			}
+		})
 	}
 }
 
