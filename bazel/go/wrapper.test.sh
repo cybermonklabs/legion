@@ -158,3 +158,19 @@ if filter_wrapper '' '-test.run=^TestDoesNotExist$' >"$work/filter.out" 2>"$work
   exit 1
 fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/filter.err"
+
+unsharded_wrapper() {
+  local outputs
+  outputs=$(mktemp -d "$work/unsharded.XXXXXX")
+  mkdir "$outputs/casecap"
+  env TEST_UNDECLARED_OUTPUTS_DIR="$outputs" TEST_TMPDIR="$work" "$wrapper" "$work/filter-inner" "$@"
+}
+out=$(unsharded_wrapper -test.run '^TestFirst$') || { echo 'an unsharded run whose selector matched a test failed' >&2; exit 1; }
+[[ $out == shards=0 ]]
+out=$(unsharded_wrapper) || { echo 'an unsharded run that names no tests must keep passing with no case' >&2; exit 1; }
+[[ $out == shards=0 ]]
+if unsharded_wrapper -test.run '^TestFirst$' '-test.run=^TestDoesNotExist$' >"$work/unsharded.out" 2>"$work/unsharded.err"; then
+  echo 'an unsharded run whose selector matched no test passed' >&2
+  exit 1
+fi
+grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/unsharded.err"

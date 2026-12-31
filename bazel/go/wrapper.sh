@@ -105,6 +105,14 @@ if [ -n "$tag" ]; then
   set -- -test.run "$pattern" "$@"
 fi
 
+# The converter allows an empty report whenever -test.run or -test.skip is given, so an unsharded
+# run that names its tests with -test.run (its own args or the caller's) must record one case.
+selector=''
+if [ -z "$shards" ]; then
+  find_run_filter "$@"
+  selector=$run_filter
+fi
+
 valid_shard() {
   case $shards in ''|0*|*[!0-9]*) return 1 ;; esac
   case $shard in ''|0?*|*[!0-9]*) return 1 ;; esac
@@ -194,10 +202,11 @@ run_inner() {
 
 check_case_records() {
   "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
-  if [ -n "$shard_filter" ]; then
-    IFS= read -r first_record < "$record"
-    if [ "$first_record" = '{"complete":true}' ]; then
-      echo "wrapper.sh: $target: no tests matched filter $shard_filter" >&2
+  filter=${shard_filter:-$selector}
+  if [ -n "$filter" ]; then
+    first_record=''
+    if ! IFS= read -r first_record < "$record" || [ "$first_record" = '{"complete":true}' ]; then
+      echo "wrapper.sh: $target: no tests matched filter $filter" >&2
       return 1
     fi
   fi
@@ -205,7 +214,7 @@ check_case_records() {
 
 if [ -z "$check" ]; then
   run_inner "$@" || exit "$?"
-  if [ -n "$shard_filter" ]; then
+  if [ -n "$shard_filter" ] || [ -n "$selector" ]; then
     check_case_records
     exit $?
   fi
