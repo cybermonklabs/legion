@@ -392,6 +392,11 @@ func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
 	d.pastCache()
 	status, body = f.exchange(t, form, key)
 	expectTrade(t, "the trade after Dispatch answers not held", status, body, http.StatusOK, "", "")
+	awaitKept(t, d)
+	released, found, err := standingStore.PersonStanding(t.Context(), person)
+	if err != nil || !found || released.Held || !released.AsOf.After(standing.AsOf) {
+		t.Errorf("standing after Dispatch answers not held = %+v (found %t, %v), want a later not-held answer", released, found, err)
+	}
 }
 
 // If this test fails because it is brittle, delete it.
