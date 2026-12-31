@@ -184,6 +184,7 @@ func TestAHolderGetsOnlyADeliveryModeThatItTakes(t *testing.T) {
 	}{
 		{"it takes the mode", facts(heldBy(), seen(0), takes("aside", "steer")), fromSession, []func(*rolelease.SendInput){asks("steer")}, "delivered", ""},
 		{"it takes another", facts(heldBy(), seen(0), takes("aside")), fromSession, []func(*rolelease.SendInput){asks("steer")}, "refused", "forbidden_mode"},
+		{"it takes another, and the sender names no session", facts(heldBy(), seen(0), takes("aside")), fromUnnamed, []func(*rolelease.SendInput){asks("steer")}, "refused", "forbidden_mode"},
 		{"it takes none", facts(heldBy(), seen(0), takes()), fromDaemon, []func(*rolelease.SendInput){asks("steer")}, "refused", "forbidden_mode"},
 		{"the message asks for nothing", facts(heldBy(), seen(0), takes()), fromSession, nil, "delivered", ""},
 		{"what it asks for cannot be read", facts(heldBy(), seen(0), takes("steer")), fromSession, []func(*rolelease.SendInput){asks("")}, "refused", "forbidden_mode"},

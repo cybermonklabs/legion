@@ -407,8 +407,8 @@ func TestAnUpdateWithinRefusesACrossedAcknowledgement(t *testing.T) {
 		testnats.RespondOn(t, kv.Conn(), answer, fmt.Sprintf(`{"stream":"KV_%s","seq":%d}`, bucket, acknowledged))
 		relay.Misdirect(0, 1, answer)
 		got, err := through.UpdateWithin(testwait.Context(t), "asked", []byte("new"), last)
-		if !errors.Is(err, ErrCrossed) || IsCASConflict(err) || got != 0 || relay.Sent() != 1 {
-			t.Errorf("an update of revision %d acknowledged at %d gives %d, %v after %d sends; want %v after 1", last, acknowledged, got, err, relay.Sent(), ErrCrossed)
+		if !errors.Is(err, ErrOtherAnswer) || IsCASConflict(err) || got != 0 || relay.Sent() != 1 {
+			t.Errorf("an update of revision %d acknowledged at %d gives %d, %v after %d sends; want %v after 1", last, acknowledged, got, err, relay.Sent(), ErrOtherAnswer)
 		}
 	}
 	if got, err := through.UpdateWithin(testwait.Context(t), "asked", []byte("new"), last); err != nil || got != last+1 {

@@ -503,8 +503,8 @@ func TestACrossedAcknowledgementIsNoAnswer(t *testing.T) {
 			}
 			relay.Misdirect(0, 1, "crossed."+bucket)
 			landed, err := store.Write(testwait.Context(t), key, storetest.Record("ours"), read.Revision)
-			if landed || !errors.Is(err, bus.ErrCrossed) || relay.Sent() != 1 {
-				t.Errorf("the write is %t, %v after %d sends, want %v after 1: nobody knows whether it landed", landed, err, relay.Sent(), bus.ErrCrossed)
+			if landed || !errors.Is(err, bus.ErrOtherAnswer) || relay.Sent() != 1 {
+				t.Errorf("the write is %t, %v after %d sends, want %v after 1: nobody knows whether it landed", landed, err, relay.Sent(), bus.ErrOtherAnswer)
 			}
 		})
 	}
@@ -516,8 +516,8 @@ func TestANoticeIsNotStoredByACrossedAcknowledgement(t *testing.T) {
 	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), storetest.NoticeSubject)
 	stores := r.open(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)))
 	relay.Misdirect(0, 1, "crossed.notice")
-	if err := stores.Notices.Store(testwait.Context(t), storetest.NoticeSubject, "notice.role.1", nil); !errors.Is(err, bus.ErrCrossed) || relay.Sent() != 1 {
-		t.Errorf("a notice that hears of another stream: %v after %d sends, want %v after 1", err, relay.Sent(), bus.ErrCrossed)
+	if err := stores.Notices.Store(testwait.Context(t), storetest.NoticeSubject, "notice.role.1", nil); !errors.Is(err, bus.ErrOtherAnswer) || relay.Sent() != 1 {
+		t.Errorf("a notice that hears of another stream: %v after %d sends, want %v after 1", err, relay.Sent(), bus.ErrOtherAnswer)
 	}
 }
 
@@ -533,7 +533,7 @@ func TestACrossedAnswerOpensNoStore(t *testing.T) {
 		"a mail stream's settings":            {topology.RoleMailStream(2).Name(), bus.Stream, 0},
 		"the settings of another mail stream": {topology.RoleMailStream(2).Name(), topology.RoleMailStream(1).Name(), 0},
 	} {
-		for others, fails := range map[int]error{1: nil, 2: bus.ErrCrossed} {
+		for others, fails := range map[int]error{1: nil, 2: bus.ErrOtherAnswer} {
 			t.Run(fmt.Sprintf("%s, %d", name, others), func(t *testing.T) {
 				relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+row.stream)
 				relay.Misdirect(row.pass, others, "$JS.API.STREAM.INFO."+row.other)

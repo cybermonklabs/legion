@@ -84,7 +84,7 @@ type RoleServiceCaller struct {
 // caller of kind RoleCallerUnnamed puts a digest of its text into the id, because all such callers whom
 // nobody verified are one sender to the role service, which takes a second text under one id for a
 // repeat. Projects is every project that the message names, sorted by their bytes, each once, at most
-// MarkProjectsMax. It is no right: the caller's rights are in Authority alone. The Envelope bytes are
+// RoleSendProjectsMax. It is no right: the caller's rights are in Authority alone. The Envelope bytes are
 // carried unchanged; the stored message keeps the envelope's event_id for a caller of kind dispatch
 // alone, and for every other caller the listener makes one, which the answer names.
 type RoleSendRequest struct {
@@ -547,7 +547,7 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 	}
 	request.PublicationID = r.text("publication_id", RoleServiceTextMaxBytes, true)
 	request.Envelope = readRoleEnvelope(r)
-	request.Projects = readProjects(r, MarkProjectsMax)
+	request.Projects = readProjects(r, RoleSendProjectsMax)
 	request.DeliveryMode = r.word("delivery_mode", roleDeliveryModes)
 	if err := r.failed(); err != nil {
 		return RoleSendRequest{}, err

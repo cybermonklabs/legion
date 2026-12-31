@@ -166,8 +166,8 @@ func TestWhatAProcessKnowsOfALease(t *testing.T) {
 			return data, nil
 		}).URL()).Leases
 		crossed.Store(true)
-		if record, err := leases.Read(t.Context(), role); !errors.Is(err, bus.ErrCrossed) {
-			t.Errorf("a read that is answered for %s: %+v (%v), want %v", other, record, err, bus.ErrCrossed)
+		if record, err := leases.Read(t.Context(), role); !errors.Is(err, bus.ErrOtherAnswer) {
+			t.Errorf("a read that is answered for %s: %+v (%v), want %v", other, record, err, bus.ErrOtherAnswer)
 		}
 		crossed.Store(false)
 		if record, err := leases.Read(t.Context(), role); err != nil || !bytes.Equal(record.Value, s.older) || record.Revision != s.olderRevision {

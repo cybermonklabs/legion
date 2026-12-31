@@ -29,6 +29,7 @@ var (
 )
 
 type subjectsPage struct {
+	Type    string                 `json:"type"`
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
@@ -268,7 +269,7 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 }
 
 // AllStoredKeys lists every key of the bucket, as StoredKeys does. It takes no page that counts fewer subjects than the
-// stream holds by the same answer (ErrCrossed), and asks once more for such a page.
+// stream holds by the same answer (ErrOtherAnswer), and asks once more for such a page.
 func (kv KeyValue) AllStoredKeys(ctx context.Context) ([]string, error) {
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()

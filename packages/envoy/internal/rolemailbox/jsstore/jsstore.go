@@ -53,7 +53,7 @@ func New(conn *nats.Conn) *Store {
 
 // Check asks each stream whether it can hold role mail. It is an error if one is missing or would lose a
 // copy, if one has no identity or says that it is another one or one of another number of streams, if an
-// answer belongs to another request (bus.ErrCrossed), or if none of them answers. A stream without a leader is
+// answer belongs to another request (bus.ErrOtherAnswer), or if none of them answers. A stream without a leader is
 // no error: its roles have to wait, and the others do not. What it says is judged with each later answer.
 func (s *Store) Check(ctx context.Context) error {
 	var silent [topology.RoleMailStreams]error
@@ -61,7 +61,7 @@ func (s *Store) Check(ctx context.Context) error {
 	for n := range s.streams {
 		group.Go(func() error {
 			_, err := s.streams[n].info(ctx, infoRequest{})
-			if errors.Is(err, errUnfit) || errors.Is(err, bus.ErrCrossed) || refusedWith(err, nats.JSErrCodeStreamNotFound) {
+			if errors.Is(err, errUnfit) || errors.Is(err, bus.ErrOtherAnswer) || refusedWith(err, nats.JSErrCodeStreamNotFound) {
 				return err
 			}
 			silent[n] = err
@@ -509,7 +509,7 @@ func (s *stream) end(ctx context.Context, subject string, sequence uint64) error
 	case err != nil:
 		return err
 	case a.Purged > 0:
-		return fmt.Errorf("%w: the purge of %s: %w", rolemailbox.ErrTryAgain, subject, bus.ErrCrossed)
+		return fmt.Errorf("%w: the purge of %s: %w", rolemailbox.ErrTryAgain, subject, bus.ErrOtherAnswer)
 	}
 	return fmt.Errorf("%w: the purge of %s passed over it", rolemailbox.ErrUnreadable, subject)
 }

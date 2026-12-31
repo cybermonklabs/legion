@@ -244,11 +244,11 @@ const (
 )
 
 func (kv KeyValue) check(key string, overhead, headerBytes, totalBytes int) error {
-	prefix := len(nats.InboxPrefix) - len(".")
-	if conn := kv.Conn(); conn != nil && conn.Opts.InboxPrefix != "" {
-		prefix = len(conn.Opts.InboxPrefix)
+	prefix := ""
+	if conn := kv.Conn(); conn != nil {
+		prefix = conn.Opts.InboxPrefix
 	}
-	return keyWithin(key, protocolLineLimit(prefix+int(muxReply), headerBytes, totalBytes)-overhead)
+	return keyWithin(key, protocolLineLimit(inboxPrefixBytes(prefix)+int(muxReply), headerBytes, totalBytes)-overhead)
 }
 
 func keyWithin(key string, limit int) error {
@@ -281,6 +281,13 @@ func (kv KeyValue) write(key string, valueBytes int) error {
 		return err
 	}
 	return kv.check(key, putOverhead(kv.Bucket()), kvHeaderBytes, kvHeaderBytes+valueBytes)
+}
+
+func (kv KeyValue) createCheck(key string, valueBytes int) error {
+	if err := kv.write(key, valueBytes); err != nil {
+		return err
+	}
+	return kv.readCheck(key)
 }
 
 func (kv KeyValue) deleteCheck(key string) error {
@@ -865,7 +872,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 }
 
 func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
-	if err := kv.write(key, len(value)); err != nil {
+	if err := kv.createCheck(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func() (uint64, error) { return kv.legacy.Create(key, value) }
@@ -920,7 +927,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 }
 
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
-	if err := kv.write(key, len(value)); err != nil {
+	if err := kv.createCheck(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func(sends context.Context) (uint64, error) {
@@ -969,7 +976,7 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 }
 
 // UpdateWithin writes value where last is still the newest revision of key. An acknowledgement that is not above
-// last is ErrCrossed. jetstream.KeyValue gives back only the sequence, so an acknowledgement of another stream with a
+// last is ErrOtherAnswer. jetstream.KeyValue gives back only the sequence, so an acknowledgement of another stream with a
 // higher one passes.
 func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	if err := kv.write(key, len(value)); err != nil {
@@ -980,7 +987,7 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 			return admittedWrite(sends, func() (uint64, error) {
 				revision, err := kv.watch.Update(sends, key, value, last)
 				if err == nil && revision <= last {
-					return 0, fmt.Errorf("%w: acknowledged at %d, not above %d", ErrCrossed, revision, last)
+					return 0, fmt.Errorf("%w: acknowledged at %d, not above %d", ErrOtherAnswer, revision, last)
 				}
 				return revision, err
 			})
@@ -1421,6 +1428,12 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 // leader, where the copy that answered names no leader, names another peer, or is a member of several
 // copies that names itself and has no term as their leader yet.
 var ErrNotFromLeader = errors.New("the copy that answered is not the stream's leader")
+
+// AnsweredByLeader returns nil where cluster, from an answer about a stream of that many copies, says
+// that the stream's leader gave the answer, and otherwise an error that wraps ErrNotFromLeader.
+func AnsweredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
+	return answeredByLeader(cluster, copies)
+}
 
 func answeredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
 	if cluster == nil || cluster.Leader == "" {

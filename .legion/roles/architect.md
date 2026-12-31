@@ -19,9 +19,8 @@
 - **Daemon API change** (`packages/daemon/internal/api`): Name the required contract entry by ID in the spec (`CONTRIBUTING.md`). Give it a task in the plan.
 
 - **CI evidence:** When CI proves a check, set `ci_check` to the pull request check's name, not its run ID. Exclude `ci-ok`.
-  When the CI check has `when="before_merge"`, also exclude test jobs, test legs (for example, `test-arm64 (3)`) and `private-names`.
+  When the CI check has `when="before_merge"`, also exclude test jobs and test legs (for example, `test-arm64 (3)`).
   - A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
-    The `private-names` job runs in a separate workflow.
   - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
   - For a test's own result, set `run` in the Verification check to `bazel test` on its label at the pull request head.
     Use the configuration from `CONTRIBUTING.md`. Specify execution in the issue pod.

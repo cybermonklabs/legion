@@ -42,7 +42,7 @@ type StreamInfo struct {
 
 // ReadStreamInfo reads the stream's present state and settings from its leader.
 func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (StreamInfo, error) {
-	info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return leaderInfo(ctx, api, stream, "", 0) })
+	info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return leaderInfo(ctx, api, stream, nil) })
 	if err != nil {
 		return StreamInfo{}, fmt.Errorf("bus: read stream %s's state: %w", stream, err)
 	}
@@ -169,7 +169,7 @@ func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, 
 	subjects := map[string]struct{}{}
 	var snapshot StreamInfo
 	for offset := 0; ; {
-		info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return leaderInfo(ctx, api, stream, filter, offset) })
+		info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return subjectsInfo(ctx, api, stream, filter, offset) })
 		if err != nil {
 			return nil, StreamInfo{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, filter, err)
 		}
@@ -195,17 +195,44 @@ func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, 
 
 // CountOnSubject returns how many messages the leader of stream holds on subject, which names no wildcard.
 func CountOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (uint64, error) {
-	info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return leaderInfo(ctx, api, stream, subject, 0) })
+	info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return subjectsInfo(ctx, api, stream, subject, 0) })
 	if err != nil {
 		return 0, fmt.Errorf("bus: count stream %s's messages on %s: %w", stream, subject, err)
 	}
 	return info.State.Subjects[subject], nil
 }
 
+func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, offset int) (leaderAnswer, error) {
+	info, err := leaderInfo(ctx, api, stream, struct {
+		SubjectsFilter string `json:"subjects_filter"`
+		Offset         int    `json:"offset,omitempty"`
+	}{filter, offset})
+	if err != nil {
+		return leaderAnswer{}, err
+	}
+	return info, RefuseCrossed(filter, slices.Collect(maps.Keys(info.State.Subjects))...)
+}
+
 func askTwiceWithin[A any](ctx context.Context, ask func(context.Context) (A, error)) (A, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 	return AskTwice(func() (A, error) { return ask(ctx) })
+}
+
+// HoldsSequence judges a read by number that found nothing, by the rule of StoredMessageAt: it reports
+// whether the leader of stream holds a message at seq, though it cannot read it.
+func HoldsSequence(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (bool, error) {
+	held, err := holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
+		info, err := leaderInfo(ctx, api, stream, removed)
+		return info.State, err
+	}, func() (uint64, error) {
+		first, err := NextValue(ctx, api, stream, ">", 1)
+		return first.Seq, err
+	})
+	if err != nil {
+		return false, fmt.Errorf("bus: judge sequence %d of stream %s: %w", seq, stream, err)
+	}
+	return held, nil
 }
 
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
@@ -220,16 +247,11 @@ type leaderAnswer struct {
 	Config jetstream.StreamConfig
 }
 
-var errNotLeader = errors.New("the copy of the stream that answered is not its leader")
-
-func leaderInfo(ctx context.Context, api JetStreamAPI, stream, filter string, offset int) (leaderAnswer, error) {
+func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {
 	var body []byte
-	if filter != "" {
+	if request != nil {
 		var err error
-		if body, err = json.Marshal(struct {
-			SubjectsFilter string `json:"subjects_filter"`
-			Offset         int    `json:"offset,omitempty"`
-		}{filter, offset}); err != nil {
+		if body, err = json.Marshal(request); err != nil {
 			return leaderAnswer{}, err
 		}
 	}
@@ -242,10 +264,10 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream, filter string, of
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
-		return leaderAnswer{}, errNotLeader
+	if page.Type != "io.nats.jetstream.api.v1.stream_info_response" || page.Config.Name != stream {
+		return leaderAnswer{}, fmt.Errorf("%w: the question for stream %s was answered with %q of %q", ErrOtherAnswer, stream, page.Type, page.Config.Name)
 	}
-	if err := page.refuseCrossed(stream, filter); err != nil {
+	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
 		return leaderAnswer{}, err
 	}
 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil
@@ -278,7 +300,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		return StreamValue{}, got.Error
 	}
 	if got.Message == nil {
-		return StreamValue{}, errors.New("the stream's answer holds no message")
+		return StreamValue{}, fmt.Errorf("%w: the stream's answer holds no message", jetstream.ErrInvalidJetStreamResponse)
 	}
 	value := StreamValue{
 		Subject: got.Message.Subject, Seq: got.Message.Sequence,

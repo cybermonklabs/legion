@@ -1393,9 +1393,9 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		query, err := listenerwire.ParseSessionsRawQuery(r.URL.RawQuery)
-		if err != nil {
-			writeSessionsQueryRefusal(w, err)
+		query, refusal := listenerwire.ParseSessionsRawQuery(r.URL.RawQuery)
+		if refusal != nil {
+			writeSessionsQueryRefusal(w, refusal)
 			return
 		}
 		list := sessions.List
@@ -2003,8 +2003,8 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // is handed over, and is logged at INFO naming the role and both sessions. Where the private rule
 // hides the named session from the caller, or cannot judge it, a claim that is refused for what that
 // session's record says is told that the handover is pending, and the claim sends the claimant the notice of a pending one, as for a session that no store
-// knows (claimHandover). A notice that did not store is answered as a record that did not, and so is a
-// role too long for the record's subject, also where such a claim writes none. A rule the listener
+// knows (claimHandover). A notice that did not store is answered as a record that did not, and so are a
+// role and two session ids too long together for the record's subject, also where such a claim writes none. A rule the listener
 // could not read is answered the same 503 (errHandoverUnjudged), the claim standing. So a session
 // cannot read another principal's messages by naming its session, and an agent session that names
 // a person's session is refused by design. A previous_session_id no session consumer can be named
@@ -2094,8 +2094,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			return
 		}
 		claim, claimErr := contracts.RoleClaimOf(body.Role)
-		if !roles.Valid(claim.Role) {
-			writeJSONError(w, http.StatusBadRequest, "role must match "+roles.PatternString+", after its project and a dot when it names one", "role")
+		if refusal := roles.ClaimRefusal(claim.Role); refusal != "" {
+			writeJSONError(w, http.StatusBadRequest, refusal, "role")
 			return
 		}
 		if refusal := edgeRoleRefusal(r, body.Role); refusal != nil {
@@ -3247,7 +3247,11 @@ func registrationContinues(caller ciphertoken.Caller, proof string) func(session
 
 func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
 	renewRoles := func(ctx context.Context, body listenerwire.SubscribeRequest, holds store.RoleRule, row store.Interest, registeredAt int64, level slog.Level, stated store.HolderStatement) store.RoleRenewal {
+		mark := d.client.RenewalMark()
 		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), row, registeredAt, holds, stated)
+		if err != nil && mark.AgainAfterRenewal(ctx, err) {
+			renewal, err = d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), row, registeredAt, holds, stated.JudgedBy(renewal))
+		}
 		for _, dropped := range renewal.Dropped {
 			logger.LogEvent(level, "registry dropped a role claim renewal a claim landed under",
 				slog.String("role", dropped.Role), slog.String("session_id", body.SessionID),
@@ -3436,7 +3440,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		})
 		refuseUnproven := func(err error) {
 			if errors.Is(err, errRegistrationContinuity) {
-				writeJSONError(w, http.StatusForbidden, err.Error())
+				refusals.writeError(w, r, refusedRegistrationNotProven, http.StatusForbidden, err.Error())
 				return
 			}
 			if errors.Is(err, errSessionEntryUnread) {
@@ -3606,18 +3610,22 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			standing, err = rule.checkRegistered(ctx, d.sessions, body.SessionID, unavailable)
 			return err
 		}
-		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
-			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
-			func(held session.Admission) (session.StandingEntry, error) {
-				if err := continues(held); err != nil {
-					return nil, err
-				}
-				if err := judgeEntry(held, false); err != nil {
-					return nil, err
-				}
-				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
-				return d.entryOf(body.SessionID, logger), nil
-			})
+		countFull := sync.OnceFunc(func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
+		admission, err := bus.OnceMoreAfterRenewal(ctx, d.client, func() (session.Admission, error) {
+			ruled = false
+			return d.known.AdmitRegistration(ctx, body.SessionID, principal,
+				sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
+				func(held session.Admission) (session.StandingEntry, error) {
+					if err := continues(held); err != nil {
+						return nil, err
+					}
+					if err := judgeEntry(held, false); err != nil {
+						return nil, err
+					}
+					countFull()
+					return d.entryOf(body.SessionID, logger), nil
+				})
+		})
 		unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable)
 		if err == nil || unavailable {
 			if refusal := judgeEntry(admission, unavailable); refusal != nil {
@@ -3745,7 +3753,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			stated = stated.JudgedBy(renewal)
 		}
 		if !admission.ClearTried() {
-			d.checkCounters.Registrations.Inc([2]string{"path", "full"})
+			countFull()
 		}
 		generation := uint64(0)
 		if d.consumers != nil {
@@ -4119,7 +4127,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			return
 		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
-		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+		ctx, cancel := unsubscribeContext(r, d.clk(), body.Topics)
 		defer cancel()
 		hidden, _, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, body.SessionID)
 		if err != nil {

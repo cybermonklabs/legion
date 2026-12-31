@@ -97,7 +97,7 @@ func listOfAPart(t *testing.T, r *rig) {
 				whole = entries
 				return err, err == nil && entries >= 2
 			})
-			for others, fails := range map[int64]error{1: nil, 2: bus.ErrCrossed} {
+			for others, fails := range map[int64]error{1: nil, 2: bus.ErrOtherAnswer} {
 				left.Store(others)
 				got, err := row.read(stores)
 				if !errors.Is(err, fails) || err == nil && got != whole || left.Load() > 0 {
@@ -179,12 +179,16 @@ func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 }
 
 func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
+	marker := func(value string) func(t *testing.T) {
+		return func(t *testing.T) {
+			r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte(value))
+		}
+	}
 	for name, set := range map[string]func(t *testing.T){
-		"Dispatch never wrote a list": func(*testing.T) {},
-		"the marker was deleted":      func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
-		"the marker is no time": func(t *testing.T) {
-			r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte("by hand"))
-		},
+		"Dispatch never wrote a list":  func(*testing.T) {},
+		"the marker was deleted":       func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
+		"the marker has another text":  marker("private"),
+		"the marker is an empty value": marker(""),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)

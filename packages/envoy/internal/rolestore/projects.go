@@ -141,7 +141,7 @@ func (p *projects) keep(answers map[string]judged, now time.Time) {
 
 func (p *projects) whole(ctx context.Context) (synced uint64, err error) {
 	mark, err := p.value(ctx, bus.PrivateProjectsSyncedKey)
-	if err == nil && !bus.PrivateProjectsSynced(mark.FromServer, mark.Data) {
+	if err == nil && !bus.PrivateProjectsMarkerCounts(string(mark.Data), mark.FromServer) {
 		err = errListNotWhole
 	}
 	return mark.Seq, err

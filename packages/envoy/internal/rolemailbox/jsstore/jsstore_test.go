@@ -504,7 +504,7 @@ func TestACrossedAnswerIsNoAnswer(t *testing.T) {
 		{"a list answered by an empty stream", "STREAM.INFO.", empty.Name(), mailboxAB + ".1", list},
 		{"an identity answered by another stream", "STREAM.INFO.", empty.Name(), ofAB.Name() + "-identity", identity},
 	} {
-		for others, fails := range map[int]error{1: nil, 2: bus.ErrCrossed} {
+		for others, fails := range map[int]error{1: nil, 2: bus.ErrOtherAnswer} {
 			left := others
 			relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API."+row.api+ofAB.Name(), func(request []byte) ([]byte, error) {
 				if row.other != "" || left == 0 {
@@ -569,7 +569,7 @@ func TestAListThatCountsLessThanItsStreamIsNoAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for others, fails := range map[int]error{0: nil, 1: nil, 2: bus.ErrCrossed} {
+	for others, fails := range map[int]error{0: nil, 1: nil, 2: bus.ErrOtherAnswer} {
 		left := others
 		relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+ofAB.Name(), func(request []byte) ([]byte, error) {
 			if left == 0 || !bytes.Contains(request, []byte(`"\u003e"`)) {
@@ -637,8 +637,8 @@ func TestACrossedAnswerOfAPutIsNoAnswer(t *testing.T) {
 		testnats.RespondOn(t, direct, "crossed."+name, answer)
 		relay.Misdirect(0, 1, "crossed."+name)
 		err := store.Put(testwait.Context(t), subject, nil, []byte("x"))
-		if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrCrossed) || errors.Is(err, rolemailbox.ErrThere) || relay.Sent() != 1 {
-			t.Errorf("a put that hears the %s of another stream: %v after %d sends, want %v and %v after 1", name, err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrCrossed)
+		if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) || errors.Is(err, rolemailbox.ErrThere) || relay.Sent() != 1 {
+			t.Errorf("a put that hears the %s of another stream: %v after %d sends, want %v and %v after 1", name, err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrOtherAnswer)
 		}
 	}
 	if err := store.Put(testwait.Context(t), subject, nil, []byte("x")); err != nil {
@@ -662,8 +662,8 @@ func TestACrossedAnswerOfAPurgeEndsNoCopy(t *testing.T) {
 	}
 	testnats.RespondOn(t, direct, "crossed.purge", `{"success":true,"purged":1}`)
 	relay.Misdirect(0, 1, "crossed.purge")
-	if err := store.End(testwait.Context(t), subject, 1); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrCrossed) || relay.Sent() != 1 {
-		t.Errorf("an end that hears of another purge: %v after %d sends, want %v and %v after 1", err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrCrossed)
+	if err := store.End(testwait.Context(t), subject, 1); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) || relay.Sent() != 1 {
+		t.Errorf("an end that hears of another purge: %v after %d sends, want %v and %v after 1", err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrOtherAnswer)
 	}
 	if got, err := store.Read(testwait.Context(t), subject); err != nil || string(got.Body) != "x" {
 		t.Errorf("then the copy is %+v, %v; want it unchanged", got, err)

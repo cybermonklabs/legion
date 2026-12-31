@@ -36,7 +36,7 @@ func openThrough(t *testing.T, url, bucket string) KeyValue {
 
 func TestAReadAsksOnceMoreAfterACrossedAnswer(t *testing.T) {
 	t.Parallel()
-	crossed, silent := fmt.Errorf("a read: %w", ErrCrossed), errors.New("no answer")
+	crossed, silent := fmt.Errorf("a read: %w", ErrOtherAnswer), errors.New("no answer")
 	for name, row := range map[string]struct {
 		answers []error
 		asks    int
@@ -47,8 +47,8 @@ func TestAReadAsksOnceMoreAfterACrossedAnswer(t *testing.T) {
 		"no stream at the first try":                {[]error{nats.ErrStreamNotFound}, 1, nats.ErrStreamNotFound},
 		"a crossed answer, then its own":            {[]error{crossed, nil}, 2, nil},
 		"a crossed answer, then none":               {[]error{crossed, silent}, 2, silent},
-		"two crossed answers":                       {[]error{crossed, crossed}, 2, ErrCrossed},
-		"a crossed answer, then no stream is there": {[]error{crossed, nats.ErrStreamNotFound}, 2, ErrCrossed},
+		"two crossed answers":                       {[]error{crossed, crossed}, 2, ErrOtherAnswer},
+		"a crossed answer, then no stream is there": {[]error{crossed, nats.ErrStreamNotFound}, 2, ErrOtherAnswer},
 	} {
 		asks := 0
 		got, err := AskTwice(func() (int, error) { asks++; return asks, row.answers[asks-1] })
@@ -103,7 +103,7 @@ func TestACrossedAnswerForAnotherKeyIsNoAnswer(t *testing.T) {
 			return kv.StoredKeys(ctx, "asked.*", 0)
 		}},
 	} {
-		for others, fails := range map[int]error{1: nil, 2: ErrCrossed} {
+		for others, fails := range map[int]error{1: nil, 2: ErrOtherAnswer} {
 			t.Run(fmt.Sprintf("%s, %d", name, others), func(t *testing.T) {
 				left := others
 				relay := testnats.StartPublishRewriteRelayOn(t, uri, jsAPI(row.api, "KV_"+bucket), func(request []byte) ([]byte, error) {
@@ -146,14 +146,11 @@ func TestACrossedAnswerOfAnotherStreamIsNoEmptyOne(t *testing.T) {
 			state, err := kv.ReadStreamState(ctx)
 			return state.LastSeq, err
 		}},
-		"whether a subject is listed": {SubjectRead{Listed: true, Seq: asked}, func(ctx context.Context, kv KeyValue) (any, error) {
-			return ReadSubject(ctx, JetStreamAPI{Requests: kv.Conn()}, "KV_"+bucket, subject, guardWriter)
-		}},
 		"the subjects under a filter": {[]string{subject}, func(ctx context.Context, kv KeyValue) (any, error) {
 			return ListSubjects(ctx, JetStreamAPI{Requests: kv.Conn()}, "KV_"+bucket, subjectsPrefix(bucket)+">")
 		}},
 	} {
-		for others, fails := range map[int]error{1: nil, 2: ErrCrossed} {
+		for others, fails := range map[int]error{1: nil, 2: ErrOtherAnswer} {
 			t.Run(fmt.Sprintf("%s, %d", name, others), func(t *testing.T) {
 				relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.INFO", "KV_"+bucket))
 				kv := openThrough(t, relay.URL(), bucket)
@@ -213,7 +210,7 @@ func TestACrossedAnswerBelowTheAskedRevisionIsNoAnswer(t *testing.T) {
 			return []uint64{value.Seq}, err
 		}},
 	} {
-		for others, fails := range map[int]error{1: nil, 2: ErrCrossed} {
+		for others, fails := range map[int]error{1: nil, 2: ErrOtherAnswer} {
 			t.Run(fmt.Sprintf("%s, %d", name, others), func(t *testing.T) {
 				var left atomic.Int32
 				left.Store(int32(others))

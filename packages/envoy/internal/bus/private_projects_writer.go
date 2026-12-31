@@ -35,13 +35,13 @@ func PrivateProjectsMarker(listed Held) (found, counts bool) {
 }
 
 func markerCounts(entry nats.KeyValueEntry) bool {
-	return PrivateProjectsSynced(isServerWritten(entry), entry.Value())
+	return PrivateProjectsMarkerCounts(string(entry.Value()), isServerWritten(entry))
 }
 
-// PrivateProjectsSynced says whether value, read under PrivateProjectsSyncedKey, is a completion marker that
-// Dispatch wrote: a time in RFC3339Nano, and not from the server.
-func PrivateProjectsSynced(fromServer bool, value []byte) bool {
-	_, err := time.Parse(time.RFC3339Nano, string(value))
+// PrivateProjectsMarkerCounts says whether a completion marker with this value counts: the NATS server did
+// not write it, and the value is a time in RFC3339Nano. A deleted marker has no value, so it does not count.
+func PrivateProjectsMarkerCounts(value string, fromServer bool) bool {
+	_, err := time.Parse(time.RFC3339Nano, value)
 	return !fromServer && err == nil
 }
 

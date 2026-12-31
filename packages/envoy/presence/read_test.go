@@ -428,7 +428,7 @@ func TestReadSessionRefusesACrossedAnswer(t *testing.T) {
 				if refused {
 					var outage *presence.Outage
 					require.ErrorAs(t, err, &outage, "the read answered %+v", session)
-					require.ErrorIs(t, err, bus.ErrCrossed)
+					require.ErrorIs(t, err, bus.ErrOtherAnswer)
 				} else {
 					require.NoError(t, err)
 					require.Len(t, session.Entries, 1)
