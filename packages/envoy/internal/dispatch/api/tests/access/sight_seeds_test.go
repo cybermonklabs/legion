@@ -133,9 +133,12 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
 	seedHiddenNearCopyCheck(t, f)
+	seedHiddenPriorities(t, tour, f)
 	seedHiddenRunReport(t, tour, f)
 	seedHiddenSnippet(t, tour, f)
 	seedHiddenWorkflowChange(t, tour, f)
+	f.WalkValues["GET /api/v1/people/{login}/nodes {login}"] = apitest.BrokerTestPerson
+	f.WalkValues["GET /api/v2/nodes ?"] = "person=" + apitest.BrokerTestPerson
 }
 
 func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {
