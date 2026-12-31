@@ -506,6 +506,10 @@ The handoff is available through `dispatch handoff-read` where the task records 
 
 An agent can report when the daemon is unavailable.
 When Dispatch is unavailable, the worker keeps the report pending until it can be delivered.
+A report that needs a pull request observation stays pending until Dispatch records the matching event.
+Dispatch can follow a rename when the launch, earlier evidence, or the project's saved record identifies the repository.
+If none establishes the repository ID, Dispatch uses a complete observation of the pull under the launch's repository name. A newer complete observation under that name from another repository keeps the report pending.
+After a rename, a new launch that names the current repository can report from the events under that name.
 Retrying an accepted report with the same identity returns its receipt.
 A report for a stopped or superseded attempt can remain readable as history without progressing the current work.
 
