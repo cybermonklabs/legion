@@ -5,7 +5,7 @@ import { Kvm } from "@nats-io/kv";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../../../packages/envoy-client/src/host/follows";
 import { PiHttpGate } from "./host-records-pi-doors";
 import type { PiHost, PiStart } from "./host-records-pi-host";
-import { piTag, teamTopic } from "./host-records-pi-rows";
+import { piEntries, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { ListenerGate } from "./host-records-listener-gate";
 import { type Json, record, Refusal, until } from "./host-records-runtime";
@@ -188,6 +188,15 @@ export async function switchedAfterAnUnavailableFollow(scenarios: PiScenarios, d
     await scenarios.follow(host, kept);
     gate.unavailableFor = topic;
     await host.prompt(`HOST-RECORDS-FOLLOW:${topic}`);
+    await until(
+      "the end of the turn with the refused follow",
+      async () => {
+        const isAnswered = piEntries(await host.journal()).some((entry) => entry.type === "message" && [topic, "added"].every((part) => JSON.stringify(entry).includes(part)));
+        const { streaming, queued } = await host.state();
+        return isAnswered && !streaming && queued === 0 ? true : undefined;
+      },
+      120_000
+    );
     const unavailable = gate.unavailable;
     if (unavailable === 0) throw new Refusal("The subscribe sent the listener no registration to refuse");
     const followsBefore = await scenarios.topics(host.id);

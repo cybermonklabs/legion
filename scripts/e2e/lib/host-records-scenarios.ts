@@ -225,6 +225,10 @@ export class Scenarios {
       120_000
     );
   }
+  /** All that the conversation holds, with the calls of the tools and their answers. */
+  conversationOf(host: Host): Promise<string> {
+    return host.stored("transcript");
+  }
   async committed(host: Host, delivery: Json): Promise<Json> {
     return until(
       "the production completion record",
@@ -1390,11 +1394,12 @@ export class Scenarios {
             await topicsAskedByName({
               ...session,
               unfollow: (topic: string) => follow(this, host, topic, true),
-              conversation: () => host.stored("transcript"),
+              conversation: () => this.conversationOf(host),
             });
             break;
           }
           if (schedule.name === "asked-while-a-person-ends") {
+            const answers = async (): Promise<number> => (await this.conversationOf(host)).split("removed").length;
             const gate = await ListenerGate.open(this.rig.listener, host.dir);
             try {
               await session.leave();
@@ -1404,9 +1409,13 @@ export class Scenarios {
                 ...session,
                 gate,
                 unfollow: (topic: string) => follow(this, host, topic, true),
-                conversation: () => host.stored("transcript"),
+                conversation: () => this.conversationOf(host),
                 asks: (topic: string) => host.promptStarted(`HOST-RECORDS-FOLLOW:${topic}`),
-                says: async (words: string) => (await host.promptStarted(words))(),
+                says: async (words: string) => {
+                  const before = await answers();
+                  await (await host.promptStarted(words))();
+                  await until("the answer of the agent's own unsubscribe", async () => ((await answers()) > before ? true : undefined), 120_000);
+                },
               });
             } finally {
               gate.close();

@@ -5273,6 +5273,9 @@ export async function claudeAskedInTheOtherTerminal(scenarios: Scenarios, dir: s
   const before = await comes("before");
   if (before.rows === 0) throw new Refusal("A message did not come before the follow had ended");
   await follow(scenarios, host, bare);
+  await orRefuse("The first terminal did not save the agent's follow of the bare topic", async () =>
+    hostRecords(await host.stored("records")).some(({ kind, payload }) => kind === "follow-change" && [payload.asked, payload.added?.asked].flat().includes(bare))
+  );
   await Bun.sleep(QUIET_MS);
   const stopped = serversOf(host).map(({ pid }) => pid);
   if (stopped.length !== 1) throw new Refusal(`The first terminal has ${stopped.length} servers`);
