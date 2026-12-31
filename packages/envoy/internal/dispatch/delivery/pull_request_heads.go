@@ -62,6 +62,7 @@ type PullRequestHead struct {
 	FromEvent                bool
 	Before                   string
 	Reopened                 bool
+	headRepositoryDeleted    bool
 	attributionCheck         *headAttributionCheck
 	windowClaimKey           string
 	windowClaimRead          bool
@@ -1101,7 +1102,15 @@ var upsertHeadObservesSettledTaskMerge = `(not ` + upsertHeadReplaced + `
 	         and excluded.head_sha = stored.head_sha and excluded.merge_commit_sha = stored.merge_commit_sha
 	         and excluded.pull_repository_id = stored.pull_repository_id and excluded.pull_request_id = stored.pull_request_id)))`
 
-const upsertHeadVerifiedRepositoryIdentity = `($22::text <> '' and $20::bigint > 0 and $21::bigint > 0)`
+const upsertHeadVerifiedRepositoryIdentity = `($22::text is not null and $20::bigint > 0 and $21::bigint > 0)`
+
+const upsertHeadAppliesRepositoryObservation = `(excluded.verified_head_repository is not null and (
+	stored.verified_head_repository is distinct from '' or
+	(excluded.verified_repository_head_sha, excluded.verified_repository_event_at,
+	 excluded.verified_repository_pull_repository_id, excluded.verified_repository_pull_request_id)
+	is distinct from
+	(stored.verified_repository_head_sha, stored.verified_repository_event_at,
+	 stored.verified_repository_pull_repository_id, stored.verified_repository_pull_request_id)))`
 
 var upsertHeadQuery = `
 	with written as (insert into pull_request_heads as stored (
@@ -1118,7 +1127,7 @@ var upsertHeadQuery = `
 		$15, $16, nullif($18::text, ''), $13, nullif($19::text, ''), $12,
 		case when ` + upsertHeadNewIdentity + ` then $20::bigint end,
 		case when ` + upsertHeadNewIdentity + ` then $21::bigint end,
-		nullif($22::text, ''), $3, $11, nullif($23::text, ''),
+		$22::text, $3, $11, nullif($23::text, ''),
 		case when ` + upsertHeadVerifiedRepositoryIdentity + ` then $20::bigint end,
 		case when ` + upsertHeadVerifiedRepositoryIdentity + ` then $21::bigint end,
 		nullif($24::text, ''),
@@ -1149,14 +1158,15 @@ var upsertHeadQuery = `
 			then excluded.attribution_source when ` + upsertHeadOtherPull + ` then 'none' else stored.attribution_source end,
 		title = excluded.title,
 		url = excluded.url,
-		verified_head_repository = coalesce(excluded.verified_head_repository, stored.verified_head_repository),
-		verified_repository_head_sha = case when excluded.verified_head_repository is not null
+		verified_head_repository = case when ` + upsertHeadAppliesRepositoryObservation + `
+			then excluded.verified_head_repository else stored.verified_head_repository end,
+		verified_repository_head_sha = case when ` + upsertHeadAppliesRepositoryObservation + `
 			then excluded.verified_repository_head_sha else stored.verified_repository_head_sha end,
-		verified_repository_event_at = case when excluded.verified_head_repository is not null
+		verified_repository_event_at = case when ` + upsertHeadAppliesRepositoryObservation + `
 			then excluded.verified_repository_event_at else stored.verified_repository_event_at end,
-		verified_repository_pull_repository_id = case when excluded.verified_head_repository is not null
+		verified_repository_pull_repository_id = case when ` + upsertHeadAppliesRepositoryObservation + `
 			then excluded.verified_repository_pull_repository_id else stored.verified_repository_pull_repository_id end,
-		verified_repository_pull_request_id = case when excluded.verified_head_repository is not null
+		verified_repository_pull_request_id = case when ` + upsertHeadAppliesRepositoryObservation + `
 			then excluded.verified_repository_pull_request_id else stored.verified_repository_pull_request_id end,
 		pull_request_author = coalesce(stored.pull_request_author, excluded.pull_request_author),
 		base_sha = case when ` + upsertHeadKeepsBase + ` then stored.base_sha else excluded.base_sha end,
@@ -1183,11 +1193,16 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		baseSHA = ""
 	}
 	credited, uncredited := head.attributionRules()
+	var repositoryObservation *string
+	if head.VerifiedHeadRepository != "" ||
+		(head.headRepositoryDeleted && head.PullRepositoryID > 0 && head.PullRequestID > 0 && head.EventAt != nil && head.HeadSHA != "") {
+		repositoryObservation = &head.VerifiedHeadRepository
+	}
 	err = db.QueryRow(ctx, upsertHeadQuery,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, credited, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia,
-		head.PullRepositoryID, head.PullRequestID, head.VerifiedHeadRepository, head.PullRequestAuthor, baseSHA,
+		head.PullRepositoryID, head.PullRequestID, repositoryObservation, head.PullRequestAuthor, baseSHA,
 		head.HeldRepositoryID, head.unreadMarks, uncredited, taskMergeObservedAt(ctx, head),
 	).Scan(&applied, &marked, &issue)
 	if err != nil {
@@ -2033,6 +2048,19 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 		    or (state = 'merged' and checked_at is null))
 		order by repo, number
 		limit $2
+	), budget as (
+		select least($4::bigint, $2::bigint - (select count(*) from unread)) as capacity
+	), proof_due as (
+		select h.repo, h.number, false as task_base_due, true as merged,
+		       coalesce(h.task_repository_refresh_after, h.checked_at) as due_at,
+		       h.pull_repository_id as proof_repository_id, h.pull_request_id as proof_pull_id
+		` + legacyTaskPullsNeedingRepositoryProof + ` and h.attribution_rule >= $1
+		  and not (h.state = 'open' and ((h.attribution_rule = $1 and h.read_inputs_digest is null)
+		        or (h.base_sha_head is null or h.base_sha_unordered)))
+		  and (h.task_repository_refresh_after is null or h.task_repository_refresh_after <= $3)
+	), reserved as (
+		select * from proof_due order by due_at, repo, number
+		limit (select (capacity > 1)::int from budget)
 	), due as (
 		select repo, number, false as task_base_due, state <> 'open' as merged, checked_at as due_at,
 		       0::bigint as proof_repository_id, 0::bigint as proof_pull_id
@@ -2047,16 +2075,14 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 		  and (task_base_refresh_after is null or task_base_refresh_after <= $3)
 		  and ` + taskPullBaseOwed + `
 		union all
-		select h.repo, h.number, false, true, coalesce(h.task_repository_refresh_after, h.checked_at),
-		       h.pull_repository_id, h.pull_request_id
-		` + legacyTaskPullsNeedingRepositoryProof + ` and h.attribution_rule >= $1
-		  and not (h.state = 'open' and ((h.attribution_rule = $1 and h.read_inputs_digest is null)
-		        or (h.base_sha_head is null or h.base_sha_unordered)))
-		  and (h.task_repository_refresh_after is null or h.task_repository_refresh_after <= $3)
+		select proof.* from proof_due proof
+		where not exists (select from reserved where repo = proof.repo and number = proof.number)
 	), rejudged as (
-		select repo, number, task_base_due, merged, due_at, proof_repository_id, proof_pull_id from due
-		order by proof_repository_id > 0, task_base_due, merged, due_at, repo, number
-		limit least($4::bigint, $2::bigint - (select count(*) from unread))
+		(select repo, number, task_base_due, merged, due_at, proof_repository_id, proof_pull_id from due
+		 order by proof_repository_id > 0, task_base_due, merged, due_at, repo, number
+		 limit (select capacity - (select count(*) from reserved) from budget))
+		union all
+		select * from reserved
 	), offers as (
 		select repo, number, false as rejudged, false as task_base_due, false as merged,
 		       null::timestamptz as due_at, 0::bigint as proof_repository_id, 0::bigint as proof_pull_id
@@ -3390,6 +3416,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	return attributed.messages, UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		VerifiedHeadRepository: headRepo,
+		headRepositoryDeleted:  deleted,
 		PullRequestAuthor:      payload["author"],
 		PullRepositoryID:       ids.repositoryID, PullRequestID: ids.pullID,
 		BaseRef: payload["base_ref"], State: state,

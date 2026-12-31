@@ -100,16 +100,23 @@ func TestLegacyOpeningPullRejectsRepositoryProofFromAReplacedPull(t *testing.T) 
 					current.EventAt == nil || !current.EventAt.Equal(observed) || current.RepositoryID != repositoryID || current.PullRequestID != pullID {
 					t.Fatalf("read the exact %s pull at IDs %d/%d: %+v, %v", wantState, repositoryID, pullID, current, err)
 				}
-				var checked, direct, claim, window bool
-				if err := pool.QueryRow(ctx, `select h.checked_at is not null and h.base_ref = 'main',
+				var checked, direct, claim, window, deleted bool
+				err = pool.QueryRow(ctx, `select h.checked_at is not null and h.base_ref = 'main',
 					coalesce(h.verified_head_repository = h.repo and h.verified_repository_head_sha = h.head_sha
 					         and h.verified_repository_event_at = h.event_at, false),
 					exists (select from merge_bot_pull_request_claims c where c.repo = h.repo and c.number = h.number
 					        and c.head_sha = h.head_sha and c.updated_at = h.event_at and c.body_issue_key = $3 and c.head_in_repo),
-					exists (select from pull_request_window_facts w where w.repo = h.repo and w.number = h.number)
+					exists (select from pull_request_window_facts w where w.repo = h.repo and w.number = h.number),
+					coalesce(h.verified_head_repository = '' and h.verified_repository_head_sha = h.head_sha
+					         and h.verified_repository_event_at = h.event_at
+					         and h.verified_repository_pull_repository_id = h.pull_repository_id
+					         and h.verified_repository_pull_request_id = h.pull_request_id, false)
 					from pull_request_heads h where h.repo = $1 and h.number = $2`,
-					ref.Repository, ref.Number, issue).Scan(&checked, &direct, &claim, &window); err != nil || !checked || direct == tc.claim || claim != tc.claim || window {
-					t.Fatalf("fixture premise for %s pull: checked=%t direct=%t claim=%t window=%t err=%v", wantState, checked, direct, claim, window, err)
+					ref.Repository, ref.Number, issue).Scan(&checked, &direct, &claim, &window, &deleted)
+				open := wantState == "open"
+				if err != nil || checked != open || direct != (open && !tc.claim) || claim != tc.claim || window || deleted == open {
+					t.Fatalf("fixture premise for %s pull: checked=%t direct=%t claim=%t window=%t deleted=%t err=%v",
+						wantState, checked, direct, claim, window, deleted, err)
 				}
 				return current
 			}
@@ -129,8 +136,8 @@ func TestLegacyOpeningPullRejectsRepositoryProofFromAReplacedPull(t *testing.T) 
 			}
 			route(observed.Add(2*time.Second), replacementRepoID, replacementPullID, true)
 			replacement := read("merged", replacementRepoID, replacementPullID)
-			if replacement.InRepository != nil {
-				t.Fatalf("replacement pull inherited %s repository proof from the opening pull: %t", tc.name, *replacement.InRepository)
+			if replacement.InRepository == nil || *replacement.InRepository {
+				t.Fatalf("the signed deletion did not defeat the opening pull's %s repository proof: %+v", tc.name, replacement)
 			}
 		})
 	}

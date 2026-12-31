@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -250,5 +251,150 @@ func runLegacyPullReconcile(t *testing.T, rig testserver.TaskWorkflowRig) {
 			t.Fatal(err)
 		}
 		return served
+	})
+}
+
+func TestLegacyKnownBaseRechecksRestoredOriginalAfterNotFound(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	ctx := t.Context()
+	const repo, number, revision = "acme/widgets", 831, apitest.TaskWorkflowHead
+	repoID, pullID := apitest.TestPullIDs(repo, number)
+	merge := strings.Repeat("e", 40)
+	at := testserver.DatabaseNow(t, rig.Database.Pool).UTC().Truncate(time.Second).Add(-time.Minute)
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+	team := uuid.NewString()
+	attempt := rig.Take(t, "work", team)
+	worker := rig.Worker(t, "session-known-base-recovery")
+	binding := rig.Confirm(t, attempt, team, worker)
+	head := delivery.PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: revision, HeadRef: "legion/work", BaseRef: "main",
+		State: "merged", EventAt: &at, CheckedAt: &at, MergedAt: &at, MergeCommitSHA: merge,
+		PullRepositoryID: repoID, PullRequestID: pullID, VerifiedHeadRepository: repo,
+		IssueKey: &rig.Issue.Key, AttributionSource: "task_binding", AttributionComplete: true,
+	}
+	if err := delivery.UpsertPullRequestHead(ctx, rig.Database.Pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	apitest.SeedExec(t, rig.Database, "keep the original binding and model provenance written by the older server", `
+		insert into workflow_task_pull_requests (repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
+		values ($1, $2, $3, 'work', $4, $5)`, repo, number, rig.Issue.Key, repoID, pullID)
+	apitest.SeedExec(t, rig.Database, "omit the supplying IDs from the legacy proof", `
+		update pull_request_heads set verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null
+		where repo = $1 and number = $2`, repo, number)
+	apitest.SeedExec(t, rig.Database, "restore the name-only saved placement from before the identity change", `
+		update workflow_run_launches set placement = placement - 'repository_id' - 'pull_id'
+		where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, attempt)
+	readHead := func() workflowstore.TaskPullHead {
+		t.Helper()
+		h, err := workflowstore.ReadTaskPullHead(ctx, rig.Database.Pool, repo, number)
+		if err != nil || h.RepositoryID != repoID || h.PullRequestID != pullID || h.Head != revision || h.State != "merged" {
+			t.Fatalf("exact original observation = %+v, err=%v", h, err)
+		}
+		return h
+	}
+	if h := readHead(); h.InRepository != nil {
+		t.Fatalf("legacy observation unexpectedly proves its repository: %+v", h)
+	}
+	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", repo, number)
+	var stage atomic.Int32
+	var reads [3]atomic.Int64
+	var restored atomic.Bool
+	payload := apitest.AfterMergePull(rig.Issue.Key, number, revision, head.HeadRef, head.BaseRef, merge, at.Format(time.RFC3339Nano))
+	payload["updated_at"] = at.Format(time.RFC3339Nano)
+	rig.Github.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, _ *http.Request) {
+		reads[stage.Load()].Add(1)
+		if !restored.Load() {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, payload)
+	})
+	key := uuid.NewString()
+	body := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{
+		Summary: "Completed the original pull", Commit: revision, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: repo, Number: number},
+	}}
+	submit := func() *httptest.ResponseRecorder {
+		return rig.Serve(rig.ReportRequest(t, attempt, worker, body, key))
+	}
+	countReceipts := func() int64 {
+		return apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`, rig.Issue.Key, attempt)
+	}
+	pending := submit()
+	apitest.RequireRefused(t, pending, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+	if count := countReceipts(); count != 0 || reads[0].Load() != 1 {
+		t.Fatalf("pending report receipts=%d provider reads=%d, want 0 and 1", count, reads[0].Load())
+	}
+	t.Logf("pending report: HTTP %d; receipts=0; foreground 404s=%d", pending.Code, reads[0].Load())
+
+	stage.Store(1)
+	const interval = 200 * time.Millisecond
+	runKnownBaseReconcilePass(t, rig, interval)
+	var marker string
+	var due *time.Time
+	if err := rig.Database.Pool.QueryRow(ctx, `
+		select coalesce(task_repository_refresh_after::text, 'null'),
+			case when isfinite(task_repository_refresh_after) then task_repository_refresh_after end
+		from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&marker, &due); err != nil {
+		t.Fatal(err)
+	}
+	if h := readHead(); reads[1].Load() != 1 || h.InRepository != nil {
+		t.Fatalf("first background pass read %d times and left %+v, want one 404 and no proof", reads[1].Load(), h)
+	}
+	t.Logf("background 404: original IDs=%d/%d head=%s base=%s merge=%s recheck=%s",
+		repoID, pullID, revision, head.BaseRef, merge, marker)
+	if due == nil {
+		t.Errorf("404 scheduled recheck %s, want a finite time", marker)
+	} else if due.After(time.Now().Add(5 * time.Second)) {
+		t.Errorf("recheck %s exceeds the fixture's five-second bound", due)
+	} else {
+		testwait.Eventually(t, "the finite repository recheck time to come due", func() bool { return !time.Now().Before(*due) })
+	}
+
+	restored.Store(true)
+	stage.Store(2)
+	runKnownBaseReconcilePass(t, rig, time.Hour)
+	if h := readHead(); reads[2].Load() != 1 || h.InRepository == nil || !*h.InRepository {
+		t.Errorf("restarted background pass: restored-provider reads=%d proof=%v, want one read and exact own-repository proof",
+			reads[2].Load(), h.InRepository != nil && *h.InRepository)
+	}
+	background := reads[2].Load()
+	recovered := submit()
+	t.Logf("same-key recovery: HTTP %d; background restored reads=%d; foreground restored reads=%d; receipts=%d",
+		recovered.Code, background, reads[2].Load()-background, countReceipts())
+	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the original pending report after restoration", recovered, http.StatusOK))
+	beforeReplay := reads[2].Load()
+	replayed := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "replay the original key", submit(), http.StatusOK))
+	acceptedKey := apitest.CountRows(t, rig.Database, `
+		select count(*) from workflow_run_report_acceptances a join workflow_run_reports r on r.id = a.receipt_id
+		where a.receipt_id = $1 and a.request_key = $2 and r.pull_repository_id = $3 and r.pull_request_id = $4`,
+		receipt.ID, key, repoID, pullID)
+	if receipt.ID == "" || receipt.ID != replayed.ID || !receipt.Facts.SameAs(body.Facts) ||
+		countReceipts() != 1 || acceptedKey != 1 || reads[2].Load() != beforeReplay {
+		t.Fatalf("same-key receipt=%s replay=%s saved=%d exact acceptance=%d provider replay reads=%d",
+			receipt.ID, replayed.ID, countReceipts(), acceptedKey, reads[2].Load()-beforeReplay)
+	}
+}
+
+func runKnownBaseReconcilePass(t *testing.T, rig testserver.TaskWorkflowRig, interval time.Duration) {
+	t.Helper()
+	ctx, stop := context.WithCancel(t.Context())
+	deps := api.ServerDepsForTest(rig.Served)
+	reconcile := delivery.NewReconcile(rig.Database.Pool, deps.GitHub, deps.Events, deps.Attributor).FirstPassAtStart().TickEvery(interval)
+	leases := storetest.RawLeases(t, rig.Database.Pool)
+	stopped := make(chan struct{})
+	defer func() {
+		stop()
+		testwait.Receive(t, "the ordinary delivery reconciler to stop", stopped)
+	}()
+	go func() {
+		reconcile.Run(ctx, leases)
+		close(stopped)
+	}()
+	passKey := duty.PassKey("delivery-reconcile", duty.LeasePeriod(interval))
+	testwait.Eventually(t, "the new reconciler's pass to be recorded", func() bool {
+		return apitest.CountRows(t, rig.Database, `select count(*) from duty_passes where lease = $1`, passKey) == 1
 	})
 }

@@ -528,7 +528,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 				!replaysUnread && (!proved || current.Head != pull.Head) ||
 				!assigned.MatchesIdentity(pull.RepositoryID, pull.PullID) ||
 				!assigned.MatchesIdentity(current.RepositoryID, current.PullRequestID) {
-				return nil, core.ErrReportStale
+				return nil, core.Errorf(apicode.RunReportConflict,
+					"the task for pull request #%d cannot launch because Dispatch could not confirm the assigned pull and its current head", assigned.Number)
 			}
 		}
 		if pull != nil && strings.EqualFold(pull.HeadRepository, assigned.Repository) &&

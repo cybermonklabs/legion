@@ -151,6 +151,36 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 	return err
 }
 
+const legacyTaskPullRepositoryObservation = `
+	((lower(h.verified_head_repository) = lower(h.repo)
+	  and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
+	  and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null)
+	 or exists (
+		select from merge_bot_pull_request_claims old
+		where old.repo = h.repo and old.number = h.number and old.head_sha = h.head_sha
+		  and old.updated_at = h.event_at and old.head_in_repo
+		  and old.verified_pull_repository_id is null and old.verified_pull_request_id is null))`
+
+const currentImportedTaskPullPlacements = `
+	select a.task_key, l.placement
+	from workflow_task_imports i
+	join workflow_task_attempts a on a.issue_key = i.issue_key and a.plan_id = i.plan_id::text
+	join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key and s.attempt = a.id
+	cross join lateral (
+		select launch, session, agent_key, placement, retired
+		from workflow_run_launches where issue_key = a.issue_key and run_id = a.id and kind = 'task'
+		order by launch desc limit 1
+	) l
+	where i.issue_key = h.issue_key and a.task->>'role' = 'implementer'
+	  and not l.retired and l.session <> '' and l.agent_key <> ''
+	  and l.placement->>'pull_request' = h.number::text
+	  and i.contents->'attempts' @> jsonb_build_array(jsonb_build_object(
+		'id', a.id::text, 'launches', jsonb_build_array(jsonb_build_object(
+			'number', l.launch, 'session', l.session, 'agent_key', l.agent_key, 'placement', l.placement))))`
+
+const taskPullBindingMatchesImport = `(b.repo = lower(l.placement->>'repository')
+	or (b.task_key = l.task_key and b.original_repository_id::text = nullif(l.placement->>'repository_id', '0')))`
+
 const legacyTaskPullsNeedingRepositoryProof = `
 	from pull_request_heads h` + store.PullRequestRepositoryProofJoins + `
 	where (h.state = 'open' or (h.state = 'merged' and h.base_ref <> '' and h.merge_commit_sha <> ''))
@@ -159,30 +189,44 @@ const legacyTaskPullsNeedingRepositoryProof = `
 	  and (exists (
 		select from workflow_task_pull_requests b
 		where b.number = h.number and b.issue_key = h.issue_key
-		  and b.original_repository_id = h.pull_repository_id and b.original_pull_request_id = h.pull_request_id)
+		  and b.original_repository_id = h.pull_repository_id and b.original_pull_request_id = h.pull_request_id
+		  and not exists (
+			select from (` + currentImportedTaskPullPlacements + `) l
+			where ` + taskPullBindingMatchesImport + `
+			  and (coalesce(l.placement->>'repository_id', '0') not in ('0', h.pull_repository_id::text)
+			    or coalesce(l.placement->>'pull_id', '0') not in ('0', h.pull_request_id::text)))
+		  and not exists (
+			select from events e cross join lateral (values (e.payload->'opening_github_reference')) subject(ref)
+			where e.issue_key = h.issue_key and e.type in ('issue.created', 'issue.updated')
+			  and lower(ref->>'repository') = b.repo and ref->>'number' = h.number::text and ref->>'kind' = 'pull_request'
+			  and (coalesce(ref->>'repository_id', '0') not in ('0', h.pull_repository_id::text)
+			    or coalesce(ref->>'pull_id', '0') not in ('0', h.pull_request_id::text))))
 	       or (h.state = 'merged' and exists (
-		select from workflow_task_imports i
-		join workflow_task_attempts a on a.issue_key = i.issue_key and a.plan_id = i.plan_id::text
-		join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key and s.attempt = a.id
-		cross join lateral (
-			select launch, session, agent_key, placement, retired
-			from workflow_run_launches where issue_key = a.issue_key and run_id = a.id and kind = 'task'
-			order by launch desc limit 1
-		) l
-		where i.issue_key = h.issue_key and a.task->>'role' = 'implementer'
-		  and not l.retired and l.session <> '' and l.agent_key <> ''
-		  and lower(l.placement->>'repository') = lower(h.repo)
-		  and l.placement->>'pull_request' = h.number::text and l.placement->>'place_key' = h.head_ref
+		select from (` + currentImportedTaskPullPlacements + `) l
+		left join lateral (
+			select min(b.original_repository_id) as repository_id, min(b.original_pull_request_id) as pull_id,
+			       bool_or(b.original_repository_id <> h.pull_repository_id or b.original_pull_request_id <> h.pull_request_id) as conflicting
+			from workflow_task_pull_requests b
+			where b.issue_key = h.issue_key and b.number = h.number and ` + taskPullBindingMatchesImport + `
+		) binding on true
+		left join lateral (
+			select ref->>'repository_id' as repository_id, ref->>'pull_id' as pull_id
+			from events e cross join lateral (values (e.payload->'opening_github_reference')) subject(ref)
+			where e.issue_key = h.issue_key and e.type in ('issue.created', 'issue.updated')
+			  and lower(ref->>'repository') = lower(l.placement->>'repository')
+			  and ref->>'number' = h.number::text and ref->>'kind' = 'pull_request'
+			  and (ref ? 'repository_id' or ref ? 'pull_id')
+			order by (e.type = 'issue.created') desc, (ref ? 'pull_id') desc, e.seq limit 1
+		) opening on true
+		where ((coalesce(nullif(l.placement->>'repository_id', '0'), binding.repository_id::text, opening.repository_id) is not null
+		    and coalesce(nullif(l.placement->>'pull_id', '0'), binding.pull_id::text, opening.pull_id) is not null)
+		    or (lower(l.placement->>'repository') = lower(h.repo) and ` + legacyTaskPullRepositoryObservation + `))
+		  and l.placement->>'place_key' = h.head_ref
 		  and coalesce(l.placement->>'repository_id', '0') in ('0', h.pull_repository_id::text)
 		  and coalesce(l.placement->>'pull_id', '0') in ('0', h.pull_request_id::text)
-		  and not exists (
-			select from workflow_task_pull_requests b
-			where b.repo = lower(h.repo) and b.number = h.number and b.issue_key = h.issue_key
-			  and (coalesce(b.original_repository_id, h.pull_repository_id) <> h.pull_repository_id
-			       or coalesce(b.original_pull_request_id, h.pull_request_id) <> h.pull_request_id))
-		  and i.contents->'attempts' @> jsonb_build_array(jsonb_build_object(
-			'id', a.id::text, 'launches', jsonb_build_array(jsonb_build_object(
-				'number', l.launch, 'session', l.session, 'agent_key', l.agent_key, 'placement', l.placement)))))))
+		  and binding.conflicting is not true
+		  and coalesce(opening.repository_id, '0') in ('0', h.pull_repository_id::text)
+		  and coalesce(opening.pull_id, '0') in ('0', h.pull_request_id::text))))
 	  and h.repo = (
 		select p.repo from pull_request_heads p
 		where p.number = h.number and p.issue_key = h.issue_key and p.state in ('open', 'merged')
@@ -190,15 +234,7 @@ const legacyTaskPullsNeedingRepositoryProof = `
 		  and p.attribution_complete
 		order by p.event_at desc nulls last, p.checked_at desc nulls last,
 		         (p.base_ref <> '') desc, p.repo collate "C" limit 1)
-	  and (` + store.PullRequestRepositoryProof + `) is null
-	  and ((lower(h.verified_head_repository) = lower(h.repo)
-	        and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
-	        and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null)
-	       or exists (
-		select from merge_bot_pull_request_claims old
-		where old.repo = h.repo and old.number = h.number and old.head_sha = h.head_sha
-		  and old.updated_at = h.event_at and old.head_in_repo
-		  and old.verified_pull_repository_id is null and old.verified_pull_request_id is null))`
+	  and (` + store.PullRequestRepositoryProof + `) is null`
 
 const legacyTaskPullRepositorySubject = `
 	select h.issue_key, h.state, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.event_at, h.checked_at,
@@ -239,7 +275,7 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 		(state == "open" && pull.State == "open" && !pull.Merged && pull.Head.Ref == branch ||
 			state == "merged" && pull.State == "closed" && pull.Merged && pull.MergeCommitSHA != nil && *pull.MergeCommitSHA == merge) &&
 		pull.UpdatedAt != nil && !pull.UpdatedAt.Before(eventAt)
-	refused := !proved && (readErr == nil || invalidRepository || RepositoryUnreadable(readErr) || errors.Is(readErr, ErrPullRequestNotFound))
+	refused := !proved && (readErr == nil || invalidRepository || RepositoryUnreadable(readErr))
 	writeErr := duty.WriteFenced(store.WithoutBeforeCommit(ctx), r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, row.Repo, row.Number); err != nil {
 			return err

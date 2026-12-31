@@ -438,4 +438,34 @@ func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *t
 			t.Fatalf("the next selection offered base-read modes %v, err=%v, want one base recovery", modes, err)
 		}
 	})
+
+	t.Run("recover a sparse proof while ordinary work stays due", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, base_ref, state, checked_at, attribution_rule)
+			select $1, n, lpad(to_hex(n), 40, '0'), 'main', 'merged', $2, 1
+			from generate_series(2001, 2000 + $3::integer) n`,
+			deliveryRepo, now, RejudgedHeadsPerPass); err != nil {
+			t.Fatal(err)
+		}
+		for reading := range 2 {
+			at := now.Add(time.Duration(reading) * time.Minute)
+			offers, err := listStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, at)
+			if err != nil || len(offers) != RejudgedHeadsPerPass {
+				t.Fatalf("pass %d gave %d offers, %v, want the rejudge cap", reading, len(offers), err)
+			}
+			for _, ordinary := range offers[:len(offers)-1] {
+				if ordinary.PullRequestID != 0 || ordinary.taskBaseDue || ordinary.Number == parent {
+					t.Fatalf("pass %d displaced ordinary work with %+v", reading, ordinary)
+				}
+			}
+			proof := offers[len(offers)-1]
+			if proof.Number != firstRecovery || proof.PullRequestID != 100000+firstRecovery || proof.taskBaseDue {
+				t.Fatalf("pass %d ended with %+v, want one original repository proof offer", reading, proof)
+			}
+			if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = $2
+				where repo = $1 and number >= 2001`, deliveryRepo, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }

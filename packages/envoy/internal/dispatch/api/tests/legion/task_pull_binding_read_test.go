@@ -223,10 +223,63 @@ func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) 
 }
 
 func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t *testing.T) {
+	checkImportedMergeRepositoryProof(t, "legacy")
+}
+
+func TestExactImportedPullRecoversAbsentStaleAndPartialRepositoryProof(t *testing.T) {
+	for _, proof := range []string{"absent", "stale", "partial"} {
+		t.Run(proof, func(t *testing.T) {
+			checkImportedMergeRepositoryProof(t, proof)
+		})
+	}
+}
+
+func TestKnownImportedPullRecoversAcrossRenameAndRefusesReplacement(t *testing.T) {
+	for _, source := range []string{"launch", "opening", "binding", "updated-opening", "retired", "historical-report"} {
+		t.Run(source, func(t *testing.T) {
+			checkImportedMergeRepositoryProof(t, "renamed-"+source)
+		})
+	}
+}
+
+func TestConflictingBindingCannotRefreshAnImportedOriginal(t *testing.T) {
+	for _, source := range []string{"launch", "opening", "launch-other-task", "renamed-launch"} {
+		t.Run(source, func(t *testing.T) {
+			checkImportedMergeRepositoryProof(t, "conflicting-"+source)
+		})
+	}
+}
+
+func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
+	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repository, branch, claim = "acme/widgets", "legion/work", "legion-example-implementer"
 	const unassignedBranch = "legion/unassigned"
+	repositoryID, originalID := apitest.TestPullIDs(repository, 73)
+	currentRepository := repository
+	renamed := strings.HasPrefix(proof, "renamed-")
+	conflicting := strings.HasPrefix(proof, "conflicting-")
+	if renamed {
+		currentRepository = "acme/widgets-renamed"
+		rig.ServeRepositoryRead(currentRepository)
+	}
+	placementRepository := repository
+	if proof == "conflicting-renamed-launch" {
+		placementRepository = "acme/widgets-renamed"
+	}
+	if proof == "renamed-opening" || proof == "conflicting-opening" {
+		apitest.SeedExec(t, rig.Database, "retain the original pull identity in the stored opening event", `
+			update events set payload = payload || jsonb_build_object('opening_github_reference',
+				jsonb_build_object('repository', $2::text, 'number', 73, 'kind', 'pull_request',
+					'repository_id', $3::bigint, 'pull_id', $4::bigint))
+			where issue_key = $1 and type = 'issue.created'`, rig.Issue.Key, repository, repositoryID, originalID)
+	}
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repository)
+	if proof != "legacy" {
+		apitest.SeedExec(t, rig.Database, "record the original repository's protected default branch", `
+			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ($1, 'main', $2, '{}', now())`, currentRepository, apitest.HeadCommit)
+	}
 	team := testserver.ActivateTaskTeam(t, rig)
 	other := rig.RouteTour.Issue(t)
 	apitest.WriteHead(t, rig.Database, repository, 73, apitest.HeadCommit, "open", rig.Issue.Key)
@@ -256,6 +309,38 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 	if got := read(worker); len(got.Legacy) != 0 {
 		t.Fatalf("read legacy merge evidence without the imported launch: %+v", got.Legacy)
 	}
+	placement := map[string]any{"workspace": "issue", "place_key": branch, "repository": placementRepository, "pull_request": 73}
+	if proof != "legacy" && proof != "conflicting-opening" &&
+		(!renamed || proof == "renamed-launch" || proof == "renamed-retired" || proof == "renamed-historical-report") {
+		placement["repository_id"], placement["pull_id"] = repositoryID, originalID
+	}
+	attempts := []map[string]any{
+		{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true,
+			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
+				"agent_key": claim,
+				"placement": placement}}},
+		{"id": uuid.NewString(), "task": "unassigned", "team_run": team, "current": true,
+			"launches": []map[string]any{{"number": 2, "session": unassigned.Token, "binding_id": uuid.NewString(),
+				"agent_key": "legion-unassigned-implementer",
+				"placement": map[string]any{"workspace": "worktree", "place_key": unassignedBranch,
+					"repository": repository}}}},
+	}
+	var oldReport string
+	if proof == "renamed-historical-report" {
+		old := rig.Worker(t, "session-historical-implementer")
+		oldAttempt := uuid.NewString()
+		oldReport = uuid.NewString()
+		attempts = append(attempts, map[string]any{
+			"id": oldAttempt, "task": "build", "team_run": team, "current": false, "decision": "pass",
+			"launches": []map[string]any{{"number": 1, "session": old.Token, "retired": true,
+				"binding_id": uuid.NewString(), "agent_key": "legion-historical-implementer",
+				"placement": map[string]any{"workspace": "issue", "place_key": branch, "repository": repository}}},
+			"report": map[string]any{"id": oldReport, "issue": rig.Issue.Key, "run": oldAttempt, "launch": 1,
+				"session": old.Token, "status": report.Applied, "summary": "Implemented an earlier version", "commit": apitest.HeadCommit,
+				"pull_request": report.ResultPullRequest{Repository: repository, Number: 73,
+					RepositoryID: repositoryID + 1, PullID: apitest.TestPullID(repositoryID+1, 9073)}},
+		})
+	}
 	importID, planID := uuid.NewString(), uuid.NewString()
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 		"import_id": importID,
@@ -264,48 +349,194 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 				{"id": "build", "role": "implementer", "merges": false},
 				{"id": "unassigned", "role": "implementer", "merges": false},
 			}},
-		"attempts": []map[string]any{
-			{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true,
-				"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
-					"agent_key": claim,
-					"placement": map[string]any{"workspace": "issue", "place_key": branch,
-						"repository": repository, "pull_request": 73}}}},
-			{"id": uuid.NewString(), "task": "unassigned", "team_run": team, "current": true,
-				"launches": []map[string]any{{"number": 2, "session": unassigned.Token, "binding_id": uuid.NewString(),
-					"agent_key": "legion-unassigned-implementer",
-					"placement": map[string]any{"workspace": "worktree", "place_key": unassignedBranch,
-						"repository": repository}}}},
-		},
+		"attempts": attempts,
 	}), importID, planID, 1)
+	if oldReport != "" {
+		if n := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports
+			where id = $1 and state = 'applied' and result_pull_request->>'pull_id' = $2::bigint::text`, oldReport,
+			apitest.TestPullID(repositoryID+1, 9073)); n != 1 {
+			t.Fatalf("fixture premise: retained applied report with conflicting IDs, got %d", n)
+		}
+	}
+	if proof == "renamed-retired" {
+		tag, err := rig.Database.Pool.Exec(t.Context(), `update workflow_run_launches set retired = true,
+			placement = placement || jsonb_build_object('pull_request', 73, 'repository_id', $3::bigint, 'pull_id', $4::bigint)
+			where issue_key = $1 and session = $2 and launch = 2`, rig.Issue.Key, unassigned.Token,
+			repositoryID+1, apitest.TestPullID(repositoryID+1, 9073))
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("fixture premise: retain a conflicting retired launch: %v, %v", tag, err)
+		}
+	}
+	if proof == "renamed-binding" {
+		apitest.SeedExec(t, rig.Database, "retain the binding as the only source of the original pull identity", `
+			insert into workflow_task_pull_requests (repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
+			select $1, 73, issue_key, task_key, $3, $4 from workflow_task_slots
+			where issue_key = $2 and task_id = 'build'
+			on conflict (repo, number) do update set original_repository_id = excluded.original_repository_id,
+				original_pull_request_id = excluded.original_pull_request_id`, repository, rig.Issue.Key, repositoryID, originalID)
+	} else if proof != "legacy" {
+		apitest.SeedExec(t, rig.Database, "remove any separate binding as a source of original identity", `
+			update workflow_task_pull_requests set original_repository_id = null, original_pull_request_id = null
+			where issue_key = $1 and repo = $2 and number = 73`, rig.Issue.Key, repository)
+	}
+	if proof == "renamed-updated-opening" {
+		apitest.SeedExec(t, rig.Database, "retain the opening name without a pair at creation", `
+			update events set payload = payload || jsonb_build_object('opening_github_reference',
+				jsonb_build_object('repository', $2::text, 'number', 73, 'kind', 'pull_request'))
+			where issue_key = $1 and type = 'issue.created'`, rig.Issue.Key, repository)
+		apitest.SeedExec(t, rig.Database, "preserve discovery of the pair in the later verification event", `
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select $1, max(seq) + 1, 'issue.updated', '{"kind":"system","id":"fixture"}',
+				jsonb_build_object('opening_github_reference', jsonb_build_object(
+					'repository', $2::text, 'number', 73, 'kind', 'pull_request',
+					'repository_id', $3::bigint, 'pull_id', $4::bigint)), false
+			from events where issue_key = $1`, rig.Issue.Key, repository, repositoryID, originalID)
+	}
 	before := read(worker)
 	if len(before.Legacy) != 1 || len(before.PullRequests) != 1 || before.PullRequests[0].Number != 73 {
 		t.Fatalf("expected only the assigned pull in both workflow views: %+v", before)
 	}
 	pending := before.Legacy[0]
-	if pending.Claim != claim || pending.Launch != 1 || pending.Repository != repository ||
+	if pending.Claim != claim || pending.Launch != 1 || pending.Repository != placementRepository ||
 		pending.Number != 73 || pending.Branch != branch || pending.Head != "" {
 		t.Fatalf("the assigned pull must be visible without a verified merge head: %+v", pending)
 	}
 	apitest.RecordMerge(t, rig.Database, repository, 73, rig.Issue.Key, "main")
 	at := testserver.DatabaseNow(t, rig.Database.Pool).UTC().Truncate(time.Second).Add(-time.Minute)
-	apitest.SeedExec(t, rig.Database, "keep the otherwise complete merged observation from before repository proof recorded IDs", `
+	var observedRepository, observedAt any = repository, at
+	var observedRepositoryID, observedPullID any
+	switch proof {
+	case "absent", "renamed-launch", "renamed-opening", "renamed-binding", "renamed-updated-opening", "renamed-retired", "renamed-historical-report",
+		"conflicting-launch", "conflicting-opening", "conflicting-launch-other-task", "conflicting-renamed-launch":
+		observedRepository, observedAt = nil, nil
+	case "stale":
+		observedAt, observedRepositoryID, observedPullID = at.Add(-time.Second), repositoryID, originalID
+	case "partial":
+		observedRepositoryID = repositoryID
+	}
+	apitest.SeedExec(t, rig.Database, "keep the exact merged subject with incomplete repository proof", `
 		update pull_request_heads set event_at = $3, checked_at = $3, merged_at = $3,
-			attribution_rule = $4, verified_head_repository = repo, verified_repository_head_sha = head_sha,
-			verified_repository_event_at = $3, verified_repository_pull_repository_id = null,
-			verified_repository_pull_request_id = null
-		where repo = $1 and number = $2`, repository, 73, at, delivery.AttributionRuleVersion)
+			attribution_rule = $4, verified_head_repository = $5,
+			verified_repository_head_sha = case when $5::text is not null then head_sha end,
+			verified_repository_event_at = $6, verified_repository_pull_repository_id = $7,
+			verified_repository_pull_request_id = $8
+		where repo = $1 and number = $2`, repository, 73, at, delivery.AttributionRuleVersion,
+		observedRepository, observedAt, observedRepositoryID, observedPullID)
 	apitest.SeedExec(t, rig.Database, "keep the two unrelated merged pulls settled before reconciliation", `
-		update pull_request_heads set checked_at = $2, attribution_rule = $3
+		update pull_request_heads set checked_at = $2, event_at = $2, attribution_rule = $3,
+			verified_head_repository = repo, verified_repository_head_sha = head_sha,
+			verified_repository_event_at = $2, verified_repository_pull_repository_id = null,
+			verified_repository_pull_request_id = null
 		where repo = $1 and number in (74, 75)`, repository, at, delivery.AttributionRuleVersion)
+	if conflicting {
+		replacementRepoID, replacementPullID := repositoryID+1, apitest.TestPullID(repositoryID+1, 9073)
+		boundTask := "build"
+		if proof == "conflicting-launch-other-task" {
+			boundTask = "unassigned"
+		}
+		if placementRepository != repository {
+			replacementRepoID, replacementPullID = repositoryID, apitest.TestPullID(repositoryID, 9073)
+			apitest.RecordMerge(t, rig.Database, placementRepository, 73, rig.Issue.Key, "main")
+			apitest.SeedExec(t, rig.Database, "retain the contradictory renamed candidate without proof", `
+				update pull_request_heads set pull_repository_id = $2, pull_request_id = $3,
+					attribution_complete = true, attribution_rule = $4, head_ref = $5, event_at = $6, checked_at = $6
+				where repo = $1 and number = 73`, placementRepository, repositoryID, originalID, delivery.AttributionRuleVersion, branch, at)
+		}
+		apitest.SeedExec(t, rig.Database, "store an independently bound replacement conflicting with the original source", `
+			insert into workflow_task_pull_requests (repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
+			select $1, 73, issue_key, task_key, $3, $4 from workflow_task_slots
+			where issue_key = $2 and task_id = $5
+			on conflict (repo, number) do update set task_key = excluded.task_key, original_repository_id = excluded.original_repository_id,
+				original_pull_request_id = excluded.original_pull_request_id`, repository, rig.Issue.Key, replacementRepoID, replacementPullID, boundTask)
+		apitest.SeedExec(t, rig.Database, "make the conflicting replacement a checked candidate without repository proof", `
+			update pull_request_heads set pull_repository_id = $2, pull_request_id = $3
+			where repo = $1 and number = 73`, repository, replacementRepoID, replacementPullID)
+		offers, err := delivery.ListStalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, offer := range offers {
+			if (offer.Repo == repository || offer.Repo == placementRepository) && offer.Number == 73 {
+				t.Errorf("contradictory binding and launch authorized a recovery offer: %+v", offer)
+			}
+		}
+		if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Head != "" ||
+			slices.ContainsFunc(got.PullRequests, func(p apitest.OriginalPullSnapshot) bool { return p.Protected }) {
+			t.Errorf("the conflicting binding authorized replacement delivery: %+v", got)
+		}
+		return
+	}
+	if renamed {
+		apitest.SeedExec(t, rig.Database, "retain the original merge under the new repository name", `
+			update pull_request_heads set repo = $2 where repo = $1 and number = 73`, repository, currentRepository)
+		if proof == "renamed-updated-opening" {
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), currentRepository)
+		}
+		apitest.RecordMerge(t, rig.Database, repository, 73, other.Key, "main")
+		apitest.SeedExec(t, rig.Database, "record a new repository and same-head pull at the original name", `
+			update pull_request_heads set pull_repository_id = $2, pull_request_id = $3
+			where repo = $1 and number = 73`, repository, repositoryID+1, apitest.TestPullID(repositoryID+1, 9073))
+		apitest.VerifyFixturePullRepository(t, rig.Database, repository, 73)
+		replacement, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, repository, 73)
+		if err != nil || replacement.InRepository == nil || !*replacement.InRepository ||
+			replacement.RepositoryID != repositoryID+1 || replacement.Head != apitest.HeadCommit {
+			t.Fatalf("fixture premise: an independently proved replacement occupies the original name: %+v, %v", replacement, err)
+		}
+		offers, err := delivery.ListStalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var replacementUnread bool
+		for _, offer := range offers {
+			if offer.Repo == repository && offer.Number == 73 {
+				replacementUnread = offer.PullRepositoryID == 0 && offer.PullRequestID == 0
+			}
+		}
+		if !replacementUnread {
+			t.Fatalf("fixture premise: the replacement must have an ordinary unread offer: %+v", offers)
+		}
+		apitest.SeedExec(t, rig.Database, "settle the replacement's ordinary attribution offer independently of repository proof", `
+			update pull_request_heads set checked_at = event_at, attribution_rule = $2
+			where repo = $1 and number = 73`, repository, delivery.AttributionRuleVersion)
+		offers, err = delivery.ListStalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var originalOffered bool
+		for _, offer := range offers {
+			if offer.Repo == repository && offer.Number == 73 {
+				t.Fatalf("the replacement is still due for unrelated ordinary work: %+v", offer)
+			}
+			if offer.Repo == currentRepository && offer.Number == 73 {
+				originalOffered = offer.PullRepositoryID == repositoryID && offer.PullRequestID == originalID
+			}
+		}
+		if !originalOffered {
+			t.Fatalf("the exact original is missing from the repository proof offers: %+v", offers)
+		}
+	}
 	if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0] != pending || reads.Load() != 0 {
 		t.Fatalf("the checked legacy pull carried an unproved merged head or caused a read: %+v, reads=%d", got.Legacy, reads.Load())
 	}
 	var refreshes atomic.Int64
-	rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/pulls/73", func(w http.ResponseWriter, _ *http.Request) {
+	var unrelatedReads atomic.Int64
+	for _, number := range []int{74, 75, 76} {
+		rig.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repository, number),
+			func(w http.ResponseWriter, _ *http.Request) {
+				unrelatedReads.Add(1)
+				w.WriteHeader(http.StatusNotFound)
+			})
+	}
+	rig.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/73", currentRepository), func(w http.ResponseWriter, _ *http.Request) {
 		refreshes.Add(1)
 		payload := apitest.AfterMergePull(rig.Issue.Key, 73, apitest.HeadCommit, branch, "main",
 			apitest.BaseMergeCommit, at.Format(time.RFC3339Nano))
 		payload["updated_at"] = at.Format(time.RFC3339Nano)
+		if renamed {
+			current := map[string]any{"id": repositoryID, "full_name": currentRepository}
+			payload["head"].(map[string]any)["repo"] = current
+			payload["base"].(map[string]any)["repo"] = current
+		}
 		core.WriteJSON(w, http.StatusOK, payload)
 	})
 	runLegacyPullReconcile(t, rig)
@@ -316,6 +547,10 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 	if len(after.Legacy) != 1 || len(after.PullRequests) != 1 || after.PullRequests[0].Number != 73 {
 		t.Fatalf("readback of the exact launch added unrelated delivery or omitted the merge: %+v", after)
 	}
+	if proof != "legacy" && (!after.PullRequests[0].Protected || after.PullRequests[0].Merge != apitest.BaseMergeCommit ||
+		after.PullRequests[0].Repository != currentRepository) {
+		t.Fatalf("the recovered original lost its protected merge %s: %+v", apitest.BaseMergeCommit, after.PullRequests[0])
+	}
 	legacy := after.Legacy[0]
 	if legacy.Claim != claim || legacy.Launch != 1 || legacy.Repository != repository ||
 		legacy.Number != 73 || legacy.Branch != branch || legacy.Head != apitest.HeadCommit {
@@ -323,6 +558,41 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 	}
 	if unrelated := read(rig.Worker(t, "session-another-implementer")); len(unrelated.Legacy) != 0 {
 		t.Fatalf("another session got the original launch's merge: %+v", unrelated.Legacy)
+	}
+	if proof == "renamed-binding" {
+		apitest.SeedExec(t, rig.Database, "attribute the known renamed observation to another issue", `
+			update pull_request_heads set issue_key = $2 where repo = $1 and number = 73`, currentRepository, other.Key)
+		if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Head != "" || len(got.PullRequests) != 0 {
+			t.Errorf("another issue's renamed observation supplied the original merge: %+v", got)
+		}
+		apitest.SeedExec(t, rig.Database, "restore the original issue attribution", `
+			update pull_request_heads set issue_key = $2 where repo = $1 and number = 73`, currentRepository, rig.Issue.Key)
+	}
+	if proof == "renamed-launch" {
+		apitest.SeedExec(t, rig.Database, "keep the old positive alias beside a newer incomplete original observation", `
+			update pull_request_heads set issue_key = $2, pull_repository_id = $3, pull_request_id = null,
+				event_at = $4, checked_at = $4, verified_head_repository = null
+			where repo = $1 and number = 73`, repository, rig.Issue.Key, repositoryID, at.Add(time.Second))
+		if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Head != "" || len(got.PullRequests) != 0 {
+			t.Errorf("an older alias supplied the merge despite the newer incomplete original: %+v", got)
+		}
+	}
+	if renamed {
+		apitest.SeedExec(t, rig.Database, "give the proved replacement the same issue and branch as the assigned pull", `
+			update pull_request_heads set issue_key = $2
+			where repo = $1 and number = 73`, repository, rig.Issue.Key)
+		apitest.SeedExec(t, rig.Database, "leave a current merge observation with the original pull ID missing", `
+			update pull_request_heads set pull_request_id = null,
+				verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null
+			where repo = $1 and number = 73`, currentRepository)
+		if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Head != "" || len(got.PullRequests) != 0 {
+			t.Fatalf("the known pull accepted a missing ID or the replacement at the old name: %+v", got)
+		}
+		if reads.Load() != 0 || unrelatedReads.Load() != 0 || refreshes.Load() != 1 {
+			t.Fatalf("unexpected provider reads: former name=%d, original=%d, unrelated=%d",
+				reads.Load(), refreshes.Load(), unrelatedReads.Load())
+		}
+		return
 	}
 	apitest.RecordMerge(t, rig.Database, repository, 76, rig.Issue.Key, "main")
 	apitest.SeedExec(t, rig.Database, "record a single exact branch match without a launch assignment",
@@ -332,27 +602,42 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 	if got := read(unassigned); len(got.Legacy) != 0 || len(got.PullRequests) != 1 || got.PullRequests[0].Number != 73 {
 		t.Fatalf("an unnumbered launch inherited a merge or changed native delivery: %+v", got)
 	}
-	repositoryID, originalID := apitest.TestPullIDs(repository, 73)
 	apitest.SeedExec(t, rig.Database, "retain the immutable binding for the same imported pull", `
 		insert into workflow_task_pull_requests (repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
 		select $1, 73, issue_key, task_key, $3, $4 from workflow_task_slots
-		where issue_key = $2 and task_id = 'build'`, repository, rig.Issue.Key, repositoryID, originalID)
+		where issue_key = $2 and task_id = 'build'
+		on conflict (repo, number) do update set original_repository_id = excluded.original_repository_id,
+			original_pull_request_id = excluded.original_pull_request_id`, repository, rig.Issue.Key, repositoryID, originalID)
 	if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Head != apitest.HeadCommit {
 		t.Fatalf("the exact original binding did not retain the merged head: %+v", got.Legacy)
 	}
+	replacementID := apitest.TestPullID(repositoryID, 9073)
 	apitest.SeedExec(t, rig.Database, "record a replacement at the same head and its independent repository proof", `
 		update pull_request_heads set pull_request_id = $2, verified_repository_pull_request_id = $2
-		where repo = $1 and number = 73`, repository, originalID+1)
+		where repo = $1 and number = 73`, repository, replacementID)
 	pull, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, repository, 73)
 	if err != nil || pull.InRepository == nil || !*pull.InRepository || pull.RepositoryID != repositoryID ||
-		pull.PullRequestID != originalID+1 || pull.Head != apitest.HeadCommit {
+		pull.PullRequestID != replacementID || pull.Head != apitest.HeadCommit {
 		t.Fatalf("fixture premise: the replacement has its own repository proof at the original head: %+v, %v", pull, err)
 	}
 	if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Number != 73 || got.Legacy[0].Head != "" {
 		t.Fatalf("the replacement's proof satisfied the retained import's original binding: %+v", got.Legacy)
 	}
-	if reads.Load() != 0 || refreshes.Load() != 1 {
-		t.Fatalf("workflow reads reached the provider: other reads=%d exact reads=%d", reads.Load(), refreshes.Load())
+	if proof != "legacy" {
+		apitest.SeedExec(t, rig.Database, "make the replacement and unassigned pull need proof", `
+			update pull_request_heads set verified_head_repository = repo,
+				verified_repository_head_sha = head_sha, verified_repository_event_at = event_at,
+				verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null,
+				checked_at = $2, attribution_rule = $3 where repo = $1 and number in (73, 76)`,
+			repository, at, delivery.AttributionRuleVersion)
+		apitest.SeedExec(t, rig.Database, "leave the signed placement as the only original identity",
+			`update workflow_task_pull_requests set original_repository_id = null, original_pull_request_id = null
+			where issue_key = $1 and repo = $2 and number = 73`, rig.Issue.Key, repository)
+		runKnownBaseReconcilePass(t, rig, time.Hour)
+	}
+	if reads.Load() != 0 || refreshes.Load() != 1 || unrelatedReads.Load() != 0 {
+		t.Fatalf("workflow and recovery reads reached the provider: other reads=%d, assigned reads=%d, unrelated reads=%d",
+			reads.Load(), refreshes.Load(), unrelatedReads.Load())
 	}
 }
 
