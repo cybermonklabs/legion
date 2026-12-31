@@ -429,3 +429,39 @@ func TestTaskIssueHintNamesAParentChange(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskIssueHintMarksOnlyAMoveToAnAcceptedStatus(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-1"
+	for _, row := range []struct {
+		name, kind, status, changed string
+		accepted, lifecycle         bool
+	}{
+		{"a move to retro", "issue.updated", "retro", `["status"]`, true, false},
+		{"a move to done", "issue.updated", "done", `["status"]`, true, false},
+		{"a title edit of an issue in retro", "issue.updated", "retro", `["title"]`, false, false},
+		{"a move to in_progress", "issue.updated", "in_progress", `["status"]`, false, false},
+		{"a move to todo", "issue.updated", "todo", `["status"]`, false, true},
+		{"a close", "issue.closed", "done", `["status","closed_at"]`, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			topic := "notifications.dispatch.issue." + issue + "." + row.kind
+			raw, err := json.Marshal(envoyEnvelope{
+				EventID: "dispatch-21", Source: "dispatch", SourceEventID: "21", Topic: topic,
+				DedupeKey: "dispatch-21", IssuedAt: 1, PayloadSummary: issue, TraceID: "test-trace",
+				Payload: `{"id":21,"seq":3,"type":"` + row.kind + `","issue_key":"` + issue +
+					`","payload":{"key":"` + issue + `","status":"` + row.status + `","changed":` + row.changed + `}}`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := &fakeDelivery{unexpectedMessage: unexpectedMessage{t: t}, subject: topic, data: raw}
+			hint, ours, err := taskIssueHint("LEGION", message, nil)
+			want := IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: row.kind, Accepted: row.accepted, Lifecycle: row.lifecycle}
+			if !ours || err != nil || hint != want {
+				t.Fatalf("hint = %+v, ours = %t, error = %v; want %+v, ours = true, no error", hint, ours, err, want)
+			}
+		})
+	}
+}
