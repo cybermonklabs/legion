@@ -1415,8 +1415,8 @@ func deploysOnlyRefusal(routes []core.ApiRoute) string {
 // the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
 // then method), followed by the mounted caller-introspection routes (callerIntrospectionRefusalSuffix).
 // It is built once from the rows of the route table (register), so it names every such route a
-// running Dispatch mounts, and no other. Only a route file states ResultsScope, so every route
-// of the results list is a /api/v1 route.
+// running Dispatch mounts, and no other: the /api/v1 route files that state ResultsScope and the
+// /api/v2 rows that state it.
 func resultsOnlyRefusal(routes []core.ApiRoute) string {
 	var listed []string
 	for _, route := range routes {

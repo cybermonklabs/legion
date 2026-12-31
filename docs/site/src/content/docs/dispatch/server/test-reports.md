@@ -2,57 +2,84 @@
 title: Test reports
 ---
 
-A continuous integration (CI) job can report the tests that prove Dispatch checks.
+A continuous integration (CI) run can report the tests that prove Dispatch checks.
 A Bazel test target declares a check with a tag such as `dispatch-check:ACME-12#v-refunds@v17`.
 The revision in the tag is the version that last changed the check, not the latest Verification document version.
 Read it from the check's `version` field in `GET /api/v2/issues/{key}/checks`.
 
+Dispatch stores each report it takes.
+No check result is decided from a stored report yet.
+
+## Repository settings
+
+Dispatch takes reports only for a repository that the `DISPATCH_REPOSITORY_SETTINGS` setting names.
+Without the setting, Dispatch refuses every report with `403 REPORT_SOURCE_REFUSED`.
+The setting is a JSON object keyed by the repository's `owner/name`:
+
+```json
+{
+  "example-org/example-repo": {
+    "id": 4242,
+    "default_branch": "main",
+    "publisher": ".github/workflows/test-report.yaml",
+    "producers": [
+      { "workflow": ".github/workflows/ci.yaml", "timeout": "3h" },
+      { "workflow": ".github/workflows/merge-queue.yaml", "timeout": "3h", "merge_group": true }
+    ],
+    "suite_jobs": []
+  }
+}
+```
+
+- `id` is the repository's GitHub ID.
+- `publisher` is the reusable workflow whose job sends the report.
+- `producers` are the workflows that call the publisher. Only a producer with `merge_group: true` reports a merge group run.
+
+A pull request cannot change these settings: they are part of Dispatch's deployment.
+
 ## Submit a report
 
-Send `POST /api/v2/projects/{key}/test-reports` with a result grant for the GitHub Actions job.
-The secrets broker grants access to the reusable `test-report.yaml` job on `main`, called by `ci.yaml`. An ordinary agent token or a job written in `ci.yaml` cannot submit a report.
-Before writing anything, Dispatch checks the repository and owner IDs against the project's records and verifies the workflow run, attempt, and sending job with GitHub.
-Dispatch records the IDs when an operator sets the default repository. For existing defaults, it fills missing IDs at startup and when GitHub notifies Dispatch of changed repository access.
-Dispatch does not fill an ID that conflicts with an identity it already knows for that repository name.
-If Dispatch has not recorded the IDs yet, it refuses reports rather than trusting the name alone.
-If GitHub cannot answer, Dispatch returns a temporary error and saves no report.
+The publisher job sends `POST /api/v2/projects/{key}/test-reports` with its results token, one report for each run attempt.
+Dispatch reads who sent the report from the token's GitHub claims and its own records only. It does not ask GitHub.
+Dispatch takes the report only when all of these are true:
 
-The report names `repository`, `commit`, `run_id`, `run_attempt`, `run_kind` and `tests`.
-The `commit` is the exact commit the job checked out:
+- The token is a results token (else `403 RESULTS_SCOPE_REQUIRED`).
+- The token's repository is the project's default repository (else `403 REPOSITORY_NOT_THE_PROJECTS`).
+- The settings name the repository, and the token's `repository_id` claim is the settings' `id`.
+- The token's job runs the publisher at the default branch, and the calling workflow is a producer.
+- The run is one of these. Any other run gets `403 REPORT_SOURCE_REFUSED`.
+  - A `pull_request` run on the pull request's merge ref (`run_kind` `pull_request`).
+  - A `push` to the default branch (`run_kind` `main`).
+  - A `push` to a merge bot staging branch, at the staging commit that the merge bot recorded for that push (`run_kind` `group`).
+  - A `merge_group` run, at a merge group commit that Dispatch recorded (`run_kind` `group`). Until Dispatch records the commit, the answer is `503 REPORT_NOT_BOUND`.
 
-- `pull_request`: the verified pull request head, not GitHub's temporary merge commit.
-- `group`: the commit and run in the merge train's staging record; a branch name alone is not proof.
-- `main`: the commit tested by a push or manual run of the CI workflow on `main`.
-  A manual run publishes an `event-fields-<attempt>` receipt so Dispatch can verify the run, attempt, requested commit and test selection mode.
-  Only a manual `full` run can decide a check for the merged tree. A failure from a manual `labels` run can still conflict with a pass at the same commit.
+The report names `repository`, `commit`, `parents`, `run_id`, `run_attempt`, `run_kind`, `event`, `inventory` and `outcomes`.
+Its `repository`, `run_id`, `run_attempt`, `event` and `run_kind` must match the token's run (else `403 REPORT_NOT_THE_RUNS`).
+Its `commit` is the commit the run tested, which is the token's `sha` (else `403 COMMIT_NOT_THE_RUNS`).
+Dispatch refuses a member it does not know, at any depth, with `400 RESULT_INPUT`.
 
-Each test row names `test_id`, `outcome` (`pass`, `fail` or `not_run`) and `checks`.
-Each entry in `checks` names the check's `issue`, `block` and `revision`.
-Send the complete declaration inventory, including targets the job did not run.
-Send an empty `tests` array only when there are no declarations; an unreadable inventory is not empty.
+A pull request's run tests GitHub's merge commit M.
+Its report names M's two parents in `parents`: the base commit, then the pull request's head H.
+Dispatch binds the report to H only when it recorded the token's check run on H (else `403 CHECK_RUN_NOT_THE_RUNS`, or `503 CHECK_RUN_UNREADABLE` while the check run is not recorded) and recorded H as a head of the pull request (else `503 REPORT_NOT_BOUND`).
 
-Dispatch keeps a valid binding even if another binding in the same report is refused.
-The response's `refused` list names a test and its binding without distinguishing a missing check, a check outside scope, or a check still proved by a named CI job.
-A stale tag remains a declaration but does not give a pass.
-An identical retransmission returns the original report ID and adds no evidence.
-If authenticated payloads for the same attempt differ, Dispatch keeps both and that attempt cannot give a pass.
+## The declaration list
 
-## Read a check
+The `inventory` holds every declaration in the tested tree, including targets the run did not run:
 
-A report passes a check only if it includes at least one declaring test and every declaring test passed with the current check revision.
-The expected tests are every applicable declaration for the check at that commit, including stale declarations from other kinds of run or other attempts.
-The deciding attempt must report a fresh pass for each expected test.
-One failure fails the check for that report; an unrun test without a failure leaves it without a pass.
-Dispatch never joins partial reports to make a pass.
-A pass and a failure that both count at the same commit make the result unknown, even after another attempt passes.
-A failure at an older revision stays in history without vetoing a current-revision pass.
+- `tree` is the tested Git tree.
+- `files` lists each file that holds a declaration, with its Git blob, and `file_count` counts them.
+- `declarations` lists each test with its `test_id`, its `file` and the `checks` it proves. Each check names its `issue`, `block` and `revision`. `declaration_count` counts the checks of all declarations together.
 
-Dispatch uses the declaration inventory at the merge commit first, then the staging commit, then the newest pull request head with an accepted report, in push order.
-For a pull request in a parent repository that Dispatch learned through a fork, Dispatch matches reports from the fork by exact commit and uses the parent's pull request record for its branch, former heads, and merge commit.
-A late report at an older head cannot replace a newer inventory.
-Until a newer report removes a declaration, Dispatch retains agent results for that check in history but does not count them.
+`outcomes` gives the outcome (`pass`, `fail` or `not_run`) of declared tests. A declared test without an outcome did not run.
+Send empty lists when there are no declarations.
+A missing list, a count that does not match its list, or an outcome of an undeclared test is `400 DECLARATIONS_INCOMPLETE`: an unreadable list is not an empty one.
 
-The issue's results and the Verification tab link to the exact deciding run attempt and show its tests.
-They name tests missing from that attempt without taking their verdicts from another run.
-If no report counts, they explain why.
-Each test shows the revision its tag names and whether that revision is fresh or stale, separately from the test outcome.
+## The receipt
+
+The answer is `201` with the report's `report_id`.
+Dispatch keeps a valid binding even if it refuses another binding in the same report.
+The `refused` list names each declaration Dispatch did not bind. It does not say whether the check is missing, outside the repository's scope, in an issue you cannot see, or proved by a named CI job.
+The `stale` list names each declaration whose revision is not the check's current one. Dispatch keeps it as a declaration.
+An identical retransmission returns the original report ID and stores nothing more.
+If two reports of the same attempt differ, Dispatch keeps both.
+Dispatch stores nothing for a refused report.

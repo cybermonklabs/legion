@@ -327,6 +327,8 @@ func TestAPullRequestsReportIsBoundToItsCheckRunsHead(t *testing.T) {
 	rig.RefusedWith(t, rig.send(t, pullToken("97"), report(apitest.SpecResultsCommit)), http.StatusServiceUnavailable, "REPORT_NOT_BOUND")
 	rig.RefusedWith(t, rig.send(t, pullToken("97"), apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{apitest.SpecResultsCommit})),
 		http.StatusBadRequest, "RESULT_INPUT")
+	rig.RefusedWith(t, rig.send(t, pullToken("97"), apitest.TestReportBody(testReportMerge, "main", "pull_request", nil)),
+		http.StatusForbidden, "REPORT_NOT_THE_RUNS")
 	rig.requireNothingStored(t, "a pull request's report that is not bound")
 
 	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
