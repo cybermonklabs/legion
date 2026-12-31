@@ -307,6 +307,25 @@ func stringList(t *testing.T, v any) []string {
 	return out
 }
 
+func TestClusteredNatsHubChartRendersWaitingItemsMetrics(t *testing.T) {
+	t.Parallel()
+	keys := newLiveHubKeys(t)
+	args := liveHubArgs(keys)
+	args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
+	render := renderClusteredHubArgs(t, keys, args)
+	container := render.container(t, "waiting-items-metrics")
+	require.Equal(t, args.WaitingItemsMetricsImage, container["image"])
+	require.Equal(t, []string{"/usr/local/bin/envoy-infra"}, stringList(t, container["command"]))
+	require.Equal(t, []string{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", "$G", "--listen", ":7778"}, stringList(t, container["args"]))
+	require.Equal(t, []any{map[string]any{"name": "waiting-metrics", "containerPort": 7778}}, container["ports"])
+	require.Equal(t, "25m", dig(t, container, "resources", "requests", "cpu"))
+	require.Equal(t, "64Mi", dig(t, container, "resources", "limits", "memory"))
+	require.Equal(t, true, dig(t, container, "securityContext", "readOnlyRootFilesystem"))
+	require.Equal(t, true, dig(t, container, "securityContext", "runAsNonRoot"))
+	require.NotContains(t, container, "env")
+	require.NotContains(t, container, "volumeMounts")
+}
+
 // hubfile finds the hub's file only by the name of the volume, so the servers must run what that
 // volume holds, and a chart that mounts it in another form would make each read refuse every hub. The
 // test's server names each object's namespace, as the API server does and the chart does not.
