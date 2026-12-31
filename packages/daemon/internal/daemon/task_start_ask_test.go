@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -343,14 +344,136 @@ func TestAReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 // for a queued claim with a session: StartedBy, the retry with the row, then the row's task.
 func runCheckLookStartRow(t *testing.T, rig *readyWorkerRig, row int64) supervise.RequestDeliver {
 	t.Helper()
-	ctx := context.Background()
-	task := supervise.RequestDeliver{Claim: rig.token, Task: "Production check of LEGION-208. Look 2.", ID: fmt.Sprintf("%s%d", outboxDeliveryPrefix, row),
-		Row: row, CheckLook: supervise.CheckLook{Look: 2, OpenedAt: time.Now().UTC().Truncate(time.Microsecond)}}
-	if err := rig.machine.StartedBy(ctx, row, &task); err != nil {
+	task := checkLookTask(rig, row)
+	if err := rig.machine.StartedBy(context.Background(), row, &task); err != nil {
 		t.Fatalf("record start row %d: %v", row, err)
 	}
 	rig.handle(supervise.RequestRetry{Claim: rig.token, Row: row}, task)
 	return task
+}
+
+// checkLookTask is the task of the start row of a production check's look for the tester.
+func checkLookTask(rig *readyWorkerRig, row int64) supervise.RequestDeliver {
+	return supervise.RequestDeliver{Claim: rig.token, Task: "Production check of LEGION-208. Look 2.", ID: fmt.Sprintf("%s%d", outboxDeliveryPrefix, row),
+		Row: row, CheckLook: supervise.CheckLook{Look: 2, OpenedAt: time.Now().UTC().Truncate(time.Microsecond)}}
+}
+
+// A reported native task worker whose launches failed until its claim failed, and which holds no task, starts
+// exactly once when a start row asks it to run a production check's look (INFRA-10393). The outbox runs that row for
+// a failed claim as a retry with the row and one attempt left of each budget the failure spent, then gives it the
+// row's task (outbox.go). The retry clears the claim's failure, and the start it asks of the roster must then start
+// the worker: no slot of the roster serves a reported worker, so its machine starts it. The control is the failed
+// worker with no start row: it stays failed, and nothing starts it.
+func TestAFailedReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		row  int64
+	}{
+		{name: "a production check look's start row", row: 9300},
+		{name: "control: no start row, so the failed worker stays down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, asks := newRosterAsksRig(t, false)
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+			asks.answer(rig, "after the end")
+			restoreFailedTester(t, rig, asks)
+			if c := rig.claim(); c.State != supervise.StateFailed || c.Session == "" || c.Locator != nil || c.Pending != nil || c.StopHolds() {
+				t.Fatalf("the premise: the restored tester is %s in session %q with process %+v, holding %+v, its stop holding %t; "+
+					"want it failed with its session, no process, no task and no stop", c.State, c.Session, c.Locator, c.Pending, c.StopHolds())
+			}
+			rig.rosterPass("a roster pass over the failed tester")
+			before, asked := rig.starts(), asks.count()
+			if tc.row == 0 {
+				asks.answer(rig, "with no start row")
+				rig.rosterPass("another roster pass with no start row")
+				if starts, c := rig.starts(), rig.claim(); starts != before || c.State != supervise.StateFailed {
+					t.Fatalf("with no start row the failed tester made %d process starts and is %s; want no start and the tester failed",
+						starts-before, c.State)
+				}
+				return
+			}
+			task, delivered := runFailedCheckLookStartRow(t, rig, tc.row)
+			ran := asks.answer(rig, "after the start row")
+			c := rig.claim()
+			t.Logf("after the start row: %d asks of the roster, %d passes; starts %d -> %d; claim %s generation %d, budgets %+v, process %+v, pending %+v; the task's delivery: %v",
+				asks.count()-asked, ran, before, rig.starts(), c.State, c.Generation, c.Budgets, c.Locator, c.Pending, delivered)
+			if rig.starts() != before+1 || delivered != nil {
+				t.Fatalf("after start row %d the failed tester made %d process starts (its machine asked the roster %d times, %d roster passes ran) "+
+					"and is %s, and the delivery of the look's task returned %v; want exactly one start and the task delivered: "+
+					"a failed reported task worker's start row started no process\n%s",
+					tc.row, rig.starts()-before, asks.count()-asked, ran, c.State, delivered, asks.log())
+			}
+			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
+			rig.boot()
+			sentPrompt(t, rig, task.ID, 1)
+			rig.rosterPass("a roster pass after the started tester was sent the look's task")
+			asks.answer(rig, "after the started tester was sent the look's task")
+			if starts := rig.starts(); starts != before+1 {
+				t.Fatalf("after the started tester was sent the look's task, %d processes in all started since the start row; want exactly one\n%s",
+					starts-before, asks.log())
+			}
+		})
+	}
+}
+
+// runFailedCheckLookStartRow runs the start row of a production check's look for the failed tester, as the outbox runs
+// a start row for a failed claim: StartedBy, the retry with the row and one attempt left of each budget the failure
+// spent, then the row's task. It returns the task and the error of its delivery, which a failed claim refuses.
+func runFailedCheckLookStartRow(t *testing.T, rig *readyWorkerRig, row int64) (supervise.RequestDeliver, error) {
+	t.Helper()
+	ctx := context.Background()
+	task := checkLookTask(rig, row)
+	if err := rig.machine.StartedBy(ctx, row, &task); err != nil {
+		t.Fatalf("record start row %d: %v", row, err)
+	}
+	rig.handle(supervise.RequestRetry{Claim: rig.token, Row: row, OneAttemptLeft: true})
+	err := rig.machine.Handle(ctx, task)
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+	return task, err
+}
+
+// restoreFailedTester stops the tester's supervisor and records the tester's claim as failed, with its launch
+// failures spent and no process, as a daemon whose launches of it failed leaves it (supervise.Machine.fail). It then
+// restores the tester's machine from that record in a new supervisor, which asks the roster through asks and logs to
+// it, as a daemon start restores it.
+func restoreFailedTester(t *testing.T, rig *readyWorkerRig, asks *rosterAsks) {
+	t.Helper()
+	ctx := context.Background()
+	limit := rig.sup.deps.Limits.LaunchFailures
+	rig.sup.stop()
+	failed, found, err := rig.st.ReadClaim(ctx, rig.token)
+	if err != nil || !found {
+		t.Fatalf("read the tester's claim: found %t, error %v", found, err)
+	}
+	failed.State, failed.Failure, failed.FailureCause = supervise.StateFailed, "launch failures ran out", supervise.CauseLaunchRefused
+	failed.FailedAt, failed.Budgets.LaunchFailures = time.Now().UTC().Truncate(time.Microsecond), limit
+	failed.Locator, failed.ProcessEnded, failed.DeathCharged = nil, supervise.EndedProcess{}, false
+	if _, err := rig.st.PutClaim(ctx, failed); err != nil {
+		t.Fatalf("record the tester's claim as failed: %v", err)
+	}
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Runtime = rig.rt
+	onTheClaimsStore(sup, rig.st, false)
+	sup.deps.ClaimActivity = rig.st.ClaimActivity
+	sup.deps.TaskClaim, sup.deps.TaskProcessHeld = rig.st.HasTaskClaim, rig.st.TaskProcessHeld
+	sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: rig.records}).stepStands
+	sup.deps.TaskStartDue, sup.deps.Log = asks.ask, jsonLogger(asks.logs)
+	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
+	sup.OnDurableState((&workflowRuntime{pool: rig.pool, records: rig.records, handlers: []intake.Handler{rig.engine}, log: quietLogger()}).claimDurableState)
+	if _, err := sup.restore(ctx, []supervise.Claim{failed}); err != nil {
+		t.Fatalf("restore the failed tester: %v", err)
+	}
+	rig.sup, rig.runner.supervisor, rig.tasks.outbox.supervisor = sup, sup, sup
+	_, unpin, found, err := sup.MachineOf(ctx, rig.token)
+	if err != nil || !found {
+		t.Fatalf("load the restored tester: found %t, error %v", found, err)
+	}
+	t.Cleanup(unpin)
+	rig.machine, _ = sup.Machine(rig.token)
 }
 
 // A reported native task worker whose issue's plan holds a ready slot of its role, with no attempt yet, starts exactly
