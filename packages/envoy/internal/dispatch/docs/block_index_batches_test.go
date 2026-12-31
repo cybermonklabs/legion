@@ -491,6 +491,53 @@ func batchesOfATextThatAnotherBlockHeld(t *testing.T, database *store.Store, ser
 	d.requireIndexOfOnePass(t, "a text that another block held", true)
 }
 
+// The pass of the release before can leave a block whose row holds a text of an older version than the newest one that
+// is recorded of the block, which can also be its deletion.
+func TestAPassRecordsTheTextOfABlockOverALaterOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := batchService(t)
+	d := newBatchedDocument(t, database, service, "later-texts", "The first text.\n\nThe second text.\n\nThe third text.\n")
+	pass := func(what string) {
+		t.Helper()
+		if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+			t.Fatalf("%s: the pass answered indexed=%t (%v), want the document indexed", what, indexed, err)
+		}
+	}
+	pass("of the first version")
+	d.edit(t, reworded(t, 0, "A new text."))
+	pass("of the second version")
+	blocks := d.newest().tree.Children
+	reverted, restored, sound := blocks[0].ID(), blocks[1].ID(), blocks[2].ID()
+	for block, statement := range map[string]string{
+		reverted: `update document_blocks set changed_version = 1, text_sha256 = encode(sha256('The first text.'), 'hex'), excerpt = 'The first text.'
+			where artifact_id = $1 and block_id = $2`,
+		restored: `insert into document_block_text_store (artifact_id, block_id, version, kept_text) values ($1, $2, 2, null)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement, d.id, block); err != nil {
+			t.Fatalf("leave the rows of the release before: %v", err)
+		}
+	}
+	d.edit(t, func(tree *pmdoc.Node) *pmdoc.Node {
+		return appended(t, "A fourth text.")(reworded(t, 0, "The first text.")(tree))
+	})
+	if version := blockIndexAt(t, database, d.id); version != nil {
+		t.Fatalf("the edit indexed version %d itself, so no pass completes the document", *version)
+	}
+	pass("of the third version")
+	for block, text := range d.newest().blocks {
+		if recorded, err := refs.CurrentBlockText(ctx, database.Pool, d.id, block); err != nil || recorded != text {
+			t.Errorf("the newest recorded text of block %s is %q (%v), want %q", block, recorded, err, text)
+		}
+	}
+	var again bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (select 1 from document_block_text_store where artifact_id = $1 and block_id = $2 and version > 1)
+	`, d.id, sound).Scan(&again); err != nil || again {
+		t.Errorf("the text of block %s, which never changed, is recorded once more: %t (%v)", sound, again, err)
+	}
+}
+
 func randomBatches(t *testing.T, database *store.Store, service *Service, run int) (inBatches bool) {
 	t.Helper()
 	ctx := testwait.Context(t)

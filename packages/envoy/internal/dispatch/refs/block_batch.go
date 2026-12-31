@@ -408,6 +408,30 @@ func newestRecordedTexts(ctx context.Context, q store.Queryer, artifactID string
 	return recorded, nil
 }
 
+// QueueStandingTexts records the text of each block of the document once more, at version, where the newest text that
+// is recorded of the block is another one, or its deletion. The pass of the release before leaves that: it dates a
+// text by the first version that held it, although a batch of a pass that did not end has recorded a later text.
+func QueueStandingTexts(b *store.WriteBatch, artifactID string, version int) {
+	b.Queue(fmt.Sprintf("record the texts that stand at version %d of %s over later ones", version, artifactID), `
+		insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+		select d.artifact_id, d.block_id, $2::int, stands.kept_text
+		from document_blocks d
+		cross join lateral (
+			select t.version from document_block_text_store t
+			where t.artifact_id = d.artifact_id and t.block_id = d.block_id
+			order by t.version desc
+			limit 1
+		) newest
+		join document_block_text_store stands
+		  on stands.artifact_id = d.artifact_id and stands.block_id = d.block_id and stands.version = d.changed_version
+		join document_block_text_store latest
+		  on latest.artifact_id = d.artifact_id and latest.block_id = d.block_id and latest.version = newest.version
+		where d.artifact_id = $1::uuid and newest.version > d.changed_version
+		  and latest.kept_text is distinct from stands.kept_text
+		on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
+	`, artifactID, version)
+}
+
 // liveTypedBlocks is which of blocks the store holds as a decision or a reading that is not gone. A
 // write that leaves the index to a pass states these by their node alone, with no row and no text.
 // The lowest and the highest address bound the read, since no bound made of the document's own address

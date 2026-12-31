@@ -953,6 +953,14 @@ func (s *Service) indexPreparedPass(ctx context.Context, tx pgx.Tx, pass *prepar
 	if err != nil {
 		return model.Event{}, 0, err
 	}
+	if completes {
+		if err := write(ctx, tx, func(b *store.WriteBatch) error {
+			refs.QueueStandingTexts(b, pass.artifactID, pass.version)
+			return nil
+		}); err != nil {
+			return model.Event{}, 0, err
+		}
+	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if err := ledger.writes.Send(ctx); err != nil {
 			return model.Event{}, 0, err
