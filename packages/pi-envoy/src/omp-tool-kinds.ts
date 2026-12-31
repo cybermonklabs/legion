@@ -18,6 +18,7 @@ import {
   type AgentStreamToolOutcome,
   agentStreamPlanUpdate,
 } from "@legion/pi-shared/agent-stream-tools";
+import { liveContext } from "@legion/pi-shared/delivery-pictures";
 import { grownFold } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -453,6 +454,10 @@ export function ompToolDescriber(deps: {
     started: (toolCallId) => {
       const entries = branch();
       return entries === undefined ? undefined : recordedStarts(entries).get(toolCallId);
+    },
+    liveStarted: (toolCallId) => {
+      const entries = branch();
+      return entries === undefined ? undefined : recordedStarts(liveContext(entries)).get(toolCallId);
     },
   };
 }

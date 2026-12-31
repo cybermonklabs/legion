@@ -117,6 +117,27 @@ describe("a runtime's tool describer", () => {
     });
   });
 
+  test("publishes current starts without reading history, and replays the stored start", () => {
+    let readHistory = 0;
+    const { published, publisher, fire } = harness({
+      ...execute,
+      liveStarted: () => undefined,
+      started: () => {
+        readHistory += 1;
+        return 1_234;
+      },
+    });
+    publisher.record(SUBJECT, call, false);
+    expect(toolCall(published)).not.toHaveProperty("startedAt");
+    publisher.toolStarted(SUBJECT, "call-1");
+    fire();
+    expect(toolCall(published, 1)).toMatchObject({ startedAt: 1_000 });
+    expect(readHistory).toBe(0);
+    const { frames } = publisher.replay("s1");
+    expect(toolCall(frames)).toMatchObject({ startedAt: 1_234 });
+    expect(readHistory).toBe(1);
+  });
+
   test("ends a result that is an error as failed unless the runtime names another end", () => {
     const { published, publisher } = harness({ ...execute, result: () => ({}) });
     publisher.record(SUBJECT, result({ isError: true }), false);
