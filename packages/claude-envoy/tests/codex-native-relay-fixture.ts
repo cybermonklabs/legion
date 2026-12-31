@@ -2727,7 +2727,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
       )
       expect(cards()).toEqual([])
       await handledAsCard(2, 2)
-      expect(retryPosts).toHaveLength(1)
+      expect(retryPosts).toEqual([])
       await handledAsCard(3, 2)
       expect(accepted).toHaveLength(1)
       return
