@@ -112,7 +112,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 			func(ctx context.Context, tx pgx.Tx) (bool, error) {
 				var allowed bool
 				err := tx.QueryRow(ctx, `select stopped_by = '' and (
-					not $2 or exists (select 1 from slots where issue = issues.key) or
+					not $2 or exists (select 1 from slots where issue = issues.key and false) or
 					(released_for_wait_at is not null and not exists (select 1 from task_issue_custody where issue = issues.key))
 				) from issues where key = $1`, issue.Key, native).Scan(&allowed)
 				return allowed, err
