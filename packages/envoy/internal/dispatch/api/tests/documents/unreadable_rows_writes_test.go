@@ -4,10 +4,8 @@ package documents_test
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -483,28 +481,21 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 	by := newUnreadableRowCallers(t, rig, issuer)
 
 	chains := http.NewServeMux()
-	unsent := map[string]bool{}
 	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool { return route.HidesRow != nil })
 	for _, route := range testserver.ServedRoutes(rig.Served) {
 		if route.HidesRow == nil {
 			continue
 		}
-		name := route.Method + " " + route.Pattern
-		chains.Handle(name, rig.HandlerWithNoGate(t, route))
-		unsent[name] = true
+		chains.Handle(apptest.RouteName(route), rig.HandlerWithNoGate(t, route))
 	}
 	sender := &testserver.UnreadableRowSender{Rig: rig, Chains: chains, Missing: uuid.NewString()}
 	for index, write := range writes {
-		delete(unsent, write.Method+" "+write.Path)
 		t.Run(write.Route, func(t *testing.T) {
 			for _, caller := range []apitest.UnreadableRowCaller{by.browser, by.personalToken} {
 				sender.Pair(t, caller, write, "a request that no gate before the handler holds", write.Body, rows[index])
 			}
 			visits.AddNamed(write.Method + " " + write.Path)
 		})
-	}
-	if len(unsent) != 0 {
-		t.Errorf("no write of this test names the routes %v, which hide rows", slices.Sorted(maps.Keys(unsent)))
 	}
 }
 
@@ -522,13 +513,11 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	owner := apitest.UnreadableRowCaller{Name: "the owner at a browser", Request: apitest.UnreadableStateAtABrowser(apitest.BrokerTestPerson)}
 	sender := &testserver.UnreadableRowSender{Rig: rig}
 	keyedAndHidesRows := func(route core.ApiRouteForTest) bool { return route.HidesRow != nil && core.KeyedMethodForTest(route) }
-	guarded := 0
 	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, keyedAndHidesRows)
 	for _, route := range testserver.ServedRoutes(rig.Served) {
 		if !keyedAndHidesRows(route) {
 			continue
 		}
-		guarded++
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
 			if len(writes[name]) == 0 {
@@ -556,9 +545,6 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 			}
 			visits.Add(route)
 		})
-	}
-	if guarded == 0 {
-		t.Fatal("the route table holds no keyed route that hides rows")
 	}
 }
 

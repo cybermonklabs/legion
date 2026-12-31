@@ -58,13 +58,7 @@ func sendIssuePatch(t *testing.T, handler http.Handler, version, key string, bod
 
 func markedStatusWriteRoute(t *testing.T) core.ApiRouteForTest {
 	t.Helper()
-	for _, route := range apptest.Table(false) {
-		if route.Method == http.MethodPost && route.Pattern == "/api/v2/issues/{key}/status-writes" {
-			return route
-		}
-	}
-	t.Fatal("the route table mounts no POST /api/v2/issues/{key}/status-writes")
-	return core.ApiRouteForTest{}
+	return apptest.TableRoute(t, "POST /api/v2/issues/{key}/status-writes")
 }
 
 func markedStatusWriteCode(t *testing.T, condition apicode.Condition) apicode.Code {

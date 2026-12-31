@@ -55,17 +55,14 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	t.Parallel()
 	rig := newInventoryRig(t)
 	rows := rig.Rows()
-	exempt := map[string]string{
-		"POST /api/v1/comments/{id}/reply": "a session's reply to a mention: its target names the attempt it answers, " +
-			"and it opens no attempt and makes no delivery",
-		"POST /api/v2/comments/{id}/replies": "a session's reply to a mention: its target names the attempt it answers, " +
-			"and it opens no attempt and makes no delivery",
-		"POST /api/v2/issues/{key}/notice-comments": "a daemon's notice comment: mentions is declared only to refuse it, " +
-			"and the route escapes every party reference in the body so it opens no attempt and makes no delivery",
-	}
 	visits := apptest.VisitsOf(t, false, makesADelivery)
-	for route := range exempt {
-		visits.AddNamed(route)
+	for _, exempt := range []string{
+		// A session's reply to a mention: its target names the attempt it answers, so it opens none.
+		"POST /api/v1/comments/{id}/reply", "POST /api/v2/comments/{id}/replies",
+		// Its mentions member is declared only to be refused, and it escapes each party in its body.
+		"POST /api/v2/issues/{key}/notice-comments",
+	} {
+		visits.AddNamed(exempt)
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

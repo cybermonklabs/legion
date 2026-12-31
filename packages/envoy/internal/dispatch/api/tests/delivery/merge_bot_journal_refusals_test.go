@@ -16,15 +16,7 @@ import (
 func TestMergeBotJournalDescribesEachRefusalKind(t *testing.T) {
 	t.Parallel()
 	const name = "GET /api/v2/merge-bot/journal"
-	var description string
-	for _, route := range apptest.Table(false) {
-		if route.Method+" "+route.Pattern == name {
-			description = route.Description
-		}
-	}
-	if description == "" {
-		t.Fatalf("no route %s, so this check reads nothing", name)
-	}
+	description := apptest.TableRoute(t, name).Description
 	for _, refusal := range mergebot.Refusals {
 		if strings.TrimSpace(refusal.Meaning) == "" {
 			t.Errorf("mergebot.Refusals gives %s no meaning", refusal.Kind)

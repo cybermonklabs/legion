@@ -67,6 +67,7 @@ type TourGitHub struct {
 	Mu           sync.Mutex
 	Answers      map[string]http.HandlerFunc
 	repositories map[string]http.Handler
+	reject       func(*http.Request)
 	written      int
 }
 
@@ -102,6 +103,13 @@ func (g *TourGitHub) AnswerRepository(repo string, handler http.Handler) {
 	g.repositories[repo] = handler
 }
 
+func (g *TourGitHub) RejectRequests(t testing.TB) {
+	t.Helper()
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	g.reject = func(r *http.Request) { t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path) }
+}
+
 func (g *TourGitHub) Serve(w http.ResponseWriter, r *http.Request) {
 	g.Mu.Lock()
 	handler, ok := g.Answers[r.Method+" "+r.URL.Path]
@@ -111,7 +119,13 @@ func (g *TourGitHub) Serve(w http.ResponseWriter, r *http.Request) {
 			handler = repository.ServeHTTP
 		}
 	}
+	reject := g.reject
 	g.Mu.Unlock()
+	if reject != nil {
+		reject(r)
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)

@@ -134,12 +134,17 @@ func answersANumberedVersion(route core.ApiRouteForTest) bool {
 func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 	server, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), Register: apptest.RegisterModules})
 	visits := apptest.VisitsOf(t, false, answersANumberedVersion)
+	var served string
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		server.ServeHTTP(w, r)
-		if r.Method == http.MethodGet && strings.HasSuffix(r.Pattern, "/versions/{number}") {
-			visits.AddNamed(r.Pattern)
-		}
+		served = r.Pattern
 	})
+	stableIDs := func(what, target string) map[string]string {
+		t.Helper()
+		ids := requireStableVersionIDs(t, handler, what, target)
+		visits.AddNamed(served)
+		return ids
+	}
 	issue := apitest.CreateArtifactIssue(t, handler)
 	const head = "# Release\n\n"
 	const kept = ":::callout{#note kind=\"note\" title=\"\"}\nKeep this.\n:::\n"
@@ -154,7 +159,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 	first := make([]map[string]string, 3)
 	for number := 1; number <= 3; number++ {
 		builds := pmdoc.DisplayTreeBuilds()
-		first[number-1] = requireStableVersionIDs(t, handler, fmt.Sprintf("version %d", number), byID(number))
+		first[number-1] = stableIDs(fmt.Sprintf("version %d", number), byID(number))
 		if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 			t.Errorf("the first read of version %d made %d display trees, want 1", number, built)
 		}
@@ -166,7 +171,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 			"the v2 route":    "/api/v2/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number),
 			"the by-id route": byID(number),
 		} {
-			again := requireStableVersionIDs(t, handler, fmt.Sprintf("version %d on %s", number, what), target)
+			again := stableIDs(fmt.Sprintf("version %d on %s", number, what), target)
 			requireSameIDs(t, fmt.Sprintf("version %d read again on %s", number, what), first[number-1], again)
 		}
 		if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
@@ -194,7 +199,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 			"blocks=true":    byID(number) + "?blocks=true",
 			"include=blocks": "/api/v2/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number) + "?include=blocks",
 		} {
-			withBlocks := requireStableVersionIDs(t, handler, fmt.Sprintf("version %d with %s", number, what), target)
+			withBlocks := stableIDs(fmt.Sprintf("version %d with %s", number, what), target)
 			requireSameIDs(t, fmt.Sprintf("version %d with %s", number, what), first[number-1], withBlocks)
 		}
 	}
@@ -207,7 +212,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 	nested := make([]map[string]string, 3)
 	for number := 1; number <= 3; number++ {
 		target := "/api/v1/artifacts/" + checksID + "/versions/" + strconv.Itoa(number)
-		nested[number-1] = requireStableVersionIDs(t, handler, fmt.Sprintf("checks.md version %d", number), target)
+		nested[number-1] = stableIDs(fmt.Sprintf("checks.md version %d", number), target)
 		shape := make(map[string]string)
 		for _, block := range versionBlocksOf(readVersionTree(t, handler, target).Tree) {
 			shape[block.path] = block.node
@@ -247,13 +252,13 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		apitest.UploadDocument(t, handler, project, "notes.md", text)
 	}
 	builds := pmdoc.DisplayTreeBuilds()
-	owned := requireStableVersionIDs(t, handler, "the project document's version 2", project+"/artifacts/notes-md/versions/2")
+	owned := stableIDs("the project document's version 2", project+"/artifacts/notes-md/versions/2")
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 		t.Errorf("the first read of the project document's version 2 made %d display trees, want 1", built)
 	}
 	builds = pmdoc.DisplayTreeBuilds()
 	requireSameIDs(t, "the project document's version 2 read again", owned,
-		requireStableVersionIDs(t, handler, "the project document's version 2 again", project+"/artifacts/notes-md/versions/2"))
+		stableIDs("the project document's version 2 again", project+"/artifacts/notes-md/versions/2"))
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
 		t.Errorf("reading the project document's version 2 again made %d display trees, want none", built)
 	}
@@ -269,6 +274,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		t.Errorf("the conversation's version answers %d bytes of %s, want the picture's own bytes",
 			file.Body.Len(), file.Header().Get("Content-Type"))
 	}
+	visits.AddNamed(served)
 }
 
 func TestTwoDocumentsOfEqualTextShareNoDerivedID(t *testing.T) {

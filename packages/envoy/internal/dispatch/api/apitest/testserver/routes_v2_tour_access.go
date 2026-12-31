@@ -38,6 +38,14 @@ func accessTourSteps() []TourStep {
 			Setup: onProject(nil, map[string]any{"visibility": model.ProjectPublic}), Missing: projectMissing,
 		},
 		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/access", Name: "a private project made public", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				project := tour.Project(t)
+				MakeProjectPrivate(t, tour.Database, (*api.ServerDepsForTest(tour.Served)), project)
+				return TourRequest{Path: map[string]string{"key": project}, Body: map[string]any{"visibility": model.ProjectPublic}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/access/persons/{email}", Status: http.StatusOK,
 			Setup: onProject(map[string]string{"email": listed}, nil), Missing: projectMissing,
 		},

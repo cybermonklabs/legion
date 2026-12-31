@@ -522,13 +522,11 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 	delegatesACommentWrite := func(route core.ApiRouteForTest) bool {
 		return route.Delegation != "" && route.IDs != nil && route.IDs.Kind == "comment"
 	}
-	gated := 0
 	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, delegatesACommentWrite)
 	for _, route := range testserver.ServedRoutes(rig.Served) {
 		if !delegatesACommentWrite(route) {
 			continue
 		}
-		gated++
 		name := route.Method + " " + route.Pattern
 		if refused := send(route, ownerless); refused.Code != http.StatusForbidden || apitest.GateRefusalOf(refused).Code != apitest.DelegationOnlyCode {
 			t.Errorf("%s of the comment with no owner: %d %s, want 403 %s", name, refused.Code, refused.Body.String(), apitest.DelegationOnlyCode)
@@ -537,9 +535,6 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 			t.Errorf("%s of the comment on the issue: %d %s, want 400 INVALID_JSON", name, control.Code, control.Body.String())
 		}
 		visits.Add(route)
-	}
-	if gated == 0 {
-		t.Fatal("the delegated-write gate holds no route of a comment")
 	}
 }
 

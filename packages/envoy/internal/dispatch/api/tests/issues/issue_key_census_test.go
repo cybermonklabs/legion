@@ -403,9 +403,11 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	wanted := map[string]bool{}
 	seen := map[string]map[string]bool{}
 	var unclassified []string
+	writes := func(route core.ApiRouteForTest) bool { return route.Method != http.MethodGet }
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(served).TestHooks.Enabled, writes)
 	for _, route := range testserver.ServedRoutes(served) {
 		name := route.Method + " " + route.Pattern
-		if route.Method == http.MethodGet {
+		if !writes(route) {
 			continue
 		}
 		classify := func(typeName, path, field string) {
@@ -434,6 +436,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 				classify(typ.String(), path, path)
 			}
 		}
+		visits.Add(route)
 	}
 	for typeName, paths := range census {
 		for path := range paths {
