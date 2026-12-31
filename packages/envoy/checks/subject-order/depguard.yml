@@ -138,6 +138,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "platform stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "platform stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "platform stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "platform stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "platform stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "platform stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "platform stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "platform stands below app"}
@@ -199,6 +201,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions/", desc: "access stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep$", desc: "access stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep/", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs$", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore$", desc: "access stands below graph"}
@@ -259,6 +263,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "access stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "access stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "access stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "access stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "access stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "access stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "access stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "access stands below app"}
@@ -374,6 +380,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "github stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "github stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "github stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "github stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "github stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "github stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "github stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "github stands below app"}
@@ -475,6 +483,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "search stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "search stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "search stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "search stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "search stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "search stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "search stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "search stands below app"}
@@ -656,6 +666,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "issues stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "issues stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "issues stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "issues stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "issues stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "issues stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "issues stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "issues stands below app"}
@@ -741,6 +753,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "asks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "asks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "asks stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "asks stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "asks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "asks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "asks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "asks stands below asks/routes"}
@@ -797,6 +811,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "asks/rows stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "asks/rows stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions/", desc: "asks/rows stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep$", desc: "asks/rows stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep/", desc: "asks/rows stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs$", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "asks/rows stands below graph"}
@@ -897,6 +913,12 @@ linters:
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "asks/routes stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "asks/routes stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "asks/routes stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "asks/routes stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "asks/routes stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "asks/routes stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks/routes stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/store$", desc: "asks/routes holds no handle on the database"}
         conversations:
           list-mode: lax
@@ -943,6 +965,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "conversations stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "conversations stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "conversations stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "conversations stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "conversations stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "conversations stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "conversations stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "conversations stands below asks/routes"}
@@ -1022,6 +1046,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "documents stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "documents stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "documents stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "documents stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "documents stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "documents stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "documents stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "documents stands below asks/routes"}
@@ -1085,6 +1111,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "checks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "checks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "checks stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "checks stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "checks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "checks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "checks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "checks stands below asks/routes"}
@@ -1137,6 +1165,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "delivery stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "delivery stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "delivery stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "delivery stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "delivery stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "delivery stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "delivery stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "delivery stands below asks/routes"}
@@ -1176,6 +1206,7 @@ linters:
           files:
             - "**/internal/dispatch/goingrun/**"
             - "**/internal/dispatch/goingplan/**"
+            - "**/internal/dispatch/changeplan/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "going stands below usecases"}
@@ -1216,6 +1247,22 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "going may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "going may not reach a subject through texttreefill"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "going may not reach a subject through xidwindowtest"}
+        usecases:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/usecases/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "usecases stands below asks/routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes/", desc: "usecases stands below asks/routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "usecases stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "usecases stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "usecases stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "usecases stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "usecases stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "usecases stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "usecases stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "usecases stands below api"}
         shared:
           list-mode: lax
           files:
@@ -1264,6 +1311,7 @@ linters:
             - "!**/internal/dispatch/brokertokens/**"
             - "!**/internal/dispatch/goingrun/**"
             - "!**/internal/dispatch/goingplan/**"
+            - "!**/internal/dispatch/changeplan/**"
             - "!**/internal/dispatch/usecases/**"
             - "!**/internal/dispatch/app/**"
             - "!**/internal/dispatch/accesslog/*.go"
@@ -1287,6 +1335,7 @@ linters:
             - "!**/internal/dispatch/events/*.go"
             - "!**/internal/dispatch/graphcensus/*.go"
             - "!**/internal/dispatch/graphstore/*.go"
+            - "!**/internal/dispatch/graphstore/conversationnodes/*.go"
             - "!**/internal/dispatch/graphstore/graphseedtest/*.go"
             - "!**/internal/dispatch/hnswfreeze/*.go"
             - "!**/internal/dispatch/hnswfreeze/freezetest/*.go"
@@ -1335,6 +1384,9 @@ linters:
             - "!**/internal/dispatch/textversions/textversionstest/*.go"
             - "!**/internal/dispatch/workflowstore/*.go"
             - "!**/internal/dispatch/xidwindowtest/*.go"
+          # store/sqlstate stands in store's folder and imports nothing of Dispatch.
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/store/sqlstate$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/events$", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/events/", desc: "a package of no subject stands below platform"}
@@ -1374,6 +1426,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions/", desc: "a package of no subject stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep$", desc: "a package of no subject stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep/", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs$", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore$", desc: "a package of no subject stands below graph"}
@@ -1434,6 +1488,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "a package of no subject stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "a package of no subject stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "a package of no subject stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "a package of no subject stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "a package of no subject stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "a package of no subject stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "a package of no subject stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "a package of no subject stands below app"}

@@ -310,11 +310,11 @@ func (r *seedRun) fillerEvent(position int, event eventRow, updates map[int]issu
 	payloads map[string]model.IssueEventPayload) (string, string, error) {
 	if _, filed := r.legion.files(event); filed {
 		payload, err := issueCreatedPayload(payloads[r.plan.issues[event.index].Key], event)
-		return "issue.created", payload, err
+		return model.IssueCreated.Type(), payload, err
 	}
 	if update, planned := updates[position]; planned {
 		payload, err := issueUpdatePayload(payloads[r.plan.issues[event.index].Key], update, event)
-		return "issue.updated", payload, err
+		return model.IssueUpdated.Type(), payload, err
 	}
 	if fillerTurn(position) == personMessageTurn && event.owner != "issue" {
 		return "message.created", fillerMessagePayload(position), nil
@@ -343,14 +343,14 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 			rows := make([][]any, 0, to-from)
 			for index := from; index < to; index++ {
 				event := events[index]
-				var issueKey, projectKey, artifactID any
+				var issueKey, projectKey, artifactID *string
 				switch event.owner {
 				case "issue":
-					issueKey = r.plan.issues[event.index].Key
+					issueKey = &r.plan.issues[event.index].Key
 				case "artifact":
-					artifactID = r.plan.documents[event.index].ID
+					artifactID = &r.plan.documents[event.index].ID
 				default:
-					projectKey = r.plan.projects[event.index].Key
+					projectKey = &r.plan.projects[event.index].Key
 				}
 				actor := fillerActor(index, sessions)
 				if legionActor, named := r.legion.actor(r.plan, index, event); named {

@@ -13,6 +13,7 @@ exports_files(
 go_library(
     name = "config",
     srcs = [
+        "acproles.go",
         "answers.go",
         "backends.go",
         "capabilities.go",
@@ -73,6 +74,7 @@ go_library(
 go_test(
     name = "config_test",
     srcs = [
+        "acproles_test.go",
         "admission_p0_bound_test.go",
         "answers_paths_test.go",
         "answers_paths_written_test.go",
@@ -147,6 +149,7 @@ go_test(
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     ],
     embed = [":config"],
+    shared_inner = True,
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/capabilities",
@@ -193,5 +196,6 @@ go_test_part(
         anchored(TLS_TESTS),
     ],
     deadline = 60,
+    shared = True,
     tags = ["x86_64"],
 )

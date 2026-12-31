@@ -370,10 +370,28 @@ a_first_release_under_plugins_plans_past_e404_alone() {
   npm_latest=1.1.0
 }
 
+previous_only_reads_the_published_ancestor() {
+  remote "1.0.0:$initial:public" "1.1.0:$older:draft" "2.0.0:$newer:bare" "9.0.0:$side:public"
+  checkout "$newer"
+  rm -f -- "$work/notes.md"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        bash "$root/release-plan.sh" --previous-only widget-v 2> "$work/error"
+  ) || status=$?
+  [ "$status" -eq 0 ] && [ "$result" = 1.0.0 ] && [ ! -e "$work/notes.md" ] ||
+    fail 'expected the published ancestor alone, with no release planning'
+  plan
+  [ "$status" -eq 0 ] && grep -Fxq 'previous=1.0.0' <<< "$result" ||
+    fail 'expected normal planning to use the same previous release'
+}
+
 scenarios=("$@")
 if [ "$#" -eq 0 ]; then
   scenarios=(
     only_public_releases_bound_the_notes
+    previous_only_reads_the_published_ancestor
     only_a_public_release_ships_an_older_source
     superseded_plugin_has_no_resolved_version
     unrelated_release_reads_are_required

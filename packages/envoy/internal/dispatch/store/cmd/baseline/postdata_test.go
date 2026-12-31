@@ -83,7 +83,7 @@ func TestTheCutPutsItsUpdatesBetweenTheIndexBuildersAndEveryOtherEntry(t *testin
 				"alter table a add constraint a_at_check check (at < '2001-01-01') not valid;\n" +
 				"create function a_refuse() returns trigger language plpgsql as $$ begin raise exception 'a_refuse fired on %', tg_op; end $$;\n" +
 				"create trigger a_refuse before update on a for each row execute function a_refuse();\n" +
-				"create rule a_keep as on delete to a do instead nothing;\n" +
+				"do $do$ begin create rule a_keep as on delete to a do instead nothing; end $do$;\n" +
 				"create table b (id integer primary key, a integer not null references a (id));\n" +
 				"insert into b (id, a) values (1, 1);\n",
 			[]string{"CHECK", "CREATE TRIGGER", "CREATE RULE", "FOREIGN KEY"}},
