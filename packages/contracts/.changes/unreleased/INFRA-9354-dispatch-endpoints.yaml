@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `src/envoy-dispatch-endpoints.ts` declares the requests and answers of the five NATS subjects that
+  the Envoy listener can serve for Dispatch, `dispatchEndpointSubject` builds the subjects, and `bun
+  run gen:go` writes both into `packages/envoy/listenerwire`.
+  `fixtures/envoy-native/dispatch-endpoints.json` holds the bodies that both languages must read
+  alike. In the read of a session, `handoff` says that a Legion daemon could take a message for it,
+  not that it will take a given one.
+time: 2026-12-28T06:00:00Z
+custom:
+    Issue: INFRA-9354
