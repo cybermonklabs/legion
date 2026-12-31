@@ -175,38 +175,84 @@ func TestEachCallThroughAtefake(t *testing.T) {
 
 func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 	t.Parallel()
+	type rpc struct {
+		method string
+		header []string
+	}
 	var mu sync.Mutex
-	sent := map[string][]string{}
+	var sent []rpc
 	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		md, _ := metadata.FromIncomingContext(ctx)
 		mu.Lock()
-		sent[method(info)] = append(sent[method(info)], md.Get("ate-preview-allowed")...)
+		sent = append(sent, rpc{method(info), md.Get("ate-preview-allowed")})
 		mu.Unlock()
 		return handler(ctx, req)
 	}))
 	ctx := t.Context()
-	created := create(t, r.c, "infra-30-abcdefgh")
-	running, err := r.c.ResumeActor(ctx, created.Ref)
-	must(t, err)
-	if len(running.Volumes) != 1 {
-		t.Fatalf("an actor from a template with an external volume resumed with volumes %q, want one", running.Volumes)
+	var ref Ref
+	var version string
+	steps := []struct {
+		client string
+		call   func() error
+		want   []string
+	}{
+		{"CreateActor", func() error {
+			a, err := r.c.CreateActor(ctx, space, "infra-30-abcdefgh", issue)
+			ref = a.Ref
+			return err
+		}, []string{"CreateActor"}},
+		{"GetActor", func() error { _, err := r.c.GetActor(ctx, ref); return err }, []string{"GetActor"}},
+		{"ListActors", func() error { _, err := r.c.ListActors(ctx, space); return err }, []string{"ListActors"}},
+		{"ResumeActor", func() error {
+			a, err := r.c.ResumeActor(ctx, ref)
+			if err == nil && len(a.Volumes) != 1 {
+				err = fmt.Errorf("an actor from a template with an external volume resumed with volumes %q, want one", a.Volumes)
+			}
+			return err
+		}, []string{"ResumeActor"}},
+		{"PutEgressPolicy", func() error { return r.c.PutEgressPolicy(ctx, ref, []Rule{exchangeRule()}) },
+			[]string{"GetActor", "CreateActorEgressPolicy", "GetActor"}},
+		{"PutEgressPolicy", func() error { return r.c.PutEgressPolicy(ctx, ref, nil) },
+			[]string{"GetActor", "CreateActorEgressPolicy", "GetActorEgressPolicy", "UpdateActorEgressPolicy", "GetActor"}},
+		{"EgressPolicy", func() error { _, _, err := r.c.EgressPolicy(ctx, ref); return err }, []string{"GetActorEgressPolicy", "GetActor"}},
+		{"SuspendActor", func() error { _, err := r.c.SuspendActor(ctx, ref); return err }, []string{"SuspendActor"}},
+		{"RevertActor", func() error {
+			a, err := r.c.RevertActor(ctx, ref)
+			version = a.Version
+			return err
+		}, []string{"RevertActor"}},
+		{"UpdateActor", func() error { _, err := r.c.UpdateActor(ctx, ref, version, next); return err }, []string{"UpdateActor"}},
+		{"DeleteActor", func() error { return r.c.DeleteActor(ctx, ref) }, []string{"DeleteActor"}},
 	}
-	must(t, r.c.PutEgressPolicy(ctx, created.Ref, []Rule{exchangeRule()}))
-	_, _, err = r.c.EgressPolicy(ctx, created.Ref)
-	must(t, err)
-	_, err = r.c.ListActors(ctx, space)
-	must(t, err)
-	_, err = r.c.SuspendActor(ctx, created.Ref)
-	must(t, err)
-	must(t, r.c.DeleteActor(ctx, created.Ref))
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(sent["CreateActor"], []string{"true"}) {
-		t.Errorf("CreateActor sent %s %q, want %q", previewHeader, sent["CreateActor"], []string{"true"})
+	called := map[string]bool{}
+	for _, step := range steps {
+		mu.Lock()
+		sent = nil
+		mu.Unlock()
+		must(t, step.call())
+		called[step.client] = true
+		mu.Lock()
+		got := slices.Clone(sent)
+		mu.Unlock()
+		var methods []string
+		for _, call := range got {
+			methods = append(methods, call.method)
+			want := []string(nil)
+			if call.method == "CreateActor" {
+				want = []string{"true"}
+			}
+			if !slices.Equal(call.header, want) {
+				t.Errorf("%s sent %s %q in Client.%s, want %q", call.method, previewHeader, call.header, step.client, want)
+			}
+		}
+		if !slices.Equal(methods, step.want) {
+			t.Errorf("Client.%s reached the server as %q, want %q", step.client, methods, step.want)
+		}
 	}
-	for call, values := range sent {
-		if call != "CreateActor" && len(values) != 0 {
-			t.Errorf("%s sent %s %q, want no header", call, previewHeader, values)
+	client := reflect.TypeFor[Client]()
+	for i := range client.NumMethod() {
+		if name := client.Method(i).Name; !called[name] {
+			t.Errorf("the test does not call Client.%s, so its header goes unchecked", name)
 		}
 	}
 }
