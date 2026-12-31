@@ -69,8 +69,8 @@ type listenerRun struct {
 
 func (r *listenerRun) logPhase(phase string, start time.Time, first, last uint64) {
 	end := time.Now()
-	r.t.Logf("retention phase=%s first=%d last=%d start=%d end=%d elapsed=%d",
-		phase, first, last, start.UnixNano(), end.UnixNano(), end.Sub(start).Nanoseconds())
+	r.t.Logf("retention test=%q phase=%s first=%d last=%d start=%d end=%d elapsed=%d",
+		r.t.Name(), phase, first, last, start.UnixNano(), end.UnixNano(), end.Sub(start).Nanoseconds())
 }
 
 func newListenerRun(t *testing.T, maxAge time.Duration, places int) *listenerRun {
@@ -256,7 +256,7 @@ func (r *listenerRun) awaitExpired(sequence uint64) {
 		return first, first > sequence
 	})
 	r.logPhase("native-expiry", start, sequence, sequence)
-	r.t.Logf("retention expiry target=%d cycles=%d cycle_work=%d", sequence, cycles, cycleWork.Nanoseconds())
+	r.t.Logf("retention test=%q expiry_target=%d cycles=%d cycle_work=%d", r.t.Name(), sequence, cycles, cycleWork.Nanoseconds())
 }
 
 func (r *listenerRun) front() uint64 {
