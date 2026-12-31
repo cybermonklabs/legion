@@ -19,7 +19,11 @@ import (
 
 func openSessionTuplesStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
-	return sessionTuplesFixture(t)(t)
+	database := openTestStore(t)
+	classes := graphPropagationClasses()
+	installPropagation(t, database, classes, graphRowSecurityTables...)
+	prepareSessionTuplesStore(t, database, classes)
+	return database, classes
 }
 
 func sessionTuplesFixture(t *testing.T) func(*testing.T) (*Store, RowSecurityList) {
@@ -30,13 +34,18 @@ func sessionTuplesFixture(t *testing.T) func(*testing.T) (*Store, RowSecurityLis
 		database := openTestStore(t)
 		classes := graphPropagationClasses()
 		installRenderedPropagation(t, database, statements, graphRowSecurityTables)
-		setSessionHistory(t, database, "-infinity")
-		for _, project := range []string{"ALPHA", "BETA"} {
-			plant(t, database, "projects", map[string]any{"key": project})
-		}
-		applySessionTuplesControl(t, database, classes)
+		prepareSessionTuplesStore(t, database, classes)
 		return database, classes
 	}
+}
+
+func prepareSessionTuplesStore(t *testing.T, database *Store, classes RowSecurityList) {
+	t.Helper()
+	setSessionHistory(t, database, "-infinity")
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	applySessionTuplesControl(t, database, classes)
 }
 
 func sessionTupleNode(t *testing.T, database *Store, kind, id string) {
@@ -103,15 +112,25 @@ func requireSessionTupleProject(t *testing.T, database *Store, session, project 
 	}
 }
 
+func largeSessionTupleTemplate(t *testing.T) string {
+	t.Helper()
+	database, _ := openSessionTuplesStore(t)
+	sessionTupleSeed(t, database, "crowded", 14000, 0, 0)
+	template := database.Pool.Config().ConnConfig.Database
+	testwait.Returns(t, "the pool on the seeded session tuple database to close", database.Pool.Close)
+	return template
+}
+
 func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T) {
-	open := sessionTuplesFixture(t)
+	template := largeSessionTupleTemplate(t)
+	admin := adminDatabaseURL(t)
 	for _, filled := range []bool{false, true} {
 		t.Run(fmt.Sprint(filled), func(t *testing.T) {
-			database, _ := open(t)
+			database := openTemplateCopy(t, admin, template)
+			requireNoOwableIndexStands(t, database, template)
 			if filled {
 				changeRow(t, database, `insert into key_fills(table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
 			}
-			sessionTupleSeed(t, database, "crowded", 14000, 0, 0)
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			if _, err := RecordSessionUse(ctx, database.Pool, SessionUse{Session: "crowded", Person: "carol"}); err != nil {
