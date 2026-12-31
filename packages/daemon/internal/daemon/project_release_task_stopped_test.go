@@ -777,7 +777,8 @@ func TestProjectReleaseBootDistinguishesIssueAbsenceFromABare404(t *testing.T) {
 }
 
 // The release's forecast and the boot decide a released root architect's restart by one rule: the release says the
-// next boot starts the architect exactly where the boot queues its restart.
+// next boot starts the architect exactly where the boot queues its restart and the outbox launches it, also where the
+// claim still names the tree its issue left.
 func TestProjectReleaseForecastsTheBootsRestartOfEachReleasedRootArchitect(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -789,13 +790,17 @@ func TestProjectReleaseForecastsTheBootsRestartOfEachReleasedRootArchitect(t *te
 	rows := []struct {
 		name, key                       string
 		noSession, stopHolds, rootStops bool
+		earlierTree                     string
 		bootStarts                      bool
 	}{
 		{name: "an architect that kept its session", key: "LEGION-208", bootStarts: true},
 		{name: "an architect with no session", key: "LEGION-209", noSession: true},
 		{name: "an architect a stop holds", key: "LEGION-210", stopHolds: true},
 		{name: "the architect of a stopped root", key: "LEGION-211", rootStops: true},
+		{name: "an architect whose issue became its own tree's root after its claim last started", key: "LEGION-212",
+			earlierTree: "LEGION-112", bootStarts: true},
 	}
+	machines := map[string]*supervise.Machine{}
 	of := map[string]int{}
 	var stop []store.ProjectReleaseClaim
 	for i, row := range rows {
@@ -820,6 +825,10 @@ func TestProjectReleaseForecastsTheBootsRestartOfEachReleasedRootArchitect(t *te
 		board.shown[row.key] = dispatch.Issue{Key: row.key, Project: root.Project, Status: root.Status, HandedOver: true, LastSeq: 1}
 		owner := stoppedByRelease(t, claim.RoleArchitect)
 		owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, row.key, claim.RoleArchitect), row.key, row.key
+		if row.earlierTree != "" {
+			openTree(t, rig.pool, root.Project, row.earlierTree)
+			owner.Tree = row.earlierTree
+		}
 		if row.noSession {
 			owner.Session, owner.SessionFile = "", ""
 		}
@@ -829,7 +838,7 @@ func TestProjectReleaseForecastsTheBootsRestartOfEachReleasedRootArchitect(t *te
 		if _, err := rig.st.PutClaim(ctx, owner); err != nil {
 			t.Fatalf("store %s as the release left it: %v", owner.Token, err)
 		}
-		rig.supervise(t, owner)
+		machines[row.key] = rig.supervise(t, owner)
 		stop = append(stop, store.ProjectReleaseClaim{Token: owner.Token, Tree: owner.Tree, Issue: owner.Issue,
 			Role: owner.Role, Session: owner.Session, State: supervise.StateWorking})
 	}
@@ -871,6 +880,14 @@ func TestProjectReleaseForecastsTheBootsRestartOfEachReleasedRootArchitect(t *te
 		starts := startRequestsOf(t, rig.pool, row.key)
 		if len(starts) > 1 || (len(starts) == 1) != row.bootStarts {
 			t.Errorf("boot queued %+v for %s (%s), want a restart: %t", starts, row.key, row.name, row.bootStarts)
+		}
+	}
+	rig.run(t)
+	for _, row := range rows {
+		if got := machines[row.key].Claim(); (got.State == supervise.StateLaunching) != row.bootStarts ||
+			row.bootStarts && got.Tree != row.key {
+			t.Errorf("after the boot's starts ran, %s (%s) is %s on tree %s, want it launching on its issue's tree: %t",
+				row.key, row.name, got.State, got.Tree, row.bootStarts)
 		}
 	}
 }
