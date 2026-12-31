@@ -122,6 +122,29 @@ func TestTwoMessagesInOneRowOfTheSavedConversationGoTogether(t *testing.T) {
 	})
 }
 
+func TestACursorNamesTheMessageAfterANoteInItsRow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		block := func(text string) json.RawMessage {
+			return json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":{"sessionUpdate":"user_message_chunk","messageId":"p-1","content":{"type":"text","text":%q}}}`, session, text))
+		}
+		r.hub.Update(block("a note"))
+		r.hub.Again(block("the message"), acphub.Message{ID: "m-1", Actor: ana}, time.Time{})
+		r.update(session, `{"sessionUpdate":"cursor_update","cursorId":"before:p-1","capabilities":{"rewind":{}},"anchor":{"type":"user_message","messageId":"p-1","position":"before"}}`)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
+		c, _ := r.join("write")
+		if _, lines := c.history(1, 3); lines[2].Update.Meta.Delivery != "m-1" {
+			t.Fatalf("the cursor names %q, want m-1", lines[2].Update.Meta.Delivery)
+		}
+		if got := r.rewound(acphub.Rewind{Cursor: "before:p-1", Actor: ana}); !slices.Equal(got, []string{"m-1"}) {
+			t.Fatalf("the messages %q went, want m-1", got)
+		}
+		if l := c.line(); l.Update.Meta.From != 1 {
+			t.Fatalf("the client got %+v, want the lines from the note on", l)
+		}
+	})
+}
+
 func TestAMessageThatWentInAfterALaterOneIsTakenBackAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)

@@ -746,6 +746,28 @@ func TestAMessageOfTheSavedConversationIsTakenBack(t *testing.T) {
 	})
 }
 
+func TestAMessageThatCameWithTheReportOfACommandIsTakenBackAfterANewStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		r.host.shell = prints("On branch main\n", nil)
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1")
+		writer.asksShell("m-2", "git status")
+		writer.sends("m-3")
+		r.dies()
+		writer = r.viewAs(ana, "write")
+		if shown := strings.Join(writer.earlier(), "\n"); !strings.Contains(shown, "On branch main") {
+			t.Fatalf("after the new start the clients have %q, want the report before m-3", shown)
+		}
+		writer.gets(writer.takesBack("m-3"), rewound)
+		writer.isTakenBack("m-3")
+		writer.sends("m-4")
+		if prompts := r.prompts(); !strings.Contains(prompts[len(prompts)-1], "On branch main") {
+			t.Fatalf("the prompts are %q, want the report also in the last one", prompts)
+		}
+	})
+}
+
 func TestAMessageThatTheDeadLauncherDidNotFindIsNamedWhenItGoes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := rewindable(t)
