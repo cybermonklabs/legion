@@ -78,7 +78,7 @@ why() { cat "$work"/out/"$1".* 2>/dev/null | awk '/^ +[0-9]+ (passing|failed)/{n
 # a version of the model that has none.
 export OLD_AT=${OLD_AT:-young-start}
 case $OLD_AT in free|young-start|stored-start|stored-sum|own-place|served-start|own-copy|by-start) ;; *) echo "no position $OLD_AT"; exit 2 ;; esac
-PART=${PART:-3/3}
+PART=${PART:-1/1}
 [[ $PART =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] || { echo "no part $PART, it is k/n"; exit 2; }
 copy() { local dir="$work/v/$6" s='Set("s1", "s2")' at=${7:-by-start} x; [ "$5" = one ] && s='Set("s1")'
   mkdir -p "$dir" && cp "$near" "$dir/" && sed "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$1\"/
@@ -675,6 +675,20 @@ start() { local f bad=0 starts faults; local -x LIVE="$work/start.want"; start_r
   for f in $(cut -f1 "$work/start.want" | sort -u); do copy "${f%%.*}" gap-copy true single-own two "$f" "${f#*.}" || return 1; done
   judge start strict || bad=1; searches start "$faults" || bad=1; return $bad; }
 
+# "both" judges the rows of "start" that the order of two gaps in flight can change, with the wants of "start". The
+# control "old-time" puts the ten minutes back, in which the hub server drops the first write: then nothing is refused,
+# and Once has to be red.
+both() { local f mod=wayALossNearStartOrders d="$work/v/old-time.by-start/way_a_loss_near.qnt"
+  start_rows > "$work/both.all" || return 1
+  awk -F'\t' '$1 == "none.by-start" || $1 == "no-condition.by-start" || $1 == "sent-gap-counts.by-start"' "$work/both.all" > "$work/both.want"
+  want old-time.by-start $mod no rsSinceBothOnceOrder rsSinceBothTwiceOrder >> "$work/both.want" || return 1
+  for f in none.by-start no-condition.by-start sent-gap-counts.by-start; do
+    copy "${f%%.*}" gap-copy true single-own two "$f" "${f#*.}" || return 1; done
+  copy none gap-copy true single-own two old-time.by-start by-start || return 1
+  sed -i 's/^        pause("r2").then(resume("r1")).then(rsAlive("r1")).then(takeover("r1")).then(rsOldRows("r1")))$/        secondTakeover.then(rsOldRows("r1")))/' "$d"
+  [ "$(diff "$near" "$d" | grep -c '^>')" = 1 ] || { echo "BAD the control is not one line"; return 1; }
+  echo "rows by tag:"; cut -f1 "$work/both.want" | sort | uniq -c; judge both strict; }
+
 named() { searches named "$NAMEDFAULTS"; }
 recovered() { searches recovered "$RECOVEREDFAULTS"; }
 
@@ -762,7 +776,7 @@ trace() { local st go s n inv mod rest out="$work/trace.log" e t=$SECONDS; IFS=:
 
 [ $# -gt 0 ] || set -- types
 for x in "$@"; do
-  case $x in types|moves|orders|oldlog|shared|own|rowtime|start|named|recovered|lossvalue|known|trace:*) ;; *) echo "no step $x"; exit 2 ;; esac
+  case $x in types|moves|orders|oldlog|shared|own|rowtime|start|both|named|recovered|lossvalue|known|trace:*) ;; *) echo "no step $x"; exit 2 ;; esac
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $x exit=not-started seconds=0"; rc=1; continue; }
   [[ $x == trace:* ]] && { trace "$x" || { [ $? = 2 ] && exit 2; rc=1; }; continue; }
   step "$x" "$x" || { rc=1; [ "$x" = types ] && break; }

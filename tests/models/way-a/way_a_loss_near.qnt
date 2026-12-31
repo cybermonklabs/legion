@@ -1583,13 +1583,16 @@ module wayALossNearStartOrders {
       .then(ownerWrites("r2")).expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8)
 
 
+
   action rsSinceBoth: bool =
-    rsSinceOnWay.then(rsPushOr("r2")).then(if (bkt.sign) unchangedAll else secondTakeover.then(rsOldRows("r1")))
+    rsSinceOnWay.then(rsPushOr("r2")).then(if (bkt.sign) unchangedAll else
+        pause("r2").then(resume("r1")).then(rsAlive("r1")).then(takeover("r1")).then(rsOldRows("r1")))
       .then(ownerReadsBoth("r1")).then(ownerReadsBoth("r1")).then(rsSinceSent("r1", "s2")).then(rsPushOr("r1"))
       .then(rsStoreOr("r2")).then(rsStoreOr("r1"))
       .then(if (nodes.get("r1").pend.get("s2").st == "check") check("r1", "s2") else unchangedAll)
       .then(ownerWrites("r1"))
-  run rsSinceBothOnceOrder = rsSinceBoth.expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8)
+  run rsSinceBothOnceOrder = rsSinceBoth.expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8
+    and ghost.refused.get(("r1", "s2")) == 1)
   run rsSinceBothTwiceOrder =
     rsSinceBoth.expect(rsNoStop and not(GapOnce) and rsOpenGapsOf("s2").size() == 2 and bkt.pseq == 8)
 
