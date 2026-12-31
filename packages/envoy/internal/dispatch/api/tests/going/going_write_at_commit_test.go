@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -34,7 +35,7 @@ const (
 	signInEnded  = "409 GOING_PLAN_CHANGED"
 )
 
-func holdIssueWhenSent(t *testing.T, w testserver.CommandWitness, sends func(*http.Request, []byte) bool) (<-chan string, func()) {
+func holdWhenSent(t *testing.T, w testserver.CommandWitness, holds func(*http.Request, []byte) (statement, key string, held bool)) (<-chan string, func()) {
 	t.Helper()
 	holder, err := w.Db.Pool.Begin(t.Context())
 	if err != nil {
@@ -50,9 +51,9 @@ func holdIssueWhenSent(t *testing.T, w testserver.CommandWitness, sends func(*ht
 			t.Errorf("read the body of %s %s: %v", r.Method, r.URL.Path, err)
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		if key, issue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/"); issue && sends(r, body) {
+		if statement, key, hold := holds(r, body); hold {
 			once.Do(func() {
-				if _, err := holder.Exec(t.Context(), `select 1 from issues where key = $1 for update`, key); err != nil {
+				if _, err := holder.Exec(t.Context(), statement, key); err != nil {
 					t.Errorf("hold %s: %v", key, err)
 				}
 				held <- key
@@ -80,7 +81,21 @@ func endSignInWhileHeld(t *testing.T, w testserver.CommandWitness, held <-chan s
 	let()
 }
 
-func patches(r *http.Request, _ []byte) bool { return r.Method == http.MethodPatch }
+const (
+	holdIssue   = `select 1 from issues where key = $1 for update`
+	holdComment = `select 1 from comments where id = $1::uuid for update`
+)
+
+func commentsOn(r *http.Request, _ []byte) (string, string, bool) {
+	rest, issue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+	key, comments := strings.CutSuffix(rest, "/comments")
+	return holdIssue, key, issue && comments && r.Method == http.MethodPost
+}
+
+func deletesComment(r *http.Request, _ []byte) (string, string, bool) {
+	id, comment := strings.CutPrefix(r.URL.Path, "/api/v2/comments/")
+	return holdComment, id, comment && r.Method == http.MethodDelete
+}
 
 func approvedRename(t *testing.T, w testserver.CommandWitness) (key, path string) {
 	t.Helper()
@@ -97,25 +112,31 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 	for _, signsOut := range []bool{true, false} {
 		t.Run(fmt.Sprintf("signs out: %t", signsOut), func(t *testing.T) {
 			t.Parallel()
-			w := testserver.NewCommandWitness(t)
-			key, path := approvedRename(t, w)
-			written := w.RecordWrites()
-			held, let := holdIssueWhenSent(t, w, patches)
-			done := w.PlannerCarriesOutAside(t, lastTryAtOnce)
-			endSignInWhileHeld(t, w, held, let, signsOut)
-			testwait.Receive(t, "the planner to stop", done)
-			title := w.IssueTitle(t, key)
-			landed := apitest.CountRows(t, w.Db, `select count(*) from going_plan_landings where run_id = $1::uuid`, runIDOf(path))
-			t.Logf("the call answered %v; %s is titled %q; the run keeps %d landings", written(), key, title, landed)
+			const words = "The ferry waits behind the lock."
+			c := startCommandCall(t, words)
+			written := c.W.RecordWrites()
+			held, let := holdWhenSent(t, c.W, commentsOn)
+			answered := make(chan error, 1)
+			go func() {
+				row := c.Run.Rows[0]
+				_, err := c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
+					Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+				answered <- err
+			}()
+			endSignInWhileHeld(t, c.W, held, let, signsOut)
+			err := testwait.Receive(t, "the call to answer", answered)
+			made := c.Comments(t, words)
+			landed := apitest.CountRows(t, c.W.Db, `select count(*) from going_plan_landings where run_id = $1::uuid`, c.Id)
+			t.Logf("the call answered %v; its write answered %v; it made %d comments; the run keeps %d landings", err, written(), made, landed)
 			if !signsOut {
-				if title != renamedTitle || landed != 1 {
-					t.Fatalf("control: with the sign-in standing %s is titled %q and the run keeps %d landings, want %q and one", key, title, landed, renamedTitle)
+				if made != 1 || landed != 1 {
+					t.Fatalf("control: with the sign-in standing the call made %d comments and the run keeps %d landings, want one of each", made, landed)
 				}
 				return
 			}
-			if title != heldTitle || landed != 0 || !slices.Equal(written(), []string{signInEnded}) {
-				t.Fatalf("after the sign-in ended behind the lock %s is titled %q, the run keeps %d landings and the call answered %v; want %q, none and %s",
-					key, title, landed, written(), heldTitle, signInEnded)
+			if made != 0 || landed != 0 || !slices.Equal(written(), []string{signInEnded}) {
+				t.Fatalf("after the sign-in ended behind the lock the call made %d comments, the run keeps %d landings and the write answered %v; want none, none and %s",
+					made, landed, written(), signInEnded)
 			}
 		})
 	}
@@ -126,33 +147,35 @@ func TestAnUndoWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testing.T) {
 	for _, signsOut := range []bool{true, false} {
 		t.Run(fmt.Sprintf("signs out: %t", signsOut), func(t *testing.T) {
 			t.Parallel()
-			w := testserver.NewCommandWitness(t)
-			key, path := approvedRename(t, w)
-			w.PlannerCarriesOut(t, lastTryAtOnce)
-			w.Reaches(t, path, "done")
-			written := w.RecordWrites()
-			held, let := holdIssueWhenSent(t, w, patches)
+			const words = "The ferry's Undo waits behind the lock."
+			c := startCommandCall(t, words)
+			if answer := c.CarryOut(t, c.Step); answer.Status != http.StatusCreated || c.Comments(t, words) != 1 {
+				t.Fatalf("the approved call answered %d %s and made %d comments, want one comment", answer.Status, answer.Body, c.Comments(t, words))
+			}
+			c.W.Stop(t, c.Path)
+			written := c.W.RecordWrites()
+			held, let := holdWhenSent(t, c.W, deletesComment)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				res := httptest.NewRecorder()
-				w.Alice.ServeHTTP(res, httptest.NewRequest(http.MethodPut, path+"/reversal", nil))
+				c.W.Alice.ServeHTTP(res, httptest.NewRequest(http.MethodPut, c.Path+"/reversal", nil))
 				answered <- res
 			}()
-			endSignInWhileHeld(t, w, held, let, signsOut)
+			endSignInWhileHeld(t, c.W, held, let, signsOut)
 			res := testwait.Receive(t, "the Undo to answer", answered)
-			title := w.IssueTitle(t, key)
-			reversed := apitest.CountRows(t, w.Db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, runIDOf(path))
-			t.Logf("the Undo answered %d %s; its write answered %v; %s is titled %q; the run keeps %d reversals", res.Code, res.Body, written(), key, title, reversed)
+			standing := c.Comments(t, words)
+			reversed := apitest.CountRows(t, c.W.Db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, c.Id)
+			t.Logf("the Undo answered %d %s; its write answered %v; %d comments stand; the run keeps %d reversals", res.Code, res.Body, written(), standing, reversed)
 			if !signsOut {
-				if res.Code != http.StatusOK || title != heldTitle || reversed != 1 {
-					t.Fatalf("control: with the sign-in standing the Undo answered %d, %s is titled %q and the run keeps %d reversals; want 200, %q and one",
-						res.Code, key, title, reversed, heldTitle)
+				if res.Code != http.StatusOK || standing != 0 || reversed != 1 {
+					t.Fatalf("control: with the sign-in standing the Undo answered %d, %d comments stand and the run keeps %d reversals; want 200, none and one",
+						res.Code, standing, reversed)
 				}
 				return
 			}
-			if res.Code < http.StatusBadRequest || title != renamedTitle || reversed != 0 || len(written()) != 1 || !strings.HasPrefix(written()[0], "401 ") {
-				t.Fatalf("after the sign-in ended behind the lock the Undo answered %d, its write %v, %s is titled %q and the run keeps %d reversals; want a refusal, 401, %q and none",
-					res.Code, written(), key, title, reversed, renamedTitle)
+			if res.Code < http.StatusBadRequest || standing != 1 || reversed != 0 || len(written()) != 1 || !strings.HasPrefix(written()[0], "401 ") {
+				t.Fatalf("after the sign-in ended behind the lock the Undo answered %d, its write %v, %d comments stand and the run keeps %d reversals; want a refusal, 401, one and none",
+					res.Code, written(), standing, reversed)
 			}
 		})
 	}
@@ -168,8 +191,9 @@ func TestAFiledIssuesRouteWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *te
 			session := "ses-0000000000000000000000000001"
 			api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Session: session})
 			written := w.RecordWrites()
-			held, let := holdIssueWhenSent(t, w, func(r *http.Request, body []byte) bool {
-				return r.Method == http.MethodPatch && bytes.Contains(body, []byte(`"route"`))
+			held, let := holdWhenSent(t, w, func(r *http.Request, body []byte) (string, string, bool) {
+				key, issue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+				return holdIssue, key, issue && r.Method == http.MethodPatch && bytes.Contains(body, []byte(`"route"`))
 			})
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
 			path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
