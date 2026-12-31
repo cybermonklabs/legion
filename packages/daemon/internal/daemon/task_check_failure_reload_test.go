@@ -632,12 +632,22 @@ func TestACIFailureReachesItsReturningCheckerOnce(t *testing.T) {
 
 func TestACIFailureOnlyReachesTheSelectedTaskSession(t *testing.T) {
 	t.Parallel()
+	testCIFailureWhileSending(t, false)
+}
+
+func TestACIFailureFollowsASuccessorRecordedWhileSending(t *testing.T) {
+	t.Parallel()
+	testCIFailureWhileSending(t, true)
+}
+
+func testCIFailureWhileSending(t *testing.T, successor bool) {
+	t.Helper()
 	r, issue, sessions := newCIFailureReceiptRig(t)
 	checker := checkFailureSession(t, sessions, "ci-selected-"+r.project, issue, "tester")
 	replacement := sessions.startController("ci-replacement-"+r.project, true)
 	role := ciFailureClaim(t, r, issue, claim.RoleTester)
 	attempt := "00000000-0000-4000-8000-000000000002"
-	recordCIFailureReceiptLaunch(t, r, issue, issue+"/plan-md#tester-1@1", attempt, role, checker.session)
+	launch := recordCIFailureReceiptLaunch(t, r, issue, issue+"/plan-md#tester-1@1", attempt, role, checker.session)
 	base := ciFailureReceiptSnapshot(t, r, issue, "tester")
 	setHead := serveCIFailureReceiptSnapshot(r, issue, base)
 
@@ -680,12 +690,21 @@ func TestACIFailureOnlyReachesTheSelectedTaskSession(t *testing.T) {
 		t.Fatalf("the first send did not reach Envoy:\n%s", r.logs.String())
 	}
 	releaseCIFailureClaim(t, sessions, checker)
+	if successor {
+		recordCIFailureSuccessor(t, r, launch, replacement.session)
+	}
 	registerCheckFailureSession(t, sessions.listener, replacement, string(role))
 	lookup := notify.New(sessions.listener.url, "")
 	if holder, err := lookup.RoleHolder(t.Context(), string(role)); err != nil || holder.Session != replacement.session || holder.State != notify.StateLive {
 		t.Fatalf("the replacement does not hold the live claim: %+v (%v)", holder, err)
 	}
 	resume.Do(func() { close(release) })
+	if successor {
+		waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+		requireCIFailureReceiptCount(t, r, sessions, checker, 1)
+		requireCIFailureReceiptCount(t, r, sessions, replacement, 1)
+		return
+	}
 	waitCIFailureAttempt(t, r, issue, false)
 	r.restart(func() {
 		releaseCIFailureClaim(t, sessions, replacement)
@@ -811,23 +830,43 @@ func TestACIFailureFollowsTheSameAttemptsSuccessorLaunch(t *testing.T) {
 	publishCIFailureReceipt(r, issue, reloadFailureHead)
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 1)
 	r.restart(func() {
-		if err := r.st.EndUnstartedTaskLaunch(t.Context(), launch); err != nil {
-			t.Fatal(err)
-		}
-		successor := launch.TaskLaunch
-		successor.Launch++
-		saved, err := r.st.ReserveTaskLaunch(t.Context(), successor, launch.TeamRun, role)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := r.st.RecordTaskSession(t.Context(), saved, next.session); err != nil {
-			t.Fatal(err)
-		}
+		recordCIFailureSuccessor(t, r, launch, next.session)
 		releaseCIFailureClaim(t, sessions, old)
 		registerCheckFailureSession(t, sessions.listener, next, string(role))
 	})
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
 	requireCIFailureReceipts(t, next, old, reloadFailureHead, "")
+}
+
+func recordCIFailureSuccessor(t *testing.T, r *busRig, launch store.SavedTaskLaunch, session string) {
+	t.Helper()
+	if err := r.st.EndUnstartedTaskLaunch(t.Context(), launch); err != nil {
+		t.Fatal(err)
+	}
+	successor := launch.TaskLaunch
+	successor.Launch++
+	saved, err := r.st.ReserveTaskLaunch(t.Context(), successor, launch.TeamRun, launch.Claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.RecordTaskSession(t.Context(), saved, session); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireCIFailureReceiptCount(t *testing.T, r *busRig, sessions *idleWakeRig, worker *idleRigController, want int) {
+	t.Helper()
+	marker := "CI notice observation " + randomSuffix(t)
+	if err := notify.New(sessions.listener.url, "").Send(t.Context(), notify.Message{Target: worker.session,
+		SourceSession: dispatch.DaemonSession(r.cfg.Project), Text: marker, IdempotencyKey: marker, ConnectedOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the worker to receive its observation marker", func() bool {
+		return worker.framesOf(marker) == 1
+	})
+	if got := worker.framesOf(ciFailureSummary(reloadFailureHead)); got != want {
+		t.Errorf("session %s received %d notices, want %d", worker.session, got, want)
+	}
 }
 
 func TestACIFailureSettlesWhenItsAttemptCloses(t *testing.T) {
@@ -985,17 +1024,14 @@ func TestALegacyCIFailureRowSettlesBeforeRoutingAgain(t *testing.T) {
 				}
 				return !exists
 			})
-			expected := reloadFailureHead
-			if !fresh {
-				expected = reloadFailureOtherHead
-			}
-			releaseCIFailureClaim(t, sessions, other)
-			registerCheckFailureSession(t, sessions.listener, checker, string(role))
-			publishCIFailureReceipt(r, issue, expected)
 			if fresh {
-				requireCIFailureReceipts(t, checker, other, expected, "")
+				waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+				requireCIFailureReceipts(t, checker, other, reloadFailureHead, "")
 			} else {
-				requireCIFailureReceipts(t, checker, other, expected, reloadFailureHead)
+				releaseCIFailureClaim(t, sessions, other)
+				registerCheckFailureSession(t, sessions.listener, checker, string(role))
+				publishCIFailureReceipt(r, issue, reloadFailureOtherHead)
+				requireCIFailureReceipts(t, checker, other, reloadFailureOtherHead, reloadFailureHead)
 			}
 		})
 	}
@@ -1003,12 +1039,22 @@ func TestALegacyCIFailureRowSettlesBeforeRoutingAgain(t *testing.T) {
 
 func TestACIFailureReplaysAnAcceptedSendWhoseReplyWasLost(t *testing.T) {
 	t.Parallel()
+	testCIFailureAfterLostReply(t, false)
+}
+
+func TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost(t *testing.T) {
+	t.Parallel()
+	testCIFailureAfterLostReply(t, true)
+}
+
+func testCIFailureAfterLostReply(t *testing.T, successor bool) {
+	t.Helper()
 	r, issue, sessions := newCIFailureReceiptRig(t)
 	checker := checkFailureSession(t, sessions, "ci-lost-reply-"+r.project, issue, "tester")
 	other := checkFailureSession(t, sessions, "ci-other-"+r.project, issue, "implementer")
 	role := ciFailureClaim(t, r, issue, claim.RoleTester)
 	attempt := "00000000-0000-4000-8000-000000000002"
-	recordCIFailureReceiptLaunch(t, r, issue, issue+"/plan-md#tester-1@1", attempt, role, checker.session)
+	launch := recordCIFailureReceiptLaunch(t, r, issue, issue+"/plan-md#tester-1@1", attempt, role, checker.session)
 	setHead := serveCIFailureReceiptSnapshot(r, issue, ciFailureReceiptSnapshot(t, r, issue, "tester"))
 	target, err := url.Parse(sessions.listener.url)
 	if err != nil {
@@ -1069,14 +1115,26 @@ func TestACIFailureReplaysAnAcceptedSendWhoseReplyWasLost(t *testing.T) {
 	setHead(reloadFailureHead)
 	publishCIFailureReceipt(r, issue, reloadFailureHead)
 	first := testwait.Receive(t, "Envoy to accept the first send", attempts)
-	r.restart(func() { close(afterRestart) })
+	r.restart(func() {
+		if successor {
+			recordCIFailureSuccessor(t, r, launch, other.session)
+			releaseCIFailureClaim(t, sessions, checker)
+			registerCheckFailureSession(t, sessions.listener, other, string(role))
+		}
+		close(afterRestart)
+	})
 	replay := testwait.Receive(t, "Envoy to accept the replay", attempts)
-	if first == "" || replay != first {
-		t.Errorf("first and replay keys = %q and %q, want the same key", first, replay)
+	if first == "" || replay == "" || (replay == first) == successor {
+		t.Errorf("first and replay keys = %q and %q, want equality=%t", first, replay, !successor)
 	}
 	t.Log("Envoy accepted both the initial send and the replay")
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
-	requireCIFailureReceipts(t, checker, other, reloadFailureHead, "")
+	if successor {
+		requireCIFailureReceiptCount(t, r, sessions, checker, 1)
+		requireCIFailureReceiptCount(t, r, sessions, other, 1)
+	} else {
+		requireCIFailureReceipts(t, checker, other, reloadFailureHead, "")
+	}
 }
 
 func waitCIFailureRows(t *testing.T, r *busRig, issue, head string, want int) {

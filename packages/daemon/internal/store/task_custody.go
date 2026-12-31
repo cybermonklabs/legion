@@ -433,10 +433,31 @@ func (s *Store) LatestTaskLaunch(ctx context.Context, issue, task, attempt strin
 // LatestTaskLaunch reads the launch an outbox row can address for the named attempt.
 func LatestTaskLaunch(ctx context.Context, pool *Pool, issue, task, attempt string) (SavedTaskLaunch, bool, error) {
 	launch, err := ReadOnly(ctx, pool, "read the latest task launch", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
-		return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid
-			order by l.launch desc limit 1`, issue, task, attempt))
+		return readLatestTaskLaunch(ctx, tx, issue, task, attempt)
 	})
 	return launch, launch.BindingID != "", err
+}
+
+func readLatestTaskLaunch(ctx context.Context, tx pgx.Tx, issue, task, attempt string) (SavedTaskLaunch, error) {
+	return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid
+		order by l.launch desc limit 1`, issue, task, attempt))
+}
+
+// TaskLaunchStillCurrent locks the sent launch before the fresh read because reservation locks its predecessor.
+func TaskLaunchStillCurrent(ctx context.Context, tx pgx.Tx, sent SavedTaskLaunch) (bool, error) {
+	var binding string
+	err := tx.QueryRow(ctx, `select binding_id::text from task_agent_launches
+		where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4 for update`,
+		sent.Issue, sent.Task, sent.Attempt, sent.Launch).Scan(&binding)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || binding != sent.BindingID {
+		return false, err
+	}
+	current, err := readLatestTaskLaunch(ctx, tx, sent.Issue, sent.Task, sent.Attempt)
+	return current.BindingID == sent.BindingID && current.Session == sent.Session &&
+		current.EndedAt == nil && current.ExecutionEndedAt == nil, err
 }
 
 // AttemptLaunch reads one launch of an attempt, and false where the daemon never recorded it.

@@ -311,7 +311,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := &workflowRuntime{pool: st.Pool(), bootStore: st, outbox: &outbox{notices: unreadableHolder{holders, string(other)}}, log: quietLogger()}
+		notices := unreadableHolder{holders, string(other)}
 		take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "held", 1)
 		if err != nil {
 			t.Fatal(err)
@@ -371,7 +371,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 				}
 			}
 		}
-		if live, err := w.taskLiveLaunches(ctx, snapshot, pull, reloadFailureCheck); err != nil || !maps.Equal(live, want) {
+		if live, err := taskLiveLaunches(ctx, st.Pool(), notices, snapshot, pull, reloadFailureCheck); err != nil || !maps.Equal(live, want) {
 			t.Fatalf("the daemon reads its fixes' launches as live %v (%v), want %v", live, err, want)
 		}
 	})

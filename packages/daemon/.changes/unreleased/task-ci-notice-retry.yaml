@@ -1,6 +1,7 @@
 kind: Fixed
 body: >-
-  Task CI failure notices follow the current session of the selected attempt across restarts.
+  Task CI failure notices follow the current session of the selected attempt, even when its successor starts during a send.
   Notices for obsolete pull request heads or ended attempts settle without a send, and a still-failing head can be reported if it returns.
+  Older queued notices for a still-failing head can be delivered after startup without a new check event.
   Repairs inherit their source pull request until they name their own, and a failed holder lookup leaves other checks free to report.
 time: 2026-12-31T17:13:44Z
