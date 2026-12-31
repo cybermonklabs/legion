@@ -554,7 +554,7 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drained as almost absent, and until its next pass a plan prices them so: the generic plan of a
 // search of comments alone reads search_items through a hashed scan of every comment's row in
 // search_items_kind_written_at, not one row by its key. A fixture that analyzes for a plan check
-// drains the queue first (api's drainThenAnalyze).
+// drains the queue first (api's DrainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
 const readRoleGrants = `do $$

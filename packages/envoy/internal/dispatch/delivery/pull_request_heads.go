@@ -395,7 +395,7 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // else. The two writers that hold one hand it over — the `pull_request` envelope the intake's
 // (recordPullRequestHead) and the reconcile's refresh the reconcile's (RefreshPullRequestHead)
 // — so every move either of them makes is recorded, and so does the results read's own
-// read-through (api/results.go, api/results_comparison.go). A test is the caller that passes nil.
+// read-through (api/issues/results.go, api/core/results_comparison.go). A test is the caller that passes nil.
 //
 // The events are appended only where this write may replace the row's issue (AttributionComplete
 // above), and only where it did: the row's issue is read under its own lock before the write, and
@@ -1669,7 +1669,7 @@ type NewestHead struct {
 // fillMergeTimes). Both are heads
 // HeadsAttributedTo lists, so a result at the commit answered here stands at one of the heads a
 // `before_merge` check compares its results with. A closed-unmerged pull request is no head. The
-// repository is the one to read the head's check runs from (api/results_ci.go): the row's own, or
+// repository is the one to read the head's check runs from (api/core/results_ci.go): the row's own, or
 // a parent's pull request's read_via, as HeadsAttributedTo's Repo is.
 //
 // The read uses pull_request_heads_issue_head's leading column, as HeadsAttributedTo's does, and
@@ -1708,7 +1708,7 @@ var newestPullRequestHeadAnsweredRead = "with recursive " + answeredHeadsRelatio
 // a write leaves it unread. It is a weaker question than HeadAttributedTo's and it is asked for
 // another purpose — the results read asks it before it reads GitHub for a commit, since a read
 // from there repairs nothing about a commit such a row already heads
-// (api/results_comparison.go, comparisonReader.readThroughHead).
+// (api/core/results_comparison.go, ComparisonReader.readThroughHead).
 //
 // Beside it, it reports whether such a row is unattributed for issueKey (unattributed): a row
 // whose attribution an incomplete write left (attribution_complete false, UpsertPullRequestHead),
@@ -2037,7 +2037,7 @@ func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull stri
 var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 
 // LeaveLinkedHeadsUnread leaves unread the open or merged head row of each pull request whose own
-// URL is one of urls, the links an issue write added or removed (api's writeIssue). A link is the
+// URL is one of urls, the links an issue write added or removed (api's WriteIssue). A link is the
 // first source of a pull request's attribution
 // (attributionCandidates), and no GitHub event reports one, while no pass reads a row a read has
 // stamped (ListStalePullRequestHeads): without this a link would reach the row only at the pull
@@ -2108,7 +2108,7 @@ const leaveHeadUnread = `
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state in ('open', 'merged')
 	`
 
-// QueueLinkedReads queues on b, the batch of an issue write's transaction (api's writeIssue), the
+// QueueLinkedReads queues on b, the batch of an issue write's transaction (api's WriteIssue), the
 // merge window's reads that the change of the links urls owes (linkedReadsOwed).
 // A configured repository owes the read even before the first head is visible.
 // The read is owed with the links in one commit, so neither a late head nor a
@@ -2957,7 +2957,7 @@ func (a *Attributor) ReadPullRequestHead(
 // limit, a 5xx and a transport failure are reads to make again. So the reconcile stamps the row
 // read rather than warning about it and reading it again at every pass, and the results route
 // counts a pull request an issue links in such a repository for nothing, as it counts one GitHub
-// answers 404 for (api/results_linked.go, linkedRepositoryHolds).
+// answers 404 for (api/issues/results_linked.go, linkedRepositoryHolds).
 func RepositoryUnreadable(err error) bool {
 	return errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrRepositoryUnreadable)
 }
@@ -2968,11 +2968,11 @@ func RepositoryUnreadable(err error) bool {
 // It is its two halves in turn: ReadCommitPulls asks GitHub and answers the rows, and
 // StoreCommitPulls writes them. It answers how many rows it wrote and whether any pull request
 // it saw has sha as its head (atHead). A repository the App cannot read writes nothing and comes
-// back as the App's own error, which each caller logs at Info and carries on from (api/results.go's
+// back as the App's own error, which each caller logs at Info and carries on from (api/issues/results.go's
 // readThroughPullRequests): the answer about that result stands as its stored rows leave it.
 //
 // Record-time repair calls this. A results read calls ReadCommitPulls and StoreCommitPulls in turn
-// for a writer (api/results_comparison.go's readThroughHead), or ReadCommitPulls alone for a
+// for a writer (api/core/results_comparison.go's readThroughHead), or ReadCommitPulls alone for a
 // read-only caller, passing the answer to the rest of its own request (HeadAnswers.Add).
 //
 // atHead reports whether a retained pull request heads the commit. If no retained

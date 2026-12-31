@@ -149,7 +149,7 @@ var formsCutQuery = `
 //   - S2 (message_ids' second arm): the session's message deliveries the listener took: targeted
 //     messages, direct or on an issue, and broadcast copies. `sent` is one it handed to the
 //     running session, `queued` one it stored for a session that is not running and hands over
-//     when it runs again (api/envoy_resolve.go, deliveryOutcome); both are words a person wrote
+//     when it runs again (api/conversations/envoy_resolve.go, deliveryOutcome); both are words a person wrote
 //     that reach the session, so both are read (model.DeliveryTakenStatesSQL). It is an index-only
 //     scan of message_deliveries_session_taken (20261114081435, which replaced 0147's
 //     message_deliveries_session_created), whose predicate holds both states and which carries
@@ -209,7 +209,7 @@ var formsCutQuery = `
 // delivery attempt to it, which the session's own delivery (S2) lists: a person's direct message,
 // a message on an issue sent to the session, a message sent to a role the session holds
 // (role:<name>), which the attempt resolved to the role's holder, a person's reply that continues
-// any of those threads, which takes its root's target (api's createStoredMessage), and a broadcast
+// any of those threads, which takes its root's target (api's CreateStoredMessage), and a broadcast
 // copy, whose target is its recipient (api's broadcasts.go). A failed command that a receipt lists
 // (failed_receipt_ids) is a direct Send to the session, so it holds there too. The test reads a
 // column of the row the arm already reads rather than one more probe of message_deliveries. It is
