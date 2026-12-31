@@ -136,9 +136,17 @@ func (r *issueReconcileRig) replayAnswer(t *testing.T, given record.IntakeFailur
 
 func (r *issueReconcileRig) replayAnswerWithRead(t *testing.T, given record.IntakeFailure, held func(string) bool, read func(context.Context, string, int64) (json.RawMessage, bool, error)) (intake.ReplayAnswer, error) {
 	t.Helper()
+	return r.replayAnswerWithHooks(t, given, held, read, r.w.prepareRepository)
+}
+
+func (r *issueReconcileRig) replayAnswerWithHooks(t *testing.T, given record.IntakeFailure, held func(string) bool,
+	read func(context.Context, string, int64) (json.RawMessage, bool, error),
+	prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error),
+) (intake.ReplayAnswer, error) {
+	t.Helper()
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Logger: r.w.log, ReadDispatchEvent: read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay of the issue reconcile's tests"),
-		PrepareRepository:        r.w.prepareRepository}
+		PrepareRepository:        prepare}
 	records := intake.Records{Pool: r.w.pool, Spec: spec, Held: held}
 	giveUps, err := intake.NewGiveUps(records, r.w.handlers...)
 	if err != nil {
@@ -1180,7 +1188,7 @@ func TestReplayDoesNotReadmitAFirstTodoWithdrawnDuringTheHold(t *testing.T) {
 		t.Fatalf("the retained give-up of %s is not open: %+v", key, given)
 	}
 
-	entered := make(chan struct{})
+	prepared := make(chan intake.DispatchIssue, 1)
 	resume, unblock := context.WithCancel(t.Context())
 	defer unblock()
 	type result struct {
@@ -1189,20 +1197,26 @@ func TestReplayDoesNotReadmitAFirstTodoWithdrawnDuringTheHold(t *testing.T) {
 	}
 	replayed := make(chan result, 1)
 	go func() {
-		answer, err := rig.replayAnswerWithRead(t, given, rig.w.admission.HoldsIssue, func(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
-			if issue == key && id == rig.client.eventNumber(key, todo.Seq) {
-				close(entered)
-				select {
-				case <-resume.Done():
-				case <-ctx.Done():
-					return nil, false, ctx.Err()
-				}
+		prepare := func(ctx context.Context, event intake.DispatchIssue) (intake.DispatchIssue, error) {
+			issue, err := rig.w.prepareRepository(ctx, event)
+			if err != nil || event.Key != key || event.Seq != todo.Seq {
+				return issue, err
 			}
-			return rig.client.IssueEvent(ctx, issue, id)
-		})
+			prepared <- issue
+			select {
+			case <-resume.Done():
+				return issue, nil
+			case <-ctx.Done():
+				return issue, ctx.Err()
+			}
+		}
+		answer, err := rig.replayAnswerWithHooks(t, given, rig.w.admission.HoldsIssue, rig.client.IssueEvent, prepare)
 		replayed <- result{answer, err}
 	}()
-	testwait.Receive(t, "the replay to read the first Todo before the hold", entered)
+	observation := testwait.Receive(t, "the replay to prepare the first Todo before the hold", prepared)
+	if !observation.Observed || !observation.AdmissionBound() || observation.Seq != todo.Seq {
+		t.Fatalf("replay prepared %+v, want an admission observation at the first Todo %d", observation, todo.Seq)
+	}
 	rig.leaveUnread(t)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
 	rig.settleNativeAdmission(t)
