@@ -295,12 +295,17 @@ func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 					if embedder.older {
 						mustExec(t, database.Pool, `insert into server_processes (instance, commit, owner_lock_protocol)
 							values ($1, 'earlier', 1)`, uuid.New())
-					} else {
+					}
+					rows, write := windows.seed(t, database)
+					if !embedder.older {
 						activateTestQueue(t, database)
 						deps, _ = takeTestQueue(t, deps)
 					}
-					rows, write := windows.seed(t, database)
-					held := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the middle window"}, holdEmbedding, rows[1].kind, rows[1].id)
+					heldRow := holdEmbedding
+					if !embedder.older {
+						heldRow = `select from embedding_queue where kind = $1 and id = $2 for update`
+					}
+					held := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the middle window"}, heldRow, rows[1].kind, rows[1].id)
 					first, second := embedder.of(deps, rows), write
 					if !embedderFirst {
 						first, second = second, first
@@ -335,10 +340,15 @@ func TestTheEmbedderLeavesARowThatChangedWhileItWaited(t *testing.T) {
 		rows, _ := seedChangedDocument(t, database)
 		return rows
 	}
-	const (
+	var (
 		rewriteWindow = `select embedding_windows_enqueue($1, split_part($2, '#', 1), jsonb_build_array(jsonb_build_object(
 			'suffix', split_part($2, '#', 2), 'text', 'Rewritten', 'covers', jsonb_build_array('b2'))))`
-		rewriteIssue = `update issues set title = 'Rewritten' where key = $2 and $1::text = 'issue'`
+		rewriteIssue = `with changed as (
+			update issues set title = 'Rewritten' where key = $2 and $1::text = 'issue' returning key,title,project_key
+		)
+		insert into embedding_queue as q (kind,id,text_snapshot,content_hash,project_key)
+		select 'issue',key,title,` + contentHash("title") + `,project_key from changed
+		on conflict (kind,id) do update set text_snapshot=excluded.text_snapshot,content_hash=excluded.content_hash`
 	)
 	for _, write := range []struct {
 		embedderWrite
@@ -353,9 +363,9 @@ func TestTheEmbedderLeavesARowThatChangedWhileItWaited(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			database := storetest.Open(t)
+			rows := write.seed(t, database)
 			activateTestQueue(t, database)
 			deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: &fakeEmbedder{}})
-			rows := write.seed(t, database)
 			read := func(q store.Queryer, row pendingRow) string {
 				t.Helper()
 				var item string
