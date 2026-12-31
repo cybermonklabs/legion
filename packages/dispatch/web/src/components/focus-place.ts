@@ -845,6 +845,7 @@ export const ACTION_BOUND_MS = SEND_DEADLINE_MS + REQUEST_DEADLINE_MS;
 
 export const LONE_MODIFIERS: Readonly<Record<string, true>> = {
   Alt: true,
+  AltGraph: true,
   Control: true,
   Meta: true,
   Shift: true,

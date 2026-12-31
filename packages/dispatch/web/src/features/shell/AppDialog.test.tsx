@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { useFocusLossOwner } from "../../components/focus-place";
 import * as loader from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
 import { AppDialog } from "./AppDialog";
@@ -66,7 +67,9 @@ function OtherDialog({ onClose }: { onClose: () => void }) {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
     <div aria-label="Other" aria-modal="true" ref={dialog.containerRef} role="dialog">
-      <button type="button">Other action</button>
+      <button onClick={onClose} type="button">
+        Other action
+      </button>
     </div>
   );
 }
@@ -77,27 +80,29 @@ function Page({ closeOther }: { closeOther?: () => void }) {
   const actions = useRef<HTMLButtonElement>(null);
   return (
     <KeymapProvider>
-      <button onClick={() => setOpen("Rename")} type="button">
-        Rename…
-      </button>
-      <button ref={actions} type="button">
-        Actions
-      </button>
-      {menu ? (
-        <button
-          onClick={() => {
-            setOpen("Rename");
-            setMenu(false);
-            requestAnimationFrame(() => actions.current?.focus());
-          }}
-          type="button"
-        >
-          Rename in the menu
+      <main>
+        <button onClick={() => setOpen("Rename")} type="button">
+          Rename…
         </button>
-      ) : null}
-      {closeOther === undefined ? null : <OtherDialog onClose={closeOther} />}
-      <button type="button">Elsewhere</button>
-      <input aria-label="Search" />
+        <button ref={actions} type="button">
+          Actions
+        </button>
+        {closeOther === undefined ? null : <OtherDialog onClose={closeOther} />}
+        <button type="button">Elsewhere</button>
+        {menu ? (
+          <button
+            onClick={() => {
+              setOpen("Rename");
+              setMenu(false);
+              requestAnimationFrame(() => actions.current?.focus());
+            }}
+            type="button"
+          >
+            Rename in the menu
+          </button>
+        ) : null}
+        <input aria-label="Search" />
+      </main>
       {open === undefined ? null : <Rename label={open} onClose={() => setOpen(undefined)} />}
     </KeymapProvider>
   );
@@ -154,7 +159,7 @@ test("a reader who only went on with Tab gets the dialog, and its close gives th
   const { opener, user } = openPage();
   await user.click(opener);
   await user.tab();
-  await user.keyboard("{Control}");
+  await user.keyboard("{Control}{AltGraph}");
   expect(screen.getByRole("button", { name: "Actions" })).toHaveFocus();
 
   await arrives();
@@ -221,7 +226,9 @@ test("Escape before the code has come closes a dialog that has opened meanwhile,
   expect(dialog()).toBeNull();
 });
 
-function RowOrCard() {
+function RowOrCard({ listTakesLostFocus = false }: { listTakesLostFocus?: boolean }) {
+  const list = useRef<HTMLElement>(null);
+  useFocusLossOwner(list, () => listTakesLostFocus);
   const [open, setOpen] = useState(false);
   const [card, setCard] = useState(false);
   useEffect(() => {
@@ -231,7 +238,7 @@ function RowOrCard() {
   }, []);
   return (
     <KeymapProvider>
-      <main>
+      <main ref={list}>
         <button type="button">Before</button>
         {card ? null : (
           <button onClick={() => setOpen(true)} type="button">
@@ -245,44 +252,40 @@ function RowOrCard() {
   );
 }
 
-for (const [order, codeFirst] of [
-  ["before the other dialog is there", true],
-  ["after the other dialog is there", false],
-] as const) {
-  test(`a shortcut pressed before the code has come opens its own dialog alone, when the code comes ${order}`, async () => {
-    const { openOther, opener, user } = openPage();
-    const pressed: string[] = [];
-    const release = appKeymap.register("global", [
-      {
-        effect: "moves the reader",
-        id: "other",
-        keys: "i",
-        label: "Open the other dialog",
-        run: () => pressed.push("i"),
-      },
-    ]);
-    try {
-      act(() => opener.focus());
-      await user.keyboard("{Enter}i");
-      expect(pressed).toEqual(["i"]);
-      expect(waiting()).toBeNull();
-      expect(opener).toHaveFocus();
+test("words typed before the code has come press no shortcut of the page, whose keys answer again once the wait is over", async () => {
+  const { opener, user } = openPage();
+  const pressed: string[] = [];
+  const release = appKeymap.register(
+    "global",
+    ["2", "d", "g i"].map((keys) => ({
+      effect: "moves the reader" as const,
+      id: keys,
+      keys,
+      label: keys,
+      run: () => pressed.push(keys),
+    }))
+  );
+  try {
+    act(() => opener.focus());
+    await user.keyboard("{Enter}2nd gi");
+    expect(pressed).toEqual([]);
+    expect(waiting()).not.toBeNull();
+    expect(opener).toHaveFocus();
 
-      if (codeFirst) await arrives();
-      expect(dialog()).toBeNull();
-      openOther();
-      const action = screen.getByRole("button", { name: "Other action" });
-      await waitFor(() => expect(action).toHaveFocus());
-      if (!codeFirst) await arrives();
-      expect(dialog()).toBeNull();
-      expect(action).toHaveFocus();
-      await user.keyboard("{Escape}");
-      expect(opener).toHaveFocus();
-    } finally {
-      release();
-    }
-  });
-}
+    await user.keyboard("{Escape}2d");
+    expect(pressed).toEqual(["2", "d"]);
+    expect(waiting()).toBeNull();
+
+    await user.keyboard("{Enter}2");
+    await arrives();
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(opener).toHaveFocus();
+    expect(pressed).toEqual(["2", "d"]);
+  } finally {
+    release();
+  }
+});
 
 for (const [keys, press] of Object.entries({
   "Enter held down": "{Enter>3/}",
@@ -306,21 +309,27 @@ for (const [keys, press] of Object.entries({
   });
 }
 
-test("a control that a resize takes away before the code has come leaves the focus beside its place as the dialog closes", async () => {
-  const user = userEvent.setup();
-  render(<RowOrCard />);
-  await user.click(screen.getByRole("button", { name: "Edit" }));
-  act(() => {
-    window.dispatchEvent(new Event("resize"));
-  });
-  expect(document.body).toHaveFocus();
+for (const [where, listTakesLostFocus] of [
+  ["beside its place", false],
+  ["to its list, where the list takes a lost focus itself", true],
+] as const) {
+  test(`a control that a resize takes away before the code has come leaves the focus ${where} as the dialog closes`, async () => {
+    const user = userEvent.setup();
+    render(<RowOrCard listTakesLostFocus={listTakesLostFocus} />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(document.body).toHaveFocus();
 
-  await arrives();
-  expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
-  await user.keyboard("{Escape}");
-  expect(dialog()).toBeNull();
-  expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
-});
+    await arrives();
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(dialog()).toBeNull();
+    if (listTakesLostFocus) expect(document.body).toHaveFocus();
+    else expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
+  });
+}
 
 for (const [how, moveOn] of Object.entries({
   "presses another control": (user: UserEvent, { elsewhere }: OpenedPage) => user.click(elsewhere),
@@ -416,6 +425,7 @@ test("the dialog that says so stands where the dialog that it stands for would, 
 function RenameInAPanel({ drawsAnew = false }: { drawsAnew?: boolean }) {
   const [shown, setShown] = useState(true);
   const [open, setOpen] = useState(false);
+  const [other, setOther] = useState(false);
   const [name, setName] = useState("");
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -448,7 +458,11 @@ function RenameInAPanel({ drawsAnew = false }: { drawsAnew?: boolean }) {
           ) : null}
         </KeptPanel>
         <button type="button">Elsewhere</button>
+        <button onClick={() => setOther(true)} type="button">
+          Open the other
+        </button>
       </main>
+      {other ? <OtherDialog onClose={() => setOther(false)} /> : null}
     </KeymapProvider>
   );
 }
@@ -528,4 +542,29 @@ for (const [button, drawsAnew] of [
       expect(screen.getByRole("button", { name: "Rename…" })).toHaveFocus();
     });
   }
+}
+
+for (const [closed, left] of [
+  ["Rename", "Other"],
+  ["Other", "Rename"],
+] as const) {
+  test(`${closed} closed over ${left}, which is still open, gives the focus into ${left} and not to the page behind it`, async () => {
+    const user = userEvent.setup();
+    render(<RenameInAPanel />);
+    await user.click(screen.getByRole("button", { name: "Rename…" }));
+    await arrives();
+    moveInHistory();
+    await waitFor(() => expect(dialog()).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Open the other" }));
+    const action = screen.getByRole("button", { name: "Other action" });
+    await waitFor(() => expect(action).toHaveFocus());
+    moveInHistory();
+    const field = await screen.findByRole("textbox", { name: "Name" });
+    await waitFor(() => expect(field).toHaveFocus());
+
+    if (closed === "Rename") await user.keyboard("{Escape}");
+    else await user.click(action);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: closed })).toBeNull());
+    expect(left === "Rename" ? field : action).toHaveFocus();
+  });
 }

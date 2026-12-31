@@ -42,26 +42,23 @@ export function dialogOpen(): boolean {
 
 export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
 
-const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
-
 export interface ReturnTarget {
   readonly element: HTMLElement;
   readonly fromPlace: () => void;
   readonly readLoss: (() => boolean) | null;
+  readonly row: HTMLElement | null | undefined;
 }
 
 function returnTarget(element: HTMLElement): ReturnTarget {
-  return { element, fromPlace: returnFromPlaceOf(element), readLoss: focusLossOwnerOf(element) };
+  return {
+    element,
+    fromPlace: returnFromPlaceOf(element),
+    readLoss: focusLossOwnerOf(element),
+    row: element.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`),
+  };
 }
 
-function markRowOf(element: HTMLElement): void {
-  const row = element.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`);
-  if (row) markedAncestors.set(element, row);
-  else markedAncestors.delete(element);
-}
-
-function focusReturnTarget({ element, fromPlace }: ReturnTarget): void {
-  const row = markedAncestors.get(element);
+export function focusReturnTarget({ element, fromPlace, row }: ReturnTarget): void {
   if (element.isConnected) element.focus({ preventScroll: true });
   else if (row?.isConnected === true) row.focus({ preventScroll: true });
   else fromPlace();
@@ -72,20 +69,14 @@ export function pressedControl(): ReturnTarget | null {
   if (!(focused instanceof HTMLElement) || focused === document.body || takesText(focused)) {
     return null;
   }
-  markRowOf(focused);
   return returnTarget(focused);
-}
-
-export function focusPressedControl(pressed: ReturnTarget, tabCameBack: boolean): void {
-  const { element, readLoss } = pressed;
-  if (!element.isConnected && !tabCameBack && (!focusLost() || readLoss?.() === true)) return;
-  focusReturnTarget(pressed);
 }
 
 interface FocusRecord {
   firstFramePending: boolean;
   giveBackTo: ReturnTarget | null;
   madeFocusable: boolean;
+  readonly namedField: RefObject<HTMLElement | null> | undefined;
   namedFieldTookFocus: boolean;
 }
 
@@ -217,9 +208,9 @@ function recordOpening(
     giveBackTo:
       before instanceof HTMLElement && before !== document.body ? returnTarget(before) : null,
     madeFocusable: false,
+    namedField: initialFocusRef,
     namedFieldTookFocus: false,
   };
-  if (before instanceof HTMLElement) markRowOf(before);
   if (container === null) {
     return record;
   }
@@ -311,6 +302,15 @@ function giveFocusBack(
   }
 }
 
+function focusOpenDialog(): void {
+  const modal = innermostModal();
+  const record = modal === null ? undefined : focusRecords.get(modal);
+  if (modal === null || record === undefined || dialogOwnsFocus(modal, document.activeElement)) {
+    return;
+  }
+  (record.namedField?.current ?? ownField(modal))?.focus({ preventScroll: true });
+}
+
 export interface UseDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -398,7 +398,9 @@ export function useDialog<T extends HTMLElement>({
       releaseModal?.();
       container?.removeEventListener("keydown", handleTab);
       if (container !== null && record !== null) stopBeingFocusable(container, record);
-      giveFocusBack(container, record, restoreFocusToRef.current?.());
+      const override = restoreFocusToRef.current?.();
+      giveFocusBack(container, record, override);
+      if (override !== null) focusOpenDialog();
     };
   }, [open, initialFocusRef]);
 
@@ -462,7 +464,9 @@ export function usePackageDialog({
       record === null ? undefined : focusFieldNextFrame(container, record, initialFocusRef);
     return () => {
       dropFrame?.();
-      if (!awayRef.current) giveFocusBack(container, record, undefined);
+      if (awayRef.current) return;
+      giveFocusBack(container, record, undefined);
+      focusOpenDialog();
     };
   }, [container, initialFocusRef]);
 

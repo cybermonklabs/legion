@@ -2,26 +2,20 @@ import { Button, dialogBackdropLook, dialogLook, innermostModal } from "@legion/
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { LONE_MODIFIERS } from "../../components/focus-place";
+import { focusLost, LONE_MODIFIERS } from "../../components/focus-place";
 import { loadPanelParts } from "../../components/panel-parts-store";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import type { AppDialogProps } from "./AppDialogBody";
-import { appKeymap, takesText } from "./keymap";
+import { DIALOG_SCOPE, takesText, useKeymapScope } from "./keymap";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
-import { focusPressedControl, type ReturnTarget, useDialog } from "./useDialog";
+import { focusReturnTarget, type ReturnTarget, useDialog } from "./useDialog";
 
 type FailedDialogProps = Pick<
   AppDialogProps,
   "backdrop" | "label" | "onClose" | "placement" | "width"
 >;
-
-const PRESSES: Readonly<Record<string, true>> = { " ": true, Enter: true };
-
-function pressesAgain({ altKey, ctrlKey, key, metaKey, repeat }: KeyboardEvent): boolean {
-  return repeat || (PRESSES[key] === true && !altKey && !ctrlKey && !metaKey);
-}
 
 export function WaitingDialog({
   onArrive,
@@ -36,9 +30,13 @@ export function WaitingDialog({
   const { label, onClose } = dialog;
   const [failed, setFailed] = useState(false);
   const [under] = useState(innermostModal);
+  useKeymapScope(DIALOG_SCOPE);
 
   const focusOpener = () => {
-    if (opener !== null) focusPressedControl(opener, tabCameBack);
+    if (opener === null) return;
+    const { element, readLoss } = opener;
+    if (!element.isConnected && !tabCameBack && (!focusLost() || readLoss?.() === true)) return;
+    focusReturnTarget(opener);
   };
   const end = useEffectEvent((loaded: boolean) => {
     if (innermostModal() !== under) {
@@ -62,8 +60,7 @@ export function WaitingDialog({
     }
     if (LONE_MODIFIERS[event.key] === true || event.key === "Tab") return;
     if (event.key !== "Escape") {
-      if (!pressesAgain(event) && appKeymap.effectOf(event) !== undefined) onClose();
-      else if (event.target !== document.body) moveOn(event);
+      if (event.target !== document.body) moveOn(event);
       return;
     }
     if (inputMethodKey(event)) return;
