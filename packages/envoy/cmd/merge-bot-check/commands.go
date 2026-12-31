@@ -33,7 +33,6 @@ var subcommands = []subcommand{
 	githubStackCommand(),
 	writerCommand(),
 	failingFirst(goalCommand()),
-	failingFirst(privateNamesCommand()),
 	untouchedCommand(),
 	verdictTimeCommand(),
 }

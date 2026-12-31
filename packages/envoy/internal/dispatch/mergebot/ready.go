@@ -18,8 +18,6 @@ func VerdictJobName(hasCIOK, onlyCI bool) string {
 	return contracts.CIVerdictJob(hasCIOK, onlyCI)
 }
 
-const PrivateNamesCheck = "private-names"
-
 // CheckProducer is the check identity the merge bot publishes.
 func CheckProducer() mergewindow.AdmissionProducer {
 	return mergewindow.AdmissionProducer{App: mergewindow.MergeBotApp, Check: checknames.MergeBotCheck}
