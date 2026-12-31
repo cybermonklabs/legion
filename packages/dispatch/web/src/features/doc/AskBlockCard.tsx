@@ -9,9 +9,7 @@ import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shel
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
-import type { AskAnswered } from "../ask-body/ask-writes";
 import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
-import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -22,24 +20,29 @@ import {
   type ServedAsk,
 } from "./typed-block-drawing";
 
-export interface AskBlockCardProps {
+export type AskBlockCardProps = {
   ask: Ask | undefined;
   detached?: boolean;
   host: AskBlockHost;
   inBody: boolean;
-  onAnswered?: AskAnswered;
   owner: DocumentOwner | undefined;
-  readOnly: boolean;
   rowResolution: boolean;
   served?: ServedAsk;
-}
+} & (
+  | { hostedCard?: undefined; readOnly: true }
+  | {
+      // biome-ignore lint/plugin/free-element-prop: a render callback, so AskBlockCard's chunk does not carry AskCard; ProofDocument, which draws the card, supplies it, which keeps the document routes inside their size budgets
+      hostedCard: (ask: Ask) => ReactNode;
+      readOnly: boolean;
+    }
+);
 
 export const AskBlockCard = memo(function AskBlockCard({
   ask,
   detached = false,
+  hostedCard,
   host,
   inBody,
-  onAnswered,
   owner,
   readOnly,
   rowResolution,
@@ -52,7 +55,7 @@ export const AskBlockCard = memo(function AskBlockCard({
   const [instructionsSlot, setInstructionsSlot] = useState<HTMLDivElement | null>(null);
   const malformed = facts.malformedReason !== undefined;
   const answered = facts.state === "answered";
-  const hosted = !malformed && !readOnly && ask !== undefined;
+  const hosted = !malformed && !readOnly && ask !== undefined && hostedCard !== undefined;
   const resolvedRow =
     !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
       ? ask
@@ -112,15 +115,7 @@ export const AskBlockCard = memo(function AskBlockCard({
             )
           ) : hosted ? (
             <BlockInstructionsSlot.Provider value={instructionsSlot}>
-              <AskCard
-                ask={ask}
-                frame="block"
-                markRead
-                onAnswered={onAnswered}
-                owner={owner}
-                thread="collapsed"
-                variant="compact"
-              />
+              {hostedCard(ask)}
             </BlockInstructionsSlot.Provider>
           ) : resolvedRow !== undefined ? (
             <AskCompletionCard
