@@ -424,8 +424,9 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	check(custodyTestIssue, 1)
 	resumed.Store(true)
 	before := sourceReads.Load()
-	if err := read(3, outsideResumeTodoEventID); err == nil || sourceReads.Load() <= before {
-		t.Fatalf("resume with the recorded outside take still held before first reservation returned %v after %d source reads, want a refusal after reading the source",
+	if err := read(3, outsideResumeTodoEventID); err == nil || err.Error() != "resume of "+custodyTestIssue+" waits for its task custody to be released" ||
+		sourceReads.Load() <= before {
+		t.Fatalf("resume with the recorded outside take still held before first reservation returned %v after %d source reads, want a custody refusal after reading the source",
 			err, sourceReads.Load()-before)
 	}
 	check(custodyTestIssue, 1)

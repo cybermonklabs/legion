@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -19,7 +20,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=issue", "id={key}"),
 	WriteClass:  core.ScopeSessionForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.UserIssueState{}, Request: userIssueStateInput{},
+		Status: http.StatusOK, Response: model.UserIssueState{}, Request: userIssueStateInput{},
 		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: userStateStaleError{}}},
 	},
 })

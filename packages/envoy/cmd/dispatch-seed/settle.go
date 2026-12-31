@@ -114,17 +114,17 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		var taken int
+		var batch store.SearchItemsBatch
 		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			batch, err := store.DrainSearchItemsQueueIn(ctx, tx, r.form, store.SearchItemsQueueBatch)
-			taken = batch.Taken
+			var err error
+			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form, r.fileText, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: store.SearchItemsQueueBatch})
 			return err
 		}); err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}
-		done += taken
+		done += batch.Taken
 		r.progress("search items queue rows", done, total, started)
-		if taken < store.SearchItemsQueueBatch {
+		if !batch.More {
 			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
 			return nil
 		}

@@ -20,10 +20,12 @@ var utf8BOM = []byte("\xef\xbb\xbf")
 // ErrUnreadable identifies a frame whose role cannot be read.
 var ErrUnreadable = errors.New("the message's role cannot be read")
 
-// Frame holds raw fields borrowed from its input and the canonical role key.
+// Frame holds raw fields borrowed from its input, the topic and role mark they decode to (empty
+// where a field is absent or is no string), and the canonical role key.
 type Frame struct {
 	Data                 []byte
 	Topic, Mark, EventID json.RawMessage
+	TopicText, MarkText  string
 	Role                 string
 }
 
@@ -46,6 +48,7 @@ func Read(data []byte) (Frame, error) {
 	}
 	topic, topicErr := FieldText("topic", frame.Topic)
 	mark, markErr := FieldText("role", frame.Mark)
+	frame.TopicText, frame.MarkText = topic, mark
 	if role, ok := RoleOfTopic(topic); ok {
 		frame.Role = role
 		return frame, nil

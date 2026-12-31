@@ -101,27 +101,6 @@ type ProjectAccess struct {
 	NotSignedIn            []string   `json:"not_signed_in"`
 }
 
-// AccessGroup is a named list of people, full or restricted members, that an access list can name:
-// its one owner, the full member who made it or was given it, and its members, sorted and never null.
-type AccessGroup struct {
-	Name        string   `json:"name"`
-	Owner       string   `json:"owner"`
-	Members     []string `json:"members"`
-	NotSignedIn []string `json:"not_signed_in"`
-}
-
-// MaxGroupsPerOwner is how many groups one owner holds at most: a write that would make, or give
-// them, one more is refused (access.PutGroup).
-const MaxGroupsPerOwner = 100
-
-// AccessGroupPage is one page of the groups (access.ListGroups), which a later slice serves: the
-// groups after the page before it, in name order, and Next, the name the next page starts after,
-// absent on the last page.
-type AccessGroupPage struct {
-	Groups []AccessGroup `json:"groups"`
-	Next   string        `json:"next,omitempty"`
-}
-
 // AccessAnswer is the membership answer the secrets broker reads (access.Answer, served by GET
 // /api/v1/projects/{key}/membership): one project's owner and visibility, the person's member kind
 // (MemberAnswerFull, MemberAnswerRestricted or MemberAnswerNone), whether the read rule lets that
@@ -137,15 +116,6 @@ type AccessAnswer struct {
 	SlackChannels          []string   `json:"slack_channels"`
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 	Holder                 *bool      `json:"holder,omitempty"`
-}
-
-// PrivateProjectChannels is one private project's Slack channels as the secrets broker is to read
-// them, which a later slice serves (access.PrivateProjects): the project's key, its channels,
-// sorted and [] for none, and when that list last changed, null until a write changes the list.
-type PrivateProjectChannels struct {
-	Project                string     `json:"project"`
-	SlackChannels          []string   `json:"slack_channels" nullable:"false"`
-	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 }
 
 // PersonAnswer is one person's member kind as the membership answer spells it (access.PersonAnswer,

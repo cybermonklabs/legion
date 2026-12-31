@@ -20,6 +20,7 @@ func Class(err error) error {
 	var re *oauth2.RetrieveError
 	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && RegisteredCode(re.ErrorCode) && !Cut(re.Body) {
 		text += " " + re.ErrorCode
+		err = &printed{error: err, code: re.ErrorCode}
 	}
 	return &classified{text, err}
 }
@@ -47,6 +48,32 @@ func BrokerAnswer(err error) (*oauth2.RetrieveError, bool) {
 		}
 	}
 	return nil, false
+}
+
+// Refusal returns the code and the description that Class, Cause or CauseAt printed of the token
+// endpoint's refusal err wraps, the description as Description prints it. Both are "" where they
+// withheld the answer, and the description where they printed its code alone.
+func Refusal(err error) (code, description string) {
+	switch e := err.(type) {
+	case *classified:
+		if answer, ok := e.err.(*printed); ok {
+			return answer.code, answer.description
+		}
+		return "", ""
+	case *oauth2.RetrieveError:
+		if _, coded := codedAnswer(e); coded {
+			return e.ErrorCode, Description(e.ErrorDescription)
+		}
+	case interface{ Unwrap() error }:
+		return Refusal(e.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, branch := range e.Unwrap() {
+			if code, description := Refusal(branch); code != "" {
+				return code, description
+			}
+		}
+	}
+	return "", ""
 }
 
 func Answered(status int, body []byte) string {

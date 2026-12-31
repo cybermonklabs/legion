@@ -13,7 +13,7 @@ func dispatchPrivateRequest(r *http.Request) bool {
 }
 
 type privateRoutes struct {
-	mux  *http.ServeMux
+	mux  refusalCheckedRoutes
 	deps *listenerDeps
 }
 

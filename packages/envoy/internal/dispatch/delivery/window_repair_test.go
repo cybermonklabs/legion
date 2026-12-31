@@ -669,6 +669,73 @@ func TestAPushTimeFarAheadOfTheClockCountsAsNoTime(t *testing.T) {
 	}
 }
 
+// A push marker takes the force flag, the push time and a deleted branch's zero tip from its
+// envelope's fields only where those fields are the same push's: the same repository, branch, and
+// old and new tips. The listener's marker keeps no zero tip of either object format, so a deletion
+// matches a zero tip of its fields as wide as its old tip, and its force flag counts only as true or
+// false. A marker that names no new tip and takes no fields stays a move the window cannot judge.
+//
+// Fails where the window takes the flag from the fields of another push, or drops a deletion's zero
+// tip, of either object format, and so records the deletion as a move it cannot judge.
+func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
+	t.Parallel()
+	zero := strings.Repeat("0", 40)
+	zero256 := strings.Repeat("0", 64)
+	pushedAt := windowTestPushTime.Format(time.RFC3339)
+	for _, row := range []struct {
+		name, before, after, forced, wantAfter, wantForced, wantPushedAt string
+		edit                                                             func(map[string]string)
+		wantMoved                                                        bool
+	}{
+		{name: "an ordinary push", before: "base", after: "base-2", forced: "false", wantAfter: "base-2", wantForced: "false", wantPushedAt: pushedAt},
+		{name: "a branch deletion", before: strings.Repeat("b", 40), after: zero, forced: "false", wantAfter: zero, wantForced: "false", wantPushedAt: pushedAt, wantMoved: true},
+		{name: "a SHA-256 branch deletion", before: strings.Repeat("a", 64), after: zero256, forced: "false",
+			wantAfter: zero256, wantForced: "false", wantPushedAt: pushedAt, wantMoved: true},
+		{name: "neither marker nor payload names the old tip", after: "base-2", forced: "true", wantAfter: "base-2"},
+		{name: "neither marker nor payload names the new tip", before: "base", forced: "true", wantMoved: true},
+		{name: "the marker omits the new tip and the payload names a nonzero tip", before: strings.Repeat("b", 40), forced: "true", wantMoved: true,
+			edit: func(p map[string]string) { p["after"] = strings.Repeat("c", 40) }},
+		{name: "the payload names a zero tip of the other object format", before: strings.Repeat("b", 40), forced: "true", wantMoved: true,
+			edit: func(p map[string]string) { p["after"] = zero256 }},
+		{name: "the fields of a push to another tip", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["after"] = "base-3" }},
+		{name: "the fields of another repository", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["repo"] = "acme/gadgets" }},
+		{name: "the fields of a push to another branch", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["ref"] = "refs/heads/main" }},
+		{name: "the fields of a push from another tip", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["before"] = "base-1" }},
+		{name: "the fields of another event", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["kind"] = "pr" }},
+		{name: "a zero timestamp", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantForced: "true", wantMoved: true,
+			edit: func(p map[string]string) { p["pushed_at"] = "1970-01-01T00:00:00Z" }},
+		{name: "a force flag that is neither true nor false", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantPushedAt: pushedAt, wantMoved: true,
+			edit: func(p map[string]string) { p[contracts.GithubPushForcedField] = "yes" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			marker := windowTestPushMarker(t, "refs/heads/release", windowTestPush(row.before, row.after, row.forced, windowTestPushTime))
+			var payload map[string]string
+			if err := json.Unmarshal([]byte(marker.Payload), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if row.edit != nil {
+				row.edit(payload)
+			}
+			source, err := windowSourceOf([]string{"acme/widgets", "acme/gadgets"}, &marker, payload, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, moved, _ := windowPushMovesBase(source.p)
+			if source.p["after"] != row.wantAfter || source.p[contracts.GithubPushForcedField] != row.wantForced ||
+				source.p["pushed_at"] != row.wantPushedAt || moved != row.wantMoved {
+				t.Errorf("the marker's push has new tip %q, force flag %q and push time %q, and moves the base %t; want %q, %q, %q, and %t",
+					source.p["after"], source.p[contracts.GithubPushForcedField], source.p["pushed_at"], moved, row.wantAfter, row.wantForced, row.wantPushedAt, row.wantMoved)
+			}
+		})
+	}
+}
+
 // A push time counts from the first instant after the epoch up to envelopeClockLead after the
 // listener received the push.
 //

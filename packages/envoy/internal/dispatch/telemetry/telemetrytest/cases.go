@@ -61,6 +61,13 @@ func (p Publish) Messages() ([]Message, error) {
 		if err := json.Unmarshal(p.Event, &event); err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: read the event: %w", err)
 		}
+		payload, err := json.Marshal(event.Payload)
+		if err != nil {
+			return nil, err
+		}
+		if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
+			return nil, fmt.Errorf("dispatch-outbox: read the payload: %w", err)
+		}
 		item, subjects, err := outbox.Envelope(event, p.Slug)
 		if err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: %w", err)

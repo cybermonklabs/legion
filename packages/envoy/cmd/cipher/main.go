@@ -1250,6 +1250,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 	reportLeftOut(stderr, values.GitHubLeftOut)
+	reportValueExpiry(stderr, values.ValueExpiresAt)
 
 	var files airlockFiles
 	if values.Airlock != nil {
@@ -1377,6 +1378,12 @@ func reportLeftOut(stderr io.Writer, leftOut map[string]map[string][]string) {
 			fmt.Fprintf(stderr, "agent-secrets: the profile %s left out %s for %s, since the installation there does not hold them\n",
 				redact.OneLine(name), redact.OneLine(strings.Join(leftOut[name][account], ", ")), redact.OneLine(account))
 		}
+	}
+}
+
+func reportValueExpiry(stderr io.Writer, expiresAt map[string]time.Time) {
+	for _, name := range slices.Sorted(maps.Keys(expiresAt)) {
+		fmt.Fprintf(stderr, "agent-secrets: the value of %s expires at %s\n", redact.OneLine(name), expiresAt[name].UTC().Format(time.RFC3339))
 	}
 }
 
