@@ -149,8 +149,8 @@ def mirror_rows(root, manifests, ref=None):
                 version=str(entry.get("version", "")),
                 digest=str(entry.get("digest", "")),
                 registry=registry,
-                source=entry.get("mirror_from") or "",
-                member=entry.get("mirror_member") or "",
+                source=str(entry.get("mirror_from") or ""),
+                member=str(entry.get("mirror_member") or ""),
                 max_time=int(entry.get("max_time") or 60),
             )
             if not re.fullmatch(r"[0-9a-f]{64}", row.digest):

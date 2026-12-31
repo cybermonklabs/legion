@@ -175,9 +175,10 @@ class CoverageTest(unittest.TestCase):
         # One group for every writer, no expression in it, and no waiting run replaced.
         self.assertEqual({"group": "tool-mirrors-publish", "cancel-in-progress": False, "queue": "max"},
                          publish["concurrency"])
-        # One check group per head, and no check cancelled: no event can stop a check of the same
-        # head, and a late event for an older head lands in that head's group.
-        self.assertEqual({"group": "tool-mirrors-check-${{ github.event.pull_request.head.sha }}",
+        # One check group for each pull request and head, and no running check cancelled: no event
+        # stops a check of the same head, and a late event for an older head lands in its own group.
+        self.assertEqual({"group": "tool-mirrors-check-${{ github.event.pull_request.number }}-"
+                                   "${{ github.event.pull_request.head.sha }}",
                           "cancel-in-progress": False}, check["concurrency"])
         # Every step of both jobs runs: a step's `if` could switch off the fill or the check while
         # its job still starts.
@@ -590,6 +591,12 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(1, status, out)
         self.assertIn("not an http or https URL", err)
         self.assertNotIn("/from-config", Assets.seen)
+
+    def test_a_mirror_from_that_is_not_text_names_its_row(self):
+        self.row("number", b"x", 123)
+        status, out, err = self.publish("--check")
+        self.assertEqual(1, status, out)
+        self.assertIn("row number has mirror_from '123', not an http or https URL", err)
 
 
 if __name__ == "__main__":
