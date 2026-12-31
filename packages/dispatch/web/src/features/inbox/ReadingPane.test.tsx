@@ -15,9 +15,11 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
+  type AskSnoozeMark,
   answerAskAnswers,
   answerAskHandOns,
   answerAskSnoozes,
@@ -36,7 +38,6 @@ import type {
   Ask,
   AskAnchorArtifact,
   AskRead,
-  AskSnooze,
   Comment,
   DisplayTree,
   InboxRow,
@@ -71,6 +72,8 @@ import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstandin
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2753,7 +2756,7 @@ test("a question in no document is today's card", async () => {
 
 test("the head's Snooze writes through the list's snooze writes, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<AskSnooze>();
+  const held = Promise.withResolvers<AskSnoozeMark>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(() => held.promise);
   const { snoozesOut, view } = renderPane({ ask: issueAsk() });
 
@@ -3260,7 +3263,7 @@ test("a document that cannot be read falls back to the card, with Open page at t
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
     expect(openPage()).toBeDefined();
     expect(opened).toEqual([]);
-    expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rebuild this document/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -3414,7 +3417,7 @@ test("a document the editor is refused admission to leaves the column on the car
     expect(
       screen.queryByText(/Upload markdown to replace and repair this document/)
     ).not.toBeInTheDocument();
-    expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rebuild this document/)).not.toBeInTheDocument();
     expect(screen.queryByText(/This document is outside the Proof schema/)).not.toBeInTheDocument();
     expect(opened).toEqual([]);
   } finally {
@@ -3923,7 +3926,13 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     const nextCard = screen.getByTestId("ask-ask-y");
     expect(within(nextCard).queryByRole("alert")).toBeNull();
 
-    await user.click(within(nextCard).getByLabelText("Your answer"));
+    await user.pointer([
+      {
+        coords: { clientX: 300, clientY: 200 },
+        keys: "[MouseLeft]",
+        target: within(nextCard).getByLabelText("Your answer"),
+      },
+    ]);
     await user.paste("YAML");
     await user.click(within(nextCard).getByRole("button", { name: "Answer" }));
     await user.click(await within(nextCard).findByRole("button", { name: "Retry" }));

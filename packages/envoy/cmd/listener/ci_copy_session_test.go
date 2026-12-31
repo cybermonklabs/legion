@@ -29,34 +29,50 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+type ciCopyState struct {
+	name        string
+	expired     bool
+	unresolved  bool
+	denied      bool
+	forged      bool
+	sourceCheck bool
+}
+
 func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T) {
 	t.Parallel()
 	for _, grant := range []string{"unrestricted", "Listener", "ListenerHost", "Edge"} {
 		t.Run(grant, func(t *testing.T) {
-			for _, state := range []string{"retained copy", "expired copy", "unknown final proof", "denied final proof"} {
-				t.Run(state, func(t *testing.T) {
+			for _, state := range []ciCopyState{
+				{name: "retained copy"},
+				{name: "expired copy", expired: true},
+				{name: "unknown final proof", unresolved: true},
+				{name: "denied final proof", unresolved: true, denied: true},
+			} {
+				t.Run(state.name, func(t *testing.T) {
 					testCICopyReferenceResumeStream(t, grant, state)
 				})
 			}
 		})
 	}
-	for _, state := range []string{"forged copy", "forged copy with the rule off", "publisher copy with the rule on"} {
-		t.Run(state, func(t *testing.T) {
+	for _, state := range []ciCopyState{
+		{name: "forged copy", forged: true, sourceCheck: true},
+		{name: "forged copy with the rule off", forged: true},
+		{name: "publisher copy with the rule on", sourceCheck: true},
+		{name: "forged copy after an unknown final proof", unresolved: true, forged: true, sourceCheck: true},
+	} {
+		t.Run(state.name, func(t *testing.T) {
 			testCICopyReferenceResumeStream(t, "unrestricted", state)
 		})
 	}
 }
 
-func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
+func testCICopyReferenceResumeStream(t *testing.T, grant string, state ciCopyState) {
 	t.Helper()
-	expired := state == "expired copy"
-	unresolved := state == "unknown final proof" || state == "denied final proof"
-	forged := strings.HasPrefix(state, "forged copy")
-	sourceCheck := state == "forged copy" || state == "publisher copy with the rule on"
-	refused := forged && sourceCheck
+	expired, unresolved, forged := state.expired, state.unresolved, state.forged
+	refused := forged && state.sourceCheck
 	proofRequested := make(chan struct{}, 1)
 	var unreadable atomic.Bool
-	rig := newCICopyGrantRelayRigUnowned(t, grant, state == "denied final proof", sourceCheck, func(uri string) string {
+	rig := newCICopyGrantRelayRigUnowned(t, grant, state.denied, state.sourceCheck, func(uri string) string {
 		if !unresolved {
 			return uri
 		}
@@ -72,7 +88,7 @@ func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 				case proofRequested <- struct{}{}:
 				default:
 				}
-				if state == "unknown final proof" {
+				if !state.denied {
 					return []byte(`{"deleted_details":"invalid"}`), nil
 				}
 			}
@@ -174,18 +190,19 @@ func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 			t.Fatalf("the unresolved proof lost its notification reference: %v", err)
 		}
 		unreadable.Store(false)
-		retried := client.receive(t, 1)[0]
-		if retried.seq != refSeq || retried.item.Payload != body || retried.item.Topic != delivery.Topic {
-			t.Fatalf("the retained copy was not delivered after its read recovered: %+v", retried)
+		if !refused {
+			retried := client.receive(t, 1)[0]
+			if retried.seq != refSeq || retried.item.Payload != body || retried.item.Topic != delivery.Topic {
+				t.Fatalf("the retained copy was not delivered after its read recovered: %+v", retried)
+			}
 		}
 	}
-	if expired || refused {
-		requireSettledBefore(t, rig.consumers, follower, refSeq, receiptSeq)
-		rig.noneThroughMarker(t, client, follower)
-	} else {
+	if unresolved || !expired && !refused {
 		awaitAcked(t, rig.consumers, follower, receiptSeq)
+	} else {
+		requireSettledBefore(t, rig.consumers, follower, refSeq, receiptSeq)
 	}
-	if unresolved {
+	if expired || refused || unresolved {
 		rig.noneThroughMarker(t, client, follower)
 	}
 	rig.noneThroughMarker(t, other, wildcard)
@@ -801,11 +818,19 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 			if verdict := edgeFrameVerdict(repositories, []string{"CANONICAL"}, storedScope("ses_test", alias, got.Data)); verdict.action != framePass {
 				t.Fatalf("canonical project could not read the mapped alias: %+v", verdict)
 			}
-			for project, reads := range map[string]bool{"ALIAS": false, "CANONICAL": true} {
-				relays.repositories, relays.delivery = repositories, &sessionDelivery{}
-				relays.delivery.admissions.admit("ses_test", []string{project})
-				if _, verdict, err := relays.resolveCICopy(ctx, run, "stream", msg); err != nil || (verdict.action == framePass) != reads {
-					t.Fatalf("a session of project %s has the copy judged %+v err=%v, want resolved=%t", project, verdict, err, reads)
+			relays.repositories, relays.delivery = repositories, &sessionDelivery{}
+			relays.entries = &storedEntries{reading: true, through: storedMessagePlace{streamID: "notifications", seq: 7}}
+			for _, place := range []struct {
+				storedMessagePlace
+				ends bool
+			}{{storedMessagePlace{"notifications", 7}, true}, {storedMessagePlace{"notifications", 8}, false}, {storedMessagePlace{"copies", 7}, false}} {
+				msg.StreamSeq = place.seq
+				for project, reads := range map[string]bool{"ALIAS": false, "CANONICAL": true} {
+					relays.delivery.admissions.admitUnstored("ses_test", []string{project})()
+					if _, verdict, err := relays.resolveCICopy(ctx, run, place.streamID, msg); (verdict.action == framePass) != reads || (err == nil) != (reads || place.ends) {
+						t.Errorf("a session of project %s has the copy referenced at %+v judged %+v err=%v, want resolved=%t, and otherwise ended: %t",
+							project, place.storedMessagePlace, verdict, err, reads, place.ends)
+					}
 				}
 			}
 		})

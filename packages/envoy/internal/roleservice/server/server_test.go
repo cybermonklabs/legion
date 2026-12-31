@@ -121,19 +121,21 @@ func TestTheServiceIsReadyWhileItIsConnectedAndServesAgainAfterALoss(t *testing.
 	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, sendOf(t, "publish.after", named("INFRA"), nil)).Outcome)
 }
 
-func startCallout(t *testing.T, token string, entries ...string) *testnatscallout.Hub {
+func startCallout(t *testing.T, tokens map[string]string, options ...testnatscallout.Option) *testnatscallout.Hub {
 	t.Helper()
 	const account = "system:serviceaccount:example-ns:"
-	for i := range entries {
-		entries[i] += "=" + account + token
+	var entries []string
+	known := map[string]bool{}
+	for entry, token := range tokens {
+		entries, known[token] = append(entries, entry+"="+account+token), true
 	}
 	issued := time.Now()
 	return testnatscallout.Start(t, strings.Join(entries, " "), func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
-		if raw != token {
+		if !known[raw] {
 			return "", false, time.Time{}, time.Time{}, errors.New("unknown token")
 		}
 		return account + raw, false, issued, issued.Add(time.Hour), nil
-	})
+	}, options...)
 }
 
 // The auth service gives the end of a login by the hub's time, so its own clock does not matter.
@@ -271,7 +273,7 @@ func TestADaemonSendsOnlyWhereTheTrustedScopesNameIt(t *testing.T) {
 
 func TestTheServiceSignsInOnceItsTokenIsThereAndNamesTheStoreItMisses(t *testing.T) {
 	t.Parallel()
-	hub := startCallout(t, "service", "role-service/-/*", "role-storage/-/*")
+	hub := startCallout(t, map[string]string{"role-service/-/*": "service", "role-storage/-/*": "service"})
 	token := filepath.Join(t.TempDir(), "token")
 	base, _ := startServerAs(t, hub.URL(), token)
 	awaitReady(t, base, http.StatusServiceUnavailable)
@@ -379,6 +381,7 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	session := newSession(t, url, sender, named("INFRA"))
 	running := session.begin(t, sendOf(t, "publish.running", named("INFRA"), nil))
 	testwait.Receive(t, "the hand-over", listener.passes)
+	endpoint := shifts.on.Load().endpoint
 	stop()
 	awaitReady(t, base, http.StatusServiceUnavailable)
 	forged := encoded(t, sendOf(t, "publish.new", everyProject(), nil))
@@ -386,8 +389,8 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 		_, err := session.ask(t, forged)
 		return err, errors.Is(err, nats.ErrNoResponders)
 	})
+	waitsForSends(t, endpoint, ended)
 	require.Equal(t, nats.CONNECTED, conn.Status(), "the connection stays open while a send runs")
-	require.Empty(t, ended)
 	release()
 	require.Equal(t, native.RoleSendOutcomeDelivered, testwait.Receive(t, "the running send's answer", running).Outcome)
 	require.NoError(t, testwait.Receive(t, "the service to stop", ended))

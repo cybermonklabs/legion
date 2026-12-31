@@ -36,8 +36,6 @@ func (p *slowEnd) Ending(response acp.PromptResponse, failure error) journal.End
 	return p.Program.Ending(response, failure)
 }
 
-// savesTheEnd says whether the saver of a turn's end asks. The watch for the prompt asks the same with the
-// same words, so only the stack tells them apart.
 func savesTheEnd() bool {
 	callers := make([]uintptr, 32)
 	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers)])
@@ -237,6 +235,7 @@ func TestRunnerSaysHowManyTurnsTheJournalLacks(t *testing.T) {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
 				}
 				if tc.again {
+					synctest.Wait()
 					back()
 				}
 				tooMany := tc.turns > agentrun.UnsavedTurns

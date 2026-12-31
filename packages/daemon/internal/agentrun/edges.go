@@ -277,8 +277,8 @@ const StoppedNote = "The stop ended your background "
 // another millisecond: a conversation keeps no shorter time, so a message in the same millisecond can be
 // from the other side of the limit. More says that other blocks can follow. A zero Until sets no limit.
 //
-// With Seen, Shows gives only the places after which a request to the model came. The runner sets it for a
-// message that it put into a turn that ran, so only a program that takes such a message reads it.
+// With Seen, Shows gives only the places after which the model answered a request that had them. The answer to a
+// request that was sent before is none, and neither are the summary of a compaction and the row of a failure.
 type Sought struct {
 	ID     string
 	Blocks []acp.ContentBlock

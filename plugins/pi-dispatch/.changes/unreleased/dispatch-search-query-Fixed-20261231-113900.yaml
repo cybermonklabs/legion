@@ -1,0 +1,4 @@
+kind: Fixed
+body: The `using-dispatch` skill now shows the required `--query` flag of `dispatch search`.
+time: 2026-12-31T11:39:00Z
+custom:
