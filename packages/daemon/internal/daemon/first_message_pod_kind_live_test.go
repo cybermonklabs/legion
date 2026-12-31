@@ -192,7 +192,8 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	firstMessagePodInput(t, r, sessions, reviewer, reviewLaunch.Session, comment, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, reviewer, pod)
-	worktree, err := sandbox.WorkspaceDir(burstableLiveRepository, issue)
+	repository := ghrepo.MustParse(strings.ToLower(firstMessagePodRepository.name))
+	worktree, err := sandbox.WorkspaceDir(repository, issue)
 	if err != nil {
 		t.Fatalf("find the issue's worktree: %v", err)
 	}
