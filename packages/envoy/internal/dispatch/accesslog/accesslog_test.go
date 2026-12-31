@@ -1051,17 +1051,26 @@ func TestAFieldThatACallerWroteIsMaskedBeforeItIsCut(t *testing.T) {
 
 func TestTwoCallersWhoseIDsHoldACredentialsFormStayTwo(t *testing.T) {
 	for _, id := range []string{"ts" + "key-alice@example.org", "ts" + "key-bob@example.org"} {
-		var charged, proved, acting string
-		logged := capture(t)
-		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			NoteBrokerToken(r.Context(), "ada@example.com", id, id)
-			NoteActingSession(r.Context(), id)
-			charged, proved, acting = ChargedSession(r.Context()), ProvedSession(r.Context()), ActingSession(r.Context())
-		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-		if charged != id || proved != id || acting != id {
-			t.Errorf("the request of the session %s is charged to %q, proved by %q and acts for %q, want its own id", id, charged, proved, acting)
+		for _, sender := range []struct {
+			name   string
+			note   func(ctx context.Context)
+			proved string
+		}{
+			{"a broker token", func(ctx context.Context) { NoteBrokerToken(ctx, "ada@example.com", id, id) }, id},
+			{"the shared token", func(ctx context.Context) { Note(ctx, KindSharedToken, "") }, ""},
+		} {
+			var charged, proved, acting string
+			logged := capture(t)
+			Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				sender.note(r.Context())
+				NoteActingSession(r.Context(), id)
+				charged, proved, acting = ChargedSession(r.Context()), ProvedSession(r.Context()), ActingSession(r.Context())
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			if charged != id || proved != sender.proved || acting != id {
+				t.Errorf("the request of the session %s by %s is charged to %q, proved by %q and acts for %q, want its own id", id, sender.name, charged, proved, acting)
+			}
+			carries(t, line(t, logged), `caller=`+credentialform.Mark+`@example.org`)
 		}
-		carries(t, line(t, logged), `caller=`+credentialform.Mark+`@example.org`)
 		for name, caller := range map[string]callerFacts{
 			"a person": {kind: KindUser, id: id}, "a session": {kind: KindSession, id: id}, "a token": {kind: KindToken, tokenID: id},
 			"a session that a token acts for": {kind: KindToken, actingSession: id}, "an address": {},
@@ -1076,22 +1085,40 @@ func TestTwoCallersWhoseIDsHoldACredentialsFormStayTwo(t *testing.T) {
 	}
 }
 
-func TestTheRequestLineShowsWhatClipShownKeeps(t *testing.T) {
+func TestAClipEndsAtACharacter(t *testing.T) {
+	t.Parallel()
 	split := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300)
 	for name, clip := range map[string]func(string) string{"ClipID": ClipID, "ClipShown": ClipShown} {
 		if got, want := clip(split), split[:fieldBytes-1]; got != want {
 			t.Errorf("%s of a text with a character across byte %d = %q, want its first %d bytes", name, fieldBytes, got, fieldBytes-1)
 		}
 	}
+}
+
+func TestEachFieldThatACallerWritesIsMaskedBeforeItsCut(t *testing.T) {
 	sent := acrossTheCut(t)
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Method, request.URL.Path, request.Host, request.RemoteAddr = sent, "/"+sent, sent, sent
+	for _, header := range []string{"User-Agent", "X-Forwarded-For", contracts.DispatchWebBuildHeader} {
+		request.Header.Set(header, sent)
+	}
 	logged := capture(t)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
-	request.Header.Set("User-Agent", sent)
-	request.RemoteAddr = sent
-	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Note(r.Context(), KindSession, sent)
+		NoteRefusal(w, sent)
+		Member(r, "/member", r.URL.EscapedPath(), http.StatusInternalServerError, 0, 0)
 	}), nil).ServeHTTP(httptest.NewRecorder(), request)
-	carries(t, line(t, logged), `user_agent=`+ClipShown(sent), `caller=`+ClipShown(sent), `peer=`+ClipShown(sent))
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 2 {
+		t.Fatalf("want the member's line and the request's, got %d lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	both := []string{"caller", "host", "address", "peer", "user_agent"}
+	for i, fields := range [][]string{both, append(slices.Clone(both), "method", "web_build", "code")} {
+		carries(t, lines[i], "path="+ClipShown(request.URL.EscapedPath()))
+		for _, field := range fields {
+			carries(t, lines[i], field+"="+ClipShown(sent))
+		}
+	}
 }
 
 func acrossTheCut(t *testing.T) string {
