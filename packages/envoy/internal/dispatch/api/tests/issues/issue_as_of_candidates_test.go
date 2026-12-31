@@ -862,7 +862,7 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 	t.Logf("before the noise the database holds %d issues and %d events", issues, events)
 	rig.measure(beforeTheNoise)
 
-	noiseIssues, noiseEvents := int(10*issues), int(10*events)
+	noiseIssues, noiseEvents := int(10*issues)-1, int(10*events)
 	otherProjects, otherTrees := noiseIssues/3, noiseIssues/3
 	createdUnder := (noiseIssues - otherProjects - otherTrees) / 2
 	movedUnder := noiseIssues - otherProjects - otherTrees - createdUnder
