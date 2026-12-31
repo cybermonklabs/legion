@@ -339,6 +339,7 @@ go_library(
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/fold",
@@ -1494,6 +1495,7 @@ go_test(
         "role_frame_test.go",
         "role_give_back_private_test.go",
         "role_grant_deadline_test.go",
+        "role_grant_guard_pods_test.go",
         "role_grant_guard_test.go",
         "role_guard_remote_work_test.go",
         "role_handoff_copy_behind_test.go",
@@ -1802,6 +1804,8 @@ go_test(
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
@@ -1977,11 +1981,13 @@ go_tagged_test(
     name = "listener_serverchange_test",
     size = "medium",
     of = "listener_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
     deadline = 150,
     services = [],
     tag = "serverchange",
-    tags = [],
+    tags = [
+        "cpu:1",
+        "resources:memory:512",
+    ],
 )
 
 # A time limit of a few seconds, or a slow link beside one, decides these groups' cases, so each runs alone.

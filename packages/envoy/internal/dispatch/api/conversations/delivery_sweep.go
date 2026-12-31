@@ -294,6 +294,8 @@ type settlementTx struct {
 	cutoff apiMoveCore.SweepCutoff
 }
 
+func (t *settlementTx) Unwrapped() pgx.Tx { return t.Tx }
+
 func (t *settlementTx) before(ctx context.Context) error {
 	left := t.cutoff.At.Sub(t.cutoff.Clock.Now())
 	if left <= 0 || ctx.Err() != nil {
