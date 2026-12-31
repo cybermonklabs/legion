@@ -465,7 +465,7 @@ var (
 	replayFrameReport  = regexp.MustCompile(`^(?:    )*--- (PASS|FAIL|SKIP): (\S+) \(([0-9]+\.[0-9]+s)\)$`)
 	replayApplied      = regexp.MustCompile(`^` + regexp.QuoteMeta(replayMarker) + `[1-9][0-9]*$`)
 	replayTemplate     = regexp.MustCompile(`^testdb: migrated template legion_(?:store|record)_test in (?:(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+(?:\.[0-9]{1,3})?s|[0-9]+ms)$`)
-	replayStoreLog     = regexp.MustCompile(`^([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (?:` + strings.Join(replayQuoted(replayStoreRecords), "|") + `)(?: |$)`)
+	replayStoreLog     = regexp.MustCompile(`^([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (?:` + strings.Join(replayQuoted(replayStoreRecords), "|") + `)(?: [A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|[^\s"=]+))*$`)
 	replayIdentifier   = regexp.MustCompile(`[A-Za-z0-9_$]+`)
 	replayTraceSummary = regexp.MustCompile(`^sqlcheck: (?:no statement was sent under a tree scope, so this binary's tests checked none` +
 		`|[0-9]+ statements sent under a tree scope; [0-9]+ of them the daemon's reads of tree state across the project, or not classed)$`)
@@ -485,6 +485,7 @@ var replayStoreRecords = []string{
 	"ERROR legion: second pooled connection requested while one is held",
 	"WARN legion: a session's connection could not be given back clean, so it is closed and not returned to the pool",
 	"WARN legion: a write transaction committed with no write statement; open it read-only",
+	"WARN tree lock: retrying transaction",
 }
 
 func replayQuoted(texts []string) []string {
@@ -526,6 +527,11 @@ func (test *replayCase) finish(databases map[string]bool) {
 }
 
 func (test *replayCase) classify(line, kind string, databases map[string]bool) {
+	if test.name != "" && (test.crashed || kind != "frame" && (strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: "))) {
+		test.crashed = true
+		test.lines = append(test.lines, line)
+		return
+	}
 	switch {
 	case kind == "frame" && test.name == "":
 		if line == "PASS" || line == "FAIL" {
@@ -562,14 +568,8 @@ func (test *replayCase) classify(line, kind string, databases map[string]bool) {
 			return
 		}
 	}
-	if test.name != "" && kind != "frame" {
-		switch {
-		case strings.HasPrefix(line, "panic: "), strings.HasPrefix(line, "fatal error: "):
-			test.crashed = true
-		case test.crashed, strings.HasPrefix(line, "    "):
-		default:
-			test.unplaced = append(test.unplaced, line)
-		}
+	if test.name != "" && kind != "frame" && !strings.HasPrefix(line, "    ") {
+		test.unplaced = append(test.unplaced, line)
 	}
 	test.lines = append(test.lines, line)
 }
