@@ -65,7 +65,7 @@ func (o *GitHubReadiness) KeepLastConflict(held *GitHubReadiness) {
 			o.LastConflict, o.UnknownSince, o.ConflictUnanswered = held.LastConflict, held.UnknownSince, held.ConflictUnanswered
 		}
 	}
-	if !read {
+	if !read && o.ReadAt.IsZero() {
 		return
 	}
 	if o.UnknownSince.IsZero() {

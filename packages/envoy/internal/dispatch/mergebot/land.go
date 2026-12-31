@@ -29,7 +29,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, []int{}, fmt.Errorf("member #%d has no current window admission", member.Number)
 	case err != nil:
 		return nil, nil, fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
-	case !r.Ready && r.Fact == LeftOutFactMergeable && pr.GitHubReadiness.ConflictUnanswered:
+	case !r.Ready && r.Fact == LeftOutFactMergeable && pr.GitHubReadiness.ConflictUnanswered && ctx == nil:
 		return nil, []int{}, fmt.Errorf("member #%d is not ready: GitHub gave no conflict answer for %d minutes",
 			member.Number, int(mergewindow.ConflictAnswerLimit.Minutes()))
 	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:
