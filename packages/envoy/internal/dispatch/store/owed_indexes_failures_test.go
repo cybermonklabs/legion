@@ -103,6 +103,50 @@ func TestAUniqueBuildOverSharedKeysFailsForGoodAndDropsItsIndex(t *testing.T) {
 	}
 }
 
+func TestAFailedBuildsDropWaitsForABuildWhoseProgressTheJobCannotRead(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, _ := owedStore(t, map[string]string{
+		"0001_u.up.sql": `create table u (k integer); insert into u select generate_series(1, 4000); insert into u values (1);
+create function ib_slow(k integer) returns integer language plpgsql immutable as $$ begin perform pg_sleep(0.005); return k; end $$;`,
+		"0002_u_k.up.sql": "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists u_k on u (k);",
+	})
+	_, login := owedJobLogin(t, database, "grant usage, create on schema public to %[1]s; grant select on public.schema_migrations to %[1]s; grant %[1]s to current_user with inherit true, set true; alter table u owner to %[1]s")
+	job := storeWithPool(t, login.String(), func(*pgxpool.Config) {})
+	job.migrations = database.migrations
+	builder := connectForTest(t, ctx, database)
+	var other int32
+	var done <-chan error
+	var left uint32
+	job.afterOwedBuildFailure = func(context.Context, IndexName) {
+		left, _, _ = indexValidity(t, database, "u_k")
+		done = startStatement(t, builder, database, "create index concurrently u_other on u (ib_slow(k))")
+		other = waitForBuild(t, database, "u", "building index: scanning table")
+		var unread bool
+		if err := job.Pool.QueryRow(ctx, "select relid is null from pg_stat_progress_create_index where pid = $1", other).Scan(&unread); err != nil || !unread {
+			t.Fatalf("the job reads the table of the build of pid %d: %t (%v); want a progress row without its table", other, !unread, err)
+		}
+	}
+	_, err := job.BuildOwedIndexes(ctx, nil, nil)
+	job.afterOwedBuildFailure = nil
+	requireFailure(t, err, IndexName{"public", "u_k"}, "public.u")
+	if now, valid, found := indexValidity(t, database, "u_k"); left == 0 || !found || valid || now != left {
+		t.Errorf("u_k is oid %d, found %t, valid %t once the failed call answered beside the build of pid %d; want the INVALID index %d standing", now, found, valid, other, left)
+	}
+	if _, err := database.Pool.Exec(ctx, "select pg_cancel_backend($1)", other); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the other build to end", done); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Errorf("the other build answered %v, want 57014", err)
+	}
+	if built, err := job.BuildOwedIndexes(ctx, func(index IndexName) bool { return index == IndexName{"public", "u_k"} }, nil); err != nil || len(built) != 0 {
+		t.Fatalf("the call left alone once the other build ended answered %q, %v; want nothing built and nil", built, err)
+	}
+	if _, _, found := indexValidity(t, database, "u_k"); found {
+		t.Error("u_k stands once the other build ended, want its INVALID index dropped")
+	}
+}
+
 func TestTheJobBuildsTheEditedTextOfAMarkedBuildOnlyWhileItsIndexIsNotValid(t *testing.T) {
 	t.Parallel()
 	const file, first = "0002_u_k.up.sql", "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists u_k on u (k);"
