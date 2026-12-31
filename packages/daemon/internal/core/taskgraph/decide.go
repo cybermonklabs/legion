@@ -55,8 +55,8 @@ type Slot struct {
 	Checking bool
 	// RetroWorker says the slot's claim is the agent of an open retro after the close of the issue. A closed
 	// issue keeps such a slot, and the process its launch runs, until that retro ends: the retro still uses the
-	// claim's session, as workflow's checkClosed spares that claim (retroHoldsCheck). Nothing starts the slot
-	// again for the retro.
+	// claim's session, as workflow's close spares the agent of each open retro (keptRetroAgents). Nothing starts
+	// the slot again for the retro.
 	RetroWorker bool
 }
 

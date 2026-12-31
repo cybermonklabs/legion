@@ -57,12 +57,15 @@ type closedTaskWorkers struct {
 // (taskgraph.Slot.Checking) and the retro ends (taskgraph.Slot.RetroWorker): the checking session stays live and
 // reachable between looks after its issue closes ("The production check" in
 // docs/site/src/content/docs/legion/concepts.md), and a retro after the close still uses its agent's session, as
-// workflow's checkClosed spares a check's worker that a retro works (retroHoldsCheck). The claims are those the
-// linger and the grant route keep (record.LingerCheckWorkers, record.LingerRetroAgents). Only a launch of the
-// slot's current attempt counts: an ended launch of an earlier attempt names no process that a release of the
-// slot would end. A stop of the issue keeps none, as the grant route keeps none (api.lingerKeeps). Nor does a
-// done root without its legion label: the label's removal is a stop (R36) that no stop record carries for a
-// closed issue, so the current label decides, as taskGraphInputs stops an open issue Legion no longer manages.
+// workflow's close spares the agent of each open retro (keptRetroAgents). The claims are those the linger and
+// the grant route keep (record.LingerCheckWorkers, record.LingerRetroAgents). Only a launch of the slot's current
+// attempt counts: an ended launch of an earlier attempt names no process that a release of the slot would end.
+// A stop of the issue keeps none. For a check's worker the grant route keeps none either (api.lingerKeeps). For
+// a retro's agent the keep is narrower than workflow's: stopMembers spares that agent and the grant route still
+// keeps it under a stop, but a person's stop ends the issue's work, so the reconcile releases the task and ends
+// the session that retro uses. Nor does a done root without its legion label keep one: the label's removal is a
+// stop (R36) that no stop record carries for a closed issue, so the current label decides, as taskGraphInputs
+// stops an open issue Legion no longer manages.
 func (w *workflowRuntime) closedTaskCheckers(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) (closedTaskWorkers, error) {
 	if snapshot.Status != record.DoneStatus || team == "" || !snapshot.Labeled && snapshot.Parent == nil {
 		return closedTaskWorkers{}, nil
