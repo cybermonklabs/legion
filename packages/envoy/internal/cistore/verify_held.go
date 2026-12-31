@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -72,7 +73,8 @@ func (p VerifyPlace) At() time.Time {
 // by its write, with no read. Current requests' records are refreshed, unknown first and then least
 // recently refreshed first, in request order for ties, within one shared RecordWait. Successful
 // refreshes advance a process-local ordinal, so later batches reach the unread tail even when
-// clock values tie. A read failure ends the reads; a record that does not decode is passed over.
+// clock values tie. A read failure ends the reads; a record that does not decode, or that the
+// stream's leader lists and cannot read, is passed over, since it stays first among the unread.
 // Each request not refreshed keeps its last known place, or its write where nothing is known.
 // The result retains input order, and the error is the first read or decoding failure.
 func (w *Writer) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]VerifyPlace, error) {
@@ -106,9 +108,12 @@ func (w *Writer) VerifyPlaces(ctx context.Context, requests []contracts.CIVerify
 		request := requests[next.index]
 		record := next.key[len(verifyKeyPrefix)+1:]
 		learned := verifyHold{revision: request.Revision, stream: request.Stream}
-		entry, err := kv.GetFromLeader(read, record)
+		entry, err := kv.GetListedFromLeader(read, record)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			failed = cmp.Or(failed, err)
+			continue
 		case err != nil:
 			failed = cmp.Or(failed, err)
 			return places, failed

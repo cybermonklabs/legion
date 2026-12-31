@@ -261,16 +261,19 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
       })
     );
 
-    test.each(["older build", "unavailable"] as const)(
-      `${name} waits out an outage (%s) with its delivery open, and is stored once with no notice`,
-      (outage) =>
+    test.each([
+      ["older build", 9],
+      ["unavailable", 12],
+    ] as const)(
+      `${name} waits out an outage (%s, %i minutes) with its delivery open, and is stored once with no notice`,
+      (outage, minutes) =>
         inRow(async () => {
           const standIn = directReplyStandIn(() => outage, COMMAND);
           const session = await boot(`outage-${outage}-${said.body}`, standIn);
 
           await onPassClock(async (clock) => {
             const inbox = session.relay(9, frame);
-            await clock.steps(12 * MINUTE, 1_000);
+            await clock.steps(minutes * MINUTE, 1_000);
             expect(session.replies(inbox)).toContain("progress");
             expect(session.replies(inbox)).not.toContain("nak");
 
@@ -290,12 +293,16 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         })()
     );
 
-    test.each(["not signed in", "proxy refused"] as const)(
-      `${name} that waits for the session's sign-in (%s) is told once, after ten minutes, and is stored by itself`,
-      (refusal) =>
+    test.each([
+      ["not signed in", "The sign-in of this session is not accepted"],
+      ["proxy refused", "The sign-in of this session is not accepted"],
+      ["older build", "An older build of Dispatch is running"],
+    ] as const)(
+      `${name} that Dispatch cannot take yet (%s) is told once, after ten minutes, and is stored by itself`,
+      (refusal, reason) =>
         inRow(async () => {
           const standIn = directReplyStandIn(() => refusal, COMMAND);
-          const session = await boot(`sign-in-${refusal}-${said.body}`, standIn);
+          const session = await boot(`waits-${refusal}-${said.body}`, standIn);
 
           await onPassClock(async (clock) => {
             const inbox = session.relay(9, frame);
@@ -316,7 +323,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
             expect(standIn.tries.at(-1)).toMatchObject(said);
             const [notice, ...others] = notices(session);
             expect(others).toEqual([]);
-            expect(notice?.content).toStartWith("The sign-in of this session is not accepted");
+            expect(notice?.content).toStartWith(reason);
             expect(notice?.content).toContain(DIRECT_POST);
             expect(notice?.content).toContain(said.body);
           });
@@ -375,7 +382,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         await clock.wait("the relay's done", () => session.replies(inbox).includes("done"));
 
         expect(ran).toBe(0);
-        expect(standIn.tries.at(-1)?.body).toContain("The result is unknown");
+        expect(standIn.tries.at(-1)?.body).toContain("Ask the session first");
         expect([...notices(ended), ...notices(session)]).toEqual([]);
       });
     })
@@ -432,7 +439,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         const inbox = session.relay(9, COMMAND_POST, { delivered: 2 });
         await clock.wait("the relay's done", () => session.replies(inbox).includes("done"));
 
-        expect(standIn.tries.at(-1)?.body).toContain("The result is unknown");
+        expect(standIn.tries.at(-1)?.body).toContain("Ask the session first");
       });
     })
   );

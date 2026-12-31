@@ -29,6 +29,11 @@ type branchFixture struct {
 
 func newBranchFixture(t *testing.T) *branchFixture {
 	t.Helper()
+	return newBranchFixtureOf(t, "sha1")
+}
+
+func newBranchFixtureOf(t *testing.T, format string) *branchFixture {
+	t.Helper()
 	root := t.TempDir()
 	located, err := Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "ACME-1")
 	if err != nil {
@@ -45,8 +50,8 @@ func newBranchFixture(t *testing.T) *branchFixture {
 		}
 	}
 	f.run = fixturegit.Isolated(t, f.home)
-	f.run.Run(root, fixturegit.InitBare(f.remote, "main")...)
-	f.run.Run(root, fixturegit.InitWorkTree(f.seed, "main")...)
+	f.run.Run(root, "git", "init", "--quiet", "--bare", "--object-format="+format, "--initial-branch=main", f.remote)
+	f.run.Run(root, "git", "init", "--quiet", "--object-format="+format, "--initial-branch=main", f.seed)
 	f.writeIn(f.seed, "base.txt")
 	f.git("add", "-A")
 	f.git("commit", "--quiet", "-m", "base")
@@ -143,7 +148,16 @@ func (f *branchFixture) writeIn(dir, name string) {
 
 func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	t.Parallel()
-	f := newBranchFixture(t)
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			checkStartAtMovedBranch(t, newBranchFixtureOf(t, format))
+		})
+	}
+}
+
+func checkStartAtMovedBranch(t *testing.T, f *branchFixture) {
+	t.Helper()
 	old := f.workingCopy()
 	merged := f.squashMerge()
 

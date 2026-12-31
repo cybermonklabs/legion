@@ -21,3 +21,9 @@ test("an accepted proposal reads accepted, a waiting one proposed, a replaced on
     )
   ).toEqual(["accepted", "proposed", "overtaken", ""]);
 });
+
+test("a row that was rejected, withdrawn or deleted reads that word, whatever its kind", () => {
+  expect(
+    (["rejected", "withdrawn", "deleted"] as const).map((state) => stateWord("post", state))
+  ).toEqual(["rejected", "withdrawn", "deleted"]);
+});

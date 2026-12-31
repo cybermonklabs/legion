@@ -1,4 +1,9 @@
-"""Route mixed pull requests and check their exact test lists against the native selection."""
+"""Route mixed pull requests and check their exact test lists against the native selection.
+
+A control of the listener compiles and links its own copy of a large test binary, so together they
+take a part of their own. The list of required tests gives labels and no rule class, so a name tells
+a control there. The plan has no list and no file contents: it sees the patches that controls apply.
+"""
 
 import json
 import os
@@ -18,7 +23,9 @@ HOLD = INFRA + '/writerhold'
 API = ENVOY + '/internal/dispatch/api'
 BUS = ENVOY + '/internal/bus'
 TELEMETRY = ENVOY + '/internal/dispatch/telemetry'
-PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'other'}
+CONTROLS = f'//{PROGRAMS}/listener:control_'
+CONTROL_PATCHES = PROGRAMS + '/listener/faults/'
+PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'controls', 'other'}
 
 
 def inside(package, root):
@@ -57,6 +64,12 @@ def plan(packages):
             return ['tools', 'other']
         if dispatch and {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'api', 'other']
+        if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
+            return ['programs', 'other']
+        if plugins and {'', 'scripts', CLIENT, BUS} <= packages:
+            return ['plugins', 'other']
+        if {'', 'packages/daemon/internal/daemon', INFRA + '/gcp'} <= packages:
+            return ['tools', 'other']
         return []
     parts = []
     if WEB in packages:
@@ -87,8 +100,10 @@ def plan(packages):
     return parts + ['other'] if parts else []
 
 
-def assign(label, parts, *, separate_listener, share_tools):
+def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
     package = label[2:].partition(':')[0]
+    if listener_on_tools and package == PROGRAMS + '/listener':
+        return 'tools'
     if separate_listener and package == PROGRAMS + '/listener':
         return 'api' if 'api' in parts else 'vets'
     if package in {'', 'scripts'} and set(parts) == {
@@ -102,6 +117,9 @@ def assign(label, parts, *, separate_listener, share_tools):
         return 'vets'
     if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
         return 'events'
+    if 'client' in parts and 'events' in parts and (
+            inside(package, ENVOY + '/loadtest') or inside(package, ENVOY + '/internal/dispatch/store')):
+        return 'client'
     for name, root in [('web', WEB), ('scripts', SCRIPTS), ('writer', HOLD), ('infra', INFRA),
                        ('client', CLIENT), ('programs', PROGRAMS), ('api', API)]:
         if name in parts and inside(package, root):
@@ -128,23 +146,34 @@ def divide(labels, parts):
         sys.exit('Duplicate target in the required selection.')
     separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
+    rest = [name for name in parts if name != 'controls']
+    listener_on_tools = (set(rest) == {'tools', 'other'} and
+                         {CLIENT, BUS, API} <= {label[2:].partition(':')[0] for label in labels})
     buckets = {name: [] for name in parts}
-    share_tools = (set(parts) == {'layout', 'web', 'scripts', 'tools', 'other'} and
+    share_tools = (set(rest) == {'layout', 'web', 'scripts', 'tools', 'other'} and
                    any(label.startswith('//tests/models:') for label in labels))
     for label in labels:
         match = re.fullmatch(r'//([a-zA-Z0-9_./+-]*):([^\s:*]+)', label)
         if (not match or '...' in match[1] or match[2] in ('all', 'all-targets') or
                 any(segment in ('', '.', '..') for segment in match[1].split('/') if match[1])):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
-        part = assign(label, parts, separate_listener=separate_listener, share_tools=share_tools)
+        if 'controls' in parts and label.startswith(CONTROLS):
+            part = 'controls'
+        else:
+            part = assign(label, rest, separate_listener=separate_listener, listener_on_tools=listener_on_tools,
+                          share_tools=share_tools)
         buckets[part].append(label)
     return buckets
 
 
 def planned_parts(base, head):
     selector = runpy.run_path(str(Path(__file__).with_name('ci-required.py')))
-    _, packages, modules, _, _ = selector['owners'](base, head)
-    return plan(packages | modules)
+    _, packages, modules, _, paths = selector['owners'](base, head)
+    parts = plan(packages | modules)
+    if PROGRAMS + '/listener' in packages and any(
+            path.startswith(CONTROL_PATCHES) and path.endswith('.patch') for path in paths):
+        return [*parts[:-1], 'controls', 'other']
+    return parts
 
 
 def receipt(name, labels):

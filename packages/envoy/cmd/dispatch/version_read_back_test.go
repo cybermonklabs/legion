@@ -484,22 +484,32 @@ func (m versionManifest) differences(reading versionManifest, builds readingBuil
 	return lines, additions
 }
 
-// v42.2.0 predates the repo field on results checks. Compare its historical
-// answers without the marker for that field, not without the entire header.
-func (m versionManifest) withCompatibleResultsAbsentMarker(previous string, reading versionManifest) versionManifest {
-	const release = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+const releaseV42_2_0 = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+
+// Each marker names a member that its read gained. A release without the member does not name it in
+// Dispatch-As-Of-Absent, so the comparison leaves the marker out, and never the entire header. An
+// entry with a release stands beside that release alone. With none, the builds' own live answers say
+// whether the member is new: the entry stands beside every release without it, and does nothing
+// beside the first release that has it.
+var newAbsentMarkers = map[string]struct{ release, marker string }{
+	"GET /api/v1/issues/{key}":         {marker: "/conversation_nodes"},
+	"GET /api/v1/issues/{key}/results": {releaseV42_2_0, "/checks/*/repo"},
+}
+
+func (m versionManifest) withoutNewAbsentMarkers(previous string, reading versionManifest) versionManifest {
 	const header = "Dispatch-As-Of-Absent"
-	const marker = "/checks/*/repo"
-	if previous != release {
-		return reading
-	}
 	cloned := false
 	for _, read := range m.reads {
-		if read.route != "GET /api/v1/issues/{key}/results" {
+		added, listed := newAbsentMarkers[read.route]
+		if !listed || added.release != "" && added.release != previous {
 			continue
 		}
 		target, err := url.ParseRequestURI(read.target)
 		if err != nil || target.Query().Get("as_of") == "" {
+			continue
+		}
+		live := versionRead{target: target.Path, trees: read.trees}.key()
+		if added.release == "" && !gainedMember(m.answers[live], reading.answers[live], added.marker) {
 			continue
 		}
 		key := read.key()
@@ -512,8 +522,8 @@ func (m versionManifest) withCompatibleResultsAbsentMarker(previous string, read
 			continue
 		}
 		known, observed := strings.Split(want[0], ","), strings.Split(got[0], ",")
-		at := slices.Index(observed, marker)
-		if at < 0 || slices.Contains(known, marker) || !slices.Equal(slices.Delete(observed, at, at+1), known) {
+		at := slices.Index(observed, added.marker)
+		if at < 0 || slices.Contains(known, added.marker) || !slices.Equal(slices.Delete(observed, at, at+1), known) {
 			continue
 		}
 		if !cloned {
@@ -527,37 +537,98 @@ func (m versionManifest) withCompatibleResultsAbsentMarker(previous string, read
 	return reading
 }
 
-func TestPreviousResultsComparisonAllowsOnlyTheNewRepoAbsentMarker(t *testing.T) {
-	const previous = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+// gainedMember says whether the second of two live answers has the top-level member a marker names and the
+// first does not. An answer that cannot say so is no evidence, so nothing is gained.
+func gainedMember(before, after versionAnswer, marker string) bool {
+	had, answered := before.holds(marker)
+	if !answered || had {
+		return false
+	}
+	has, answered := after.holds(marker)
+	return answered && has
+}
+
+// holds says whether an answer has the top-level member a marker names, and whether it is an
+// answer that can say so.
+func (a versionAnswer) holds(marker string) (held, answered bool) {
+	var members map[string]json.RawMessage
+	if a.status != http.StatusOK || json.Unmarshal(a.body, &members) != nil || members == nil {
+		return false, false
+	}
+	_, held = members[strings.TrimPrefix(marker, "/")]
+	return held, true
+}
+
+func TestPreviousComparisonAllowsOnlyTheMarkerOfANewMember(t *testing.T) {
 	const header = "Dispatch-As-Of-Absent"
-	const known = "/checks/*/pass_stands,/checks/*/sha256"
-	const added = "/checks/*/pass_stands,/checks/*/repo,/checks/*/sha256"
-	const body = `{"checks":[{"name":"go"}]}`
+	const at = "?as_of=2026-12-01"
+	const other = "ffffffffffffffffffffffffffffffffffffffff"
+	const known = "/design_gates,/referenced_by_count"
+	const added = "/conversation_nodes,/design_gates,/referenced_by_count"
+	const knownOfResults = "/checks/*/pass_stands,/checks/*/sha256"
+	const addedOfResults = "/checks/*/pass_stands,/checks/*/repo,/checks/*/sha256"
+	const body = `{"key":"KEEP-1"}`
+	const without, with = `{"key":"KEEP-1","design_gates":[]}`, `{"key":"KEEP-1","design_gates":[],"conversation_nodes":false}`
+	const refused, unread = "refused", "unread"
 	for _, row := range []struct {
-		name, commit, route, query, old, current, currentBody string
-		equal                                                 bool
+		name, previous, route, query, old, current, currentBody, oldLive, currentLive string
+		equal                                                                         bool
 	}{
-		{"new marker", previous, "/results", "?as_of=2026-12-01", known, added, body, true},
-		{"known marker removed", previous, "/results", "?as_of=2026-12-01", known, "/checks/*/repo,/checks/*/sha256", body, false},
-		{"unrelated marker added", previous, "/results", "?as_of=2026-12-01", known, added + ",/unrelated", body, false},
-		{"duplicate new marker", previous, "/results", "?as_of=2026-12-01", known, added + ",/checks/*/repo", body, false},
-		{"marker was already known", previous, "/results", "?as_of=2026-12-01", added, known, body, false},
-		{"no historical cut", previous, "/results", "", known, added, body, false},
-		{"different build", strings.Repeat("f", 40), "/results", "?as_of=2026-12-01", known, added, body, false},
-		{"different route", previous, "/checks", "?as_of=2026-12-01", known, added, body, false},
-		{"changed old body", previous, "/results", "?as_of=2026-12-01", known, added, `{"checks":[{"name":"changed"}]}`, false},
+		{"new member", other, "", at, known, added, body, without, with, true},
+		{"unrelated marker added", other, "", at, known, added + ",/unrelated", body, without, with, false},
+		{"known marker removed", other, "", at, known, "/conversation_nodes,/design_gates", body, without, with, false},
+		{"duplicate new marker", other, "", at, known, added + ",/conversation_nodes", body, without, with, false},
+		{"marker was already known", other, "", at, added, known, body, without, with, false},
+		{"changed old body", other, "", at, known, added, `{"key":"KEEP-2"}`, without, with, false},
+		{"no historical cut", other, "", "?trees=1", known, added, body, without, with, false},
+		{"different route", other, "/results", at, known, added, body, without, with, false},
+		{"the previous build has the member", other, "", at, known, added, body, with, with, false},
+		{"the current build does not have it", other, "", at, known, added, body, without, without, false},
+		{"the previous build refused the live read", other, "", at, known, added, body, refused, with, false},
+		{"the current build refused the live read", other, "", at, known, added, body, without, refused, false},
+		{"the previous build's live read is null", other, "", at, known, added, body, "null", with, false},
+		{"the previous build's live read is missing", other, "", at, known, added, body, unread, with, false},
+		{"the current build's live read is missing", other, "", at, known, added, body, without, unread, false},
+		{"results: new marker", releaseV42_2_0, "/results", at, knownOfResults, addedOfResults, body, unread, unread, true},
+		{"results: another release", other, "/results", at, knownOfResults, addedOfResults, body, without, with, false},
+		{"results: unrelated marker added", releaseV42_2_0, "/results", at, knownOfResults, addedOfResults + ",/unrelated", body, unread, unread, false},
+		{"results: no historical cut", releaseV42_2_0, "/results", "?trees=1", knownOfResults, addedOfResults, body, unread, unread, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			read := versionRead{route: "GET /api/v1/issues/{key}" + row.route,
-				target: "/api/v1/issues/KEEP-1" + row.route + row.query}
-			answer := func(absent, text string) versionAnswer {
-				h := http.Header{"Content-Type": {"application/json"}}
-				h.Set(header, absent)
-				return versionAnswer{status: http.StatusOK, header: h, body: []byte(text)}
+			const issue = "/api/v1/issues/KEEP-1"
+			route := "GET /api/v1/issues/{key}" + row.route
+			read := versionRead{route: route, target: issue + row.route + row.query, trees: true}
+			live := versionRead{route: route, target: issue + row.route, trees: true}
+			otherTrees := versionRead{route: route, target: live.target}
+			otherIssue := versionRead{route: route, target: "/api/v1/issues/KEEP-2" + row.route, trees: true}
+			answers := func(absent, text, liveText, decoy string) versionManifest {
+				reads := []versionRead{read, otherTrees, otherIssue}
+				if liveText != unread {
+					reads = append(reads, live)
+				}
+				return readEvery(reads, func(r versionRead) versionAnswer {
+					h := http.Header{"Content-Type": {"application/json"}}
+					switch {
+					case r == read:
+						h.Set(header, absent)
+						return versionAnswer{status: http.StatusOK, header: h, body: []byte(text)}
+					case r != live:
+						return versionAnswer{status: http.StatusOK, header: h, body: []byte(decoy)}
+					case liveText == refused:
+						return versionAnswer{status: http.StatusInternalServerError, header: h}
+					default:
+						return versionAnswer{status: http.StatusOK, header: h, body: []byte(liveText)}
+					}
+				})
 			}
-			old := readEvery([]versionRead{read}, func(versionRead) versionAnswer { return answer(row.old, body) })
-			current := readEvery([]versionRead{read}, func(versionRead) versionAnswer { return answer(row.current, row.currentBody) })
-			comparable := old.withCompatibleResultsAbsentMarker(row.commit, current)
+			// The answers of another issue and of the other Dispatch-Trees say the opposite.
+			oldDecoy := without
+			if row.equal {
+				oldDecoy = with
+			}
+			old := answers(row.old, body, row.oldLive, oldDecoy)
+			current := answers(row.current, row.currentBody, row.currentLive, with)
+			comparable := old.withoutNewAbsentMarkers(row.previous, current)
 			if line, _ := old.difference(read, comparable, acrossBuilds); (line == "") != row.equal {
 				t.Errorf("comparison = %q, want equal %t", line, row.equal)
 			}

@@ -60,6 +60,8 @@ type AttemptClaimFieldsForTest struct {
 	ClaimedAt time.Time
 }
 
+const AuthSecondsMetricForTest = authSecondsMetric
+
 type BlockSchemaReadForTest = blockSchemaRead
 
 const BodyNoneForTest = bodyNone
@@ -81,7 +83,11 @@ var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
 
+type CapabilityCheckAnswerForTest = capabilityCheckAnswer
+
 type CheckBlockRefForTest = checkBlockRef
+
+type CheckResultRecordedForTest = checkResultRecorded
 
 func CheckStateAtCheckForTest(v *checkStateAt) *string { return &v.check }
 
@@ -205,6 +211,8 @@ func DeliveryTargetSessionIDForTest(v *deliveryTarget) string { return v.session
 
 type DeploysResponseForTest = deploysResponse
 
+const DocumentProjectsByIDForTest = documentProjectsByID
+
 var DocumentRowOfForTest = documentRowOf
 
 var DocumentSocketPathForTest = documentSocketPath
@@ -257,6 +265,8 @@ type GoingRunInputForTest = goingRunInput
 
 var GoingStepsForTest = goingSteps
 
+var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
+
 func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
 
 type HandlerRefusalFieldsForTest struct {
@@ -292,6 +302,8 @@ func HeadStatesPullRequestsForTest(v *headStates) *[]int { return &v.pullRequest
 func HeadStatesRepoForTest(v *headStates) string { return v.repo }
 
 func HeadStatesStatesForTest(v *headStates) *[]checkStateAt { return &v.states }
+
+var HeldV2AnswersForTest = &heldV2Answers
 
 var HoldListedProjectForTest = holdListedProject
 
@@ -331,10 +343,6 @@ type IssueProposedForTest = issueProposed
 
 type IssueRoleHolderForTest = issueRoleHolder
 
-type IssueRoleHolderRecordForTest = issueRoleHolderRecord
-
-type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
-
 type IssueRoleHoldersForTest = issueRoleHolders
 
 type IssueWorkflowSnapshotForTest = issueWorkflowSnapshot
@@ -370,6 +378,8 @@ const ListenerTakeoverWindowForTest = listenerTakeoverWindow
 const LiveAgentViewForTest = liveAgentView
 
 const LiveEndedBehindForTest = liveEndedBehind
+
+const SocketAccessRefreshIntervalForTest = socketAccessRefreshInterval
 
 var LiveEventFrameForTest = liveEventFrame
 
@@ -533,6 +543,8 @@ var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
 
+const OwnedPodSessionsStatementForTest = ownedPodSessionsStatement
+
 var ParsePremortemForTest = parsePremortem
 
 var ParseSpecRootsForTest = parseSpecRoots
@@ -635,6 +647,8 @@ var RouteLayerTableForTest = routeLayerTable
 
 var RouteMountedAtForTest = routeMountedAt
 
+var RoutePolicyReportForTest = &routePolicyReport
+
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 
 type RunReportReturnInputForTest = runReportReturnInput
@@ -658,6 +672,8 @@ type SendOutcomeForTest = sendOutcome
 func SendOutcomeQueuedForTest(v *sendOutcome) bool { return v.queued }
 
 var ServedAtForTest = servedAt
+
+func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
 
 var ServerActingPersonForTest = (*server).ActingPerson
 
@@ -709,7 +725,7 @@ func ServerBrokerTokenStillLiveFuncForTest(v *server) func(r *http.Request) erro
 
 var ServerCallerOfForTest = (*server).callerOf
 
-var ServerCallerStillResolvesForTest = (*server).callerStillResolves
+var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
 
 func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
 
@@ -747,7 +763,7 @@ var ServerEventFeedHeadForTest = (*server).eventFeedHead
 
 func ServerEventHorizonForTest(v *server) **events.Horizon { return &v.EventHorizon }
 
-func ServerEventRelayForTest(v *server) **core.EventStreamRelay { return &v.EventRelay }
+func ServerEventRelayForTest(v *server) **events.EventStreamRelay { return &v.EventRelay }
 
 type ServerForTest = server
 
@@ -819,7 +835,7 @@ func ServerLiveKindsForTest(v *server) map[string]core.LiveKind { return v.LiveK
 
 var ServerLiveSocketHandlerForTest = (*server).liveSocketHandler
 
-func ServerLiveSocketHandlerFuncForTest(v *server) func(serve http.HandlerFunc) http.Handler {
+func ServerLiveSocketHandlerFuncForTest(v *server) func(open http.HandlerFunc) http.Handler {
 	return v.liveSocketHandler
 }
 
@@ -869,6 +885,8 @@ var ServerReadGoingStreamForTest = (*server).readGoingStream
 
 var ServerReadIssueChecksForTest = (*server).readIssueChecks
 
+var AnswerCompatibilityCurrencyForTest = answerCompatibilityCurrency
+
 var ServerReadIssueWorkflowForTest = (*server).readIssueWorkflow
 
 var ServerReadPrioritiesForTest = (*server).readPriorities
@@ -878,6 +896,8 @@ func ServerReadWorkersForTest(v *server) **duty.Work { return &v.ReadWorkers }
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 
 var ServerRecordGoingRequestForTest = (*server).recordGoingRequest
+
+var ServerRecordGoingSourcesForTest = (*server).recordGoingSources
 
 var ServerRecordedActorForTest = (*server).RecordedActor
 
@@ -952,6 +972,8 @@ func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, st
 var ServerSubscribersOfForTest = (*server).SubscribersOf
 
 func ServerSuggestionTimeoutForTest(v *server) *time.Duration { return &v.SuggestionTimeout }
+
+var ServerTimeAuthForTest = (*server).timeAuth
 
 var ServerUndecidableWritesForTest = (*server).undecidableWrites
 
@@ -1040,6 +1062,8 @@ const UnguardedFileReplacementsMetricForTest = unguardedFileReplacementsMetric
 const UnguardedReplacementsMetricForTest = unguardedReplacementsMetric
 
 var UnionMemberForTest = unionMember
+
+type UnsubscribeRequestForTest = unsubscribeRequest
 
 var V1RouteForTest = v1Route
 

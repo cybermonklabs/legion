@@ -9,6 +9,7 @@ import (
 var searchRecordKeyColumns = []RowSecurityColumn{
 	{Name: "filter_project_keys", Type: "text[]"},
 	{Name: "filter_projects_truncated", Type: "boolean"},
+	{Name: "names_project", Type: "boolean"},
 	{Name: "maker_key", Type: "text"},
 	{Name: "maker_project_key", Type: "text"},
 }
@@ -36,7 +37,7 @@ var judgedEventTypes = []string{
 	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
-	"message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
+	"message.delivery", "message.edited", "message.withdrawn", "node.changed", "plan.recorded", "priority.updated",
 	"project.access_changed", "project.controller_changed", "project.created", "project.updated",
 	"references.published", "result.recorded", "result.retracted", "result.superseded", "role.undelivered",
 	"settings.architecture_source.updated", "settings.project_default_assignee.updated",
@@ -56,19 +57,19 @@ var contentRelations = []string{
 	"comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "comments",
 	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
 	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue",
-	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_snapshots",
+	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", documentRoomState, "doc_snapshots",
 	"doc_updates", "document_block_texts", "document_block_versions", "document_blocks", "document_edit_notices",
 	"document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states",
 	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_landings", "going_plan_rows", "going_plans",
 	"going_request_posts", "going_request_sources", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
 	"issue_component_members", "issue_components", "issue_external_links", "issue_facts", "issue_filings",
-	"issue_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
+	"issue_links", roleHolderRevisions, "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
 	"item_person_mentions", "kept_delivery_expiries",
 	"meaning_vectors", "meaning_vectors_default", "message_block_state", "message_blocks", "message_deliveries",
 	"message_send_request_keys", "messages", "outbox_role_copy_expiries", "post_body_history",
 	"question_document_revisions", "question_owner_revisions", "question_project_revisions", "question_version_revisions",
 	"reference_excerpt_freshness", "reference_excerpt_owed", "route_roster", "search_coverage_issues",
-	"search_term_queue", "search_term_stats", "search_term_totals",
+	"search_opened_hits", "search_records", "search_term_queue", "search_term_stats", "search_term_totals",
 	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
 	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
@@ -116,6 +117,10 @@ const unnamedHolderStep = `if new.kind = 'issue' and (was_unfilled or copy_repla
 end if;
 `
 
+const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null and t.copied_project_keys is not null
+  and (t.project_key is not null or t.owner is not null)
+  and not exists (select from public.going_request_sources agent where agent.request_id = t.request_id and agent.kind = 'session')`
+
 // GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
 // everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
 // plans of an earlier shape come from, so their keys stay unfinished. No server works on a run of a later shape than its
@@ -149,6 +154,11 @@ func init() {
 	messages.EveryProjectWhen, messages.EveryProjectReader = undeliveredNotice, true
 	messages.Changes = append(messages.Changes, rowOf("messages", "p.in_reply_to = t.id and p.project_key is null"))
 	RowSecurityClasses["messages"] = messages
+	for _, name := range slices.Sorted(maps.Keys(errorReceipts)) {
+		table := RowSecurityClasses[name]
+		table.EveryProjectReader = true
+		RowSecurityClasses[name] = table
+	}
 	for _, name := range []string{"user_agent_state", "user_agent_read", "user_agent_pin", "user_agent_reply_read"} {
 		table := RowSecurityClasses[name]
 		table.Parents, table.Owner = nil, "'person:' || t.login"
@@ -252,6 +262,13 @@ func init() {
 	replay.giveTargets("request_keys", append(copiedRowsOf(append(secondProjectsOf(replay.Parents), changed)),
 		secondProjectOf(rowOf("request_key_steps", "p.login = t.login and p.idempotency_key = t.idempotency_key"))))
 	RowSecurityClasses["request_keys"] = replay
+	heads := RowSecurityClasses["pull_request_heads"]
+	heads.JudgedTriggers = map[string]string{
+		"pull_request_heads_older_read": "it owes a read where the read mark is set anew or a fact (head, base, state, title, url) changes, " +
+			"skips an update of an older read order, and otherwise returns the row as it is",
+		"pull_request_heads_unread_write": "it takes the read mark away only where a fact changes, and otherwise returns the row as it is",
+	}
+	RowSecurityClasses["pull_request_heads"] = heads
 	steps := RowSecurityClasses["request_key_steps"]
 	steps.Source, steps.EachTarget = true, true
 	steps.Parents = copiedRowsOf(from{rowOf("issues", "p.key = t.entry ->> 'key'")})
@@ -276,17 +293,19 @@ func init() {
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
-	event.EveryProjectWhen = "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or t.type <> all (array[" + QuoteLiterals(judgedEventTypes) + "])"
+	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeJoinedStage(RowSecurityClasses)
+	contentMigrationRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
+	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
+	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = beforeJoinedStage(RowSecurityClasses)
+	contentInstalledRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {

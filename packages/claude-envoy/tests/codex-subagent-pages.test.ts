@@ -854,4 +854,30 @@ describe("what a Codex subagent's page draws from its rollout", () => {
       rollouts.clear()
     }
   })
+
+  test("a call Codex ran inside a code-mode script keeps one key live, in the replay, on earlier pages and on a subagent's page, with the same fields", async () => {
+    const rollout = padded(lines("work-0.174.0-nested-calls.jsonl"), 260)
+    const isNested = (key: string): boolean => key.includes("exec-")
+    const live = [...new Set((await liveAsSession(body(rollout))).map(keyOf))]
+    expect(live.filter(isNested)).toHaveLength(10)
+    const where = await recorded(new Map())
+    await writeFile(where.path, body(rollout))
+    const session = host(where)
+    let own: RowFrame[]
+    try {
+      await session.watch()
+      const replay = await session.replay()
+      expect(rows(replay.frames).map(keyOf).filter(isNested)).toEqual([])
+      const earlier = older(await session.pages(String(replay.earlier)))
+      own = [...earlier, ...rows(replay.frames)]
+    } finally {
+      await session.stop()
+    }
+    expect(own.map(keyOf)).toEqual(live)
+    const page = await childPage(rollout)
+    expect(page.map(keyOf)).toEqual(live)
+    expect(page.map(shown)).toEqual(own.map(shown))
+    const call = toolCalls(page).get("exec-1f27db29-ddfa-405a-a0c5-d425c9d29c96")
+    expect(call).toMatchObject({ kind: "execute", startedAt: 1_798_586_932_751 })
+  })
 })

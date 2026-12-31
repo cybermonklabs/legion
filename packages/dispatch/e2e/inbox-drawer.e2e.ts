@@ -13,7 +13,8 @@ import { control, controlRow, listOf, listTrigger, pickFromList } from "./filter
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
-import { seedCommentThread } from "./inbox-threads";
+import { holdReadMarks, seedCommentThread, unreadThreadRows } from "./inbox-threads";
+import { answerTo } from "./keyed-writes";
 import {
   detailRead,
   expectReadWhileHeld,
@@ -69,7 +70,7 @@ test("a half-typed message in a live conversation survives opening the drawer, a
   }
 });
 
-// SLOW(>=2s): it seeds thirteen rows and picks a filter in the drawer.
+// SLOW(>=2s): it seeds thirteen rows, picks a filter in the drawer and waits for the drawer's read mark of the reply.
 test("with a filter on and a reply unread, every control of the Inbox drawer's bar ends inside the bar at 640 px", async ({
   browser,
 }) => {
@@ -77,15 +78,23 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
   for (let index = 1; index < 12; index += 1) {
     await createAsk(issueKey, { question: `Does mirror ${index} run?` }, session);
   }
-  await seedCommentThread(issueKey, "Is the mirror still nightly?", "It moved to the weekend.");
+  const thread = await seedCommentThread(
+    issueKey,
+    "Is the mirror still nightly?",
+    "It moved to the weekend."
+  );
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
+    await holdReadMarks(page);
+    const readMark = answerTo(page, "PUT", `/api/v1/me/threads/${thread}/read`);
     await page.setViewportSize({ height: 900, width: 673 });
     await page.goto(`/issues/${issueKey}`);
     await openInboxDrawer(page);
     const bar = controlRow(drawer(page));
     await pickInboxField(page, "project", /^CORE,/, drawer(page));
+    await readMark;
+    expect(await unreadThreadRows()).toBe(1);
     await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
     await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
     await expect(control(bar, CONTROL.moreMenu)).toBeVisible();
