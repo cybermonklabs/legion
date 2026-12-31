@@ -549,6 +549,8 @@ The four share one module, which pins their dependency versions, and one image; 
   While an edit loads, neither it nor an edit that waits for it holds up any other write, so a comment can pass them; after the load the edit goes on in its old place.
   A load is no wait, so no limit ends it, and the wait's measure leaves it out.
   A load error ends the turn and is the edit's answer; an open document that cannot be copied yet is copied under the lock.
+  For a document of 64 KiB or more, `docs.VectorBeforeLock` then applies the edit once to what was prepared, only to have PostgreSQL make the search vector of the text that it gives.
+  The edit under the lock takes nothing else from that run, and its version takes the vector only where it stores the same text, so whatever lands in between leaves the version with the vector of its own text.
   An opening that runs again keeps what the edit prepared, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
   Under that lock the edit takes only what changed since its load or its copy.

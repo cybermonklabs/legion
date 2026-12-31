@@ -111,6 +111,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"document_blocks": {"AccessExclusiveLock"},
 		},
 		"20261231101500_issues_search_spec_trigger_off": {},
+		"20261231191500_version_search_vector_given":    {},
 		"20261116081010_block_pointer_targets_present":  {},
 		"20261116172615_graph_nodes_proposed_index": {
 			"graph_nodes": {"ShareUpdateExclusiveLock"},

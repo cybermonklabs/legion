@@ -4,6 +4,7 @@ package documents_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -155,6 +156,32 @@ func TestAnEmptyUnconditionalEditSkipsThePreloadAndKeepsItsToken(t *testing.T) {
 	var text string
 	if err := database.Pool.QueryRow(context.Background(), `select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, artifactID).Scan(&text); err != nil || text != "before\n" {
 		t.Fatalf("the empty edits left latest stored text %q (%v), want before", text, err)
+	}
+}
+
+func TestTheEditRouteMakesALargeDocumentsSearchVectorBeforeTheLock(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewInteractionHandler(t, nil)
+	var text strings.Builder
+	for line := range 1600 {
+		fmt.Fprintf(&text, "Line-%04d crosses the rhumb lines at the cape\n\n", line)
+	}
+	artifactID := apitest.CreateInteractionIssue(t, handler, "TEST", "Rhumb lines", text.String()).PrimaryArtifactID
+	if _, err := database.Pool.Exec(context.Background(), `create or replace function public.search_vector(head text, body text) returns tsvector
+		language plpgsql immutable strict as $$
+		begin
+		  if pg_trigger_depth() > 0 and length(body) > 10000 then
+		    raise exception 'the search vector is made under the lock';
+		  end if;
+		  return to_tsvector('english', head) || to_tsvector('english', body);
+		end $$`); err != nil {
+		t.Fatal(err)
+	}
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "replace", "find": "Line-0700", "with": "Solstice-0700"}},
+	})
+	if edited.Code != http.StatusOK {
+		t.Fatalf("the edit of a large document answered %d %s, want 200 with its vector made before the lock", edited.Code, edited.Body.String())
 	}
 }
 

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  An agent's edit of a document of 64 KiB or more has PostgreSQL make the search vector of its new
+  version before it takes the owner's lock, so the edit holds back other writes of the issue or
+  document for less time. The version takes that vector only where it stores exactly the text that the
+  vector was made of; where another write lands in between, it makes its own under the lock, as before.
+  The search items worker takes a document's keyword vector from its `document_search` row and no
+  longer makes it a second time. What search finds does not change. Migration
+  `20261231191500_version_search_vector_given` lets the trigger function `artifact_versions_search()`
+  keep a vector that the insert of a version gives; an insert that gives none has it made as before.
+time: 2026-12-31T19:15:00Z
+custom:
+  Issue: INFRA-7364

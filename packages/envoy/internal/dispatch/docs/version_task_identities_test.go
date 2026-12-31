@@ -146,7 +146,7 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse version %d: %v", number, err)
 		}
-		_, save, err := versionInsert(artifactID, source, author, number, time.Now(), false, nil, 0,
+		_, save, err := versionInsert(artifactID, source, nil, author, number, time.Now(), false, nil, 0,
 			renderStampOf(nil, artifactID, tree), pmdoc.DocumentSince(tree), nil)
 		if err != nil {
 			t.Fatalf("prepare version %d: %v", number, err)

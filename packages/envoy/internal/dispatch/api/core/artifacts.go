@@ -1727,6 +1727,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	begin := s.BeginInTurn
 	if len(input.Ops) != 0 || input.Precondition != nil {
 		ctx, load := s.Deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, *store.OwnerOf(artifact.IssueKey, &artifact.ID))
+		ctx, load = s.Deps.Docs.VectorBeforeLock(ctx, load, input.Ops, DocumentPrecondition(input.Precondition, input.DeleteCount))
 		r = r.WithContext(ctx)
 		begin = func(ctx context.Context, opening func(context.Context, pgx.Tx) error) (pgx.Tx, error) {
 			return s.BeginInTurnLoading(ctx, load, opening)
