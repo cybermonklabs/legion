@@ -933,7 +933,8 @@ A follow that the library makes for itself is no wish of the host, since a servi
 An `unavailable` sets the pace itself and costs nothing, while a wait in `later` holds its own topic alone and counts as nothing settled.
 A plain number of calls would not do, since a long list that goes out in single follows needs one for each.
 The refusals that leave in one step count as one call, a new connection begins with the full 64, and once the program ends nothing waits.
-So a right service slows only calls to which it names waits under 2.5 seconds again and again, and the log says once for each connection that calls go slower.
+So a right service slows only calls to which it names short waits again and again, and the log says once for each connection that calls go slower.
+The waits of all topics count together, since each topic that waits has a `list` of its own: one topic slows `list` where its waits are under 2.5 seconds, and three topics where theirs are under 7.5 seconds.
 
 The host hears of three silences, each after two minutes and with a pair of words of its own (`session-watch.ts`).
 `mail-silent` says that no mail can come, and `mail-answers` ends it once a page has come or a heartbeat has shown nothing new, since a new connection alone brings no mail.
@@ -1060,6 +1061,7 @@ A connection that is lost while its replacement is being dialled brings no dial 
 The session is present and claims its roles meanwhile, and its first list waits, so no message comes before the ids of those that the earlier session has handled.
 Those ids are never named as handled in a receipt of this session, and its own end passes on the ones that no answered receipt covers.
 Where the promise fails, the list goes without ids and the log says so: a message can come twice then, and none is lost.
+An `end` waits for ids that are still on their way, within its own time, and the log says so where they do not come.
 
 `end` counts at once, also while a stop runs, and it rejects where that stop has finished, since the list then goes on until it is too old.
 What it gives are the ids that the host has handled and no answered receipt covers.

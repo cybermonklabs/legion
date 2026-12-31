@@ -225,8 +225,8 @@ export class NativeMail {
   }
 
   async #close(): Promise<void> {
+    const last = () => this.#end?.last ?? 0;
     if (this.#roles.hasRights && this.#heartbeat.state.beats > 0) {
-      const last = () => this.#end?.last ?? 0;
       const rolesBy = () => this.#roleEnd?.last ?? last();
       await this.#waiters.until(() => this.#roles.done(!this.#heartbeat.state.up), rolesBy);
       this.#roles.end();
@@ -242,7 +242,17 @@ export class NativeMail {
         last
       );
     }
+    if (this.#owesHandled && !(await this.#waiters.until(() => !this.#owesHandled, last)))
+      this.#log(
+        "warn",
+        "session mail: the session ended before handledBefore had its answer, so those ids are not passed on"
+      );
     this.crash();
+  }
+
+  get #owesHandled(): boolean {
+    const session = this.#session?.session;
+    return session?.end?.forever === true && session.awaitsHandled === true;
   }
 
   crash(): void {
