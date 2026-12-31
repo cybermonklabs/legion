@@ -83,7 +83,7 @@ func openFarmMeasurementOn(t *testing.T, url string, plans *benchtime.Runner) *f
 		plans: plans, snapshots: storetest.SingleConnection(t, database), baseline: os.Getenv(farmBaselineEnv) == "1",
 		tracer: &timedTracer{},
 	}
-	m.run.deps.Pool = storetest.Traced(t, database.Pool, m.tracer, nil)
+	m.run.usePool(storetest.Traced(t, database.Pool, m.tracer, nil))
 	tables := []string{"issue_facts", "issue_filings", "issue_facts_computed", "issue_facts_cursor", "legion_current"}
 	m.snapshot(t, "original", tables)
 	t.Cleanup(func() {
