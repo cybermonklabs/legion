@@ -457,8 +457,8 @@ func TestAnAckFloorPastAMessageKeepsItsOpenEntry(t *testing.T) {
 			t.Parallel()
 			s := orderSequence{message: orderMessage{role: row.role, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}}, events: []orderEvent{
 				frameCopy(0, 1), publishCopy(0), frameCopy(1, 0), publishCopy(1),
-				replyTo(0, false, bus.RelayReplyReceived),
 				withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld),
+				replyTo(0, false, bus.RelayReplyReceived),
 				{kind: orderProbeSettled},
 				{kind: orderRestartPastFloor, priorDelivered: true},
 				replyTo(0, false, bus.RelayReplyDone),
@@ -476,8 +476,8 @@ func TestAFinishedRecordGoesWhateverSettledTheMessageFirst(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}}, events: []orderEvent{
 		frameCopy(0, 1), publishCopy(0), frameCopy(1, 0), publishCopy(1),
-		replyTo(0, false, bus.RelayReplyReceived),
 		withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld),
+		replyTo(0, false, bus.RelayReplyReceived),
 		{kind: orderProbeSettled},
 		replyTo(0, false, bus.RelayReplyDone),
 		{kind: orderRelayEnd},
@@ -505,8 +505,8 @@ func TestAReplacedClientClosesTheSessionsOpenEntries(t *testing.T) {
 			t.Parallel()
 			s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}}, events: []orderEvent{
 				frameCopy(0, 1), publishCopy(0), frameCopy(1, 0), publishCopy(1),
-				replyTo(0, false, bus.RelayReplyReceived),
 				withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld),
+				replyTo(0, false, bus.RelayReplyReceived),
 				{kind: orderProbeSettled},
 				{kind: row.kind},
 				{kind: orderRestartPastFloor, priorDelivered: true},
@@ -859,8 +859,8 @@ func TestASecondDoneWhileTheReceiptIsInFlightSendsNoSecondReceipt(t *testing.T) 
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, receiptSteps: true, copies: []orderCopy{{frame: 0}, {frame: 0}, {frame: 1}}}, events: []orderEvent{
 		frameCopy(0, 1), publishCopy(0),
 		frameCopy(1, 0), publishCopy(1),
-		replyTo(0, false, bus.RelayReplyReceived),
 		withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld),
+		replyTo(0, false, bus.RelayReplyReceived),
 		{kind: orderProbeSettled},
 		{kind: orderRestartAtFloor, priorDelivered: true},
 		frameCopy(2, 3), publishCopy(2),

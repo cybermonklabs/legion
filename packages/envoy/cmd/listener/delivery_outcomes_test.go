@@ -2709,8 +2709,8 @@ func TestAnAcknowledgementOfAWithheldCopyEndsTheAfterNakException(t *testing.T) 
 }
 
 // A registration of a new delivery epoch reaches the relay through its loop (apply), which reads
-// the epoch's receiver from the session registry. The session's received opens the client's entry,
-// and the edge's withheld done settles and acknowledges the message. A new epoch of another
+// the epoch's receiver from the session registry. The edge's withheld done settles and acknowledges
+// the message, and the session's received then opens the client's entry. A new epoch of another
 // receiver is a new client instance, so it closes the session's open entries, and the floor the
 // restarted run reads then drops the message from the record; a new epoch of the same receiver, a
 // reconnect, closes none, so that floor keeps it. Control: a loop that records no receiver closes
@@ -2736,8 +2736,6 @@ func TestANewEpochOfAnotherReceiverClosesTheSessionsOpenEntries(t *testing.T) {
 			item, seq := storeAs(t, rig.relayRig, row.sessionID, "receiver-")
 			frame := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{frame}, item)
-			standIn.reply(frame, bus.RelayReplyReceived)
-			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1})
 			withheld := natsgo.NewMsg(frame.msg.Reply)
 			withheld.Data = []byte(bus.RelayReplyDone)
 			withheld.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
@@ -2745,6 +2743,8 @@ func TestANewEpochOfAnotherReceiverClosesTheSessionsOpenEntries(t *testing.T) {
 			if err := standIn.conn.PublishMsg(withheld); err != nil {
 				t.Fatalf("withhold the frame: %v", err)
 			}
+			standIn.reply(frame, bus.RelayReplyReceived)
+			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1})
 			awaitAcked(t, rig.consumers, row.sessionID, seq)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, row.sessionID)
 			if row.replaced {

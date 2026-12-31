@@ -199,10 +199,10 @@ func (r *markedRig) answerAsTheEdge(t *testing.T, mark withheldMark) {
 	t.Helper()
 	item, seq := storeAs(t, r.relayRig, r.sessionID, "mark-")
 	frame := r.session.next(t, item)
-	r.session.replyMarked(t, frame, bus.RelayReplyReceived, nil)
 	r.session.replyMarked(t, frame, bus.RelayReplyDone, mark.headers)
+	r.session.replyMarked(t, frame, bus.RelayReplyReceived, nil)
 	awaitAcked(t, r.consumers, r.sessionID, seq)
-	requireCounts(t, r.met, outcomeCounts{receivedOutcome: 1, doneOutcome: 0, refusedOutcome: 1, refusalSeries(mark.reason): 1, openReceiptsMetric: 1})
+	awaitCounts(t, r.met, outcomeCounts{receivedOutcome: 1, doneOutcome: 0, refusedOutcome: 1, refusalSeries(mark.reason): 1, openReceiptsMetric: 1})
 	r.awaitRelay(t, r.sessionID, "keep the message whose client entry is open", func(view relayView) bool {
 		return slices.Equal(view.kept, []uint64{seq})
 	})
