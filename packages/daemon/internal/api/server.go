@@ -409,7 +409,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST " + taskTakePath, s.takeTask},
-		{"POST /legion/v1/tasks/stop", s.stopTask},
+		{"POST /legion/v1/tasks/stop", s.removedTaskStopRoute},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
