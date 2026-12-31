@@ -2575,6 +2575,50 @@ function moved(
   );
 }
 
+// SLOW(>=2s): a suggestion opened in its document at two widths, each with the read of the counts held.
+test("the acts of a suggestion opened in its document in the Threads tab stand still when the counts beside the document's blocks arrive, at 1440 and 390 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The mirror replays a quick window after each restart.",
+    title: "Replay window",
+  });
+  const suggestion = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "quick" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "short" },
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height, width });
+      const release = Promise.withResolvers<void>();
+      await page.route("**/api/v1/artifacts/*/blocks", async (route) => {
+        await release.promise;
+        await route.continue();
+      });
+      await page.goto(threadsAt(issue.key, suggestion.id));
+      const accept = pane(page).getByRole("button", { exact: true, name: "Accept suggestion" });
+      const count = pane(page).getByRole("button", { name: "1 references on block" });
+      await expect(accept).toBeVisible();
+      await expect(count).toHaveCount(0);
+      const before = await accept.boundingBox();
+      release.resolve();
+      await expect(count).toBeVisible();
+      expect(await accept.boundingBox(), `Accept at ${width} px`).toEqual(before);
+      await page.close();
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): one ask that waits on the reader, its thread opened at two widths, the reader's Inbox read held once and refused once.
 test("an ask's thread in the Threads tab draws no Snooze and keeps no room for it while the reader's Inbox list is unread or its read failed, and the Snooze its read brings moves nothing else in the head or the thread, at 1440 and 390 px", async ({
   browser,
