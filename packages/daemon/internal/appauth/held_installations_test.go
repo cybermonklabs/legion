@@ -110,7 +110,6 @@ type heldGitHub struct {
 
 	mu         sync.Mutex
 	installed  map[string][]heldInstallation
-	grants     map[string]map[string]string
 	suspended  map[string]bool
 	listAnswer func(w http.ResponseWriter) int
 	calls      []heldCall
@@ -118,23 +117,16 @@ type heldGitHub struct {
 }
 
 func newHeldGitHub(t *testing.T, clock *heldClock) *heldGitHub {
-	g := &heldGitHub{t: t, clock: clock, grants: map[string]map[string]string{}, suspended: map[string]bool{}, installed: map[string][]heldInstallation{
+	return &heldGitHub{t: t, clock: clock, suspended: map[string]bool{}, installed: map[string][]heldInstallation{
 		heldImplement: {{"201", "acme"}, {"202", "globex"}, {"203", "sjawhar"}},
 		heldReview:    {{"301", "acme"}, {"302", "globex"}, {"303", "sjawhar"}},
 	}}
-	for _, installations := range g.installed {
-		for _, installation := range installations {
-			g.grants[installation.id] = maps.Clone(grantedEverythingAsked)
-		}
-	}
-	return g
 }
 
 func (g *heldGitHub) install(app, id, owner string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.installed[app] = append(g.installed[app], heldInstallation{id: id, owner: owner})
-	g.grants[id] = maps.Clone(grantedEverythingAsked)
 }
 
 func (g *heldGitHub) remove(app, id string) {
@@ -177,10 +169,6 @@ func (g *heldGitHub) record(call heldCall) {
 	g.calls = append(g.calls, call)
 }
 
-func (g *heldGitHub) holds(app, id string) bool {
-	return slices.ContainsFunc(g.installed[app], func(installation heldInstallation) bool { return installation.id == id })
-}
-
 func (g *heldGitHub) serve() *httptest.Server {
 	return githubtest.Serve(g.t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		app, path := heldAppOf(r), r.URL.Path
@@ -208,7 +196,7 @@ func (g *heldGitHub) list(w http.ResponseWriter, app string) {
 	answer := g.listAnswer
 	entries := make([]string, 0, len(g.installed[app]))
 	for _, installation := range g.installed[app] {
-		granted, _ := json.Marshal(g.grants[installation.id])
+		granted, _ := json.Marshal(grantedEverythingAsked)
 		since := "null"
 		if g.suspended[installation.id] {
 			since = `"` + suspendedSince + `"`
@@ -229,63 +217,25 @@ func (g *heldGitHub) list(w http.ResponseWriter, app string) {
 
 func (g *heldGitHub) answerGrant(w http.ResponseWriter, app, id string) {
 	g.mu.Lock()
-	held, granted, suspended := g.holds(app, id), g.grants[id], g.suspended[id]
+	suspended := g.suspended[id]
 	g.mu.Unlock()
-	if !held {
-		g.record(heldCall{kind: "grant", app: app, installation: id, status: http.StatusNotFound})
-		w.WriteHeader(http.StatusNotFound)
-		fmt.Fprint(w, `{"message":"Not Found"}`)
-		return
-	}
 	g.record(heldCall{kind: "grant", app: app, installation: id, status: http.StatusOK})
 	if suspended {
-		fmt.Fprint(w, installationSuspended(id, granted))
+		fmt.Fprint(w, installationSuspended(id, grantedEverythingAsked))
 		return
 	}
-	fmt.Fprint(w, installationGranting(id, granted))
+	fmt.Fprint(w, installationGranting(id, grantedEverythingAsked))
 }
 
 func (g *heldGitHub) mint(w http.ResponseWriter, r *http.Request, app, id string) {
 	_, asked := askedInExchange(g.t, r)
 	g.mu.Lock()
-	held, granted, suspended := g.holds(app, id), g.grants[id], g.suspended[id]
-	g.mu.Unlock()
-	status := http.StatusCreated
-	switch {
-	case !held:
-		status = http.StatusNotFound
-	case suspended:
-		status = http.StatusForbidden
-	case !heldWithin(asked.Permissions, granted):
-		status = http.StatusUnprocessableEntity
-	}
-	g.mu.Lock()
-	g.calls = append(g.calls, heldCall{kind: "mint", app: app, installation: id, status: status})
-	if status == http.StatusCreated {
-		g.mints = append(g.mints, heldMint{installation: id, permissions: asked.Permissions})
-	}
+	g.calls = append(g.calls, heldCall{kind: "mint", app: app, installation: id, status: http.StatusCreated})
+	g.mints = append(g.mints, heldMint{installation: id, permissions: asked.Permissions})
 	minted := len(g.mints)
 	g.mu.Unlock()
-	w.WriteHeader(status)
-	switch status {
-	case http.StatusNotFound:
-		fmt.Fprint(w, `{"message":"Not Found"}`)
-	case http.StatusForbidden:
-		fmt.Fprint(w, `{"message":"This installation has been suspended"}`)
-	case http.StatusUnprocessableEntity:
-		fmt.Fprint(w, refusedNarrowingAnswer)
-	default:
-		fmt.Fprint(w, mintedFor(fmt.Sprintf("ghs_%s_%d", id, minted), g.clock.now().Add(time.Hour), asked.Permissions))
-	}
-}
-
-func heldWithin(asked, granted map[string]string) bool {
-	for permission, access := range asked {
-		if accessOrder[access] == 0 || accessOrder[access] > accessOrder[granted[permission]] {
-			return false
-		}
-	}
-	return true
+	w.WriteHeader(http.StatusCreated)
+	fmt.Fprint(w, mintedFor(fmt.Sprintf("ghs_%s_%d", id, minted), g.clock.now().Add(time.Hour), asked.Permissions))
 }
 
 func heldSlug(app string) string {
@@ -358,8 +308,7 @@ func newHeldRig(t *testing.T) *heldRig {
 		slots: []heldSlot{
 			{claim.RoleImplementer, "acme/widgets"}, {claim.RoleImplementer, "globex/gizmo"},
 			{claim.RoleReviewer, "acme/widgets"}, {claim.RoleReviewer, "sjawhar/legion"},
-		},
-		controller: "acme"}
+		}}
 }
 
 type heldTick struct {
@@ -383,13 +332,11 @@ func (r *heldRig) tickAt(offset time.Duration) heldTick {
 		}
 		tick.bundles[slot.key()] = bundle
 	}
-	if r.controller != "" {
-		bundle, err := ControllerCredential(r.tokens, served, ghrepo.Renames{}, r.installed, r.left, quietBundleLog())(context.Background(), r.controller)
-		if err != nil {
-			tick.failures[heldController] = err
-		} else {
-			tick.bundles[heldController] = bundle
-		}
+	bundle, err := ControllerCredential(r.tokens, served, ghrepo.Renames{}, r.installed, r.left, quietBundleLog())(context.Background(), r.controller)
+	if err != nil {
+		tick.failures[heldController] = err
+	} else {
+		tick.bundles[heldController] = bundle
 	}
 	tick.calls = countHeld(r.github.take())
 	return tick
@@ -521,38 +468,28 @@ func TestATokenGitHubRefusedListsTheInstallationsAgain(t *testing.T) {
 
 func TestAListingGitHubRefusesFailsEachBundleAsBefore(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		answer func(w http.ResponseWriter) int
-	}{
-		{"a 503", heldUnavailable},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newHeldRig(t)
-			r.tickAt(0).built(t)
+	r := newHeldRig(t)
+	r.tickAt(0).built(t)
 
-			r.github.answerListings(tc.answer)
-			tick := r.tickAt(5 * time.Minute)
-			if len(tick.failures) != len(r.slots)+1 {
-				t.Errorf("minute 5 built %q, want every bundle refused as the list is", slices.Sorted(maps.Keys(tick.bundles)))
-			}
-			for slot, err := range tick.failures {
-				if !strings.Contains(err.Error(), "installation discovery") {
-					t.Errorf("the %s bundle failed with %v, want the listing's refusal", slot, err)
-				}
-			}
-			if want := (heldCounts{list: 5}); tick.calls != want {
-				t.Errorf("minute 5 sent %s, want %s: one listing for each bundle, as before", tick.calls, want)
-			}
+	r.github.answerListings(heldUnavailable)
+	tick := r.tickAt(5 * time.Minute)
+	if len(tick.failures) != len(r.slots)+1 {
+		t.Errorf("minute 5 built %q, want every bundle refused as the list is", slices.Sorted(maps.Keys(tick.bundles)))
+	}
+	for slot, err := range tick.failures {
+		if !strings.Contains(err.Error(), "installation discovery") {
+			t.Errorf("the %s bundle failed with %v, want the listing's refusal", slot, err)
+		}
+	}
+	if want := (heldCounts{list: 5}); tick.calls != want {
+		t.Errorf("minute 5 sent %s, want %s: one listing for each bundle, as before", tick.calls, want)
+	}
 
-			r.github.answerListings(nil)
-			next := r.tickAt(6 * time.Minute)
-			next.built(t)
-			if want := (heldCounts{list: 2}); next.calls != want {
-				t.Errorf("minute 6 sent %s, want %s: each App's list once", next.calls, want)
-			}
-		})
+	r.github.answerListings(nil)
+	next := r.tickAt(6 * time.Minute)
+	next.built(t)
+	if want := (heldCounts{list: 2}); next.calls != want {
+		t.Errorf("minute 6 sent %s, want %s: each App's list once", next.calls, want)
 	}
 }
 

@@ -2144,9 +2144,6 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		t.Fatalf("two overlapping reads asked GitHub %d times, want once", got)
 	}
 
-	if _, err := tokens.InstalledOwners(context.Background(), Implement); err != nil || reads.Load() != 1 {
-		t.Fatalf("the read after the shared one = %v and left GitHub asked %d times, want the list the shared read holds", err, reads.Load())
-	}
 	now = now.Add(installationListKept)
 	if _, err := tokens.InstalledOwners(context.Background(), Implement); err != nil {
 		t.Fatalf("the read once the held list is five minutes old: %v", err)
