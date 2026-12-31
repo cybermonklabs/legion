@@ -186,6 +186,7 @@ interface BodyRig {
   readonly columnWidth: (width: string) => void;
   readonly drawFrame: () => void;
   readonly putOnPage: () => void;
+  readonly reportSizes: () => void;
   readonly takeOffPage: () => void;
   readonly drawnWidth: () => string;
 }
@@ -243,6 +244,7 @@ async function withBody(run: (rig: BodyRig) => void): Promise<void> {
           (window.document.body as unknown as HTMLElement).append(body);
           reportSizes();
         },
+        reportSizes,
         takeOffPage: () => {
           body.remove();
           reportSizes();
@@ -259,6 +261,7 @@ for (const order of ["before", "after"] as const) {
       try {
         if (order === "before") rig.putOnPage();
         rig.drawFrame();
+        rig.reportSizes();
         if (order === "after") rig.putOnPage();
         rig.drawFrame();
         expect(rig.drawnWidth()).toBe("101px");
