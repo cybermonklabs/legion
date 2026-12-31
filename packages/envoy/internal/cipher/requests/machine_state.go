@@ -747,6 +747,10 @@ type enrollmentRow struct {
 	// this row made (rosterReading, Machine.rosterRead). It is the zero reading for every row the
 	// roster decides nothing about, and for one a caller read without taking a reading.
 	roster rosterReading
+	// launch is what an owner's approval of this request binds (LaunchBinding), which Create reads
+	// for a personal Pod another person launched when the request names a human-tier secret
+	// (launchBindingFor), and nil for every other request and every other read of the row.
+	launch *LaunchBinding
 }
 
 // requester is enrollment e as the policy sees it, read through q: the person it acts for (none
@@ -1113,6 +1117,11 @@ func (m *Machine) createRequest(ctx context.Context, principal SessionPrincipal,
 	if podToken != "" && ((managed && !enr.engineeringRole()) || !legacyUntil.IsZero()) {
 		ctx = context.WithValue(ctx, releaseMintRecipientKey{}, releaseMintRecipient{enrollment: enr, token: podToken})
 	}
+	if managed {
+		if enr.launch, err = m.launchBindingFor(ctx, enr, names, narrowing != nil); err != nil {
+			return Request{}, err
+		}
+	}
 	if m.Projects != nil {
 		if err := record.CheckReasonProjects(obj.Reason); err != nil {
 			return Request{}, err
@@ -1218,7 +1227,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	}
 	judgeBounded := false
 	var judgeLifetimeErr error
-	if m.Judge != nil && m.namesAJudgeKey(set, names) {
+	if m.Judge != nil && enr.launch == nil && m.namesAJudgeKey(set, names) {
 		requester, err := m.requesterForNames(ctx, m.Store.Pool, principal, enr, facts, set, names)
 		if err != nil {
 			return Request{}, err
@@ -1307,6 +1316,10 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	if err != nil {
 		return Request{}, err
 	}
+	launch := enr.launch
+	if launch != nil && !holdForOwner(set, &e, launch) {
+		launch = nil
+	}
 	if narrowing != nil && e.state == "pending" {
 		return Request{}, gitHubAppFieldRefused(names[0] + " needs a person's decision for this requester, and the record a person decides names neither the profile nor the github_app target")
 	}
@@ -1322,7 +1335,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	for i := range e.decisions {
 		e.decisions[i].Target = target
 	}
-	judgeHolds := e.state == "pending" && m.Judge != nil && m.judgeDecides(set, e.decisions) && judgeBounded
+	judgeHolds := e.state == "pending" && m.Judge != nil && launch == nil && m.judgeDecides(set, e.decisions) && judgeBounded
 	pending, ended, err := m.endSignedForAnotherBroker(ctx, tx, scope, sorted)
 	if err != nil {
 		return Request{}, err
@@ -1386,6 +1399,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		principal: principal, requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing,
 		policyRevision: set.Head.Revision,
 		narrowing:      narrowing,
+		launch:         launch,
 	}
 	if e.state == "pending" && e.approver == record.AnyoneApprover {
 		r.notify = m.responsiblePerson(enr, requester, assignee)
@@ -1850,6 +1864,10 @@ type newRequest struct {
 	// requests.judge_until JudgeHold after the database's own now(), the clock every read of the
 	// hold compares it with, and leaves it null for one a person decides.
 	judgeHolds bool
+	// launch is the binding of a request that waits on the owner of a Pod another person launched
+	// for a human-tier name (holdForOwner), written as requests.launch_binding; nil for every other
+	// request.
+	launch *LaunchBinding
 }
 
 func (r newRequest) names() []string {
@@ -1980,9 +1998,18 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, cr
 		}
 	}
 	detail := r.decisionDetail()
-	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until, policy_revision)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second', $13)`,
-		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds, nullable(r.policyRevision)); err != nil {
+	var launch *string
+	if r.launch != nil {
+		raw, err := json.Marshal(r.launch)
+		if err != nil {
+			return err
+		}
+		text := string(raw)
+		launch = &text
+	}
+	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until, policy_revision, launch_binding)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second', $13, $14::jsonb)`,
+		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds, nullable(r.policyRevision), launch); err != nil {
 		return err
 	}
 	for _, d := range r.decisions {

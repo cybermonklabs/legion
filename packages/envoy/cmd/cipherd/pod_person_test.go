@@ -1062,6 +1062,10 @@ type managedFixture struct {
 	placementWorkload string
 	recorded          string
 	deleting          bool
+	// phase is the Pod's status phase, Pending when empty; image is the digest the status reports
+	// for its one container, agent, none when empty.
+	phase string
+	image string
 }
 
 func (f managedFixture) launchMetadata() map[string]any {
@@ -1116,7 +1120,12 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 			if snapshot.deleting {
 				metadata["deletionTimestamp"] = "2026-01-01T00:00:00Z"
 			}
-			encode(map[string]any{"kind": "Pod", "metadata": metadata, "status": map[string]string{"phase": "Pending"}})
+			phase := cmp.Or(snapshot.phase, "Pending")
+			status := map[string]any{"phase": phase}
+			if snapshot.image != "" {
+				status["containerStatuses"] = []map[string]string{{"name": "agent", "imageID": snapshot.image}}
+			}
+			encode(map[string]any{"kind": "Pod", "metadata": metadata, "spec": map[string]any{"containers": []map[string]string{{"name": "agent"}}}, "status": status})
 		case "/apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + managedFixturePod:
 			metadata["uid"] = snapshot.parentUID
 			if snapshot.placementOrigin != "" {
@@ -1570,6 +1579,14 @@ func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
 	if status, response := sendRequest(""); status != http.StatusForbidden || !strings.Contains(string(response), "MANAGED_POD_PROOF_REQUIRED") {
 		t.Fatalf("credential request without Pod proof returned %d %s; want 403 MANAGED_POD_PROOF_REQUIRED", status, response)
 	}
+	// bob launched ada's Pod, so a human-tier request needs the Pod Running with an image digest
+	// for each container: ada's approval binds them.
+	if status, response := sendRequest(oldToken); status != http.StatusForbidden || !strings.Contains(string(response), "MANAGED_POD_NOT_RUNNING") {
+		t.Fatalf("human-tier request of a pending Pod another person launched returned %d %s; want 403 MANAGED_POD_NOT_RUNNING", status, response)
+	}
+	running := live
+	running.phase, running.image = "Running", "registry.example.com/agent@sha256:1111"
+	state.Store(&running)
 	status, response = sendRequest(oldToken)
 	var pending struct {
 		RequestID string `json:"request_id"`
@@ -1580,6 +1597,18 @@ func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
 	if status != http.StatusOK || pending.State != "pending" || pending.RequestID == "" || pending.RecordID == "" {
 		t.Fatalf("request for human approval got %d %s; want a pending request", status, response)
 	}
+	var binding struct {
+		Launcher   string   `json:"launcher"`
+		Owner      string   `json:"owner"`
+		PodUID     string   `json:"pod_uid"`
+		SandboxUID string   `json:"sandbox_uid"`
+		Images     []string `json:"images"`
+	}
+	if err := db.QueryRow(t.Context(), `select launch_binding from requests where id=$1`, pending.RequestID).Scan(&binding); err != nil ||
+		binding.Launcher != managedFixtureLauncher || binding.Owner != personPodPerson || binding.PodUID != live.podUID ||
+		binding.SandboxUID != live.parentUID || !slices.Equal(binding.Images, []string{"container agent=" + running.image}) {
+		t.Fatalf("the pending request binds %+v (read error %v); want the launcher, owner, Pod, Sandbox and the agent container's digest", binding, err)
+	}
 	ciphertest.Decide(t, b.base, b.issuer, personPodPerson, pending.RecordID, true)
 	calls := ciphertest.NewClient(t, b.base, b.process.Addr)
 	status, response = calls.Session(t, pod.key, pod.enrollmentID, http.MethodGet, "/v1/requests/"+pending.RequestID, nil)
@@ -1588,6 +1617,20 @@ func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
 	if status != http.StatusOK || approved.State != "granted" || approved.GrantID == nil {
 		t.Fatalf("approved request got %d %s; want a granted request", status, response)
 	}
+	if status, response := release(pod.key, pod.enrollmentID, *approved.GrantID, oldToken); status != http.StatusOK || !strings.Contains(string(response), "approved-fixture-value") {
+		t.Fatalf("release of the approved grant on the approved images got %d %s; want its value", status, response)
+	}
+	swapped := running
+	swapped.image = "registry.example.com/agent@sha256:2222"
+	state.Store(&swapped)
+	if status, response := release(pod.key, pod.enrollmentID, *approved.GrantID, oldToken); status != http.StatusForbidden ||
+		!strings.Contains(string(response), "MANAGED_POD_IMAGE_CHANGED") || strings.Contains(string(response), "approved-fixture-value") {
+		t.Fatalf("release of the approved grant once the Pod runs another image got %d %s; want 403 MANAGED_POD_IMAGE_CHANGED and no value", status, response)
+	}
+	if status, response := release(pod.key, pod.enrollmentID, *immediate.GrantID, oldToken); status != http.StatusOK || !strings.Contains(string(response), personPodSecretValue) {
+		t.Fatalf("agent-tier release once the Pod runs another image got %d %s; want its value, since an agent-tier grant binds no image", status, response)
+	}
+	state.Store(&live)
 	t.Run("placement admission lost while the worker remains selected", func(t *testing.T) {
 		next := live
 		next.admissionStatus = "False"
@@ -1695,6 +1738,8 @@ func TestManagedPersonPodAdoptsOnlyTheWatchRecordedSession(t *testing.T) {
 			db := connectToBroker(t, b.databaseURL)
 			recordedHolder := b.live
 			recordedHolder.recorded = labelled
+			// bob launched the Pod, so its human-tier request needs it Running with a digest.
+			recordedHolder.phase, recordedHolder.image = "Running", "registry.example.com/agent@sha256:1111"
 			b.state.Store(&recordedHolder)
 			holder := b.enrol(b.oldToken, b.live.podUID)
 			request, err := record.Sign(holder.key, b.base, []record.AuthorizationDetail{

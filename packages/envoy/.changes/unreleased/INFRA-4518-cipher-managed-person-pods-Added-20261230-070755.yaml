@@ -1,5 +1,5 @@
 kind: Added
-body: Cipher verifies the recorded owner and current Pod identity before delivering or renewing credentials for a managed personal Pod. The proxy checks the current recipient before using a cached credential or minting a new one. A verified role Pod can obtain the agent-tier GitHub read profile through its live launch request and recorded session.
+body: Cipher verifies the recorded owner and current Pod identity before delivering or renewing credentials for a managed personal Pod. The proxy checks the current recipient before using a cached credential or minting a new one. A verified role Pod can obtain the agent-tier GitHub read profile through its live launch request and recorded session. A worker's legacy owner-label window can run in warn mode, which records each owner-label admission. For a personal Pod that another person launched, only the Pod's owner approves a human-tier secret, and the approval binds the Pod, its Sandbox and its container image digests.
 time: 2026-12-30T07:07:55Z
 custom:
   Issue: INFRA-4518

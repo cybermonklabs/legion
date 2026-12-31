@@ -806,6 +806,10 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		return http.StatusForbidden, "MANAGED_POD_ADOPTED", podperson.ErrManagedPodAdopted.Error()
 	case errors.Is(err, podperson.ErrManagedPodUnprotected):
 		return http.StatusForbidden, "MANAGED_POD_UNPROTECTED", podperson.ErrManagedPodUnprotected.Error()
+	case errors.Is(err, podperson.ErrManagedPodNotRunning):
+		return http.StatusForbidden, "MANAGED_POD_NOT_RUNNING", podperson.ErrManagedPodNotRunning.Error()
+	case errors.Is(err, podperson.ErrManagedPodImageChanged):
+		return http.StatusForbidden, "MANAGED_POD_IMAGE_CHANGED", podperson.ErrManagedPodImageChanged.Error()
 	case errors.Is(err, podperson.ErrManagedPodUnverified):
 		return http.StatusForbidden, "MANAGED_POD_UNVERIFIED", podperson.ErrManagedPodUnverified.Error()
 	case errors.Is(err, podperson.ErrManagedPodProofRequired):

@@ -86,8 +86,10 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 			CreationTimestamp string            `json:"creationTimestamp"`
 			OwnerReferences   []OwnerReference  `json:"ownerReferences"`
 		} `json:"metadata"`
+		Spec   podContainers `json:"spec"`
 		Status struct {
 			Phase string `json:"phase"`
+			podStatuses
 		} `json:"status"`
 	}
 	who := "the read of the pod " + namespace + "/" + name
@@ -103,7 +105,64 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 		UID: answer.Metadata.UID, Labels: answer.Metadata.Labels,
 		Annotations:       answer.Metadata.Annotations,
 		CreationTimestamp: answer.Metadata.CreationTimestamp, OwnerReferences: answer.Metadata.OwnerReferences,
+		Images: containerImages(answer.Spec, answer.Status.podStatuses),
 	}, nil
+}
+
+// podContainers is the containers of a Pod's spec, by name: each container, init container and
+// ephemeral container the Pod runs or will run.
+type podContainers struct {
+	Containers          []namedContainer `json:"containers"`
+	InitContainers      []namedContainer `json:"initContainers"`
+	EphemeralContainers []namedContainer `json:"ephemeralContainers"`
+}
+
+type namedContainer struct {
+	Name string `json:"name"`
+}
+
+// podStatuses is the container statuses of a Pod's status, each with the image digest the kubelet
+// reports for the container it started (imageID).
+type podStatuses struct {
+	ContainerStatuses          []containerStatus `json:"containerStatuses"`
+	InitContainerStatuses      []containerStatus `json:"initContainerStatuses"`
+	EphemeralContainerStatuses []containerStatus `json:"ephemeralContainerStatuses"`
+}
+
+type containerStatus struct {
+	Name    string `json:"name"`
+	ImageID string `json:"imageID"`
+}
+
+// containerImages is each container the spec names, and each one only a status names, with the
+// image digest its status reports ("" for one with no status or no digest yet), ordered by kind
+// and name. It is nil for a Pod that names no container.
+func containerImages(spec podContainers, status podStatuses) []ContainerImage {
+	var images []ContainerImage
+	for _, kind := range []struct {
+		kind     string
+		names    []namedContainer
+		statuses []containerStatus
+	}{
+		{ContainerKindApp, spec.Containers, status.ContainerStatuses},
+		{ContainerKindInit, spec.InitContainers, status.InitContainerStatuses},
+		{ContainerKindEphemeral, spec.EphemeralContainers, status.EphemeralContainerStatuses},
+	} {
+		digests := map[string]string{}
+		for _, s := range kind.statuses {
+			digests[s.Name] = s.ImageID
+		}
+		for _, c := range kind.names {
+			if _, seen := digests[c.Name]; !seen {
+				digests[c.Name] = ""
+			}
+		}
+		for name, digest := range digests {
+			images = append(images, ContainerImage{Kind: kind.kind, Name: name, ImageID: digest})
+		}
+	}
+	slices.SortFunc(images, func(a, b ContainerImage) int { return strings.Compare(a.String(), b.String()) })
+	return images
 }
 
 // Sandbox reads the named Sandbox's identity and annotations. ErrPodNotFound means the API server

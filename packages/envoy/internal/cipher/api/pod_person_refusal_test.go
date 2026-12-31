@@ -23,6 +23,8 @@ func TestEachManagedPodRefusalHasItsOwnFinalCode(t *testing.T) {
 	}{
 		{podperson.ErrManagedPodAdopted, "MANAGED_POD_ADOPTED"},
 		{podperson.ErrManagedPodUnprotected, "MANAGED_POD_UNPROTECTED"},
+		{podperson.ErrManagedPodNotRunning, "MANAGED_POD_NOT_RUNNING"},
+		{podperson.ErrManagedPodImageChanged, "MANAGED_POD_IMAGE_CHANGED"},
 		{podperson.ErrManagedPodUnverified, "MANAGED_POD_UNVERIFIED"},
 		{podperson.ErrManagedPodProofRequired, "MANAGED_POD_PROOF_REQUIRED"},
 		{podperson.ErrLegacyOwnerLabelRetired, "LEGACY_OWNER_LABEL_RETIRED"},

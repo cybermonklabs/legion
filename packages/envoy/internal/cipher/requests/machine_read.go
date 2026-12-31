@@ -630,6 +630,11 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	if err != nil {
 		return Release{}, err
 	}
+	if managed {
+		if err := m.checkLaunchBinding(ctx, grantID); err != nil {
+			return Release{}, err
+		}
+	}
 	asked := ""
 	if narrowing != nil {
 		if asked, err = m.narrowedRelease(ctx, checked, *narrowing); err != nil {
@@ -709,6 +714,11 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 	checkRecipient := func() error {
 		if checked.enr.managedRecipient || (podToken != "" && !legacyUntil.IsZero()) {
 			if _, _, err := m.verifyReleaseRecipient(ctx, checked.enr, podToken); err != nil {
+				return err
+			}
+		}
+		if checked.enr.managedRecipient {
+			if err := m.checkLaunchBinding(ctx, grantID); err != nil {
 				return err
 			}
 		}
@@ -3294,6 +3304,10 @@ type RecordDetail struct {
 	// Profiles is each requested profile, kind-bound name and Google service-account
 	// scope, including an unproxied secret's scopes, from one captured set.
 	Profiles []RecordProfile
+	// Launch is what an approval of the record binds for a personal Pod another person launched
+	// (LaunchBinding): the launcher, the Pod and its Sandbox, and each container's image digest.
+	// It is nil for every other record. The approval page shows it.
+	Launch *LaunchBinding
 }
 
 // RecordProfile is one requested name's scope from the captured policy set:
@@ -3340,13 +3354,14 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 	var canonical, requestSession, enrollmentSession, state string
 	var createdAt, expiresAt time.Time
 	var judgeDeciding bool
+	var launch *LaunchBinding
 	var read rowFactsRead
 	if err := m.Store.Pool.QueryRow(ctx, `select cr.body, cr.created_at, `+recordDeadlineSQL+`,
 			coalesce(req.session_id, ''), coalesce(enr.session_id, ''), coalesce(`+recordStateSQL+`, 'pending'),
-			coalesce(req.state = 'pending' and req.judge_until > now(), false), `+rowFactsColumns(recordKey)+`
+			coalesce(req.state = 'pending' and req.judge_until > now(), false), req.launch_binding, `+rowFactsColumns(recordKey)+`
 		from `+recordKey.from+rowFactsJoins(recordKey)+`
 		where `+recordKey.where, recordID).
-		Scan(append([]any{&canonical, &createdAt, &expiresAt, &requestSession, &enrollmentSession, &state, &judgeDeciding}, read.dest()...)...); err != nil {
+		Scan(append([]any{&canonical, &createdAt, &expiresAt, &requestSession, &enrollmentSession, &state, &judgeDeciding, &launch}, read.dest()...)...); err != nil {
 		return RecordDetail{}, err
 	}
 	facts := read.done(m)
@@ -3390,7 +3405,7 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 		Identifiers: identifiers, Service: service, Reason: obj.Reason, LifetimeSeconds: body.LifetimeSeconds,
 		RulesVersion: body.RulesVersion, ExpiresAt: expiresAt, RequestedAt: createdAt,
 		Session: Session{Request: requestSession, Enrollment: enrollmentSession}, SessionProjects: sessionProjects,
-		JudgeDeciding: judgeDeciding, Profiles: profiles,
+		JudgeDeciding: judgeDeciding, Profiles: profiles, Launch: launch,
 	}
 	if agentSecret {
 		detail.LifetimeSeconds = defaultLifetime(set, identifiers, body.LifetimeSeconds)

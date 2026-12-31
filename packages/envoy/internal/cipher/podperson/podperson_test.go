@@ -396,6 +396,93 @@ func TestLegacyWarnModeRecordsEachOwnerLabelAdmission(t *testing.T) {
 	}
 }
 
+// TestLaunchImagesBindsEachContainerOfARunningPod: Persons.LaunchImages answers each container,
+// init and ephemeral container of the recipient's running Pod with its image digest, in order. It
+// refuses a Pod that is not Running, a container with no digest (an ephemeral container added
+// after the start among them), another Pod's UID and another worker's API.
+func TestLaunchImagesBindsEachContainerOfARunningPod(t *testing.T) {
+	t.Parallel()
+	type container = map[string]string
+	running := map[string]any{
+		"spec": map[string]any{"containers": []container{{"name": "agent"}}, "initContainers": []container{{"name": "setup"}}},
+		"status": map[string]any{"phase": "Running",
+			"containerStatuses":     []container{{"name": "agent", "imageID": "registry.example.com/agent@sha256:1111"}},
+			"initContainerStatuses": []container{{"name": "setup", "imageID": "registry.example.com/setup@sha256:2222"}}},
+	}
+	with := func(edit func(spec, status map[string]any)) map[string]any {
+		spec, status := map[string]any{}, map[string]any{}
+		for k, v := range running["spec"].(map[string]any) {
+			spec[k] = v
+		}
+		for k, v := range running["status"].(map[string]any) {
+			status[k] = v
+		}
+		edit(spec, status)
+		return map[string]any{"spec": spec, "status": status}
+	}
+	for _, row := range []struct {
+		name      string
+		pod       map[string]any
+		uid       string
+		otherAPI  bool
+		want      []string
+		wantErr   error
+		notWanted error
+	}{
+		{name: "running", pod: running, want: []string{"container agent=registry.example.com/agent@sha256:1111", "init setup=registry.example.com/setup@sha256:2222"}},
+		{name: "pending", pod: with(func(_, status map[string]any) { status["phase"] = "Pending" }), wantErr: podperson.ErrManagedPodNotRunning},
+		{name: "a container with no status", pod: with(func(spec, _ map[string]any) {
+			spec["containers"] = []container{{"name": "agent"}, {"name": "sidecar"}}
+		}), wantErr: podperson.ErrManagedPodNotRunning},
+		{name: "an ephemeral container", pod: with(func(spec, _ map[string]any) {
+			spec["ephemeralContainers"] = []container{{"name": "debugger"}}
+		}), wantErr: podperson.ErrManagedPodNotRunning},
+		{name: "another Pod", pod: running, uid: "replacement-uid", wantErr: podperson.ErrManagedPodUnverified, notWanted: podperson.ErrManagedPodNotRunning},
+		{name: "another worker", pod: running, otherAPI: true, wantErr: podperson.ErrManagedPodUnverified, notWanted: podperson.ErrManagedPodNotRunning},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			worker := apiServer(t, func(w http.ResponseWriter, req *http.Request) {
+				if req.Method+" "+req.URL.Path != http.MethodGet+" /api/v1/namespaces/engineering/pods/"+adaPodName {
+					t.Errorf("the worker received an unexpected request %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				uid := adaPodUID
+				if row.uid != "" {
+					uid = row.uid
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "Pod", "spec": row.pod["spec"], "status": row.pod["status"],
+					"metadata": map[string]any{"name": adaPodName, "namespace": "engineering", "uid": uid}})
+			})
+			p := newRig().persons
+			p.Workers = map[string]podperson.ManagedWorker{cluster: {Worker: worker}}
+			recipient := &podperson.Recipient{Owner: "ada@example.com", Launcher: "bob@example.com", Issuer: cluster,
+				Namespace: "engineering", Pod: adaPodName, PodUID: adaPodUID, WorkerAPI: worker.URL}
+			if row.otherAPI {
+				recipient.WorkerAPI = "https://other-worker.example.com"
+			}
+			images, err := p.LaunchImages(t.Context(), recipient)
+			if !slices.Equal(images, row.want) || !errors.Is(err, row.wantErr) || (row.notWanted != nil && errors.Is(err, row.notWanted)) {
+				t.Fatalf("LaunchImages = %q, %v; want %q, %v", images, err, row.want, row.wantErr)
+			}
+		})
+	}
+	for _, row := range []struct {
+		recipient *podperson.Recipient
+		want      bool
+	}{
+		{&podperson.Recipient{Owner: "ada@example.com", Launcher: "bob@example.com"}, true},
+		{&podperson.Recipient{Owner: "ada@example.com", Launcher: "Ada@Example.com"}, false},
+		{&podperson.Recipient{Owner: "ada@example.com", Launcher: "bob@example.com", Engineering: podperson.EngineeringRecipient{Subject: "engineering-subject"}}, false},
+		{nil, false},
+	} {
+		if got := row.recipient.Delegated(); got != row.want {
+			t.Errorf("Delegated(%+v) = %v; want %v", row.recipient, got, row.want)
+		}
+	}
+}
+
 func TestRosteredIsTheIssuersRosteredNamespaces(t *testing.T) {
 	r := newRig()
 	for _, row := range []struct {

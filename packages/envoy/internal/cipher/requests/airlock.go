@@ -1338,6 +1338,11 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 	if err != nil {
 		return nil, "", err
 	}
+	if checked.enr.managedRecipient {
+		if err := m.checkLaunchBinding(ctx, grantID); err != nil {
+			return nil, "", err
+		}
+	}
 	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true, legacyUntil: legacyUntil, podToken: podToken})
 	if err != nil {
 		return nil, "", err

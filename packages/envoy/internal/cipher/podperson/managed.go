@@ -29,6 +29,16 @@ var ErrManagedPodAdopted = fmt.Errorf("%w: the Pod or its Sandbox carries a warm
 // protection, or the live protection does not match its pins.
 var ErrManagedPodUnprotected = fmt.Errorf("%w: the worker's verification settings or pinned admission protection are absent or do not match", ErrManagedPodUnverified)
 
+// ErrManagedPodImageChanged means a Pod another person launched no longer runs the container
+// image digests its owner approved a human-tier grant for (Persons.LaunchImages), or no longer is
+// the Pod or Sandbox the approval named.
+var ErrManagedPodImageChanged = fmt.Errorf("%w: the Pod no longer runs the container images its owner approved", ErrManagedPodUnverified)
+
+// ErrManagedPodNotRunning means Cipher cannot read an image digest for each container of a Pod
+// another person launched: the Pod is not Running, or a container has no digest yet. Its owner
+// approves a human-tier grant only for the digests of a running Pod.
+var ErrManagedPodNotRunning = fmt.Errorf("%w: the Pod is not Running with an image digest for each container, so its owner cannot approve a human-tier secret for it yet", ErrManagedPodUnverified)
+
 // adoptionMarks are the upstream agent-sandbox marks of a warm-pool or adopted Pod. The broker refuses
 // them on a protected Pod, its Sandbox and the Sandbox's Pod template, as a label or an annotation.
 // The controller's agents.x-k8s.io/sandbox-name-hash label is on every Pod and is not one of them.
@@ -127,6 +137,45 @@ type Recipient struct {
 // IsEngineering reports whether the recipient binds an ordinary Engineering launch request.
 func (r *Recipient) IsEngineering() bool {
 	return r != nil && r.Engineering.Subject != ""
+}
+
+// Delegated reports whether another person launched the recipient's personal Pod for its owner.
+// Only the owner then approves a human-tier grant for it, and the approval binds the Pod's
+// container image digests (LaunchImages).
+func (r *Recipient) Delegated() bool {
+	return r != nil && !r.IsEngineering() && !strings.EqualFold(r.Launcher, r.Owner)
+}
+
+// LaunchImages reads the recipient's Pod with the worker's read identity and answers the image
+// digest of each of its containers, as ContainerImage.String spells them, in order. It refuses a Pod
+// that is not the recipient's own (ErrManagedPodUnverified), and one that is not Running or has a
+// container with no digest (ErrManagedPodNotRunning).
+func (p *Persons) LaunchImages(ctx context.Context, recipient *Recipient) ([]string, error) {
+	if p == nil || recipient == nil {
+		return nil, ErrManagedPodUnverified
+	}
+	worker := p.Workers[recipient.Issuer]
+	if worker.Worker == nil || worker.Worker.URL != recipient.WorkerAPI {
+		return nil, ErrManagedPodUnverified
+	}
+	pod, err := worker.Worker.Pod(ctx, recipient.Namespace, recipient.Pod)
+	if err != nil {
+		return nil, managedReadError(err)
+	}
+	if pod.UID != recipient.PodUID || pod.Deleting {
+		return nil, ErrManagedPodUnverified
+	}
+	if pod.Phase != "Running" || len(pod.Images) == 0 {
+		return nil, ErrManagedPodNotRunning
+	}
+	images := make([]string, len(pod.Images))
+	for i, image := range pod.Images {
+		if image.ImageID == "" {
+			return nil, ErrManagedPodNotRunning
+		}
+		images[i] = image.String()
+	}
+	return images, nil
 }
 
 // ManagedWorker reads the live resources using the broker's existing read identity.

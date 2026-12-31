@@ -74,7 +74,28 @@ type Pod struct {
 	Annotations       map[string]string
 	CreationTimestamp string
 	OwnerReferences   []OwnerReference
-	review            Review
+	// Images is each container of the Pod with the image digest its status reports
+	// (containerImages), nil for a Pod that names no container.
+	Images []ContainerImage
+	review Review
+}
+
+// The kinds of ContainerImage.
+const (
+	ContainerKindApp       = "container"
+	ContainerKindInit      = "init"
+	ContainerKindEphemeral = "ephemeral"
+)
+
+// ContainerImage is one container of a Pod, its kind, and the image digest (imageID) the kubelet
+// reports for it, "" while the container has no digest.
+type ContainerImage struct {
+	Kind, Name, ImageID string
+}
+
+// String is the container as an owner's approval binds it: "<kind> <name>=<image digest>".
+func (c ContainerImage) String() string {
+	return c.Kind + " " + c.Name + "=" + c.ImageID
 }
 
 // OwnerReference is one owner reference of a pod's metadata, as the API server answers it.

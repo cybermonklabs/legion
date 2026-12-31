@@ -98,6 +98,10 @@ type recordView struct {
 	// of the one the request hangs off now, which differ after the session moves to another box
 	// (requests.RecordDetail.SessionProjects).
 	SessionProjects []string
+	// Launch is what an approval binds for a personal Pod another person launched
+	// (requests.LaunchBinding): its launcher, Pod, Sandbox and each container's image digest. Nil
+	// for every other record, which prints no line for it.
+	Launch *requests.LaunchBinding
 	// Unanswered, when not empty, is the one sentence the page prints for a record Dispatch could
 	// not say whether the person may see (requests.ErrProjectAccessUnavailable): the page then
 	// prints its id and that sentence and nothing else of it, no button included (unansweredView).
@@ -490,6 +494,7 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 		v.Profiles = append(v.Profiles, profileViewOf(profile))
 	}
 	v.SessionProjects = d.SessionProjects
+	v.Launch = d.Launch
 	for _, sp := range d.SecretProjects {
 		v.Projects = append(v.Projects, projectRow{Secret: sp.Name, Project: sp.Project, Private: sp.Private, Named: slices.Contains(d.SessionProjects, sp.Project)})
 	}

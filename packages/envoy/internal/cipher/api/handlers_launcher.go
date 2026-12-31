@@ -169,6 +169,9 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 // A protected (managed) Pod gets a final 403 with a code for each cause: MANAGED_POD_ADOPTED for
 // a launch chain with a warm-pool adoption mark or an extra owner, MANAGED_POD_UNPROTECTED for a
 // worker whose verification settings or pinned admission protection are absent or changed,
+// MANAGED_POD_NOT_RUNNING for a Pod another person launched that asks for a human-tier secret
+// before it runs with an image digest for each container, MANAGED_POD_IMAGE_CHANGED for a release
+// of such a grant once the Pod runs other images than its owner approved,
 // MANAGED_POD_PROOF_REQUIRED for a missing current projected token, and MANAGED_POD_UNVERIFIED for
 // every other mismatch. A legacy Pod gets 403 LEGACY_OWNER_LABEL_RETIRED after its worker's
 // owner-label window closed, and 403 LEGACY_OWNER_LABEL_AFTER_CUTOVER when it was created at or
@@ -187,6 +190,10 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 		writeError(w, http.StatusForbidden, "MANAGED_POD_ADOPTED", podperson.ErrManagedPodAdopted.Error())
 	case errors.Is(err, podperson.ErrManagedPodUnprotected):
 		writeError(w, http.StatusForbidden, "MANAGED_POD_UNPROTECTED", podperson.ErrManagedPodUnprotected.Error())
+	case errors.Is(err, podperson.ErrManagedPodNotRunning):
+		writeError(w, http.StatusForbidden, "MANAGED_POD_NOT_RUNNING", podperson.ErrManagedPodNotRunning.Error())
+	case errors.Is(err, podperson.ErrManagedPodImageChanged):
+		writeError(w, http.StatusForbidden, "MANAGED_POD_IMAGE_CHANGED", podperson.ErrManagedPodImageChanged.Error())
 	case errors.Is(err, podperson.ErrManagedPodUnverified):
 		writeError(w, http.StatusForbidden, "MANAGED_POD_UNVERIFIED", podperson.ErrManagedPodUnverified.Error())
 	case errors.Is(err, podperson.ErrManagedPodProofRequired):

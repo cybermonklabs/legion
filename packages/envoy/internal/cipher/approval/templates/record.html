@@ -89,6 +89,12 @@
 <dt>Requested by (verified by the broker)</dt>
 <dd>a {{.Kind}} enrollment, operator {{if .Operator}}<strong>{{.Operator}}</strong>{{else}}none{{end}}, runtime <code>{{.RuntimeID}}</code>{{if .Slot}}, slot <code>{{.Slot}}</code>{{end}}</dd>
 {{- end}}
+{{- with $r.Launch}}
+<dt>Pod launched by another person (verified by the broker)</dt>
+<dd><strong>{{.Launcher}}</strong> launched this Pod for <strong>{{.Owner}}</strong>. Only {{.Owner}} may approve it. Pod <code>{{.PodUID}}</code>, Sandbox <code>{{.SandboxUID}}</code></dd>
+<dt>Container images an approval binds</dt>
+<dd>{{range $j, $i := .Images}}{{if $j}}, {{end}}<code>{{$i}}</code>{{end}}. A release stops if the Pod runs other images.</dd>
+{{- end}}
 {{- if $r.EnrollmentSession}}
 <dt>Session (as the enrollment stated it)</dt>
 <dd><code>{{$r.EnrollmentSession}}</code></dd>
