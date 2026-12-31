@@ -42,9 +42,6 @@ func (s *Server) loadReviews(ctx context.Context, q core.Queryer, artifactID str
 	if reviews == nil {
 		reviews = []model.ArtifactReview{}
 	}
-	for index := range reviews {
-		core.HideReviewsUnseenParent(ctx, &reviews[index])
-	}
 	return reviews, nil
 }
 

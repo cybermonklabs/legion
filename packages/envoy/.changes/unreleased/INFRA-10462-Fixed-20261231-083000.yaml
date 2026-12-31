@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The reviews of a document no longer name a parent issue that their reader may not read. `GET /api/v1/artifacts/{id}/reviews`, `GET /api/v2/artifacts/{id}/reviews` and the standing approvals (`people.approvals`) of `GET /api/v2/issues/{key}/workflow` leave out `parent_issue_key` there. The approval itself stays in the answer.
-time: 2026-12-31T08:30:00.000000000Z
-custom:
-  Issue: INFRA-10462

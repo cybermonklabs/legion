@@ -49,7 +49,6 @@ func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range reviews {
-		core.HideReviewsUnseenParent(ctx, &reviews[index].ArtifactReview)
 		reviews[index].Actor = core.VisibleActor(ctx, reviews[index].Document.Project, reviews[index].Actor)
 		reviews[index].Shape(reader)
 	}
