@@ -1421,3 +1421,103 @@ func TestQueueCapLogsEachAdmissionWithItsRankReadinessAndReason(t *testing.T) {
 		}
 	}
 }
+
+// TestUnderAQueueCapADraftChangesNoOtherVerdict: under a queue cap a draft, which holds nobody,
+// leaves every other pull request's verdict as it is without the draft. Each row judges its window
+// with and without draft #9.
+//
+//   - Cap 1, the merge bot off and on: #1 at rank 40 with its required checks unread, ready #2 at
+//     rank 30, and draft #9 at #2's head with its Dispatch issue unread. #2 is Free and its head's
+//     check succeeds.
+//   - Cap 3, the merge bot on with strict head checks: #1 at rank 30 with its queue place unread,
+//     #2 with its Dispatch issue unread, ready #3 at rank 50, and draft #9 at #1's head with its
+//     Dispatch issue unread, in a group the bot has in flight. #1 adds a conflict to #3, and #2 one
+//     to #1. #3 keeps its verdict.
+//   - Cap 1, the merge bot on: #1 with its Dispatch issue unread, #2 at rank 10 with its queue place
+//     unread, and draft #9 at rank 30, the layer above #1, with its stack unread. #2 is Free and
+//     its head's check succeeds.
+//
+// A completion that replays a draft's unread facts as those of a possible holder, lets a draft
+// contend for a place, counts a draft at a shared head, gives a draft a first seat, or lets a draft
+// with an unread stack lend its rank to the layers below it turns the pull request Not judged.
+func TestUnderAQueueCapADraftChangesNoOtherVerdict(t *testing.T) {
+	t.Parallel()
+	draft := func(p *mergewindow.PullRequest) { p.Draft = true }
+	queueUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} }
+	stackUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }
+	rankUnread := func(n int) mergewindow.DeliveryRank {
+		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
+	}
+	takes := func(numbers ...int) *mergewindow.BotFacts {
+		bot := &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{}}
+		for _, n := range numbers {
+			bot.Takes[n] = mergewindow.BotTake{Take: true}
+		}
+		return bot
+	}
+	for _, row := range []struct {
+		name   string
+		window func(withDraft bool) mergewindow.Snapshot
+		edges  []edge
+		pull   int
+		free   bool
+	}{
+		{name: "the merge bot off, a draft whose rank is unread at a ready pull request's head", pull: 2, free: true,
+			window: func(withDraft bool) mergewindow.Snapshot {
+				prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 40), unreadChecks), pull(2, issueAt("ACME", 30))}
+				if withDraft {
+					prs = append(prs, pull(9, rankUnread(9), atHead(headOf(2)), draft))
+				}
+				return capped(1, nil, prs...)
+			}},
+		{name: "the merge bot on, a draft whose rank is unread at a ready pull request's head", pull: 2, free: true,
+			window: func(withDraft bool) mergewindow.Snapshot {
+				prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 40), unreadChecks), pull(2, issueAt("ACME", 30))}
+				if withDraft {
+					prs = append(prs, pull(9, rankUnread(9), atHead(headOf(2)), draft))
+				}
+				s := capped(1, nil, prs...)
+				s.Bot = takes(2)
+				return s
+			}},
+		{name: "strict head checks, a draft in flight at the head of a pull request whose queue place is unread", pull: 3,
+			edges: []edge{{headOf(1), headOf(3)}, {headOf(2), headOf(1)}},
+			window: func(withDraft bool) mergewindow.Snapshot {
+				prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 30), queueUnread), pull(2, rankUnread(2)), pull(3, issueAt("ACME", 50))}
+				if withDraft {
+					prs = append(prs, pull(9, rankUnread(9), atHead(headOf(1)), draft))
+				}
+				s := capped(3, nil, prs...)
+				strictBot(&s)
+				s.Bot = takes(1, 2, 3)
+				if withDraft {
+					s.Bot.InFlight = []mergewindow.HeadRef{{Number: 9, Head: headOf(1)}}
+				}
+				return s
+			}},
+		{name: "the merge bot on, a draft layer whose stack is unread above a pull request whose rank is unread", pull: 2, free: true,
+			window: func(withDraft bool) mergewindow.Snapshot {
+				prs := []mergewindow.PullRequest{pull(1, rankUnread(1), layerOf(5, "main")), pull(2, issueAt("ACME", 10), queueUnread)}
+				if withDraft {
+					prs = append(prs, pull(9, issueAt("ACME", 30), layerOf(5, "b1"), stackUnread, draft))
+				}
+				s := capped(1, nil, prs...)
+				s.Bot = takes(1, 2)
+				return s
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			wantHead, want := verdictOf(t, evaluate(row.window(false), row.edges...).Heads, row.pull)
+			if row.free && (want.Kind != mergewindow.Free || wantHead.Conclusion != "success") {
+				t.Fatalf("without draft #9, #%d = kind %v with conclusion %q, title %q; want Free with success\nsummary:\n%s",
+					row.pull, want.Kind, wantHead.Conclusion, wantHead.Title, wantHead.Summary)
+			}
+			gotHead, got := verdictOf(t, evaluate(row.window(true), row.edges...).Heads, row.pull)
+			if got.Kind != want.Kind || gotHead.Conclusion != wantHead.Conclusion || gotHead.Title != wantHead.Title {
+				t.Fatalf("with draft #9, #%d = kind %v with conclusion %q, title %q; want kind %v with conclusion %q, title %q, as without it\nsummary:\n%s",
+					row.pull, got.Kind, gotHead.Conclusion, gotHead.Title, want.Kind, wantHead.Conclusion, wantHead.Title, gotHead.Summary)
+			}
+		})
+	}
+}
