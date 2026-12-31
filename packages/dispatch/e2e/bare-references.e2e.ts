@@ -494,8 +494,10 @@ test("the one-line preview shows each reference the shared table links as its ta
       body: JSON.stringify({ origin: dashboardOrigin, proof }),
       contentType: "application/json",
     });
-    expect.soft(proof, "restore preserves full fixture and detects a missing projected answer")
-      .toMatchObject({ projected: 235, faultProjectionCount: 234, sameDump: true, changedDump: true });
+    expect.soft(proof, "restore preserves all archived rows and sequence values and sees the deleted answer")
+      .toMatchObject({ projected: 235, faultProjectionCount: 234, sameData: true, changedData: true });
+    expect.soft(proof, "restore preserves the full dump, including its schema")
+      .toMatchObject({ sameDump: true });
   }
   const questions = new Map<string, string>();
   for (let offset = 0; ; ) {

@@ -4,11 +4,12 @@ import { createReadStream } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
 import { stackValue } from "./harness-ports";
-import { DatabaseUrlRefused, splitDatabaseUrl } from "./pg-url";
+import { DatabaseUrlRefused, splitDatabaseUrl, withDatabase } from "./pg-url";
 
 const execFileAsync = promisify(execFile);
 
@@ -301,10 +302,31 @@ export async function dropDatabase(server: string, name: string): Promise<void> 
   ]);
 }
 
-async function dumpDigest(file: string): Promise<string> {
-  const digest = createHash("sha256");
-  for await (const part of createReadStream(file)) digest.update(part);
-  return digest.digest("hex");
+async function fixtureDumpState(file: string) {
+  const full = createHash("sha256");
+  const data = createHash("sha256");
+  let inCopy = false;
+  let tables = 0;
+  let sequences = 0;
+  let rows = 0;
+  for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) {
+    full.update(line + "\n");
+    if (!inCopy && line.startsWith("COPY ") && line.endsWith(" FROM stdin;")) {
+      inCopy = true;
+      tables += 1;
+    } else if (inCopy && line !== "\\.") {
+      rows += 1;
+    } else if (line.startsWith("SELECT pg_catalog.setval(")) {
+      sequences += 1;
+      data.update(line + "\n");
+    }
+    if (inCopy) data.update(line + "\n");
+    if (line === "\\.") inCopy = false;
+  }
+  if (inCopy || tables < 2 || sequences === 0 || rows < 235) {
+    throw new Error("fixture dump did not enumerate its tables, sequences and corpus rows");
+  }
+  return { full: full.digest("hex"), data: data.digest("hex"), tables, sequences, rows };
 }
 
 export async function referencePreviewSnapshotProof(answerIds: readonly string[]): Promise<unknown> {
@@ -318,8 +340,7 @@ export async function referencePreviewSnapshotProof(answerIds: readonly string[]
   }
   const sourceUrl = databaseUrl();
   const name = `reference_preview_${randomUUID().replaceAll("-", "")}`;
-  const targetUrl = new URL(sourceUrl);
-  targetUrl.pathname = `/${name}`;
+  const targetUrl = withDatabase(sourceUrl, name);
   const scratch = await mkdtemp(join(tmpdir(), "reference-preview-proof-"));
   const originalPath = join(scratch, "original.sql");
   const restoredPath = join(scratch, "restored.sql");
@@ -341,28 +362,37 @@ export async function referencePreviewSnapshotProof(answerIds: readonly string[]
     await dump(sourceUrl, originalPath);
     await sqlAt(sourceUrl, [`create database ${name} template template0`]);
     created = true;
-    const command = psqlCommand(targetUrl.href, [
+    const command = psqlCommand(targetUrl, [
       "-X", "--set=ON_ERROR_STOP=1", "--single-transaction", `--file=${originalPath}`,
     ]);
     const started = performance.now();
     await execFileAsync(join(bin, "psql"), command.args, { env: command.env });
     const restoreMs = performance.now() - started;
-    await dump(targetUrl.href, restoredPath);
-    const removed = await sqlAt(targetUrl.href, [
-      `delete from public.person_answers where login = 'alice' and ask_id = '${answerIds[0]}'::uuid
-        returning ask_id`,
+    await dump(targetUrl, restoredPath);
+    const removed = await sqlAt(targetUrl, [
+      `with gone as (
+         delete from public.person_answers
+         where login = 'alice' and ask_id = '${answerIds[0]}'::uuid and event_id is not null
+         returning ask_id
+       ) select ask_id from gone`,
     ]);
     if (removed !== answerIds[0]) throw new Error("fixture fault did not delete the selected projected answer");
-    await dump(targetUrl.href, faultPath);
-    const original = await dumpDigest(originalPath);
-    const restored = await dumpDigest(restoredPath);
-    const fault = await dumpDigest(faultPath);
-    if (restored === fault) throw new Error("fixture proof missed a deleted projected answer");
+    await dump(targetUrl, faultPath);
+    const original = await fixtureDumpState(originalPath);
+    const restored = await fixtureDumpState(restoredPath);
+    const fault = await fixtureDumpState(faultPath);
+    if (restored.data === fault.data || restored.rows !== fault.rows + 1) {
+      throw new Error("fixture proof missed a deleted projected answer");
+    }
     return {
       projected,
-      faultProjectionCount: Number(await sqlAt(targetUrl.href, [projection])),
-      sameDump: original === restored,
-      changedDump: restored !== fault,
+      faultProjectionCount: Number(await sqlAt(targetUrl, [projection])),
+      sameDump: original.full === restored.full,
+      sameData: original.data === restored.data,
+      changedData: restored.data !== fault.data,
+      copiedTables: original.tables,
+      copiedSequences: original.sequences,
+      copiedRows: original.rows,
       restoreMs,
       originalBytes: (await stat(originalPath)).size,
       restoredBytes: (await stat(restoredPath)).size,
