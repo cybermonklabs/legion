@@ -3,8 +3,9 @@ body: >-
   An approved handover is no longer dropped when an edit changes the root between the outbox's read
   and its keyed write. Dispatch keeps its `ISSUE_CHANGED` refusal under the write's request key, and
   the outbox sent the write at the new reading under the same key, which Dispatch refused as
-  `KEY_REUSED`. The outbox's request key now names the row and its reading, so a write at a new
-  reading has a key of its own, while a retry at the same reading still reads the stored answer.
+  `KEY_REUSED`. A keyed write at a reading past the row's first reading now sends a request key
+  that names that reading, so it has a key of its own. A write at the row's first reading, and every
+  unkeyed write, keeps the row's key, which a retry at the same reading and the release before read.
 time: 2026-12-31T02:05:51Z
 custom:
     Issue: INFRA-10405

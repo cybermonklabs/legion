@@ -1430,12 +1430,19 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 var errOwnWriteFenced = errors.New("another status write held the reading, and was fenced")
 
 func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispatch.Issue, status, person string, unlanded func(error) bool, write func(record.OwnWriteAsker) error) error {
-	asker := record.OwnWriteAsker{Issue: row.Issue, ReadingSeq: read.LastSeq, Status: status, Operation: fmt.Sprintf("legion:outbox:%d:%d", row.ID, read.LastSeq)}
+	asker := record.OwnWriteAsker{Issue: row.Issue, ReadingSeq: read.LastSeq, Status: status, Operation: rowOperation(row)}
 	if read.LastSeq < 1 {
 		return write(asker)
 	}
 	if person != "" {
 		asker.Requester, asker.Person = record.RequesterPerson, person
+		first, err := r.rowFirstReading(ctx, row, status, read.LastSeq)
+		if err != nil {
+			return err
+		}
+		if first < read.LastSeq {
+			asker.Operation = fmt.Sprintf("%s:%d", asker.Operation, read.LastSeq)
+		}
 	}
 	err := intake.WriteOwnStatus(ctx, r.pool, r.records, intake.OwnWrite{
 		Asker:            asker,
@@ -1547,16 +1554,9 @@ func rowOperation(row record.OutboxRow) string {
 }
 
 func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) (int64, error) {
-	from, err := r.firstReading(ctx, row, read.LastSeq)
+	from, err := r.rowFirstReading(ctx, row, status, read.LastSeq)
 	if err != nil {
 		return 0, err
-	}
-	earlier, err := r.earlierReadings(ctx, row, status, read.LastSeq)
-	if err != nil {
-		return 0, err
-	}
-	if len(earlier) > 0 && earlier[0].ReadingSeq < from {
-		from = earlier[0].ReadingSeq
 	}
 	if from < 1 || from >= read.LastSeq {
 		return 0, nil
@@ -1570,6 +1570,21 @@ func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow
 		return 0, err
 	}
 	return reached, r.landEarlierReadings(ctx, row, status, reached)
+}
+
+func (r *outbox) rowFirstReading(ctx context.Context, row record.OutboxRow, status string, reading int64) (int64, error) {
+	first, err := r.firstReading(ctx, row, reading)
+	if err != nil {
+		return 0, err
+	}
+	earlier, err := r.earlierReadings(ctx, row, status, reading)
+	if err != nil {
+		return 0, err
+	}
+	if len(earlier) > 0 && earlier[0].ReadingSeq < first {
+		first = earlier[0].ReadingSeq
+	}
+	return first, nil
 }
 
 func (r *outbox) firstReading(ctx context.Context, row record.OutboxRow, reading int64) (int64, error) {
