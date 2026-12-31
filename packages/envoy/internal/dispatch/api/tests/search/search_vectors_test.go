@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net/url"
@@ -163,9 +164,17 @@ func TestASearchAtACutReadsTheSearchVectorsWhereTheyTellTheOrder(t *testing.T) {
 	}
 }
 
-func TestTextsNearerToEachOtherThanTheirCopiesTellAreInTheExactOrder(t *testing.T) {
-	t.Parallel()
-	const near, group, depth = 400, 40, 20
+const copiedSearchDepth = 20
+
+type copiedSearch struct {
+	database  *store.Store
+	sql       string
+	arguments []any
+}
+
+func searchOverCopies(t *testing.T, cosine func(at int) float64, filters url.Values) copiedSearch {
+	t.Helper()
+	const near = 400
 	random := rand.New(rand.NewPCG(7377, 1))
 	unit := func(along []float32, cosine float64) []float32 {
 		values, product, length := make([]float64, len(along)), 0.0, 0.0
@@ -189,7 +198,7 @@ func TestTextsNearerToEachOtherThanTheirCopiesTellAreInTheExactOrder(t *testing.
 	built := newCutReadsCorpus(t, counts, false)
 	vectors := make([]string, near)
 	for at := range vectors {
-		vectors[at] = embed.Literal(unit(query, 0.95-0.004*float64(at/group)-2e-7*float64(at%group)))
+		vectors[at] = embed.Literal(unit(query, cosine(at)))
 	}
 	execOnSearchVectors(t, built.database, `update embeddings e set embedding = moved.embedding::vector
 		from (select id, row_number() over (order by md5(id)) as place from embeddings where kind = 'issue' and project_key = $2) chosen
@@ -200,9 +209,10 @@ func TestTextsNearerToEachOtherThanTheirCopiesTellAreInTheExactOrder(t *testing.
 	statements := &apitest.StatementCounter{}
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: statements,
 		Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: query}}})
-	sent := searchStatementSent(t, statements, handler,
-		testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "kind": {"issue"}, "limit": {"50"}}.Encode(), built.cut), built.cut.String(),
-		"statements of the page", func(sql string) bool { return strings.Contains(sql, "::json->'standing'") },
+	asked := url.Values{"q": {searchAtCutQuery}, "kind": {"issue"}, "limit": {"50"}}
+	maps.Copy(asked, filters)
+	sent := searchStatementSent(t, statements, handler, testserver.WithAsOf(t, "/api/v1/search/results?"+asked.Encode(), built.cut), built.cut.String(),
+		"statements of the page", func(sql string) bool { return strings.Contains(sql, "search_vectors_nearest_first") },
 		func(answer displaymodel.SearchResponse) string {
 			if answer.Degraded != "" || len(answer.Results) != 50 {
 				return fmt.Sprintf("answered %d results, degraded %q, want 50", len(answer.Results), answer.Degraded)
@@ -213,30 +223,62 @@ func TestTextsNearerToEachOtherThanTheirCopiesTellAreInTheExactOrder(t *testing.
 	if arguments[6] != contracts.SearchKindDepth {
 		t.Fatalf("the statement's seventh argument is %v, want the depth %d", arguments[6], contracts.SearchKindDepth)
 	}
-	arguments[6] = depth
-	answers := func(sql string) []string {
-		t.Helper()
-		rows, err := built.database.Pool.Query(t.Context(), "select to_jsonb(answer)::text from ("+sql+") answer", arguments...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return lines
+	arguments[6] = copiedSearchDepth
+	return copiedSearch{database: built.database, sql: sent.SQL, arguments: arguments}
+}
+
+func (s copiedSearch) replaced(t *testing.T, sql, from, to string, times int) string {
+	t.Helper()
+	if count := strings.Count(sql, from); count != times {
+		t.Fatalf("the statement holds %q %d times, want %d", from, count, times)
 	}
-	const band = "n.distance + 0.00252"
-	if strings.Count(sent.SQL, band) != 1 {
-		t.Fatalf("the statement holds %q %d times, want once", band, strings.Count(sent.SQL, band))
+	return strings.ReplaceAll(sql, from, to)
+}
+
+func (s copiedSearch) answers(t *testing.T, sql string) []string {
+	t.Helper()
+	rows, err := s.database.Pool.Query(t.Context(), "select to_jsonb(answer)::text from ("+sql+") answer", s.arguments...)
+	if err != nil {
+		t.Fatal(err)
 	}
-	copied, narrow := answers(sent.SQL), answers(strings.Replace(sent.SQL, band, "n.distance", 1))
-	execOnSearchVectors(t, built.database, `update search_vectors_fill set ready = false`)
-	exact := answers(sent.SQL)
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+func (s copiedSearch) holdsTheExactAnswer(t *testing.T, sql, control, fault string) {
+	t.Helper()
+	copied, broken := s.answers(t, sql), s.answers(t, control)
+	execOnSearchVectors(t, s.database, `update search_vectors_fill set ready = false`)
+	exact := s.answers(t, sql)
 	if len(exact) == 0 || !slices.Equal(copied, exact) {
 		t.Errorf("the search by the copies answers %d rows that are not the %d of the exact comparison", len(copied), len(exact))
 	}
-	if slices.Equal(narrow, exact) {
-		t.Error("the control, whose band is empty, answers as the exact comparison does: the texts lie too far apart to tell the two")
+	if slices.Equal(broken, exact) {
+		t.Errorf("the control, %s, answers as the exact comparison does", fault)
 	}
+}
+
+func TestTextsNearerToEachOtherThanTheirCopiesTellAreInTheExactOrder(t *testing.T) {
+	t.Parallel()
+	const group = 40
+	search := searchOverCopies(t, func(at int) float64 { return 0.95 - 0.004*float64(at/group) - 2e-7*float64(at%group) }, nil)
+	search.holdsTheExactAnswer(t, search.sql, search.replaced(t, search.sql, "n.distance + 0.00252", "n.distance", 1), "whose band is empty")
+}
+
+func TestMoreTextsWithinTheMarginThanTheSearchReadsAreComparedExactly(t *testing.T) {
+	t.Parallel()
+	search := searchOverCopies(t, func(at int) float64 { return 0.95 - 2e-8*float64(at) }, nil)
+	search.holdsTheExactAnswer(t, search.sql, search.replaced(t, search.sql, "(select max(n.distance) from near n) > (select most from edge)", "true", 1),
+		"which takes a list that ends inside the margin for whole")
+}
+
+func TestASearchWhoseFirstTextsDoNotSufficeReadsOn(t *testing.T) {
+	t.Parallel()
+	search := searchOverCopies(t, func(at int) float64 { return 0.95 - 0.001*float64(at) }, url.Values{"status": {"triage"}})
+	first := search.replaced(t, search.sql, "900", "20", 3)
+	search.holdsTheExactAnswer(t, first, search.replaced(t, first, "when (select count(*) from first) = 20 then 'issue' end", "when false then 'issue' end", 1),
+		"which reads the first texts alone")
 }

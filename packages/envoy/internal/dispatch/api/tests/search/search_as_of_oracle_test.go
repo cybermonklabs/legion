@@ -346,7 +346,22 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterO
 
 func holdOriginalCut(t *testing.T, c cutReadsCase) {
 	t.Helper()
-	holdCutCase(t, storetest.OpenFilled(t, cutScenarioFilled(t)), false, c, make(map[string]map[string]map[string]int, 2))
+	database := storetest.OpenFilled(t, cutScenarioFilled(t))
+	if comparesEmbeddings := c == (cutReadsCase{few: true}); !comparesEmbeddings {
+		fillCutSearchVectors(t, database)
+	}
+	holdCutCase(t, database, false, c, make(map[string]map[string]map[string]int, 2))
+}
+
+func fillCutSearchVectors(t *testing.T, database *store.Store) {
+	t.Helper()
+	fillSearchVectors(t, database)
+	for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
+		var holds bool
+		if err := database.Pool.QueryRow(t.Context(), `select search_vectors_hold($1, $2::vector)`, searchMeaningArmKinds[kind], embed.Literal(apitest.QueryVector())).Scan(&holds); err != nil || !holds {
+			t.Fatalf("the search of the %s windows takes the copy of their vectors: %t (%v), want it to", kind, holds, err)
+		}
+	}
 }
 
 func holdCrossingCut(t *testing.T, every int) {
@@ -361,6 +376,7 @@ func holdCrossingCut(t *testing.T, every int) {
 		if every > 0 {
 			cutReadsChangeEvery(t, database, every, written.crossingMessage)
 		}
+		fillCutSearchVectors(t, database)
 		for _, c := range cutReadsCasesOf(every) {
 			t.Run(c.Name(), func(t *testing.T) {
 				holdCutCase(t, database, true, c, rawByProject)
