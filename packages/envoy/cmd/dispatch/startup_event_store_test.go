@@ -173,19 +173,6 @@ func newestEventID(t *testing.T, begin func(context.Context, pgx.TxOptions) (pgx
 	return newest
 }
 
-type recordedProjects struct {
-	updates [][]telemetry.Visibility
-}
-
-func (r *recordedProjects) Update(ctx context.Context, read func(context.Context) ([]telemetry.Visibility, error)) (int, error) {
-	current, err := read(ctx)
-	if err != nil {
-		return 0, err
-	}
-	r.updates = append(r.updates, current)
-	return len(current), nil
-}
-
 func TestAProjectsRefreshGivesUpAtItsDeadlineWhileALockHoldsProjects(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -196,8 +183,9 @@ func TestAProjectsRefreshGivesUpAtItsDeadlineWhileALockHoldsProjects(t *testing.
 	`); err != nil {
 		t.Fatalf("seed a project: %v", err)
 	}
-	stored := &recordedProjects{}
-	refresh := &projectsRefresh{read: currentProjectVisibilities(database.Pool), store: stored, timeout: time.Second}
+	stored := &listedProjects{}
+	refresh := &projectsRefresh{read: projectVisibilities(database.Pool), store: stored, timeout: time.Second, current: time.Now()}
+	refresh.migrated.Store(true)
 
 	lock, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -211,18 +199,18 @@ func TestAProjectsRefreshGivesUpAtItsDeadlineWhileALockHoldsProjects(t *testing.
 	defer stopUnbounded()
 	control := make(chan error, 1)
 	go func() {
-		_, err := currentProjectVisibilities(database.Pool)(unbounded)
+		_, err := projectVisibilities(database.Pool)(unbounded)
 		control <- err
 	}()
 
 	started := time.Now()
-	err = refresh.pass(ctx)
+	_, err = refresh.pass(ctx)
 	took := time.Since(started)
 	if err == nil || took < refresh.timeout || took > refresh.timeout+5*time.Second {
 		t.Fatalf("a pass while a lock holds projects returned %v after %s, want an error after its %s deadline", err, took, refresh.timeout)
 	}
-	if len(stored.updates) != 0 {
-		t.Errorf("a pass that gave up stored %d updates, want none", len(stored.updates))
+	if stored.writes != 0 {
+		t.Errorf("a pass that gave up stored %d updates, want none", stored.writes)
 	}
 	select {
 	case err := <-control:
@@ -237,11 +225,11 @@ func TestAProjectsRefreshGivesUpAtItsDeadlineWhileALockHoldsProjects(t *testing.
 	if err := <-control; err != nil {
 		t.Fatalf("control: the read with no deadline failed once the lock ended: %v", err)
 	}
-	if err := refresh.pass(ctx); err != nil {
+	if _, err := refresh.pass(ctx); err != nil {
 		t.Fatalf("the next pass, after the lock ended: %v", err)
 	}
-	if len(stored.updates) != 1 || len(stored.updates[0]) != 1 || stored.updates[0][0].Project != "PP" {
-		t.Fatalf("the next pass stored %v, want one update of PP", stored.updates)
+	if stored.writes != 1 || len(stored.held) != 1 || stored.held[0].Project != "PP" {
+		t.Fatalf("the next pass stored %d updates and the store holds %v, want one update of PP", stored.writes, stored.held)
 	}
-	t.Logf("the next pass, after the lock ended, stored %v", stored.updates[0])
+	t.Logf("the next pass, after the lock ended, stored %v", stored.held)
 }

@@ -62,7 +62,8 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		       h.state, h.attribution_complete,
 		       exists (select from pull_request_heads other
 		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo),
-		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
+		       case when `+commitReadMarked("h")+` then 0 else coalesce(h.pull_repository_id, 0) end,
+		       case when `+commitReadMarked("h")+` then 0 else coalesce(h.pull_request_id, 0) end
 		from pull_request_heads h`+taskPullRepositoryJoins+`
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
@@ -290,6 +291,7 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt); err != nil {
 			return err
 		}
+		p.RepositoryID, p.PullID = facts.repositoryID, facts.pullRequestID
 		// The query leaves out every current (repo, number), so this key names only this occurrence.
 		if w.pullState == nil {
 			w.pullState = make(map[taskPullID]taskPullState)

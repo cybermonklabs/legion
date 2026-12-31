@@ -6,6 +6,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,6 +66,7 @@ func (s *Service) droppedPendingEdit(live *crdt.Doc) bool {
 }
 
 func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt.Doc) (tree *pmdoc.Node, whole bool, err error) {
+	defer accesslog.EditOf(ctx).Load()()
 	select {
 	case s.readsBehind <- struct{}{}:
 		defer func() { <-s.readsBehind }()
@@ -73,9 +75,7 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	}
 	cursor := s.cursorOf(live)
 	from := cursor.heldInDocument()
-	if s.beforeRowsBehindRead != nil {
-		s.beforeRowsBehindRead(room)
-	}
+	s.serviceSeams.runBeforeRowsBehindRead(room)
 	checks, err := s.store.Pool.DocumentChecks()
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
@@ -90,9 +90,7 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	if storedHistoryReplaced(roomStand{through: from, generation: cursor.historyGeneration()}, bounds) {
 		return nil, true, nil
 	}
-	if s.beforeRowsBehindDecode != nil {
-		s.beforeRowsBehindDecode(room)
-	}
+	s.serviceSeams.runBeforeRowsBehindDecode(room)
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
