@@ -2361,7 +2361,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The stores of the role service ask a stream's leader again where nobody answers, and send a write once.
   A read of the leases, the groups, the presences or the private projects (`internal/rolestore`) asks three times in five seconds.
-  A read of the mailbox (`internal/rolemailbox/jsstore`) asks five times, one second each, and its list of all mail asks twice, five seconds each.
+  A read of the mailbox (`internal/rolemailbox/jsstore`) asks five times, one second each.
+  Its list of all mail begins with such a read of each stream, and then asks once for the list, with five seconds for the answer.
   A leader that is lost never answers what it was asked, and a write whose answer is lost may have landed; deletes can make a stream stand still for two seconds, so a shorter wait would fail calls for nothing.
   A server that does not lead the stream can answer too, and a read then asks again for a second (`bus.LeaderAsks`).
   That JetStream itself has no leader, a server says only half a second after it was asked.
