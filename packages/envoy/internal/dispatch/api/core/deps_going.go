@@ -1,5 +1,7 @@
 package core
 
+import "github.com/sjawhar/envoy/internal/dispatch/websearch"
+
 type GoingDeps struct {
 	// Answerer answers one question from what Dispatch holds, for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
@@ -15,6 +17,7 @@ type GoingDeps struct {
 	// ChangeWriter writes the words of a planned change that the person did not give. A server
 	// with it and a Decider turns command-bar requests into plans.
 	ChangeWriter ChangeWriter
+	WebSearch    websearch.Provider
 	// WouldDeliver says whether a change's event would reach an agent session, and on which owner
 	// subjects it is sent, so that Auto-review makes its row wait (cmd/dispatch:
 	// outbox.WouldDeliver). Nil makes every such row wait.

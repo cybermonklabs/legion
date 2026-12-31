@@ -39,13 +39,14 @@ const AgentEventResponderForTest = agentEventResponder
 
 type AgentInterruptInputForTest = agentInterruptInput
 
-func AgentListenerSForTest(v *core.AgentListener) *server {
-	return func(state *core.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(v.S)
+type AgentListenerFieldsForTest struct {
+	Cancel       context.CancelFunc
+	Closed       chan struct{}
+	Ctx          context.Context
+	DecisionTime time.Duration
+	Plans        bool
+	S            *server
+	Slots        chan struct{}
 }
 
 type AgentMessageV2ForTest = agentMessageV2
@@ -274,6 +275,8 @@ var GoingItemTextForTest = goingItemText
 
 var GoingNextFrameForTest = goingNextFrame
 
+const GoingPlannerDecisionTimeForTest = goingPlannerDecisionTime
+
 type GoingRequestForTest = goingRequest
 
 type GoingReviewInputForTest = goingReviewInput
@@ -452,6 +455,10 @@ var MyRepliesPageQueryForTest = myRepliesPageQuery
 const MyRepliesStateInboxForTest = myRepliesStateInbox
 
 const MyRepliesStateUnreadForTest = myRepliesStateUnread
+
+func NewAgentListenerForTest(f AgentListenerFieldsForTest) *core.AgentListener {
+	return &core.AgentListener{Cancel: f.Cancel, Closed: f.Closed, Ctx: f.Ctx, DecisionTime: f.DecisionTime, Plans: f.Plans, S: f.S.Server, Slots: f.Slots}
+}
 
 var NewAgentTokenForTest = newAgentToken
 
@@ -871,6 +878,8 @@ var ServerLoadArtifactForTest = (*server).LoadArtifact
 var ServerLoadCommentForTest = (*server).LoadComment
 
 var ServerLoadMessageForTest = (*server).LoadMessage
+
+var ServerLogForTest = (*server).Log
 
 func ServerMeaningBoundForTest(v *server) *time.Duration { return &v.MeaningBound }
 

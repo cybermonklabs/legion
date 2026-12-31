@@ -112,7 +112,7 @@ func (a *AgentListener) carryOutCall(
 		}
 	}
 	answer, wait := a.S.ServeGoingCall(ctx, caller, call, goingCallRequestKey(request.Run, plan, row))
-	if wait > 0 && !a.triesRowOnce {
+	if wait > 0 && !a.Plans {
 		if !call.Keyed {
 			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
 				return none, goingWorkerError(agentwire.CallCall, request.Run, err)

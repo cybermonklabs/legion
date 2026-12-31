@@ -15,6 +15,7 @@ import {
   panelBox,
   planned,
   runsStarted,
+  searchBox,
 } from "./panel-fixture";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
@@ -471,6 +472,54 @@ test("after a reload the panel opens again with every turn of its conversation",
     expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("which waits longest");
     await followUp(shell, "who holds it");
     expect((runsStarted(shell).at(-1) as { continues?: string }).continues).toBe("run-2");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("no chip shows for the run the open panel shows, and the chip comes back once the panel closes", async () => {
+  const shell = openShell();
+  try {
+    await shell.user.click(searchBox());
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    expect(shell.onBarClose).toHaveBeenCalled();
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    expect(screen.queryByTestId("going-chip")).toBeNull();
+    await shell.user.click(screen.getByRole("button", { name: "Close the panel" }));
+    await flush();
+    expect(screen.getByTestId("going-chip-text").textContent).toBe(`Done · ${ASKED}`);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the panel's title is the conversation's first question, also after a follow-up and a reload", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  const title = () => within(panel()).getAllByRole("heading", { level: 2 })[0];
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    expect(title()?.textContent).toBe(ASKED);
+    await followUp(first, "which waits longest");
+    expect(title()?.textContent).toBe(ASKED);
+    expect(title()?.getAttribute("title")).toBe(ASKED);
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({
+    saved: [
+      changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED }),
+      changeRun({ id: "run-2", line: "do", state: "done", words: "which waits longest" }),
+    ],
+    tab: stored,
+  });
+  try {
+    await flush();
+    expect(title()?.textContent).toBe(ASKED);
   } finally {
     shell.restore();
   }

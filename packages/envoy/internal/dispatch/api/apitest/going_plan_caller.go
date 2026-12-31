@@ -9,7 +9,9 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 )
 
-const PlannerWitness = "planner-witness"
+const (
+	PlannerWitness = "planner-witness"
+)
 
 func GoingClose(t *testing.T, issue string) agentwire.PlanChange {
 	t.Helper()

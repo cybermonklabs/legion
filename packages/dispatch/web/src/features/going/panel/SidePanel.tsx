@@ -42,7 +42,6 @@ import {
   type PanelTakeOver,
   panelShows,
   panelState,
-  resumePanel,
   subscribePanel,
   widenPanel,
 } from "./panel-store";
@@ -80,14 +79,8 @@ function headOf(taking: PanelTakeOver | undefined, title: string | undefined): s
   return "Command bar";
 }
 
-export function usePanelCovers(): boolean {
-  const state = usePanel();
-  return state.open && state.width === "wide";
-}
-
 export function SidePanel({ inset = "0px" }: { readonly inset?: string }): ReactNode {
   const state = usePanel();
-  useEffect(() => resumePanel(), []);
   if (!state.open) return null;
   return <PanelBody inset={inset} key={state.generation} state={state} />;
 }
@@ -188,7 +181,7 @@ function PanelBody({
   }, [login, setLevel, taking]);
 
   const wide = state.width === "wide";
-  const title = headOf(taking, changeBar.head?.title);
+  const title = headOf(taking, changeBar.head?.first ?? changeBar.head?.title);
   const box = changeBar.box;
   const starts = box === undefined && (taking === undefined || failed !== undefined);
   const boxValue = box?.value ?? firstDraft;
@@ -235,7 +228,10 @@ function PanelBody({
       <div
         className={`flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-2 ${borderDefault}`}
       >
-        <h2 className={`min-w-0 flex-1 truncate text-sm font-semibold ${textPrimaryOnSurface}`}>
+        <h2
+          className={`line-clamp-2 min-w-0 flex-1 break-words text-sm font-semibold ${textPrimaryOnSurface}`}
+          title={title}
+        >
           {title}
         </h2>
         <Link
@@ -244,8 +240,12 @@ function PanelBody({
         >
           History
         </Link>
-        <Button onClick={() => newConversation()} variant="secondary-compact">
-          New conversation
+        <Button
+          aria-label="New conversation"
+          onClick={() => newConversation()}
+          variant="secondary-compact"
+        >
+          New
         </Button>
         <IconButton
           icon={wide ? "dock" : "widen"}

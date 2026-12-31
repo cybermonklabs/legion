@@ -119,7 +119,19 @@ func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {
 				Tool: row.Tool, Arguments: row.Arguments})
 		}
 	}
+	answer.RowsWait = goingRowsWait(plan)
 	return answer
+}
+
+// goingRowsWait says that a row of the plan waits for the person, so that the plan waits for them
+// once its approved rows are written, as goingplan.KeepLanding decides.
+func goingRowsWait(plan *goingplan.Plan) bool {
+	for _, row := range plan.Rows {
+		if row.State == agentwire.StateWaiting {
+			return true
+		}
+	}
+	return false
 }
 
 var goingPlanNames = []string{

@@ -38,6 +38,7 @@ func registerGoingAPI(s *server, v2Routes []core.ApiRoute) {
 func registerGoingAgentReads(s *server) *http.ServeMux {
 	agentReads := http.NewServeMux()
 	s.AgentReads, s.AgentReadRoutes = agentReads, agentReads
+	s.GoingReadSources = goingReadSources()
 	return agentReads
 }
 

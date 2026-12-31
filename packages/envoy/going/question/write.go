@@ -162,7 +162,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 	link := a.linker()
 	for range 2 {
 		stream := &streamer{ctx: ctx, run: a.run, link: link}
-		written, err := a.run.Write(ctx, a.rules(), a.input(refusal), stream.add)
+		written, err := a.run.Write(ctx, a.writerRules(), a.input(refusal), stream.add)
 		if err != nil && (!errors.As(err, &cutOff) || cutOff.Fault != agentloop.FaultLength) {
 			return Outcome{}, err
 		}
@@ -572,7 +572,9 @@ func (a *answer) linker() *linker {
 	for _, cited := range a.cites {
 		l.refs[cited.ref] = cited.Href
 		l.hrefs[cited.Href] = true
-		sources = append(sources, cited.text)
+		if !cited.outside {
+			sources = append(sources, cited.text)
+		}
 		if at := slices.IndexFunc(l.sessions, func(s sessionName) bool { return s.title == cited.Title }); cited.Kind == "session" && at >= 0 {
 			l.sessions[at].hrefs = append(l.sessions[at].hrefs, cited.Href)
 			continue

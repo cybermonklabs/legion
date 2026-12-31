@@ -29,14 +29,24 @@ const (
 )
 
 const (
-	KindRoute    = "route"
-	KindGitHub   = "github"
-	KindWeb      = "web"
-	KindPlan     = "plan"
-	KindReview   = "review"
-	KindBlock    = "block"
-	KindLine     = "line"
-	KindDecision = "decision"
+	KindRoute = "route"
+	// KindReadType describes an installed kind of record, not its records. CallRequest.Arguments
+	// names one type as {"type":"…"}; a type the server does not hold answers the names it holds.
+	KindReadType = "read_type"
+	// KindGitHub is one GET of the GitHub API: CallRequest.Path is the whole API path, under
+	// /repos/{owner}/{repo} of a repository a project names, and CallRequest.Query its query.
+	KindGitHub = "github"
+	KindWeb    = "web"
+	// KindWebSearch searches the web for CallRequest.Query, through the provider the server is
+	// configured with; a server configured with none says it has no web search.
+	KindWebSearch = "web_search"
+	KindPlan      = "plan"
+	KindReview    = "review"
+	KindBlock     = "block"
+	KindLine      = "line"
+	KindDecision  = "decision"
+	// KindGrant asks the server whether the person's grant still holds, and does nothing else.
+	KindGrant = "grant"
 )
 
 const (
@@ -62,10 +72,14 @@ type PlanChange struct {
 	Needs     []int           `json:"needs,omitempty"`
 }
 
+// PlanAnswer is the plan the server kept. Run holds the rows Auto-review approved, which the agent
+// writes now; RowsWait says that other rows wait for the person, so that the plan waits for them
+// once the rows of Run are written.
 type PlanAnswer struct {
-	Plan int           `json:"plan"`
-	Rows []PlanRowRead `json:"rows"`
-	Run  []PlanRun     `json:"run,omitempty"`
+	Plan     int           `json:"plan"`
+	Rows     []PlanRowRead `json:"rows"`
+	Run      []PlanRun     `json:"run,omitempty"`
+	RowsWait bool          `json:"rows_wait,omitempty"`
 }
 
 type PlanRowRead struct {
@@ -108,6 +122,8 @@ const (
 	StateWaiting = "waiting"
 	StateStopped = "stopped"
 	StateFailed  = "failed"
+	// StateUnfinished gives a run back to the queue with its work not done, as a crash does.
+	StateUnfinished = "unfinished"
 )
 
 const (
@@ -210,9 +226,10 @@ const (
 	CodeSignInUnavailable  = "SIGN_IN_UNAVAILABLE"
 	CodeRepositoryUnmapped = "GITHUB_REPOSITORY_UNMAPPED"
 	CodeGitHubUnavailable  = "GITHUB_UNAVAILABLE"
-	CodeAddressUnseen      = "WEB_ADDRESS_UNSEEN"
 	CodeAddressRefused     = "WEB_ADDRESS_REFUSED"
 	CodeWebFailed          = "WEB_READ_FAILED"
+	CodeSearchUnavailable  = "WEB_SEARCH_UNAVAILABLE"
+	CodeSearchFailed       = "WEB_SEARCH_FAILED"
 	CodeInternal           = "INTERNAL"
 )
 
@@ -270,7 +287,55 @@ type ClaimedRun struct {
 	History      []SavedStep     `json:"history"`
 	Rows         []PlanRun       `json:"rows,omitempty"`
 	Turns        []Turn          `json:"turns"`
+	Person       string          `json:"person"`
+	Replied      bool            `json:"replied,omitempty"`
+	Answered     bool            `json:"answered,omitempty"`
+	Shown        bool            `json:"shown,omitempty"`
+	Plan         string          `json:"plan,omitempty"`
+	Page         *RunPage        `json:"page,omitempty"`
+	Earlier      []EarlierTurn   `json:"earlier,omitempty"`
+	// LastClaim says that this claim of a run's approved changes is its last: a change not
+	// written now ends the run, so each change gets its own share of the turn and a final try.
+	LastClaim bool `json:"last_claim,omitempty"`
+	// RowsWait says that rows of the run's plan other than Rows wait for the person: once Rows are
+	// written, the run waits for them.
+	RowsWait bool `json:"rows_wait,omitempty"`
 }
+
+// RunPage is the page the person had open when they asked: its path, the issue and project it
+// resolves to, the block selected on it and the agent session it shows, which the planner reads as
+// what words such as "this block" and "this agent" name.
+type RunPage struct {
+	Path    string `json:"path,omitempty"`
+	Issue   string `json:"issue,omitempty"`
+	Project string `json:"project,omitempty"`
+	Block   string `json:"block,omitempty"`
+	Session string `json:"session,omitempty"`
+}
+
+// EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the
+// person approved its plan and did not undo it all, whether the person dropped it, whether its
+// reply is withheld because the person can no longer see what it was made from, and whether it
+// read GitHub or the web, so that its reply holds words from outside Dispatch.
+type EarlierTurn struct {
+	Words    string `json:"words"`
+	Reply    string `json:"reply,omitempty"`
+	Done     bool   `json:"done,omitempty"`
+	Dropped  bool   `json:"dropped,omitempty"`
+	Withheld bool   `json:"withheld,omitempty"`
+	Outside  bool   `json:"outside,omitempty"`
+}
+
+// PlanWaiting and PlanMade are the states a claim reports for a run that already has a plan:
+// one that waits for its person, and one that no longer does.
+const (
+	PlanWaiting = "waiting"
+	PlanMade    = "made"
+)
+
+// ReadTool is the tool that a saved read of one of the server's routes names: its arguments hold
+// the route's path, and its limit and offset as numbers.
+const ReadTool = "dispatch_get"
 
 const EarlierTurns = 8
 
@@ -330,6 +395,14 @@ type RenewAnswer struct {
 	Renewed []RenewedLease `json:"renewed"`
 	Stopped []string       `json:"stopped"`
 	Lost    []string       `json:"lost"`
+	Refused []RefusedRun   `json:"refused,omitempty"`
+}
+
+// RefusedRun is a run the server will no longer serve: the person may no longer see something the
+// run read. The agent ends the run with Error.
+type RefusedRun struct {
+	Run   string `json:"run"`
+	Error *Error `json:"error"`
 }
 
 type RenewedLease struct {
@@ -378,11 +451,21 @@ type CallRequest struct {
 	Row        *PlanRow         `json:"row,omitempty"`
 	Proposal   *PlanProposal    `json:"proposal,omitempty"`
 	Asked      []int            `json:"asked,omitempty"`
-	Repository string           `json:"repository,omitempty"`
 	Path       string           `json:"path,omitempty"`
+	Query      string           `json:"query,omitempty"`
 	URL        string           `json:"url,omitempty"`
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`
+	Read       string           `json:"read,omitempty"`
+	Last       bool             `json:"last,omitempty"`
+	Named      *Error           `json:"named,omitempty"`
+	// WithinMS bounds a call of an approved change: the server ends it within so many
+	// milliseconds. The write of a Last call ends early enough in that time for the server to
+	// store its outcome, and the server keeps the change as failed when the call itself failed.
+	WithinMS int64 `json:"within_ms,omitempty"`
+	// Projects are the keys of listed projects that the words a model is given next name. The
+	// server counts each that it listed for the run as read.
+	Projects []string `json:"projects,omitempty"`
 }
 
 type DecisionRequest struct {
@@ -404,6 +487,7 @@ type CallAnswer struct {
 	ETag        string          `json:"etag,omitempty"`
 	Replayed    bool            `json:"replayed"`
 	Decision    *DecisionAnswer `json:"decision,omitempty"`
+	Unsaved     bool            `json:"unsaved,omitempty"`
 }
 
 type EndRequest struct {

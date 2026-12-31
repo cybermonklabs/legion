@@ -10,10 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var barFrameShape = regexp.MustCompile(`(?m)^event: (\w+)\ndata: (.*)$`)
@@ -43,19 +41,17 @@ func TestAnAnswerBegunBeforeARestartIsTakenBack(t *testing.T) {
 				}
 			}
 			var last int
-			if err := w.Db.Pool.QueryRow(ctx, `select coalesce(max(sequence), 0) from going_run_events where run_id = $1::uuid`, core.QuestionWorkRunForTest(&first).ID).Scan(&last); err != nil {
+			if err := w.Db.Pool.QueryRow(ctx, `select coalesce(max(sequence), 0) from going_run_events where run_id = $1::uuid`, first.RunField.ID).Scan(&last); err != nil {
 				t.Fatal(err)
 			}
-			w.ExpireLease(t, core.QuestionWorkRunForTest(&first).ID)
-			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(a *core.AgentListener) {
-				api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = &apitest.RecordedWriter{Answer: whole}
-			})
-			if ends := barRunEnds(t, w.Bob, core.QuestionWorkRunForTest(&first).ID); ends != "done" {
+			w.ExpireLease(t, first.RunField.ID)
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(&apitest.RecordedWriter{Answer: whole}))
+			if ends := barRunEnds(t, w.Bob, first.RunField.ID); ends != "done" {
 				t.Fatalf("the run ends %q after the restart, want done", ends)
 			}
 			var shown []string
 			words := ""
-			for _, frame := range barFrameShape.FindAllStringSubmatch(barRunSaysAfter(t, w.Bob, core.QuestionWorkRunForTest(&first).ID, last), -1) {
+			for _, frame := range barFrameShape.FindAllStringSubmatch(barRunSaysAfter(t, w.Bob, first.RunField.ID, last), -1) {
 				switch frame[1] {
 				case question.FrameText:
 					var piece question.TextData
