@@ -1,6 +1,5 @@
 import json
 import os
-import posixpath
 import re
 import subprocess
 import sys
@@ -22,7 +21,9 @@ CPUS = {
 }
 TEST_FLAGS = frozenset({'count', 'failfast', 'paniconexit0', 'parallel', 'run', 'short', 'shuffle', 'skip', 'timeout',
                         'v'})
-RACE = {(): False, ('auto',): False, ('off',): False, ('on',): True}
+VALUED_FLAGS = frozenset({'count', 'run', 'skip'})
+RACE = {(): 'auto', ('auto',): 'auto', ('off',): 'off', ('on',): 'on'}
+RACE_NAMES = {'auto': '', 'off': ' under race=off', 'on': ' under -race'}
 
 
 def consume_move(moved, source, destination):
@@ -61,7 +62,7 @@ def shown_mode(mode):
 class Splits:
     """What check_splits found: its problems; each member of a family whose split it proved, which several new
     rows may name as moved from; each target that runs such a family's cases at the head; and the target of each
-    row that names a member of a family that splits, proven or not."""
+    row that names a member of a family that splits, or whose split the check cannot rule out, proven or not."""
 
     problems: list = field(default_factory=list)
     members: set = field(default_factory=set)
@@ -70,114 +71,210 @@ class Splits:
 
 
 @dataclass
-class Split:
-    where: str
-    members: set
-    kept: set
-    fixed: set
+class Family:
+    """A family that new rows name: its name, each member that a row names with the targets of those rows, the
+    members at the change base, whether one of them runs a Go test binary, and why the check cannot read it."""
+
+    name: str
+    sources: dict
+    members: set = field(default_factory=set)
+    go: bool = False
+    unread: list = field(default_factory=list)
+
+    @property
+    def where(self):
+        return f'the split of {self.name}'
+
+    @property
+    def rows(self):
+        return set().union(*self.sources.values())
 
 
 def check_splits(moves, base_tests, head_tests, head_rules, reader, ledger):
-    """Check each split of a ledger: a family whose members two or more of the ledger's new rows name as moved from.
+    """Check each split of a ledger: a family that the ledger's new rows name.
 
-    moves maps the target of each new row to the target it names as moved from. A family is the tests of the
-    change base, base_tests, in one Bazel package that build one Go test package, as reader.group('base', label)
-    names it: a go_test, its _shard_<n> parts and its other parts. For a test that builds none, it is the test and
-    its _shard_<n> parts. Each member that a row names is no rule of the head, head_rules. At the head, the
-    family's cases are run by its members that stay, by the targets of the rows that name a member and each test
-    of the head that builds their Go test packages, by each test that the change adds and that runs a case of the
-    family, and by each test of both commits whose Go sources the change edits, as reader.touched(labels) says. In
-    each mode, each case runs at the head as many times as the members ran it at the change base, and no other
-    case runs. Of a target that the change base held and that is no member, the cases that it ran then and runs
-    still are its own. reader.lists(side, labels), side 'base' or 'head', gives {label: {(arch, config): [case]}},
-    None for a target that runs no Go test binary, or the reason the census cannot list it, and raises ValueError
-    where it can list nothing. A list that is unread or empty fails the split: it is never proven on nothing."""
+    moves maps the target of each new row to the target that it names as moved from. A family is the tests of the
+    change base, base_tests, that run one Go test binary, as reader.family('base', label) names it: the test whose
+    inner the binary is, without _shard_<n>, so a go_test, its _shard_<n> parts and each part that runs its binary.
+    A test that runs no Go test binary (reader.family gives None) is a family with its _shard_<n> parts. The check
+    finds members among the tests of the Bazel packages of the members that rows name. Where it cannot name the
+    family of a member that a row names, or of another test of that member's package, the move is UNKNOWN and
+    refused, however many rows name the family.
+
+    A family is a split where two or more rows name its members, or where one row names a member and a test of the
+    head other than that row's target runs a case that a member gone from the head ran at the change base. Each
+    member that a split's rows name is no rule of the head, head_rules, and each row's target is a test of the
+    head, head_tests. A family of one row that no other test shares is a move, which this check leaves alone.
+
+    The check finds the targets that run each split's cases at the head once for all families, then compares each
+    family alone. A member that stays and the target of each row belong to the family that the row names, and so
+    does each test of the head that runs the Go test binary of one of them. Each other test that the change adds,
+    and each test of both commits whose Go sources or configured request (args, sources, shards, tags, race) the
+    change edits, as reader.touched(labels) says, belongs to the family whose cases it runs. A target that runs
+    the cases of two families that split is refused. A target that runs no case of a family that splits, as a new
+    test of new cases does, is no part of the check. A target of both commits keeps the cases that it ran at the
+    change base as its own, case for case where its Go package, reader.package(side, label), is the same: only the
+    cases it runs beyond those count for a family.
+
+    In each mode, each case runs at the head as many times as the members ran it at the change base, and no other
+    case runs; a case is counted by its name, since a move into a new package changes its package. Of a target that
+    runs the cases of two families, each family counts only its own. reader.lists(side, labels), side 'base' or
+    'head', gives {label: {(arch, config): [case]}}, None for a target that runs no Go test binary, or the reason
+    the census cannot list it, and raises ValueError where it can list nothing. A list that the check reads and
+    that is unread, names no mode or is empty in a mode, fails the split: it is never proven on nothing. So does a
+    list read in a configuration that it does not hold, where reader.configured(side, label) says that the tags of
+    each configuration build the target."""
     base_tests, head_tests, head_rules = set(base_tests), set(head_tests), set(head_rules)
-    found, groups, errors, pending = Splits(), {}, defaultdict(list), {}
+    found, known = Splits(), {}
 
-    def group(side, label):
-        if (side, label) not in groups:
+    def identify(side, label):
+        """label's family at side, whether it runs a Go test binary, and the reason the check cannot tell."""
+        if (side, label) not in known:
             try:
-                groups[side, label] = reader.group(side, label), None
+                identity = reader.family(side, label)
+                known[side, label] = identity or family(label), identity is not None, None
             except ValueError as error:
-                groups[side, label] = None, f'{label} at {SIDES[side]}: {error}'
-        return groups[side, label]
+                known[side, label] = None, False, f'{label} at {SIDES[side]}: {error}'
+        return known[side, label]
 
-    named = defaultdict(lambda: defaultdict(set))
+    def refuse(split, reasons):
+        found.rows.update(split.rows)
+        found.problems.append(f'{ledger}: {split.where} is UNKNOWN, so it is refused: {"; ".join(dict.fromkeys(reasons))}')
+
+    named, unknown = defaultdict(lambda: defaultdict(set)), defaultdict(set)
     for target, source in sorted(moves.items()):
         if source in base_tests:
-            built, error = group('base', source)
-            key = (package(source), built) if built is not None else (None, family(source))
+            identity, _, error = identify('base', source)
+            (unknown[source] if error else named[identity][source]).add(target)
+    for source, targets in sorted(unknown.items()):
+        found.rows.update(targets)
+        found.problems.append(f'{ledger}: the family of {source}, the from of {joined(sorted(targets))}, is UNKNOWN, '
+                              f'so the move is refused: {identify("base", source)[2]}')
+    pending = {}
+    for identity, sources in sorted(named.items()):
+        split = Family(family(min(sources)), {source: set(targets) for source, targets in sources.items()})
+        near = {package(source) for source in sources}
+        for label in sorted(label for label in base_tests if package(label) in near):
+            member, go, error = identify('base', label)
             if error:
-                errors[key].append(error)
-            named[key][source].add(target)
-    for key, sources in sorted(named.items(), key=repr):
-        rows = set().union(*sources.values())
-        if len(rows) < 2:
-            continue
-        found.rows |= rows
-        where = f'{ledger}: the split of {family(min(sources))}'
-        unread = list(errors[key])
-        if key[0] is None:
-            members = {label for label in base_tests if family(label) == key[1]}
-        else:
-            members = set()
-            for label in sorted(label for label in base_tests if package(label) == key[0]):
-                built, error = group('base', label)
-                if error:
-                    unread.append(f'{error}; so the check cannot tell whether it is a member')
-                elif built == key[1]:
-                    members.add(label)
+                split.unread.append(f'{error}; so the check cannot tell whether it is a member')
+            elif member == identity:
+                split.members.add(label)
+                split.go = split.go or go
         problems = [
-            f'{where}: {source}, the from of {joined(sorted(sources[source]))}, is still a rule at the head; each '
-            "member that a split's rows name must be gone"
-            for source in sorted(sources) if source in head_rules
+            f'{ledger}: {split.where}: {source}, the from of {joined(sorted(targets))}, is still a rule at the head; '
+            "each member that a split's rows name must be gone"
+            for source, targets in sorted(split.sources.items()) if source in head_rules
         ]
-        problems.extend(f'{where}: {target} names a member as moved from and is no test at the head'
-                        for target in sorted(rows - head_tests))
-        kept = members & head_tests
-        ends, built_by = (rows & head_tests) | kept, set()
-        for label in sorted(ends):
-            built, error = group('head', label)
-            if error:
-                unread.append(error)
-            elif built is not None:
-                built_by.add((package(label), built))
-        parts = {label for label in head_tests if family(label) in {family(end) for end in ends}}
-        for label in sorted(label for label in head_tests if package(label) in {pkg for pkg, _ in built_by}):
-            built, error = group('head', label)
-            if error:
-                unread.append(f"{error}; so the check cannot tell whether it builds a destination's Go test package")
-            elif (package(label), built) in built_by:
-                parts.add(label)
-        found.problems.extend(problems)
-        if unread:
-            found.problems.append(f'{where} is UNKNOWN, so it is refused: {"; ".join(dict.fromkeys(unread))}')
-        if not problems and not unread:
-            pending[key] = Split(where, members, kept, (rows | parts) - kept)
+        problems.extend(f'{ledger}: {split.where}: {target} names a member as moved from and is no test at the head'
+                        for target in sorted(split.rows - head_tests))
+        several = len(split.rows) > 1
+        if several:
+            found.rows.update(split.rows)
+            found.problems.extend(problems)
+        if split.unread:
+            refuse(split, split.unread)
+        elif (several or split.go) and not problems:
+            pending[identity] = split
     if not pending:
         return found
-    added, earlier, edits, touched = head_tests - base_tests, head_tests & base_tests, None, set()
     try:
-        touched = set(reader.touched(earlier))
+        touched = set(reader.touched(head_tests & base_tests))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        edits = f'the Go sources that the change edits cannot be read: {error}'
-    older = {key: ((split.fixed & base_tests) | touched) - split.members for key, split in pending.items()}
-    try:
-        before = reader.lists('base', set().union(*(split.members for split in pending.values()), *older.values()))
-        after = reader.lists('head', set().union(*(split.kept | split.fixed for split in pending.values()), added,
-                                                 *older.values()))
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        found.problems.extend(f'{split.where} is UNKNOWN, so it is refused: {error}' for split in pending.values())
+        for split in pending.values():
+            refuse(split, [f'the Go sources that the change edits cannot be read: {error}'])
         return found
-    for key, split in pending.items():
-        problems, holders = split_cases(split, older[key], added - split.fixed, before, after, edits)
-        if problems:
-            found.problems.extend(problems)
-        else:
+    owners, roots, near = defaultdict(set), defaultdict(set), defaultdict(set)
+    for identity, split in pending.items():
+        for label in (split.members | split.rows) & head_tests:
+            owners[label].add(identity)
+    for label, identities in sorted(owners.items()):
+        near[package(label)].update(identities)
+        root, _, error = identify('head', label)
+        for identity in identities:
+            if error:
+                pending[identity].unread.append(error)
+            else:
+                roots[root].add(identity)
+    for label in sorted(label for label in head_tests - owners.keys() if package(label) in near):
+        root, _, error = identify('head', label)
+        if error:
+            for identity in near[package(label)]:
+                pending[identity].unread.append(f'{error}; so the check cannot tell whether it runs the Go test binary '
+                                                'of a target of the split')
+        elif root in roots:
+            owners[label].update(roots[root])
+    for identity, split in list(pending.items()):
+        if split.unread:
+            refuse(split, split.unread)
+            del pending[identity]
+    candidates = ((head_tests - base_tests) | touched) - owners.keys()
+    for identity, split in list(pending.items()):
+        shared = {label for label, identities in owners.items() if identity in identities}
+        if len(split.rows) == 1 and not candidates and not shared - split.rows - (split.members - touched):
+            del pending[identity]
+    if not pending:
+        return found
+    holders = {label for label, identities in owners.items() if identities & pending.keys()}
+    try:
+        before = reader.lists('base', set().union(*(split.members for split in pending.values()))
+                              | ((holders | candidates) & base_tests))
+        after = reader.lists('head', holders | candidates)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        for split in pending.values():
+            refuse(split, [str(error)])
+        return found
+    lists = Lists(before, after, base_tests, reader)
+    blind = []
+    for label in sorted(candidates):
+        if lists.go('head', label):
+            blind.extend(f'{problem}, so the check cannot tell whether it runs a case of the family'
+                         for problem in lists.problems(label))
+    for identity, split in list(pending.items()):
+        rows = split.rows if len(split.rows) == 1 else set()
+        split.unread.extend(problem for label in sorted(split.members) if (problem := lists.problem('base', label)))
+        for label in sorted(label for label in holders - rows if identity in owners[label]):
+            split.unread.extend(lists.problems(label, label in split.members))
+        if split.unread or blind:
+            refuse(split, split.unread + blind)
+            del pending[identity]
+    if not pending:
+        return found
+    readable = {label for label in holders | candidates if lists.go('head', label) and not lists.problems(label)}
+    nets = {label: lists.net(label) for label in readable}
+    names = {identity: lists.names(split.members) for identity, split in pending.items()}
+    gone = {identity: lists.names(split.members - head_tests) for identity, split in pending.items()}
+    hits = {label: {identity for identity in pending if names[identity] & every(nets[label])} for label in nets}
+    loose = defaultdict(list)
+    for identity, split in list(pending.items()):
+        if len(split.rows) > 1 or any(gone[identity] & every(nets[label]) for label in nets if label not in split.rows):
+            continue
+        del pending[identity]
+        for label in sorted(split.rows & (holders - readable)):
+            loose[identity].extend(f'{problem}, so the check cannot tell whether it runs a case of the family'
+                                   for problem in lists.problems(label))
+    for identity, split in list(pending.items()):
+        reasons = [problem for other, problems in loose.items() if other != identity for problem in problems]
+        if len(split.rows) == 1:
+            reasons = [problem for label in sorted(split.rows & holders) for problem in lists.problems(label)] + reasons
+        if reasons:
+            refuse(split, reasons)
+            del pending[identity]
+    for identity, split in pending.items():
+        found.rows.update(split.rows)
+    claims = {label: (owners.get(label, set()) | hits[label]) & pending.keys() for label in nets}
+    for identity, split in pending.items():
+        holding = {label for label, owning in claims.items() if identity in owning}
+        problems = compare_family(ledger, split, identity, holding, claims, lists, pending, names[identity])
+        found.problems.extend(problems)
+        if not problems:
             found.members.update(split.members)
-            found.targets.update(holders)
+            found.targets.update(holding)
     return found
+
+
+def every(listed):
+    return {name for names in listed.values() for name in names}
 
 
 def names_in(listed, mode):
@@ -185,53 +282,104 @@ def names_in(listed, mode):
     return listed[mode] if mode in listed else listed.get((arch, ''), ())
 
 
-def bare(listed):
-    arches = sorted({arch for arch, _ in listed})
-    if not arches:
-        return 'runs in neither amd64 nor arm64'
-    empty = [arch for arch in arches if not any(names for (each, _), names in listed.items() if each == arch)]
-    return f'lists no case in {joined(empty)}' if empty else None
+def less(names, others):
+    """names without one of each name of others, case for case."""
+    spare, kept = Counter(others), []
+    for name in names:
+        if spare[name]:
+            spare[name] -= 1
+        else:
+            kept.append(name)
+    return kept
 
 
-def split_cases(split, older, candidates, before, after, edits=None):
-    """The problems of one split's case lists, and the targets that run the family's cases at the head."""
-    unread, lists, seen = [edits] if edits else [], {}, {}
+def list_problem(listed):
+    """Why a target's lists prove nothing: the census's reason, no mode, or a mode that lists no case; None where
+    each mode lists a case."""
+    if isinstance(listed, str):
+        return f': {listed}'
+    if not listed:
+        return ' runs in neither amd64 nor arm64'
+    empty = [shown_mode(mode) for mode, names in sorted(listed.items()) if not names]
+    return f' lists no case in {joined(empty)}' if empty else None
 
-    def read(source, side, label, required=True):
-        listed = source.get(label, 'the census gave no list of it')
-        if listed is None and required:
-            unread.append(f'{label} at {SIDES[side]} runs no Go test binary whose cases the census reads')
-        elif isinstance(listed, str):
-            unread.append(f'{label} at {SIDES[side]}: {listed}' + (
-                '' if required else ', so the check cannot tell whether it runs a case of the family'))
-            return None
-        return listed
 
-    for side, labels, source in (('base', split.members | older, before),
-                                 ('head', split.kept | split.fixed | older, after)):
-        for label in sorted(labels):
-            if (listed := read(source, side, label)) is not None:
-                lists[side, label] = listed
-    for label in sorted(candidates):
-        if (listed := read(after, 'head', label, required=False)) is not None:
-            seen[label] = listed
-    ran = {name for label in split.members for names in lists.get(('base', label), {}).values() for name in names}
-    hits = {label for label, listed in seen.items() if any(ran.intersection(names) for names in listed.values())}
-    lists.update((('head', label), seen[label]) for label in hits)
-    unread.extend(f'{label} at {SIDES[side]} {empty}' for (side, label), listed in sorted(lists.items())
-                  if (empty := bare(listed)))
+class Lists:
+    """The lists that check_splits read at each side, and what it reads from them."""
+
+    def __init__(self, before, after, base_tests, reader):
+        self.sides, self.base_tests, self.reader = {'base': before, 'head': after}, base_tests, reader
+
+    def raw(self, side, label):
+        return self.sides[side].get(label, 'the census gave no list of it')
+
+    def go(self, side, label):
+        return self.raw(side, label) is not None
+
+    def problem(self, side, label):
+        """Why the lists of label at side prove nothing, where a list is required of it."""
+        listed = self.raw(side, label)
+        if listed is None:
+            return f'{label} at {SIDES[side]} runs no Go test binary whose cases the census reads'
+        problem = list_problem(listed)
+        return problem and f'{label} at {SIDES[side]}{problem}'
+
+    def problems(self, label, member=False):
+        """Why the lists of label, a target of the head, cannot give the cases it runs: its own at the head, and
+        for a target of both commits that is no member, those of the change base where it ran a Go test binary."""
+        found = [problem] if (problem := self.problem('head', label)) else []
+        if not member and label in self.base_tests and self.go('base', label) and (old := self.problem('base', label)):
+            found.append(f'{old}, so the check cannot tell which of its cases are its own')
+        return found
+
+    def listed(self, side, label):
+        listed = self.raw(side, label)
+        return listed if isinstance(listed, dict) else {}
+
+    def names(self, labels):
+        return {name for label in labels for name in every(self.listed('base', label))}
+
+    def net(self, label):
+        """The cases that label runs at the head beyond those it ran at the change base, by mode."""
+        head = self.listed('head', label)
+        old = self.listed('base', label) if label in self.base_tests else {}
+        if not old or self.reader.package('head', label) != self.reader.package('base', label):
+            return head
+        return {mode: less(names, names_in(old, mode)) for mode, names in head.items()}
+
+
+def compare_family(ledger, split, identity, holding, claims, lists, pending, own):
+    """The problems of one split: a target that it shares with another split, a list that the check reads in a
+    configuration that it does not hold, and each case that the holding targets run fewer or more times than the
+    members ran it at the change base, or that no member ran."""
+    where, problems, unread = f'{ledger}: {split.where}', [], []
+    for label in sorted(label for label in holding if len(claims[label]) > 1):
+        others = sorted(pending[other].name for other in claims[label] - {identity})
+        problems.append(f'{where}: {label} runs cases of this family and of the split of {joined(others)}; a target '
+                        'runs the cases of one family alone')
+    runs_of = {}
+    for label in holding:
+        listed = lists.listed('head', label) if label in split.members else lists.net(label)
+        if len(claims[label]) > 1:
+            listed = {mode: [name for name in names if name in own] for mode, names in listed.items()}
+        runs_of[label] = listed
+    modes = sorted({mode for label in split.members for mode in lists.listed('base', label)}
+                   | {mode for listed in runs_of.values() for mode in listed})
+    for side, sources in (('base', {label: lists.listed('base', label) for label in split.members}), ('head', runs_of)):
+        for label, listed in sorted(sources.items()):
+            missing = [mode for mode in modes if mode[1] and mode not in listed and any(arch == mode[0] for arch, _ in listed)]
+            if missing and lists.reader.configured(side, label):
+                unread.append(f'{label} at {SIDES[side]} sets no build tags of its own, so --config={missing[0][1]} '
+                              "builds it with that configuration's tags, which the census does not read")
     if unread:
-        return [f'{split.where} is UNKNOWN, so it is refused: {"; ".join(unread)}'], set()
-    holders = split.kept | split.fixed | older | hits
+        return [*problems, f'{where} is UNKNOWN, so it is refused: {"; ".join(unread)}']
     findings = defaultdict(list)
-    for mode in sorted({mode for listed in lists.values() for mode in listed}):
-        want = Counter(name for label in split.members for name in names_in(lists['base', label], mode))
+    for mode in modes:
+        want = Counter(name for label in sorted(split.members) for name in names_in(lists.listed('base', label), mode))
         runs = defaultdict(list)
-        for label in sorted(holders):
-            own = set(names_in(lists['base', label], mode)) if label in older else set()
-            for name in names_in(lists['head', label], mode):
-                if name in want or name not in own:
-                    runs[name].append(label)
+        for label in sorted(holding):
+            for name in names_in(runs_of[label], mode):
+                runs[name].append(label)
         lost = {name if not runs.get(name) else f'{name} ({len(runs[name])} of {count} runs, in '
                 f'{joined(runs[name])})' for name, count in want.items() if len(runs.get(name, ())) < count}
         more = {f'{name} in {joined(labels)}' for name, labels in runs.items() if name in want and len(labels) > want[name]}
@@ -239,27 +387,32 @@ def split_cases(split, older, candidates, before, after, edits=None):
         for kind, items in (('loses', lost), ('more', more), ('adds', added)):
             if items:
                 findings[kind, counted(items)].append(shown_mode(mode))
-    problems = []
     for (kind, (count, items)), modes in findings.items():
         if kind == 'loses':
-            problems.append(f'{split.where} loses {count} in {joined(modes)}: {items}; the head runs each fewer times '
-                            'than the members ran it at the change base')
+            problems.append(f'{where} loses {count} in {joined(modes)}: {items}; the head runs each fewer times than '
+                            'the members ran it at the change base')
         elif kind == 'more':
-            problems.append(f'{split.where} runs {count} more times than the members ran it at the change base in '
-                            f'{joined(modes)}: {items}; a test of the same name in an unrelated target counts too')
+            problems.append(f'{where} runs {count} more times than the members ran it at the change base in '
+                            f'{joined(modes)}: {items}; a test of the same name in a target that the change adds or '
+                            'edits counts too')
         else:
-            problems.append(f'{split.where} adds {count} in {joined(modes)} that no member ran at the change base: '
+            problems.append(f'{where} adds {count} in {joined(modes)} that no member ran at the change base: '
                             f'{items}; a new case goes in a change of its own')
-    return problems, holders if not problems else set()
+    return problems
 
 
 @dataclass
 class Plan:
-    """How the census reads one target: the Go test package that it builds (the directories of its Go sources),
-    those sources, a request for each mode that it runs in, and the reason the census cannot read it, if any."""
+    """How the census reads one target: the Go test binary that it runs, the family of that binary (the test whose
+    inner it is, without _shard_<n>), its Go sources, its race setting, whether the tags of each configuration
+    build it (it sets none of its own), a request for each mode that it runs in, and the reason the census cannot
+    read it, if any. binary None: the census cannot tell which Go test binary it runs."""
 
-    group: frozenset | None
+    binary: str | None
+    family: str | None = None
     files: tuple = ()
+    race: str = ''
+    configured: bool = False
     requests: dict = field(default_factory=dict)
     reason: str | None = None
 
@@ -279,35 +432,32 @@ class Census:
             self.plans[side, label] = plan(self.graphs[side], label)
         return self.plans[side, label]
 
-    def group(self, side, label):
+    def family(self, side, label):
         found = self.plan(side, label)
-        if found is not None and found.group is None:
+        if found is not None and found.binary is None:
             raise ValueError(found.reason)
-        return None if found is None else found.group
+        return None if found is None else found.family
+
+    def package(self, side, label):
+        found = self.plan(side, label)
+        return package(found.binary) if found is not None and found.binary else None
+
+    def configured(self, side, label):
+        found = self.plan(side, label)
+        return found is not None and found.configured
 
     def touched(self, labels):
-        from bazel_patterns import path_of
-        from casecap.graph import transitive_readers
-
-        labels = {label for label in labels
-                  if self.plan('head', label) is not None or self.plan('base', label) is not None}
-        if not labels:
+        """The labels whose plan differs between the commits, in its Go test binary, sources, race, tags, requests
+        or reason, and those whose Go sources the change edits."""
+        plans = {label: (self.plan('head', label), self.plan('base', label)) for label in sorted(labels)}
+        plans = {label: pair for label, pair in plans.items() if pair != (None, None)}
+        if not plans:
             return set()
         if not self.base:
             raise ValueError('no change base commit to compare the Go sources with')
-        changed, readers = edited_go_files(self.base), set()
-        for side in SIDES:
-            graph = self.graphs[side]
-            for source in list(graph.dependents):
-                if path_of(source) in changed:
-                    readers |= transitive_readers(graph, source)
-        found = set()
-        for label in sorted(labels & readers):
-            head, base = self.plan('head', label), self.plan('base', label)
-            if (head is None or base is None or head.reason or base.reason or set(head.files) != set(base.files)
-                    or changed.intersection(head.files)):
-                found.add(label)
-        return found
+        changed = edited_go_files(self.base)
+        return {label for label, (head, base) in plans.items()
+                if head != base or changed.intersection(head.files if head else ())}
 
     def lists(self, side, labels):
         lists, ready = {}, {}
@@ -327,13 +477,19 @@ class Census:
                 absent = [file for file in found.files if not (root / file).is_file()]
                 if absent:
                     lists[label] = f'its Go source {absent[0]} is no file at {SIDES[side]}'
-                    del ready[label]
+                elif found.race == 'auto' and (file := race_constraint(root, found.files)):
+                    lists[label] = (f'its Go source {file} has a build constraint on race, and race = "auto" follows '
+                                    '--config=race, which the census does not read')
+                else:
+                    continue
+                del ready[label]
             lists.update(census_lists(root, ready))
         return lists
 
 
 def plan(graph, label):
-    """How the census reads label in graph: None for a target that runs no Go test binary."""
+    """How the census reads label in graph: None for a target that runs no Go test binary. The go_test macro names
+    a wrapper's inner <name>_inner, so the binary //pkg:<name>_inner gives the family //pkg:<name>."""
     from casecap.go_census import chain_args, go_binaries, go_request, test_binary, unsupported_inputs
     from casecap.graph import route
     from casecap.stale import runs_go_wrapper
@@ -344,33 +500,49 @@ def plan(graph, label):
             return None
         args = chain_args(graph, label, chain)
         executable = test_binary(graph, label, chain, args)
-        request = go_request(graph, label, chain, MODES[0])
     except (KeyError, ValueError) as error:
         return Plan(None, reason=f'the census cannot follow it to its Go test binary: {error}')
-    if executable is None or request is None:
+    if executable is None:
         return Plan(None, reason='the census cannot name the Go test binary it runs')
-    files = tuple(request['Files'])
-    if not files:
-        return Plan(None, reason='the census finds no Go source of it')
+    found = Plan(executable, family(label if executable == label else executable.removesuffix('_inner')))
+    try:
+        request = go_request(graph, label, chain, MODES[0])
+    except (KeyError, ValueError) as error:
+        found.reason = f'the census cannot read its request: {error}'
+        return found
+    found.files = tuple(request['Files'])
+    found.race = RACE.get(graph.values(executable, 'race'))
+    found.configured = not graph.values(executable, 'gotags')
     arches, odd = platforms(graph, (*chain, executable))
-    race = RACE.get(graph.values(executable, 'race'))
     unsupported = unsupported_inputs(graph, executable)
-    reason = None
-    if unsupported:
-        reason = f'its Go sources come from {joined(unsupported)}, whose files the census does not read'
+    if not found.files:
+        found.reason = 'the census finds no Go source of it'
+    elif unsupported:
+        found.reason = f'its Go sources come from {joined(unsupported)}, whose files the census does not read'
     elif not runs_go_wrapper(graph, chain):
-        reason = 'it runs no //bazel/go:wrapper.sh, so the census cannot tell which of its cases run'
+        found.reason = 'it runs no //bazel/go:wrapper.sh, so the census cannot tell which of its cases run'
     elif problem := flag_problem(tuple(word for rule in chain for word in args[rule])):
-        reason = problem
-    elif race is None:
-        reason = f'its race attribute reads {list(graph.values(executable, "race"))}, which the census cannot read'
+        found.reason = problem
+    elif found.race is None:
+        found.reason = f'its race attribute reads {list(graph.values(executable, "race"))}, which the census cannot read'
     elif odd:
-        reason = odd
-    requests = {} if reason else {
-        (arch, config): {**request, 'Arch': arch, 'Tags': tags, 'Race': race}
-        for arch in arches for config, tags in tag_branches(graph.values(executable, 'gotags')).items()
-    }
-    return Plan(frozenset(posixpath.dirname(file) for file in files), files, requests, reason)
+        found.reason = odd
+    else:
+        found.requests = {
+            (arch, config): {**request, 'Arch': arch, 'Tags': tags, 'Race': found.race == 'on'}
+            for arch in arches for config, tags in tag_branches(graph.values(executable, 'gotags')).items()
+        }
+    return found
+
+
+def race_constraint(root, files):
+    """The first of files, under root, whose build constraint names race; None where none does."""
+    for file in files:
+        text = (root / file).read_text(errors='replace')
+        clause = re.search(r'^package\s', text, re.M)
+        if re.search(r'^//(?:go:build|\s*\+build)\s.*\brace\b', text[:clause.start()] if clause else text, re.M):
+            return file
+    return None
 
 
 def platforms(graph, rules):
@@ -392,17 +564,24 @@ def platforms(graph, rules):
 
 
 def flag_problem(words):
-    """Why the census cannot read a test flag among words, the args of a target's chain; None where it can."""
+    """Why the census cannot read a test flag among words, the args of a target's chain; None where it can. The census
+    reads each case as run once, and a select() of the args prints the words of every branch, so a count other than
+    1, or a -test.run or -test.skip given twice with two values, is refused, not read."""
+    given = {}
     for index, word in enumerate(words):
         if not (match := re.fullmatch(r'--?test\.(\w+)(?:=(.*))?', word, re.S)):
             continue
         name, value = match.groups()
         if name not in TEST_FLAGS:
             return f'it passes {word}, a test flag whose effect on its cases the census does not read'
-        if name == 'count':
-            value = value if value is not None else (words[index + 1] if index + 1 < len(words) else '')
-            if not re.fullmatch(r'[1-9][0-9]*', value):
-                return f'it passes -test.count {value or "with no value"}; a count below 1 runs no case'
+        if name in VALUED_FLAGS and value is None:
+            value = words[index + 1] if index + 1 < len(words) else ''
+        if name == 'count' and value != '1':
+            return (f'it passes -test.count {value or "with no value"}; the census reads each case as run once, so '
+                    'the check refuses any other count')
+        if name in VALUED_FLAGS and given.setdefault(name, value) != value:
+            return (f'it passes -test.{name} twice, {given[name]!r} and {value!r}, as a select() prints both '
+                    'branches, so the census cannot tell which one it runs')
     return None
 
 
@@ -459,14 +638,16 @@ def census_lists(root, plans):
 
 def run_census(root, plans):
     """{label: {mode: [case]}} of the plans' targets: each request goes to the census under a key of its label and
-    mode, and each answer is matched by that key. A case that a target runs under -race is named so."""
+    mode, and each answer is matched by that key. A case that a target runs with race = "on" is named `<case> under
+    -race`, and one with race = "off" `<case> under race=off`, so that a case moved between two race settings,
+    which differ in some configuration, is a case lost and one added."""
     from casecap.graph import compact
 
     keys, requests = {}, []
     for label, found in sorted(plans.items()):
         for mode, request in sorted(found.requests.items()):
             key = f'{label} {shown_mode(mode)}'
-            keys[key] = label, mode, request['Race']
+            keys[key] = label, mode, found.race
             requests.append({**request, 'Label': key})
     result = subprocess.run(['go', 'run', str(CENSUS.resolve())],
                             input=''.join(compact(request) + '\n' for request in requests),
@@ -478,11 +659,11 @@ def run_census(root, plans):
     for line in result.stdout.splitlines():
         answer = json.loads(line)
         key = answer.get('Label') if isinstance(answer, dict) else None
-        if key not in keys or key in answered:
+        if not isinstance(key, str) or key not in keys or key in answered:
             raise ValueError(f'the Go case census answered {shown_answer(line)}, which no request asked for once')
         answered.add(key)
         label, mode, race = keys[key]
-        lists[label][mode] = [f'{name} under -race' if race else name for name in answer_names(answer)]
+        lists[label][mode] = [name + RACE_NAMES[race] for name in answer_names(answer)]
     if answered != keys.keys():
         raise ValueError(f'the Go case census gave no answer to {joined(sorted(keys.keys() - answered)[:SHOWN])}')
     return lists

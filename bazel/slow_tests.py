@@ -36,18 +36,19 @@ raise of a test target's size, timeout or shard_count (a deadline: tag counts fo
 of a --test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or
 --bazelrc; a new test target above 60 s; a row added to the exceptions file; and a raise of a row's
 seconds. A row is its exact label and case; a row whose report path a row of the change base names
-keeps no more seconds than that row. A new row must name the row or target it replaces, which the
-same change removes or cuts; a kept row gets no `moved from` note, and a target row's note names no
-case. Each source has one destination, with no more seconds than the source, except a split: two or
-more new target rows that name members of one family, each member gone from the head, where
-ratchet_moves.check_splits proves that the targets that run the family's cases at the head run each
-of them exactly as many times as at the change base, and no other case, in each mode. A split's rows
-count against its family alone: no other removed test frees a limit for them. The row of a newly
-moved target covers its _shard_<n> parts, one for each further slow target that the change removes
-or cuts; a new part of a split row's target only with that target's limit and where the split's case
-check lists it. One target moved from a source may keep that source's shard_count above 1. An added
-part of a family with a whole-target row at the change base needs its own moved allowance. Case
-limits always name the whole family.
+keeps no more seconds than that row, and a moved target row no limit above that row's target. A new
+row must name the row or target it replaces, which the same change removes or cuts; a kept row gets no
+`moved from` note, and a target row's note names no case. Each source has one destination, with no
+more seconds than the source, except in a split (ratchet_moves.check_splits): new target rows that
+name members of one family, each member gone from the head, two or more of them, or one where another
+test of the head runs a case of a gone member, and where the check proves that the targets that run
+the family's cases at the head run each of them exactly as many times as at the change base, and no
+other case, in each mode. A split's rows count against its family alone: no other removed test frees
+a limit for them. The row of a newly moved target covers its _shard_<n> parts, one for each further
+slow target that the change removes or cuts; a new part of a split row's target only with that
+target's limit and where the split's case check lists it. One target moved from a source may keep
+that source's shard_count above 1. An added part of a family with a whole-target row at the change
+base needs its own moved allowance. Case limits always name the whole family.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
 
@@ -876,6 +877,11 @@ def check(graph, base_graph, head=None, base=None, case_reader=None):
             elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
+            elif label in now and other in before and (SIZES.index(now[label][0]) > SIZES.index(before[other][0])
+                                                       or now[label][2] > before[other][2]):
+                problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above {other} "
+                                f"({before[other][0]}, {before[other][2]} s), whose row of the change base names its "
+                                "report path; no change may raise a row's limit")
             elif label in shards and label not in before and (source[0] not in now or shards.get(source[0]) == 1):
                 moved_from[label] = source[0]
         elif (source not in base_rows or source in rows

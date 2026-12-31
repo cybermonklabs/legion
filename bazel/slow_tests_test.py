@@ -853,15 +853,23 @@ SPLIT_ROWS = LISTED + f"{READS}\t-\t-\tmoved from {FAMILY_PARTS[2]}\n{WRITES}\t-
 class Cases:
     """check_splits' reader in a fixture. base and head give the cases each target runs at the change base and at
     the head: one list for every mode, a list for each architecture, or the reason the census cannot list it; a
-    target that they do not hold runs no Go test binary. groups names the Go test package that a target builds,
-    by label; by default none, so a family is a test and its _shard_<n> parts. edited holds the tests whose Go
-    sources the change edits."""
+    target that they do not hold runs no Go test binary. groups names the family of the Go test binary that a target
+    runs, by label; by default a target's family is its label without _shard_<n>. edited holds the tests whose Go
+    sources or requests the change edits."""
 
     def __init__(self, base, head, *, groups=None, edited=()):
         self.found, self.groups, self.edited = {"base": base, "head": head}, groups or {}, set(edited)
 
-    def group(self, side, label):
-        return self.groups.get(label)
+    def family(self, side, label):
+        if label in self.groups:
+            return self.groups[label]
+        return ratchet_moves.family(label) if self.found[side].get(label) is not None else None
+
+    def package(self, side, label):
+        return ratchet_moves.package(label)
+
+    def configured(self, side, label):
+        return False
 
     def touched(self, labels):
         return self.edited & set(labels)
@@ -1157,6 +1165,21 @@ class Limits(unittest.TestCase):
                 self.assertTrue(problems[0].startswith(reason), problems)
         self.assertEqual(self.check([rule(new)], [rule(old)], {ROWS_FILE: f"{new}\t-\t-\tmoved from {old}\n"},
                                     {ROWS_FILE: base_rows}), [])
+
+    def test_a_target_row_respelled_onto_a_base_rows_report_path_keeps_that_targets_limit(self):
+        old, new, big = "//a:sub/thing_test", "//a/sub:thing_test", "//a:big_test"
+        base_rows = f"{old}\t-\t-\tslow\n{big}\t-\t-\tslow\n"
+        for name, size, timeout, problems in (
+            ("within the old target's limit", "medium", "moderate", []),
+            ("above it, from a bigger donor", "enormous", "eternal", [
+                f"bazel/slow-tests.tsv: {new} (enormous, 4300 s) is above {old} (medium, 310 s), whose row of the "
+                "change base names its report path; no change may raise a row's limit",
+            ]),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.check([rule(new, size, timeout)], [rule(old), rule(big, "enormous", "eternal")],
+                                            {ROWS_FILE: f"{new}\t-\t-\tmoved from {big}\n"}, {ROWS_FILE: base_rows}),
+                                 problems)
 
     def test_a_moved_from_note_is_only_for_a_row_that_the_change_adds(self):
         moved = "//pkg:go_test\tTestSlow\t75\tmoved from //pkg:old_test TestSlow\n"

@@ -110,9 +110,16 @@ def go_request(graph, label, chain, architecture):
     shard, shards, tag = 0, 1, ""
     if "--shard" in args:
         offset = args.index("--shard")
-        shard, shards = map(int, args[offset + 1 : offset + 3])
+        operands = args[offset + 1 : offset + 3]
+        if len(operands) != 2 or not all(re.fullmatch(r"[0-9]+", word) for word in operands):
+            raise ValueError(f"{label}: --shard takes a shard and a count, whole numbers, and its args give {list(operands)}")
+        shard, shards = map(int, operands)
     if "--tagged" in args:
-        tag = args[args.index("--tagged") + 2]
+        offset = args.index("--tagged")
+        if len(args) < offset + 4:
+            raise ValueError(f"{label}: --tagged takes the tagged tests, a tag and a package directory, and its args end "
+                             "before them")
+        tag = args[offset + 2]
     return {
         "Label": label,
         "Files": list(dict.fromkeys(map(path_of, go_inputs(graph, executable)))),
