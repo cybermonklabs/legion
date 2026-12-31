@@ -295,6 +295,23 @@ func (s *Postgres) NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) 
 		fmt.Sprintf("read the newest run of %s", issue))
 }
 
+// RunBeganAfter reports whether a new run of the issue started its first step after at. The date of the run does not
+// say so where the record learned of a merge late, since the run is then dated back to that merge. A run that
+// CarryRunRetro carried into another tree is no new run: it keeps the date that it had, or an earlier one. A start with
+// no date counts as one from before at.
+func (s *Postgres) RunBeganAfter(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (bool, error) {
+	var began bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from run_retros run
+		cross join lateral (select tree, started_at from run_retros earlier
+			where earlier.issue = run.issue and earlier.generation < run.generation order by earlier.generation desc limit 1) before
+		where run.issue = $1 and (run.tree = before.tree or run.started_at > before.started_at)
+		and (select min(coalesce(started_at, '-infinity')) from retained_runs where issue = run.issue and generation = run.generation) > $2)`,
+		issue, at).Scan(&began); err != nil {
+		return false, fmt.Errorf("read whether a new run of %s began after %s: %w", issue, at.UTC().Format(time.RFC3339), err)
+	}
+	return began, nil
+}
+
 func (s *Postgres) NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error) {
 	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+`
 		where l.issue = $1 order by l.generation desc, l.opened_at desc, l.task limit 1`, issue),

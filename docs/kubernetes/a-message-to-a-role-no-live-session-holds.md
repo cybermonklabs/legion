@@ -53,9 +53,9 @@ What the daemon's own messages do without `role_service` in its `legion.yaml`:
   - The work of the issue ended: the issue left the workflow, its root closed done, or a stop of its root reached it.
     The work of a root whose tree the operator holds goes on.
 
-  - A new run or a next change of the issue started after the row was made.
+  - A new run or a next change of the issue started after the row was made, also where a merge that the daemon learned late dates that run back.
 
-  - A hook prompt: the role finished a run of its step that started after the hook fired.
+  - A hook prompt: the role finished a run of its step that started after the hook fired, also where the step has started again since and the record still shows that it finished.
     A role that works more than one task of the issue still gets the prompt, since the row does not say which task it is for.
 
   - A phase-ended message: the parent no longer waits on its children.
