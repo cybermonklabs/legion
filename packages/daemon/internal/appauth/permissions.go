@@ -77,33 +77,10 @@ type saidShortfall struct {
 }
 
 func (m *Manager) exchangeGranted(ctx context.Context, appID, jwt, installation string, request mintRequest) (Lease, error) {
-	listed, fresh := m.listedGrant(appID, installation, request)
-	var refused error
-	if fresh {
-		lease, err := m.exchangeWithin(ctx, appID, jwt, installation, request, listed)
-		if !grantRefused(err) {
-			return lease, err
-		}
-		m.dropListedGrant(appID, installation)
-		refused = err
-	}
 	granted, err := m.grantedPermissions(ctx, appID, jwt, installation)
 	if err != nil {
 		return Lease{}, err
 	}
-	if refused != nil && sameAsk(request.permissions, listed, granted) {
-		return Lease{}, refused
-	}
-	return m.exchangeWithin(ctx, appID, jwt, installation, request, granted)
-}
-
-func sameAsk(asked, listed, granted map[string]string) bool {
-	fromList, _ := narrowToGranted(asked, listed)
-	fromRead, _ := narrowToGranted(asked, granted)
-	return maps.Equal(fromList, fromRead)
-}
-
-func (m *Manager) exchangeWithin(ctx context.Context, appID, jwt, installation string, request mintRequest, granted map[string]string) (Lease, error) {
 	permissions, short := narrowToGranted(request.permissions, granted)
 	m.sayShortfalls(request.role, request.owner, short)
 	if len(permissions) == 0 {
@@ -111,36 +88,6 @@ func (m *Manager) exchangeWithin(ctx context.Context, appID, jwt, installation s
 			request.role, request.owner, askedFor(request.permissions), errGrantedNone)
 	}
 	return m.exchange(ctx, appID, jwt, installation, permissions, request.repository)
-}
-
-func (m *Manager) listedGrant(appID, installation string, request mintRequest) (map[string]string, bool) {
-	if !request.repository.IsZero() {
-		return nil, false
-	}
-	now := m.now()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	listing := m.listings[appID]
-	granted, listed := listing.granted[installation]
-	return granted, listed && listing.staleAt.IsZero() && now.Sub(listing.at) < listedGrantFresh
-}
-
-func (m *Manager) dropListedGrant(appID, installation string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.listings[appID].granted, installation)
-}
-
-func grantRefused(err error) bool {
-	var trouble *TransientError
-	var answered *AnswerError
-	switch {
-	case errors.Is(err, errGrantedNone):
-		return true
-	case errors.As(err, &trouble) || !errors.As(err, &answered) || answered.Answer == nil:
-		return false
-	}
-	return answered.Answer.Status == http.StatusForbidden || answered.Answer.Status == http.StatusUnprocessableEntity
 }
 
 var errGrantedNone = errors.New("the installation is granted none of the permissions asked for")

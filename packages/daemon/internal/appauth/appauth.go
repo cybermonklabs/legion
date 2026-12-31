@@ -34,8 +34,6 @@ const narrowingRefusalWindow = 5 * time.Minute
 
 const installationListKept = 5 * time.Minute
 
-const listedGrantFresh = time.Minute
-
 type AppRole string
 
 const (
@@ -179,7 +177,6 @@ type pendingIdentity struct {
 type heldListing struct {
 	at      time.Time
 	staleAt time.Time
-	granted map[string]map[string]string
 }
 
 type pendingInstallations struct {
@@ -688,13 +685,7 @@ func (m *Manager) holdInstallations(role AppRole, found map[string]string) []str
 }
 
 func (m *Manager) holdListed(role AppRole, listed []ListedInstallation, at time.Time) []string {
-	granted := make(map[string]map[string]string, len(listed))
-	for _, installation := range listed {
-		if !installation.Suspended && installation.Permissions != nil {
-			granted[installation.ID] = maps.Clone(installation.Permissions)
-		}
-	}
-	return m.hold(role, standing(listed), &heldListing{at: at, granted: granted})
+	return m.hold(role, standing(listed), &heldListing{at: at})
 }
 
 func (m *Manager) hold(role AppRole, found map[string]string, listing *heldListing) []string {
