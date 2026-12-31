@@ -119,7 +119,8 @@ type Reader interface {
 // run's step record names no other pull request. On any other pull request the assignee's
 // acceptance must name the head. Each applicable before-merge check must hold a standing pass at
 // the head. A record at another commit counts nothing. Each counted record names its source (spec
-// R31).
+// R31). The description of GET /api/v2/verification in packages/contracts and the page
+// dispatch-verification.md state this rule too: a change to it changes all three.
 //
 // Each read of r is its own statement, so one decision can join records of two moments: a pass
 // read before it was retracted and an acceptance read after it arrived. A caller that only answers

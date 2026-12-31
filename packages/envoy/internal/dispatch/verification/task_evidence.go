@@ -40,39 +40,40 @@ func (d *decider) taskEvidence() error {
 		made := a.Definition.Role == task.Role && a.Definition.Type == task.Type
 		named, elsewhere := workflowstore.ResultPullRequest(a), d.namedElsewhere(a, deciding.Launch)
 		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding)}
-		if task.Role == workflowstore.RoleAcceptance {
-			switch {
-			case !made:
-				refusedAcceptances = append(refusedAcceptances, fmt.Sprintf("task %s (acceptance): report %s was made for %s", task.ID, deciding.Receipt, madeFor(a)))
-			case elsewhere != nil:
-				refusedAcceptances = append(refusedAcceptances, fmt.Sprintf("task %s (acceptance): report %s names %s#%d, not #%d", task.ID, deciding.Receipt,
-					elsewhere.Repository, elsewhere.Number, d.pr.Number))
-			case named != nil || d.took(a, decided.Producer):
-				record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
-				acceptances = append(acceptances, record)
-			default:
-				refusedAcceptances = append(refusedAcceptances, fmt.Sprintf("task %s (acceptance): report %s names no pull request, and its attempt took no attempt of the work that binds #%d",
-					task.ID, deciding.Receipt, d.pr.Number))
-			}
-			continue
+		role, acceptance := cmp.Or(task.Role, task.Type), task.Role == workflowstore.RoleAcceptance
+		var unattested []string
+		if !acceptance {
+			unattested = d.unattestedWhenMade(a, *task)
 		}
-		role := cmp.Or(task.Role, task.Type)
-		unattested := d.unattestedWhenMade(a, *task)
+		var refused string
 		switch {
 		case !made:
-			d.miss(KindAttestation, "task %s (%s): report %s was made for %s", task.ID, role, deciding.Receipt, madeFor(a))
+			refused = fmt.Sprintf("task %s (%s): report %s was made for %s", task.ID, role, deciding.Receipt, madeFor(a))
 		case len(unattested) > 0:
-			d.miss(KindAttestation, "task %s (%s): report %s was made by a task that did not attest %s", task.ID, role, deciding.Receipt,
+			refused = fmt.Sprintf("task %s (%s): report %s was made by a task that did not attest %s", task.ID, role, deciding.Receipt,
 				strings.Join(unattested, ", "))
 		case elsewhere != nil:
-			d.miss(KindAttestation, "task %s (%s): report %s names %s#%d, not #%d", task.ID, role, deciding.Receipt,
+			refused = fmt.Sprintf("task %s (%s): report %s names %s#%d, not #%d", task.ID, role, deciding.Receipt,
 				elsewhere.Repository, elsewhere.Number, d.pr.Number)
+		case acceptance && (named != nil || d.took(a, decided.Producer)):
+			record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
+			acceptances = append(acceptances, record)
+		case acceptance:
+			refused = fmt.Sprintf("task %s (acceptance): report %s names no pull request, and its attempt took no attempt of the work that binds #%d",
+				task.ID, deciding.Receipt, d.pr.Number)
 		case attester(*task):
 			record.Kind, record.Detail = KindAttestation, "task "+task.ID+" ("+role+") attests "+strings.Join(task.Attests, ", ")+": pass"
 			d.count(record)
 		default:
 			record.Kind, record.Detail = KindCheck, "task "+task.ID+" ("+role+"): pass"
 			d.count(record)
+		}
+		switch {
+		case refused == "":
+		case acceptance:
+			refusedAcceptances = append(refusedAcceptances, refused)
+		default:
+			d.miss(KindAttestation, "%s", refused)
 		}
 	}
 	for _, item := range workflowstore.ValidMissingEvidence(decided.Missing) {
