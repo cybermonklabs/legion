@@ -130,11 +130,15 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 			t.Fatalf("correct %s: %d %s", path, edited.Code, edited.Body.String())
 		}
 	}
+	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+		seedOwnRows(t, f, login)
+	}
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenBroadcastsHandoffsLenses(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
 	seedHiddenNearCopyCheck(t, f)
+	seedHiddenPriorities(t, tour, f)
 	seedHiddenRunReport(t, tour, f)
 	seedHiddenSnippet(t, tour, f)
 	seedHiddenWorkflowChange(t, tour, f)
