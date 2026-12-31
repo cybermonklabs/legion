@@ -470,18 +470,29 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 	rec.guarded(t, w, mount, valid.kind, template, build)
 }
 
+func ownSteps(steps map[string][]testserver.TourStep) map[string][]testserver.TourStep {
+	own := map[string][]testserver.TourStep{}
+	for route, sent := range steps {
+		if kept := slices.DeleteFunc(slices.Clone(sent), func(step testserver.TourStep) bool { return step.Outside }); len(kept) > 0 {
+			own[route] = kept
+		}
+	}
+	return own
+}
+
 func (rec *sideBySideRecording) recordRefusals(t *testing.T, tour *testserver.RouteTour, steps map[string][]testserver.TourStep, unsent []sidebyside.Unbuilt, note func(format string, args ...any)) {
 	t.Helper()
+	own := ownSteps(steps)
 	for _, step := range unsent {
-		if step.Failed || len(steps[step.Mount]) > 0 {
+		if step.Failed || len(own[step.Mount]) > 0 {
 			continue
 		}
 		for _, refusal := range tourRefusals[step.Mount] {
 			rec.cannot(step.Mount, sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: refusal.Name, Reason: "a gap: " + step.Reason})
 		}
 	}
-	for _, route := range slices.Sorted(maps.Keys(steps)) {
-		step := steps[route][0]
+	for _, route := range slices.Sorted(maps.Keys(own)) {
+		step := own[route][0]
 		for _, refusal := range tourRefusals[route] {
 			note("%s refusal %s", route, refusal.Name)
 			if !t.Run(route+": "+refusal.Name, func(t *testing.T) {

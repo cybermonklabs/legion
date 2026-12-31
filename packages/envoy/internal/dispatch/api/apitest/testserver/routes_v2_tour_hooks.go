@@ -109,8 +109,8 @@ func (registry *TourRegistry) Steps() []TourStep {
 	for _, name := range slices.Sorted(maps.Keys(registry.groups)) {
 		group := registry.groups[name]
 		for _, step := range group.steps() {
-			step.File = group.file
-			if group.outside {
+			step.File, step.Outside = group.file, group.outside
+			if step.Outside {
 				outside = append(outside, step)
 			} else {
 				own = append(own, step)
