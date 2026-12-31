@@ -297,6 +297,30 @@ func TestLandWritesTakeBadCredentialsAsAFaultNotARefusal(t *testing.T) {
 	}
 }
 
+// GitHub answers a stack call 409 while another asynchronous merge request of that pull request is
+// pending, so the call is not acted on and is made again after the wait. A squash's 409 stays a
+// refusal: GitHub answers it when the head moved.
+func TestLandWritesTakeAStackCallsConflictAsNotActedOn(t *testing.T) {
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		if strings.HasSuffix(r.URL.Path, "/merge-async") {
+			_, _ = fmt.Fprint(w, `{"uuid":"request-1","merge_method":"squash"}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"message":"Head branch was modified. Review and try the merge again."}`)
+	})
+	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	var refusal *mergebot.MergeRefusal
+	var notSent *mergebot.MergeNotSent
+	var notApplied *mergebot.MergeNotApplied
+	if _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); !errors.As(err, &notApplied) || errors.As(err, &refusal) || errors.As(err, &notSent) {
+		t.Fatalf("a stack call answered 409 = %v; want a call GitHub did not act on, which the bot calls again after its wait", err)
+	}
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); !errors.As(err, &refusal) || errors.As(err, &notApplied) {
+		t.Fatalf("a squash answered 409 = %v; want a refusal", err)
+	}
+}
+
 type refusedGrants struct{}
 
 func (refusedGrants) Grant(context.Context, string) (brokertokens.Grant, error) {
