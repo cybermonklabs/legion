@@ -154,33 +154,6 @@ func TestLocalEnvBinding(t *testing.T) {
 	}
 }
 
-func TestMachineSkip(t *testing.T) {
-	a, b, c := "testdata/machine/a_test.go", "testdata/machine/b_test.go", "testdata/machine/c_test.go"
-	p := &program{cache: map[string]entry{}, matched: map[string]bool{}}
-	got := p.answerFor(request{Label: "//machine:machine_test", Files: []string{a, b, c}, Arch: "amd64"})
-
-	none := []string{}
-	skip := func(test, name, file, why, expression string, environment []string) skipRow {
-		return skipRow{
-			Test: test, Name: name, File: file, Line: lineFinder(t, file)(`"`+why+`")`, 0),
-			Expression: expression, Environment: environment, EnvironmentExpressions: none,
-		}
-	}
-	want := []skipRow{
-		skip("TestMarked", "TestMarked", a, "marked", `account == ""`, []string{"ACCOUNT"}),
-		skip("TestMarkedSubtest", "TestMarkedSubtest/inner", a, "subtest", "os.Getuid() != 0", none),
-		skip("TestMarkedInHelper", "TestMarkedInHelper", a, "helper", "os.Getuid() != 0", none),
-		skip("TestRenamedImport", "TestRenamedImport", b, "renamed", "", none),
-		skip("TestDotImport", "TestDotImport", c, "dot import", "", none),
-	}
-	if !reflect.DeepEqual(got.Skips, want) {
-		t.Fatalf("Skips mismatch:\n got %#v\nwant %#v", got.Skips, want)
-	}
-	if len(got.Unknown) != 0 {
-		t.Fatalf("Unknown = %v, want none", got.Unknown)
-	}
-}
-
 func TestNoMatch(t *testing.T) {
 	p := &program{cache: map[string]entry{}, matched: map[string]bool{}}
 	got := p.answerFor(request{Label: "//tagged:only_excluded", Files: []string{"testdata/tagged/excluded_test.go"}, Arch: "amd64"})

@@ -8,18 +8,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
-
-	"github.com/sjawhar/envoy/testmachine"
 )
 
 func TestGuestRaisesARealChild(t *testing.T) {
 	self := filepath.Join("/proc", "self", "oom_score_adj")
 	start, err := readScore(self, make([]byte, 64))
 	if err != nil {
-		testmachine.Skip(t, "a readable "+self, err.Error())
+		t.Skipf("the machine lacks a readable %s: %v", self, err)
 	}
 	if start >= raisedScore {
-		testmachine.Skip(t, "an oom_score_adj below "+strconv.Itoa(raisedScore), "the test process runs at oom_score_adj "+strconv.FormatInt(start, 10)+", so its child starts at the score a raise would set")
+		t.Skipf("the machine lacks an oom_score_adj below %d: the test process runs at %d, so its child starts at the score a raise would set", raisedScore, start)
 	}
 	child := exec.Command("sleep", "30")
 	if err := child.Start(); err != nil {

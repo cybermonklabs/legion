@@ -74,11 +74,8 @@ type parsedFile struct {
 	testing map[string]bool
 	dotT    bool
 	osAlias string
-	// machineAlias is the file's name for the package whose Skip marks a skip for what the machine
-	// lacks: "." for a dot import, or "" where the file does not import it.
-	machineAlias string
-	consts       map[string]string
-	funcs        []*ast.FuncDecl
+	consts  map[string]string
+	funcs   []*ast.FuncDecl
 }
 
 type entry struct {
@@ -160,11 +157,6 @@ func parseFile(path string) (*parsedFile, error) {
 				name = "os"
 			}
 			pf.osAlias = name
-		case `"github.com/sjawhar/envoy/testmachine"`:
-			if name == "" {
-				name = "testmachine"
-			}
-			pf.machineAlias = name
 		}
 	}
 	for _, decl := range f.Decls {
@@ -365,12 +357,7 @@ func (sc *scan) runReceiver(call *ast.CallExpr, ctx walkCtx) (binding, bool) {
 	return b, bound
 }
 
-// skipReceiver is the binding of the *testing.T a call skips, and whether it skips one: by its own
-// method, or by testmachine.Skip, which is handed it.
 func (sc *scan) skipReceiver(call *ast.CallExpr, ctx walkCtx) (binding, bool) {
-	if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "Skip" && ctx.file.machineAlias == "." {
-		return argBinding(call, ctx)
-	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
 		return binding{}, false
@@ -384,13 +371,8 @@ func (sc *scan) skipReceiver(call *ast.CallExpr, ctx walkCtx) (binding, bool) {
 	if !ok {
 		return binding{}, false
 	}
-	if b, bound := ctx.bindings[id.Name]; bound {
-		return b, true
-	}
-	if sel.Sel.Name == "Skip" && id.Name == ctx.file.machineAlias {
-		return argBinding(call, ctx)
-	}
-	return binding{}, false
+	b, bound := ctx.bindings[id.Name]
+	return b, bound
 }
 
 // argBinding is the binding of the first bound *testing.T a call is handed, and whether it is

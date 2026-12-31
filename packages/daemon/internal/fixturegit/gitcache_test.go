@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testmachine"
 )
 
 const gitCacheConfigPin = "b6b70590c6c1a2c98db35389a707366326292b27"
@@ -80,12 +78,12 @@ func latticeConfig(t *testing.T, commit string) (string, string) {
 	t.Helper()
 	dir := os.Getenv("LEGION_TEST_LATTICE_DIR")
 	if dir == "" {
-		return "", testmachine.Lacks + "a lattice clone: UNKNOWN: LEGION_TEST_LATTICE_DIR names none, so the source of the copy cannot be read"
+		return "", "LEGION_TEST_LATTICE_DIR names no lattice clone, so the source of the copy cannot be read"
 	}
 	cmd := exec.Command("git", "-C", dir, "show", commit+":gitcache/image/gitconfig")
 	out, err := cmd.Output()
 	if err != nil {
-		return "", "UNKNOWN: the lattice clone " + dir + " cannot show " + commit + ":gitcache/image/gitconfig (" + err.Error() + "): fetch INFRA-4651-git-cache into it"
+		return "", "the lattice clone " + dir + " cannot show " + commit + ":gitcache/image/gitconfig (" + err.Error() + "): fetch INFRA-4651-git-cache into it"
 	}
 	return string(out), ""
 }
@@ -96,7 +94,7 @@ func TestTheGitCacheFixtureServesTheCachesUploadPackSettings(t *testing.T) {
 	for _, source := range []string{gitCacheConfigPin, gitCacheConfigBranch} {
 		text, why := latticeConfig(t, source)
 		if why != "" {
-			t.Skip(why)
+			t.Skip("UNKNOWN: " + why)
 		}
 		switch verdict, onlySource, onlyCopy := configDrift(readerSettings(t, text), copied); verdict {
 		case driftUnknown:
@@ -126,7 +124,7 @@ func TestTheGitCacheConfigDriftCheckCanFail(t *testing.T) {
 		if text, why := latticeConfig(t, commit); why == "" {
 			sources["lattice "+commit] = readerSettings(t, text)
 		} else {
-			t.Logf("lattice %s not read: %s", commit, why)
+			t.Logf("UNKNOWN: lattice %s not read: %s", commit, why)
 		}
 	}
 	for _, commit := range []string{gitCacheConfigRefInWant, gitCacheConfigBeforeTree} {
