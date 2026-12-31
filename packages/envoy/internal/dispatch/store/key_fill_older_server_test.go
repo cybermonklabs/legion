@@ -123,9 +123,9 @@ func TestTheKeyFillStopsWhereItCannotReadWhichServersRecordSessions(t *testing.T
 	contentWant(t, database, `select concat_ws(' ', paused, stopped_because like '%server_process_session_recording%', (select count(*) from guarded_parent where project_key is not null)) from key_fill_control`, "t t 0")
 }
 
-// TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed: a migration made the session's row, so the
+// TestTheStepsThatBeginAgainFindTheProjectOfASessionThatOnlyAMigrationNamed: a migration made the session's row, so the
 // session's first entry is younger than the row, and the server that stored the entry recorded no use.
-func TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed(t *testing.T) {
+func TestTheStepsThatBeginAgainFindTheProjectOfASessionThatOnlyAMigrationNamed(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
@@ -150,31 +150,26 @@ func TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed(t *t
 	}
 	const answer = `select concat_ws(' ', target_project_keys @> '{SEEDB}') from definitions where writer = 'migrated'`
 	contentWant(t, database, answer, "f")
-	changeRow(t, database, stepsToBeginAgain(t))
+	beginStepsAgain(t, database)
 	fill()
 	contentWant(t, database, answer, "t")
 	contentWant(t, database, `select string_agg(concat_ws(' ', id, coalesce(person, 'nobody'), target_project_keys), ', ' order by id) from agent_sessions where id in ('listed', 'migrated', 'own')`,
 		"listed nobody {SEEDA,SEEDB}, migrated nobody {SEEDB}, own carol {SEEDB}")
 }
 
-func stepsToBeginAgain(t *testing.T) string {
+func beginStepsAgain(t *testing.T, database *Store) {
 	t.Helper()
-	guide, err := os.ReadFile("README.md")
-	if err != nil {
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := BeginKeyFillsAgain(t.Context(), tx)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	for block := range strings.SplitSeq(string(guide), "```sql\n") {
-		if statement, _, closed := strings.Cut(block, "```"); closed && strings.HasPrefix(statement, "update key_fills set next_block = 0") {
-			return statement
-		}
-	}
-	t.Fatal("the guide holds no statement that begins steps of the key fill again")
-	return ""
 }
 
-// TestTheGuidesStatementCorrectsWhatAnOlderServerLeft: a server that records no session's use writes behind the ended fill.
+// TestTheStepsThatBeginAgainCorrectWhatAnOlderServerLeft: a server that records no session's use writes behind the ended fill.
 // The control is the fill without the statement, which passes over all of it.
-func TestTheGuidesStatementCorrectsWhatAnOlderServerLeft(t *testing.T) {
+func TestTheStepsThatBeginAgainCorrectWhatAnOlderServerLeft(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
@@ -216,9 +211,9 @@ func TestTheGuidesStatementCorrectsWhatAnOlderServerLeft(t *testing.T) {
 	fill()
 	contentWant(t, database, words, "f f f f")
 
-	changeRow(t, database, stepsToBeginAgain(t))
+	beginStepsAgain(t, database)
 	if done, err := database.KeyFillsDone(t.Context()); err != nil || done {
-		t.Errorf("after the statement the fill is done: %t (%v), want steps left", done, err)
+		t.Errorf("after the steps began again the fill is done: %t (%v), want steps left", done, err)
 	}
 	fill()
 	contentWant(t, database, words, "t t t t")
@@ -295,21 +290,26 @@ func TestKeysOwedCountsWhatTheFillWouldChange(t *testing.T) {
 	}
 }
 
-func TestTheGuideBeginsTheListedStepsAgain(t *testing.T) {
+func TestTheGuideNamesTheStepsThatBeginAgain(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	if err := database.NameKeyFillSteps(t.Context()); err != nil {
+	guide, err := os.ReadFile("README.md")
+	if err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `update key_fills set started_at = now(), done_at = now(), next_block = 7`)
-	changeRow(t, database, stepsToBeginAgain(t))
-	var begun []string
-	if err := database.Pool.QueryRow(t.Context(), `select array(select table_name from key_fills
-		where done_at is null and next_block = 0 and started_at is not null order by table_name)`).Scan(&begun); err != nil {
-		t.Fatal(err)
+	const begins = "have the fill walk these steps again with `envoy-dispatch key-fill begin-again`"
+	_, sentence, found := strings.Cut(string(guide), begins)
+	if !found {
+		t.Fatalf("the guide does not say %q", begins)
 	}
-	if want := slices.Sorted(slices.Values(KeyFillStepsToBeginAgain())); !slices.Equal(begun, want) {
-		t.Errorf("the guide's statement begins the steps %q again, want those of KeyFillStepsToBeginAgain: %q", begun, want)
+	sentence, _, _ = strings.Cut(sentence, "\n")
+	var named []string
+	for index, part := range strings.Split(sentence, "`") {
+		if index%2 == 1 {
+			named = append(named, part)
+		}
+	}
+	if !slices.Equal(named, KeyFillStepsToBeginAgain()) {
+		t.Errorf("the guide names the steps %q, want those that the command begins again: %q", named, KeyFillStepsToBeginAgain())
 	}
 }
 

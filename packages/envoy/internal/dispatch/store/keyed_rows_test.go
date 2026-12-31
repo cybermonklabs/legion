@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -13,10 +11,7 @@ import (
 // KeyedTablesForTest lists the tables of RowSecurityClasses whose rows store protection keys. A partition's rows are
 // its partitioned table's.
 func KeyedTablesForTest() []string {
-	return slices.DeleteFunc(slices.Sorted(maps.Keys(RowSecurityClasses)), func(name string) bool {
-		table := RowSecurityClasses[name]
-		return !table.installed() || table.TargetOnly
-	})
+	return KeyCountTables()
 }
 
 // MisKeyedRowsForTest describes the rows of tables that hold other keys than their sources give them, or no complete
@@ -64,16 +59,6 @@ func (s *Store) MisKeyedRowsForTest(ctx context.Context, tables ...string) ([]st
 		return nil, err
 	}
 	return found, nil
-}
-
-func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
-	stored := make([]string, len(metadata.Columns))
-	expected := make([]string, len(metadata.Columns))
-	for index, column := range metadata.Columns {
-		stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
-		expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
-	}
-	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
 }
 
 // WithoutInsertStepForTest is the statement that makes the inserts of a table pass no keys on, as a control.

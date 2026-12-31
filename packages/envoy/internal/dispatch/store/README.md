@@ -877,6 +877,11 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 3. Turn it on with `envoy-dispatch row-security on`.
    It refuses, changes nothing and exits 1 while one of these holds, and says which:
 
+   - A server runs another build than the command, or records no use of agent sessions (`store.RequireOneBuild`).
+     It names each one with its instance and its commit: wait until the release has replaced them.
+     It refuses then also to finish a switch that an earlier run left half turned on.
+     Every row of `server_processes` counts, also one of a server that hung.
+
    - A step of the key fill is not finished.
 
    - A partition has not the policies of its table (`protectPartition`).
@@ -1207,6 +1212,59 @@ Nobody can start the fill again while the reason stands, because the table refus
 Whoever has repaired the cause clears the stop with `envoy-dispatch key-fill clear-stop --stop '<the text of stopped_because>' --repair '<what was repaired>'`, and then starts the fill as in step 3 below; `last_repair` keeps both texts.
 The command refuses a text that is not the stop that stands.
 
+Two more words of that command serve whoever watches the fill.
+Both refuse unless every row of `server_processes` records its sessions' use and runs the commit of the program that is asked, because another build can have other sources for a key.
+Neither applies a migration.
+
+`envoy-dispatch key-fill count` counts the wrong keys of every table, in a session that cannot write.
+Four numbers of a table have to be 0: the rows that the fill leaves without complete keys, those into which it would write other keys, those in another project than the one of whoever placed them (the writer's credential, the recipient or an agent), and those that `key-fill begin-again` would repair.
+The first is such as an answer of the command bar that waits for good, above; at its end the count names these rows on lines of their own.
+The last is what a server that records no session's use wrote after the fill had ended: the comparison of the keys does not see that a copied text lacks its agent's project.
+The steps of `key-fill begin-again` pick such rows, and the count asks with the same statements (`keyFill.picks`), over the same ranges of blocks.
+An update can move a row out of a range that is still to come into one that has been read, so the count asks twice and takes the larger number: only a row that moves so both times escapes.
+A fifth number is for a person to read, and does not change how the count ends: the rows whose writer nobody knows (`writer_origin` is `unknown`), such as the title of a session without its entry in `events`. Without a project such a row is right. With one it is wrong, and counts as such.
+Expect 0 there, or a few old rows: the server writes a title together with its entry, and a message, a file or an entry with its writer. Nothing is to be done with such a row, since it stands in no project. If there are more than a few, something writes rows without naming their writer: find out what, before the first private project.
+It counts the sessions that lack a row or a project too, because the other steps find an agent's project only there.
+A receipt in `events` is compared with its delivery, so it counts only once the delivery has the project: until then the count names the delivery, and a 0 for `events` is not the whole answer.
+It begins only once every step of the fill has ended, since until then a row may still be owed its keys.
+A row that an agent placed is compared with the agent's project in `agent_sessions`, which never changes once it is set: the writer's agent where `writer_origin` is `broker-session`, and the agent of the conversation where it is `conversation`.
+A message of an agent that had no project when it wrote is right where it stands, with the agent, also once the agent has a project. So is a file in the conversation's project whose writer's agent got one later.
+A writer that named a project that did not exist counts as one that named none: its row is right in the project of the writer's agent, in the recipient's or in none, also once a project of that name exists. The same holds for a file in a conversation that its writer may not see. In the project of that conversation it is wrong.
+Nothing repairs a row in another project by itself: it has its keys, so the fill and `key-fill begin-again` pass over it, and somebody has to correct it.
+The count takes the expected keys from the same list of sources as the fill, so it cannot find a source that the list lacks.
+It reads each table in the order of its key, in pages: 20,000 rows at first, twice as many after a quick page, and half as many, from the same row on, after one that was cancelled or took 10 seconds.
+No update changes such a key, so 0 means that each row that stood when the walk of its table began was right when it was read.
+`TestNoSentStatementChangesTheKeyThatTheCountWalksBy` holds that for the statements recorded in `testdata/classof_sent.tsv.zst`: a statement that the server sends since then passes it, and so does a trigger.
+A table without a key, or with one that an update changes (`keyCountKeysThatChange`, of which the count judges none yet), is read in one statement of at most 5 minutes, so it has to stay small.
+A row written during the count can escape it, so the count looks at the servers after each statement: one that does not record its sessions' use ends the count, which waits until that server is gone and counts every table again, three counts in all: the server can have written into tables already counted.
+Pages of 5,000 rows were measured on production's primary on 30 December 2026, and the whole tables worked out from there: 26 minutes for `document_block_texts`, 6 for `document_blocks`, 4 for `graph_tuples`, 2.4 for `graph_nodes`, 1.4 for `embeddings` and 0.9 for `events`. The question about each row comes on top. The replica has not been measured.
+Those 41 minutes, with the rest, make one count an hour to an hour and a half (an estimate). At worst there are three, with up to 15 minutes of waiting for the servers after each of the first two, and up to 15 for the replica: about five and a half hours.
+With `--duty 0.25`, as on the primary, each count takes four times as long, so three can take longer than the 12 hours that the Job of agent-infra may run.
+Each table's line has the rows that it read beside PostgreSQL's estimate, with a warning where they are far apart.
+The count compares its list with the catalog, and ends with 1 while a table of `public` has a column for a key and is not on it: it names those tables, and `N of M tables read` counts them in M.
+That is no fault of a row: no part of the program judges these tables yet, and the count is whole only once `RowSecurityClasses` has activated them.
+So every count ends with 1 until a release activates the last of them, the graph's tables among them.
+It leaves out a table whose class says that no policy reads a key there (`RowSecurityServer`, `RowSecurityNone`, `RowSecurityOpen`).
+A statement that runs out of time, that waits for a lock for more than 2 seconds, or that the replay on a read replica cancels, is sent again, and the table's line says how often.
+On a read replica the count first waits until the replica shows what the primary had written when it started, for 15 minutes at most.
+On the primary, `--duty 0.25` lets it read for a quarter of the time.
+A login that does not own the tables gets a refusal and no smaller count, because the session has `row_security` off.
+It exits with 0 where no key is wrong, and with 1 for a wrong key, for an unfinished row and for a count that is not complete.
+Both words exit with 4 where a server of another build, a migration that is still to come or a lock that somebody holds through all eight tries is in the way, and the count also where the fill is paused or has something left to do, because that can pass by itself.
+Both refuse with 1 for a program that does not know its own commit.
+
+What the count cannot find:
+
+- **A row in its recipient's project although its writer's agent already had one when it wrote,** where the writer named a project that did not exist, or a conversation that it may not see or that Dispatch did not know (`missing-project`, `unseen-session`, `absent-session`). `agent_sessions` does not say since when an agent has its project, so the count takes either of the two for right.
+
+- **A session's use that the server could not record,** unless an entry in `events` that the session wrote names its project. Only a token held to exactly one project has it named. A use with several projects, with a person's own token or by a person who acts through the session, and one that only read, leaves nothing to find.
+
+- **A source that the list of sources lacks,** as above.
+
+`envoy-dispatch key-fill begin-again` has the fill walk again the steps whose rows such an older server can have written behind it.
+Run it where "Once a server has run that records no session's use" says, below.
+It moves neither `paused` nor `watched_until`. With a watch that has ended the fill walks no step, so set `watched_until` ahead for the time of the walk.
+
 An agent session that wrote before it had a row in `agent_sessions` gets its project from its earliest entry in `events` that notes one (`Store.PlaceSessions`).
 Only a broker's token of exactly one project notes a project on an entry, so the entry proves what a use of that token would.
 `target_project_keys` proves nothing by itself: it also lists the projects of a person's token and of a token of several projects.
@@ -1274,21 +1332,15 @@ A session that writes after the fill has read its entries, and before its use is
 Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
 A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
 
-Once a server has run that records no session's use, begin the steps below again, also where the fill was paused at that time or had ended:
+Once a server has run that records no session's use, have the fill walk these steps again with `envoy-dispatch key-fill begin-again`, also where the fill was paused at that time or had ended: `agent_sessions`, `agent_sessions_projects`, `agent_sessions_keys`, `session_titles_writer`, `comment_deliveries_error_author`, `comment_deliveries_error_receipts`, `message_deliveries_error_author`, `message_deliveries_error_receipts` and `definitions_answer_author`.
 
-```sql
-update key_fills set next_block = 0, stale = 0, done_at = null where table_name in (
-    'agent_sessions', 'agent_sessions_projects', 'agent_sessions_keys', 'session_titles_writer',
-    'comment_deliveries_error_author', 'comment_deliveries_error_receipts',
-    'message_deliveries_error_author', 'message_deliveries_error_receipts',
-    'definitions_answer_author');
-```
-
-Run it after the last such server has ended, with the fill paused and no batch running, and before `clear-stop` and `paused = false`.
-A worker that has just read `paused` still finishes its batch, and that could end a later step before the steps that it reads from, so a `rest_until` in the past does not show that it has stopped.
-No batch runs once the server that holds the lease `key-fill` has logged `dispatch: the key fill is paused`, or once nobody holds that lease.
+Run it after the last such server has ended, and before `clear-stop` and `paused = false`; a fill that had ended needs no pause first.
+In agent-infra the mode `keyFill: count` runs it. After a planned rollback of a fill that had not ended, set `keyFill: start` first, which lifts the pause, and `keyFill: count` once every step has ended.
+A pass of the fill that still goes on could end a later step before the steps that it reads from, also a worker that has just read `paused` and finishes its batch.
+So the command takes the lease `key-fill` for its own transaction, and exits with 4 while a server holds it: from the start of a pass to its end, with its last batch and its rests. A pause ends the pass after the batch that runs.
+While production's release does not know the command yet, run its statement by hand (`BeginKeyFillsAgain` in `key_fill_again.go`), with the fill paused and no batch running: once the server that holds the lease `key-fill` has logged `dispatch: the key fill is paused`, or once nobody holds that lease.
 The job looks for such steps every five minutes and sets `done_at` again as each one ends.
-The statement leaves `started_at`, because the triggers read from it that a table's fill has begun.
+The command leaves `started_at`, because the triggers read from it that a table's fill has begun.
 A row that such a server wrote behind the fill has whole keys, and every other step passes over it:
 
 - An entry of an agent whose session had no project belongs to that agent alone, and stays so.
