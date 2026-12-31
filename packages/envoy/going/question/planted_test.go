@@ -260,3 +260,32 @@ func TestACountWhoseFewOthersTheDraftLeavesOutIsWrittenAgainOnce(t *testing.T) {
 		t.Errorf("a second draft that still leaves the issue out is %q after %d drafts, want it kept after two", outcome.Answer, len(again.inputs))
 	}
 }
+
+func TestTheSubIssuesFactNamesTheFewOfEachKind(t *testing.T) {
+	run := ferryRun("[FERRY-7](1) has 2 sub-issues.")
+	run.reads["/api/v2/issues?limit=250&parent=FERRY-7"] = `{"items":[` +
+		`{"key":"FERRY-8","title":"Spring","status":"done","priority":2,"labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z","closed_at":"2026-11-03T09:00:00Z"},` +
+		`{"key":"FERRY-9","title":"Summer","status":"todo","priority":2,"labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}],"total":2}`
+	run.yes = map[string]bool{aspectChildren: true}
+	ask(t, run, "whats left on FERRY-7")
+	if facts := factsOf(run); !strings.Contains(facts, "FERRY-7 has 2 sub-issues: 1 done, FERRY-8, and 1 open, FERRY-9 (todo).") {
+		t.Errorf("the sub-issues fact does not name the few of each kind:\n%.900s", facts)
+	}
+}
+
+func TestADraftThatLeavesOutWhoAnIssueIsWithOrWhereItsUpdatesGoIsWrittenAgainOnce(t *testing.T) {
+	const bare, whole = "[FERRY-7](1) is in progress.", "[FERRY-7](1) is in progress, with ana@example.com, and its updates go to the Planner of FERRY-7."
+	run := ferryRun(bare, whole)
+	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(ferryIssue, `"key":"FERRY-7"`, `"key":"FERRY-7","assignee":"ana@example.com","route":"session:s-1"`, 1)
+	run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
+	outcome := ask(t, run, "tldr FERRY-7")
+	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "ana@example.com") || !strings.Contains(run.inputs[1], "Planner of FERRY-7") || !strings.HasPrefix(outcome.Answer, "[FERRY-7](dispatch://FERRY-7) is in progress, with ana@example.com") {
+		t.Errorf("the answer is %q after %d drafts, want the draft without who FERRY-7 is with and where its updates go written again:\n%s", outcome.Answer, len(run.inputs), run.inputs[len(run.inputs)-1])
+	}
+	kept := ferryRun(bare, bare)
+	kept.reads["/api/v2/issues/FERRY-7"] = run.reads["/api/v2/issues/FERRY-7"]
+	kept.reads["/api/v2/agents?limit=200&offset=0"] = run.reads["/api/v2/agents?limit=200&offset=0"]
+	if outcome := ask(t, kept, "tldr FERRY-7"); outcome.Answer != "[FERRY-7](dispatch://FERRY-7) is in progress." || len(kept.inputs) != 2 {
+		t.Errorf("a second draft that still leaves them out is %q after %d drafts, want it kept after two", outcome.Answer, len(kept.inputs))
+	}
+}

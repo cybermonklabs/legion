@@ -153,6 +153,8 @@ type answer struct {
 	roster       []rosterRow
 	rosterRead   *paged[rosterRow]
 	others       []string
+	withs        map[string]issueRead
+	about        []string
 	listed       bool
 	missed       bool
 	missedReads  []string
@@ -241,6 +243,12 @@ func (a *answer) cite(item Item, body string) string {
 }
 
 func (a *answer) citeIssue(issue issueRead, body string) string {
+	if a.withs == nil {
+		a.withs = map[string]issueRead{}
+	}
+	if _, held := a.withs[strings.ToUpper(issue.Key)]; !held {
+		a.withs[strings.ToUpper(issue.Key)] = issue
+	}
 	return a.cite(Item{Kind: "issue", ID: issue.Key, Title: issue.Title, Href: issueHref(issue.Key)}, body)
 }
 
@@ -284,6 +292,7 @@ func (a *answer) gather(ctx context.Context) error {
 		return err
 	}
 	targets := a.targets()
+	a.about = targets
 	for _, key := range targets {
 		if err := a.readIssue(ctx, key, len(targets) == 1); err != nil {
 			return err
@@ -882,8 +891,31 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
 			issue.Key, children.Total, len(children.Items), done, len(children.Items)-done))
 		return nil
 	}
-	a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues; %d of them are closed and %d open.", issue.Key, max(children.Total, len(children.Items)), done, len(children.Items)-done))
+	a.facts = append(a.facts, a.childrenFact(issue.Key, max(children.Total, len(children.Items)), children.Items))
 	return nil
+}
+
+// childrenFact counts the sub-issues of a parent that are done and open, and names those of a kind
+// that are few. When the question is about the sub-issues, the check of the draft asks for them.
+func (a *answer) childrenFact(parent string, total int, children []issueRead) string {
+	var done, open, doneKeys, openKeys []string
+	for _, child := range children {
+		if child.ClosedAt != nil {
+			done, doneKeys = append(done, child.Key), append(doneKeys, strings.ToUpper(child.Key))
+		} else {
+			open, openKeys = append(open, fmt.Sprintf("%s (%s)", child.Key, statusWords(child.Status))), append(openKeys, strings.ToUpper(child.Key))
+		}
+	}
+	part := func(word string, named, keys []string) string {
+		if len(named) == 0 || len(named) > othersNamed {
+			return fmt.Sprintf("%d %s", len(named), word)
+		}
+		if a.look.children {
+			a.others = append(a.others, keys...)
+		}
+		return fmt.Sprintf("%d %s, %s", len(named), word, strings.Join(named, ", "))
+	}
+	return fmt.Sprintf("%s has %d sub-issues: %s, and %s.", parent, total, part(statusWords("done"), done, doneKeys), part("open", open, openKeys))
 }
 
 func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string) error {
