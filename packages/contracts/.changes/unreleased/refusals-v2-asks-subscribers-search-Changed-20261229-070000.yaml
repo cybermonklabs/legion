@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The `/api/v2` document states each refusal the API writes for the asks, subscribers, nodes,
+  search-coverage, search-records, search-results and the `credential-broker`, `new-issue` and
+  `text-model` settings operations as an RFC 9457 problem: every status of 400 or more and the
+  default answer list `application/problem+json` alone, with `Problem` for a plain refusal and
+  `<Body>Problem` for a richer one (`AmbiguousIDErrorProblem`, `AmbiguousTargetErrorProblem`,
+  `QueryKeyUnknownBodyProblem`, `SpecFormErrorProblem`, and the 410 body of `ARTIFACT_DELETED`).
+  Each success status but 204 of such a keyed operation also lists `Problem`, which
+  `ANSWER_NOT_KEPT` answers at that status. Their `x-refusal-codes` list `READ_ONLY_TOKEN`, and the
+  codes these routes answer and did not list. The router's own refusals at these paths, the
+  cookie-origin 403, the invalid `X-Forwarded-For` 400 and the dev-host 421, are still
+  `{code, error}` under `application/json`.
+time: 2026-12-29T07:00:00Z

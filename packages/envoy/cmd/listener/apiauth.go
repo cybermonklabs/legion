@@ -18,10 +18,8 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -484,7 +482,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 
 func delegationOnlyRefusal() listenerwire.APIError {
 	return listenerwire.APIError{
-		Code:  contracts.DispatchDelegationOnlyToken,
+		Code:  listenerwire.CodeDelegationOnlyToken,
 		Error: "this delegated token permits only POST /v1/messages/send with a nonempty source_session equal to its subject session, a nonempty target_session and no role",
 	}
 }
@@ -559,7 +557,8 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	switch {
 	case errors.Is(err, errBrokerTokensStarting):
 		w.Header().Set("Retry-After", "1")
-		refusals.writeError(w, r, refusal.TokensOpening, http.StatusServiceUnavailable, listenerwire.ServiceStarting)
+		refusals.writeJSON(w, r, refusal.TokensOpening, http.StatusServiceUnavailable,
+			listenerwire.APIError{Code: listenerwire.CodeServiceStarting, Error: listenerwire.ServiceStarting})
 	case errors.Is(err, ciphertoken.ErrStandingLapsed):
 		refuseLapsedBrokerToken(w, r, refusals)
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
@@ -568,15 +567,17 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 			retryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		refusals.writeError(w, r, refusal.BrokerUnreachable, http.StatusServiceUnavailable, "the secrets broker cannot be reached; try again in a minute")
+		refusals.writeJSON(w, r, refusal.BrokerUnreachable, http.StatusServiceUnavailable,
+			listenerwire.APIError{Code: listenerwire.CodeBrokerUnreachable, Error: "the secrets broker cannot be reached; try again in a minute"})
 	case errors.Is(err, ciphertoken.ErrRateLimited):
 		w.Header().Set("Retry-After", strconv.Itoa(brokers.retryAfter()))
 		refusals.writeError(w, r, refusal.RateLimited, http.StatusTooManyRequests, "too many access tokens checked from this address")
 	case reason == brokerTokenCheckFailed:
 		w.Header().Set("Retry-After", "1")
-		refusals.writeError(w, r, refusal.TokenCheckFailed, http.StatusServiceUnavailable, "this access token could not be checked; try again in a minute")
+		refusals.writeJSON(w, r, refusal.TokenCheckFailed, http.StatusServiceUnavailable,
+			listenerwire.APIError{Code: listenerwire.CodeTokenUnchecked, Error: "this access token could not be checked; try again in a minute"})
 	case errors.Is(err, ciphertoken.ErrNotActive):
-		refusals.writeJSON(w, r, refusal.TokenNotActive, http.StatusUnauthorized, listenerwire.APIError{Code: oauthwire.TokenNotActiveCode, Error: "unauthorized"})
+		refusals.writeJSON(w, r, refusal.TokenNotActive, http.StatusUnauthorized, listenerwire.APIError{Code: listenerwire.CodeBrokerTokenNotActive, Error: "unauthorized"})
 	default:
 		refusals.writeError(w, r, refusal.TokenRefused, http.StatusUnauthorized, "unauthorized")
 	}
@@ -590,13 +591,13 @@ func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *htt
 	if caller.Person == "" {
 		held = "the credentials of the person this session's name belongs to"
 	}
-	refusals.writeJSON(w, r, refusal.MembershipHeld, http.StatusUnauthorized, listenerwire.APIError{Code: "MEMBERSHIP_HELD", Error: fmt.Sprintf(
+	refusals.writeJSON(w, r, refusal.MembershipHeld, http.StatusUnauthorized, listenerwire.APIError{Code: listenerwire.CodeMembershipHeld, Error: fmt.Sprintf(
 		"Dispatch holds %s; they work again once Dispatch confirms them", held)})
 }
 
 func refuseLapsedBrokerToken(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
 	w.Header().Set("Retry-After", "60")
-	refusals.writeJSON(w, r, refusal.MembershipLapsed, http.StatusServiceUnavailable, listenerwire.APIError{Code: "BROKER_UNAVAILABLE",
+	refusals.writeJSON(w, r, refusal.MembershipLapsed, http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeBrokerUnavailable,
 		Error: "whether this token's person may still act could not be read; try again in a minute"})
 }
 

@@ -412,7 +412,7 @@ func TestARegistrationRecordNamesTheRefusalItsAnswerWrites(t *testing.T) {
 	}{
 		{"an API error", http.StatusConflict, listenerwire.APIError{Code: "interest_plan_conflict", Error: "the plan moved", Expected: []string{"topics"}}, "interest_plan_conflict", "topics"},
 		{"an edge refusal", http.StatusForbidden, listenerwire.EdgeRefusal{Error: "not in the project", Reason: "not_in_project", Expected: []string{"project", "session_id"}}, "not_in_project", "project,session_id"},
-		{"a delivery refusal", http.StatusServiceUnavailable, listenerwire.DeliveryRefusal{Error: "no session consumer", Reason: refusal.ConsumerError.String()}, refusal.ConsumerError.String(), nil},
+		{"a delivery refusal", http.StatusServiceUnavailable, listenerwire.DeliveryRefusal{Error: "no session consumer", Reason: refusal.ConsumerError.String(), Code: refusal.ConsumerError.String()}, refusal.ConsumerError.String(), nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
