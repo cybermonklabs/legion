@@ -963,9 +963,10 @@ test.each([
     fireEvent.click(toggle());
     await waitFor(() => expect(statusReads()).toEqual([firstJob]));
     if (kept) {
+      // The checked answer is back with its link closed. A drawer that checked again by itself
+      // would read the status a second time as soon as the answer shows.
       await page.findByText(linked.text);
-      // Long enough for a second check to start if the drawer checked again by itself.
-      await Bun.sleep(50);
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
     } else {
       expect((await page.findByRole("alert")).textContent).toBe(stale);
     }
