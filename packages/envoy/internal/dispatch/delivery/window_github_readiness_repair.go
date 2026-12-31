@@ -169,7 +169,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 					break
 				}
 			}
-			if err == nil || errors.Is(err, errReadinessIncomplete) {
+			if err == nil || errors.Is(err, errReadinessIncomplete) || ctx.Err() == nil {
 				more = more || due[start].landing
 			}
 		}
