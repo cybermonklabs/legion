@@ -13,7 +13,7 @@ use incremental::message::{
     Answer, Asked, Claim, Full, Given, Kept, Output, PutAnswer, Question, Ran, Seen, ToPut, Unit,
 };
 use incremental::place::Below;
-use incremental::store::{LOOKED_AT, Maker, Store, Withdrawal};
+use incremental::store::{InUse, LOOKED_AT, Maker, Store, Withdrawal};
 use incremental::world::World;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -4532,4 +4532,84 @@ fn who_opened_a_store_before_a_collection_knows_what_went() {
         assert_eq!(ends, "one ran, read ran", "{texts:?}");
         assert_eq!(words(&says.drive(&[("one", "far/1"), read], &[])), "one kept, read ran", "{texts:?}");
     }
+}
+
+/// A run's end prunes `one` to its newest record ([`Store::prune`]) each time it ran. Then `one` writes to another place, and the file
+/// that it left at `out/b` still lies there: whoever reads it runs, as without the prune. The file is of the only result of `one` there,
+/// of the newer of two with other texts there, or of the older one, which was put back after the newer one was made.
+///
+/// And where a person put the text of the older one back by hand after the prune had taken that record: what the record had there
+/// stays in `left`, as after a collection that took it (`Store::leave_what_they_had`), so the reader runs, as without the prune.
+#[test]
+fn who_reads_what_a_unit_left_runs_after_a_prune_too() {
+    let read = ("read", "read 1 reads out/b");
+    let ends = |texts: &[&'static str], by_hand: bool, is_pruned: bool| {
+        let scratch = Scratch::new();
+        let says = Says::new(&scratch);
+        let prune = || {
+            if is_pruned {
+                scratch.store().prune(&["one".to_owned()].into(), 1, None, &InUse::new()).unwrap();
+            }
+        };
+        for text in texts {
+            says.drive(&[("one", text), read], &["one"]);
+            prune();
+            says.drive(&[("one", text), read], &["read"]);
+        }
+        if by_hand {
+            scratch.write("out/b", "the same");
+        }
+        says.drive(&[("one", "far/1"), read], &["one"]);
+        prune();
+        let ends = words(&says.drive(&[("one", "far/1"), read], &[]));
+        assert!(scratch.path("out/b").exists(), "`one` does not take it away itself");
+        ends
+    };
+    let mut wrong = Vec::new();
+    let scenes = [(&["out/b"][..], false), (&["out/b", "out/b = 2"], false), (&["out/b", "out/b = 2", "out/b"], false)];
+    for (texts, by_hand) in scenes.into_iter().chain([(&["out/b", "out/b = 2"][..], true)]) {
+        let (without, with) = (ends(texts, by_hand, false), ends(texts, by_hand, true));
+        if with != without {
+            wrong.push(format!("{texts:?}, by hand: {by_hand}: without the prune {without}, with it {with}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(ends(&["out/b", "out/b = 2"], true, true), "one kept, read ran");
+}
+
+/// The seam of a prune: a store that is read where what the records that go had is in `left` and none of them went yet
+/// ([`Store::prune_with`]), and the store after the prune, each make whoever reads the file that `one` left at `out/b` run. Were the
+/// records taken out first, a store read at the seam would know of the file from neither, and the reader would be kept.
+#[test]
+fn who_reads_what_a_unit_left_runs_at_each_step_of_a_prune() {
+    let read = ("read", "read 1 reads out/b");
+    let mut wrong = Vec::new();
+    for is_at_the_seam in [true, false] {
+        let scratch = Scratch::new();
+        let says = Says::new(&scratch);
+        for text in ["out/b", "out/b = 2"] {
+            says.drive(&[("one", text), read], &["one"]);
+            says.drive(&[("one", text), read], &["read"]);
+        }
+        says.drive(&[("one", "far/1"), read], &["one"]);
+        let store = scratch.store_dir();
+        let seam = store.with_file_name("store at the seam");
+        let of_one = || {
+            let store = scratch.store();
+            store.records("one").len() + store.older("one").len()
+        };
+        let before = of_one();
+        scratch.store().prune_with(&["one".to_owned()].into(), 1, None, &InUse::new(), |dir| copy(dir, &seam)).unwrap();
+        assert!(of_one() < before, "the prune takes the records of `one` with `out/b`");
+        if is_at_the_seam {
+            fs::remove_dir_all(&store).unwrap();
+            fs::rename(&seam, &store).unwrap();
+        }
+        let ends = words(&says.drive(&[("one", "far/1"), read], &[]));
+        assert!(scratch.path("out/b").exists(), "`one` does not take it away itself");
+        if ends != "one kept, read ran" {
+            wrong.push(format!("at the seam: {is_at_the_seam}: {ends}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

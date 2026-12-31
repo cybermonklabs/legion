@@ -1346,6 +1346,49 @@ fn would_collect(
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// Removes the records of `units` beyond the caller's count, and nothing else ([`Store::prune`]), as a run's end does for the
+/// units that it wrote. `newest` and `key` as for [`collect`]; `keeps` gives each text of the key its count alone, since no
+/// unit goes for its age here, and a record whose text has none stays. `in_use` as for [`collect`]. It works on the store
+/// that the last run of this process left ([`KEPT`]), where `store` names it now and it takes what came since, so that the
+/// store is not read again; else on one opened anew. How many files of records went whole; 0 where there is no store.
+#[pyfunction]
+#[pyo3(signature = (store, units, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None))]
+fn prune(
+    py: Python,
+    store: PathBuf,
+    units: Vec<String>,
+    newest: usize,
+    key: Option<String>,
+    keeps: HashMap<String, usize>,
+    in_use: Option<Bound<PyAny>>,
+) -> PyResult<usize> {
+    // The count alone: `Store::prune` reads no age
+    let keeps = keeps
+        .into_iter()
+        .map(|(text, newest)| (text, (newest, 0)))
+        .collect();
+    let (keeps, in_use) = promises(key, keeps, in_use, |_| {
+        store::Since::At(std::time::SystemTime::UNIX_EPOCH)
+    })?;
+    let units: HashSet<String> = units.into_iter().collect();
+    let found = py.detach(|| {
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(one) = kept.as_mut().filter(|one| one.store.is_at(&store)) {
+            if one.store.again().is_ok() {
+                profile::note("store_kept_open", 1);
+                return one.store.prune(&units, newest, keeps.as_ref(), &in_use);
+            }
+            *kept = None;
+        }
+        drop(kept);
+        match Store::open_there(&store)? {
+            Some(mut opened) => opened.prune(&units, newest, keeps.as_ref(), &in_use),
+            None => Ok(0),
+        }
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
 /// The limit of [`collect`] and [`would_collect`] ([`store::Since`]), and how the second number of each promise in `keeps`
 /// reads.
 type Limits = (store::Since, fn(u64) -> store::Since);
@@ -1794,6 +1837,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(outputs_named, module)?)?;
     module.add_function(wrap_pyfunction!(collect, module)?)?;
     module.add_function(wrap_pyfunction!(would_collect, module)?)?;
+    module.add_function(wrap_pyfunction!(prune, module)?)?;
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
     module.add_function(wrap_pyfunction!(incomplete, module)?)?;

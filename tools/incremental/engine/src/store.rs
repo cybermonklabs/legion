@@ -2554,7 +2554,7 @@ impl Store {
         // Who takes records out goes by what is there, and nobody else does it meanwhile ([`Store::take_out`]).
         let _lock = fs::File::open(&dir).and_then(|dir| dir.lock().map(|()| dir)).on(dir.display())?;
         let now = SystemTime::now();
-        let goes = self.goes(now, since, newest, keeps, in_use)?;
+        let goes = self.goes(now, since, newest, keeps, in_use, None)?;
         let oldest = since.at(now);
         let mut named = HashSet::new();
         for record in self.each_record().filter(|record| !goes.contains(&record.id)) {
@@ -2613,7 +2613,7 @@ impl Store {
         keeps: Option<&Keeps>,
         in_use: &InUse,
     ) -> Result<WouldGo> {
-        let goes = self.goes(SystemTime::now(), since.into(), newest, keeps, in_use)?;
+        let goes = self.goes(SystemTime::now(), since.into(), newest, keeps, in_use, None)?;
         let (_, given_up) = self.giving_up(&goes)?;
         let all = self.each_record();
         let go: HashSet<&str> = all
@@ -2647,6 +2647,63 @@ impl Store {
         Ok(WouldGo { records, outputs })
     }
 
+    /// Removes the records of these units beyond the caller's count, by the rule of [`Store::collect_by`] for counts alone, as
+    /// a run's end does for the units that it wrote: so the store holds what the caller promised and no more between two
+    /// collections, at the cost of those units alone. Here no unit goes for its age, no record of another unit goes, nor one
+    /// whose text of the key the caller makes no promise for (another project's), nor, where the caller gives a key, one
+    /// without it, and no object goes: a collection removes those that nothing names any more. A record that `in_use` names
+    /// stays. What the records that go had in a project is written to `left` before the first of them goes, by the function
+    /// that [`Store::collect_by`] uses ([`Store::leave_what_they_had`]), so that a unit that reads a file one of them left
+    /// starts as it does after a collection. How many files of records went whole.
+    ///
+    /// Beside a run it has the limits of [`Store::collect_by`]: a record beyond the count that another run decides by goes all
+    /// the same, which costs that run one more run of the unit.
+    pub fn prune(
+        &mut self,
+        units: &HashSet<String>,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+    ) -> Result<usize> {
+        self.prune_with(units, newest, keeps, in_use, |_| ())
+    }
+
+    /// [`Store::prune`], which calls `between` with the store's directory where what the records that go had is in `left` and
+    /// none of them went yet: so a test can read the store at that seam too.
+    #[doc(hidden)]
+    pub fn prune_with(
+        &mut self,
+        units: &HashSet<String>,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+        between: impl FnOnce(&Path),
+    ) -> Result<usize> {
+        let dir = self.dir.join("records");
+        // Who takes records out goes by what is there, and nobody else does it meanwhile ([`Store::take_out`]).
+        let _lock = fs::File::open(&dir).and_then(|dir| dir.lock().map(|()| dir)).on(dir.display())?;
+        // Each record counts as used, so that only the counts decide
+        let always = Since::At(SystemTime::UNIX_EPOCH);
+        let keeps = keeps.map(|keeps| Keeps {
+            key: keeps.key.clone(),
+            of: keeps.of.iter().map(|(text, (newest, _))| (text.clone(), (*newest, always))).collect(),
+        });
+        let mut goes = self.goes(SystemTime::now(), always, newest, keeps.as_ref(), in_use, Some(units))?;
+        if let Some(keeps) = &keeps {
+            let own =
+                |record: &&Rc<Record>| text_of(record, Some(keeps)).is_some_and(|text| keeps.of.contains_key(text));
+            let of_units =
+                self.by_unit.iter().filter(|(unit, _)| units.contains(*unit)).flat_map(|(_, of_unit)| of_unit.whole());
+            let mine: HashSet<&str> = of_units.filter(own).map(|record| record.id.as_str()).collect();
+            goes.retain(|id| mine.contains(id.as_str()));
+        }
+        if !goes.is_empty() {
+            self.leave_what_they_had(&goes)?;
+        }
+        between(&self.dir);
+        self.take_out(&goes)
+    }
+
     /// The names of the records that [`Store::collect_by`] removes by its rule, before [`Store::give_up`] adds those that go with
     /// them. Nothing is removed or written here. Where a file was refused, it refuses, because nobody knows what that names.
     fn goes(
@@ -2656,6 +2713,7 @@ impl Store {
         newest: usize,
         keeps: Option<&Keeps>,
         in_use: &InUse,
+        units: Option<&HashSet<String>>,
     ) -> Result<HashSet<String>> {
         self.refresh()?;
         self.take_waiting(true);
@@ -2682,7 +2740,10 @@ impl Store {
         };
         let withdrawn = self.withdrawn()?;
         let mut goes: HashSet<String> = HashSet::new();
-        for (unit, all) in self.by_unit.iter().map(|(unit, of_unit)| (unit, of_unit.whole())) {
+        let named = |unit: &String| units.is_none_or(|units| units.contains(unit));
+        for (unit, all) in
+            self.by_unit.iter().filter(|(unit, _)| named(unit)).map(|(unit, of_unit)| (unit, of_unit.whole()))
+        {
             let is_used = all.iter().any(|record| used_since(record, oldest));
             let mut used_of: HashSet<&str> = HashSet::new();
             for record in all {

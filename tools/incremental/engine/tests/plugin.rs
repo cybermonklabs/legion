@@ -976,6 +976,41 @@ fn a_promise_from_a_moment_keeps_the_text_used_at_it_and_not_one_used_a_nanoseco
     assert!(projects_of(&scratch, "u").is_empty(), "a text used a nanosecond before the moment keeps nothing");
 }
 
+/// A run's end prunes the units that it wrote to the caller's count ([`Store::prune`]): the oldest records of the caller's text
+/// beyond that count go, and nothing else does: not a record of another unit, not one of another text of the key, not one
+/// that a result in use names, and no object.
+#[test]
+fn a_prune_takes_only_the_callers_oldest_records_of_the_units_it_names() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("out-{name}"), &format!("{name} made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", &format!("out-{name}"))
+    };
+    let mut plugin = Closures::new(vec![unit("u"), unit("v")], |_, asked| yes(asked), run);
+    for (project, text) in [("a", "a0"), ("b", "b0"), ("a", "a1"), ("a", "a2"), ("b", "b1"), ("a", "a3")] {
+        scratch.write("in", text);
+        drive_by(&scratch, &mut plugin, Some(project));
+    }
+    assert_eq!(projects_of(&scratch, "u"), ["a", "b", "a", "a", "b", "a"]);
+    let objects = names(&scratch.store_dir().join("objects")).len();
+    // a0, the oldest, is the result that a lock of `a` names
+    let a0 = contents_of(&scratch, "u")[5].clone();
+    let in_use = InUse::from([("u".to_owned(), vec![used(Some(&[("all", a0.as_str())]), &["a"])])]);
+    let keeps = Keeps { key: "project".to_owned(), of: [("a".to_owned(), (2, Since::Age(Duration::ZERO)))].into() };
+
+    let whole = scratch.store().prune(&["u".to_owned()].into(), 2, Some(&keeps), &in_use).unwrap();
+
+    assert_eq!(
+        projects_of(&scratch, "u"),
+        ["a", "b", "a", "b", "a"],
+        "a1 goes: a's two newest and the one in use stay"
+    );
+    assert_eq!(contents_of(&scratch, "u")[4], a0, "the record in use is the oldest");
+    assert_eq!(scratch.store().records("v").len(), 6, "a unit that is not named keeps all");
+    assert_eq!(names(&scratch.store_dir().join("objects")).len(), objects, "no object goes");
+    assert_eq!(whole, 0, "each file of records holds a record of v too");
+}
+
 /// Settles all units with a new engine whose records say `project` under the key `project` of their maker's `by`, or say
 /// nothing there.
 fn drive_by(scratch: &Scratch, plugin: &mut Closures, project: Option<&str>) {
