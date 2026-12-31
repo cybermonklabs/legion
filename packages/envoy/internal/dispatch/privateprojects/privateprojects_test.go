@@ -172,21 +172,51 @@ func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 	logtest.AwaitLogged(t, r.logs, "the line naming the key removed", "removed a project from the private-projects bucket", "project=PRIV")
 }
 
+// TestAPublicProjectsDeletionThatTheLeaderDoesNotGiveIsWrittenAgain: a key that is written in place of the
+// deletion would make the next pass turn the project private.
 func TestAPublicProjectsDeletionThatTheLeaderDoesNotGiveIsWrittenAgain(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, dispatchAnswer())
-	r.provision(t)
-	r.writer(time.Hour, nil).pass(t.Context())
-	r.awaitKeys(t, "PRIV")
-	r.setVisibility(t, "PRIV", "public")
-	r.writer(time.Hour, nil).pass(t.Context())
-	r.awaitKeys(t)
-	unread := bustest.StartUnreadableKeys(t, r.server, topology.PrivateProjectsBucket)
-	unread.Fail(bustest.LastRead, testnats.KVSubject(topology.PrivateProjectsBucket, "PRIV"), -1)
-	r.server = unread.URL()
-	r.bucket = r.connect(t, "beside an unread deletion")
-	r.writer(time.Hour, nil).pass(t.Context())
-	require.Contains(t, r.logs.Lines("wrote a project's entry"), "project=PRIV")
+	for _, row := range []struct {
+		name, key string
+		deletes   func(t *testing.T, r *rig)
+		left      []string
+	}{
+		{"a person made it public", "PRIV", func(t *testing.T, r *rig) {
+			r.setVisibility(t, "PRIV", "public")
+			r.writer(time.Hour, nil).pass(t.Context())
+		}, nil},
+		{"it never had a switch", "PUB", func(t *testing.T, r *rig) {
+			kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+			require.NoError(t, err)
+			require.NoError(t, kv.Delete("PUB"))
+		}, []string{"PRIV"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, dispatchAnswer())
+			r.provision(t)
+			r.writer(time.Hour, nil).pass(t.Context())
+			r.requireKeys(t, "PRIV")
+			row.deletes(t, r)
+			r.requireKeys(t, row.left...)
+			said, deletion := r.databaseSays(t, row.key), r.stored(t, row.key)
+			require.Equal(t, "public", r.visibility(t, row.key))
+			unread := bustest.StartUnreadableKeys(t, r.server, topology.PrivateProjectsBucket)
+			unread.Fail(bustest.LastRead, testnats.KVSubject(topology.PrivateProjectsBucket, row.key), -1)
+			r.server = unread.URL()
+			r.bucket = r.connect(t, "beside an unread deletion")
+			writer := r.writer(time.Hour, nil)
+			for range 2 {
+				writer.pass(t.Context())
+				after := r.stored(t, row.key)
+				require.Greater(t, after.Sequence, deletion.Sequence)
+				require.Equal(t, "DEL", after.Header.Get("KV-Operation"))
+				require.Equal(t, said, r.databaseSays(t, row.key))
+				r.requireKeys(t, row.left...)
+			}
+			require.Contains(t, r.logs.Lines("wrote a project's entry"), "project="+row.key)
+		})
+	}
 }
 
 func TestARefusedEntryIsNamedOnceWhileItLasts(t *testing.T) {
