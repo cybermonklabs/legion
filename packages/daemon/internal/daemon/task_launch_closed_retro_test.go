@@ -231,6 +231,7 @@ const (
 	personsClose  closeKind = "closed by a person"
 	listedClose   closeKind = "closed by a person and first seen in the list"
 	listedAlone   closeKind = "closed by a person and seen in the list alone"
+	heldClose     closeKind = "closed by an agent before its delivery showed"
 )
 
 func (p *pacedLaunchRig) takeTheVerifiedClose() {
@@ -250,7 +251,13 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 	payload := map[string]any{"key": p.issue, "status": "done", "title": "Build the fixture", "rank": "A", "labels": []string{"legion"},
 		"resolved_repo": pacedLaunchRepo, "closed_at": at,
 		"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}
-	if kind != verifiedClose {
+	switch kind {
+	case verifiedClose:
+	case heldClose:
+		actor = dispatch.Actor{Kind: "session", ID: "ses-architect"}
+		payload["changed"] = []string{"status", "closed_at"}
+		delete(payload, "close")
+	default:
 		actor = dispatch.Actor{Kind: "user", ID: "a-person"}
 		payload["changed"], payload["close"] = []string{"status"}, map[string]string{"disposition": "ordinary", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}
 	}
@@ -282,14 +289,53 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 	if kind == listedAlone {
 		return
 	}
-	if err := p.w.taskIssues.reconcile(p.ctx, intake.IssueHint{Issue: p.issue, Revision: revision, Event: event, Kind: "issue.closed"}); err != nil && !errors.Is(err, runtime.ErrAwaitingPodRound) {
-		p.t.Fatalf("read the issue %s: %v", kind, err)
+	read := func(hint intake.IssueHint) {
+		p.t.Helper()
+		if err := p.w.taskIssues.reconcile(p.ctx, hint); err != nil && !errors.Is(err, runtime.ErrAwaitingPodRound) {
+			p.t.Fatalf("read the issue %s on its %s: %v", kind, hint.Kind, err)
+		}
+		testwait.Receive(p.t, "the pass that took the "+hint.Kind+" to reach the launch", p.applied)
 	}
-	testwait.Receive(p.t, "the pass that took the close to reach the launch", p.applied)
+	taken := intake.IssueHint{Issue: p.issue, Revision: revision, Event: event, Kind: "issue.closed"}
+	if kind == heldClose {
+		p.whileTheCloseIsHeld(func() { read(taken) })
+		taken = intake.IssueHint{Issue: p.issue, Revision: revision + 1, Event: event + 1, Kind: "pull_request.finalized", Reload: true}
+	}
+	read(taken)
 	closed := readIssue(p.t, p.st.Pool(), p.issue)
 	if closed == nil || closed.Status != "done" || (closed.ClosedOnChecksAt != nil) != (kind == verifiedClose) {
 		p.t.Fatalf("%s, the daemon's record is %+v, want it done, and done on its checks only at a verified close", kind, closed)
 	}
+}
+
+func (p *pacedLaunchRig) whileTheCloseIsHeld(read func()) {
+	p.t.Helper()
+	if _, err := p.st.Pool().Exec(p.ctx, `with held as (
+			update issues set phase = 'verifying', status = 'testing', dispatch_status = 'testing' where key = $1 returning key, generation)
+		insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
+		select key, generation, 'unmerged_head', 'task t passed at ' || $2::text, $2::text, now(), generation, now() from held`,
+		p.issue, pacedLaunchNextHead); err != nil {
+		p.t.Fatal(err)
+	}
+	confirm := p.dispatch.refuse
+	p.dispatch.change(func() {
+		p.dispatch.refuse = func(sent report.Binding) error {
+			if sent.Session == "" {
+				return staleLaunch
+			}
+			return confirm(sent)
+		}
+	})
+	read()
+	if held := readIssue(p.t, p.st.Pool(), p.issue); held == nil || held.Phase != phase.Verifying || held.Status != "testing" {
+		p.t.Fatalf("the agent's done that Dispatch shows with no delivery left the record %+v, want it held in verifying", held)
+	}
+	p.dispatch.change(func() {
+		p.dispatch.refuse = confirm
+		p.dispatch.snapshot.Revision++
+		p.dispatch.snapshot.PullRequests = append(p.dispatch.snapshot.PullRequests, dispatch.WorkflowPull{Repository: pacedLaunchRepo,
+			Number: pacedLaunchPull + 1, Head: pacedLaunchNextHead, State: "merged", Protected: true})
+	})
 }
 
 func (p *pacedLaunchRig) runTheClosesStops() (suspensions int) {
@@ -331,7 +377,7 @@ func TestARetroThatStartsAsItsIssueClosesOutlivesTheClosesStops(t *testing.T) {
 		name, root string
 		kinds      []closeKind
 	}{
-		{name: "a root", kinds: []closeKind{verifiedClose, personsClose, listedClose}},
+		{name: "a root", kinds: []closeKind{verifiedClose, personsClose, listedClose, heldClose}},
 		{name: "a child", root: closedRetroRoot, kinds: []closeKind{verifiedClose, listedClose}},
 	} {
 		for before, tc := range map[string]struct {
@@ -546,16 +592,23 @@ func TestTheRetroOfAClosedChildOutlivesItsRoot(t *testing.T) {
 	}
 }
 
-func TestTheCloseSparesARunningRetroStoredUnderEitherKeyOfAChild(t *testing.T) {
+func TestTheCloseSparesARunningRetro(t *testing.T) {
 	t.Parallel()
-	for name, tree := range map[string]string{"its root's": closedRetroRoot, "its own": custodyTestIssue} {
+	for name, tc := range map[string]struct {
+		root, tree string
+		kind       closeKind
+	}{
+		"of a child, stored under its root's key": {root: closedRetroRoot, tree: closedRetroRoot, kind: verifiedClose},
+		"of a child, stored under its own key":    {root: closedRetroRoot, tree: custodyTestIssue, kind: verifiedClose},
+		"of a root whose done was held":           {tree: custodyTestIssue, kind: heldClose},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p := newRetroRig(t, closedRetroRoot)
+			p := newRetroRig(t, tc.root)
 			p.deliverSettled()
 			launch := p.launch()
 			for statement, args := range map[string][]any{
-				`update claims set state = 'idle', session = 'ses-retro', tree = $2 where token = $1`: {launch.Claim, tree},
+				`update claims set state = 'idle', session = 'ses-retro', tree = $2 where token = $1`: {launch.Claim, tc.tree},
 				`update task_agent_launches set session = 'ses-retro', process_locator = (select locator from claims where token = $1)
 					where claim_token = $1`: {launch.Claim},
 			} {
@@ -567,7 +620,7 @@ func TestTheCloseSparesARunningRetroStoredUnderEitherKeyOfAChild(t *testing.T) {
 				p.dispatch.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, BindingID: launch.BindingID,
 					Placement: &report.Placement{}, Session: "ses-retro"}}
 			})
-			p.takeTheVerifiedClose()
+			p.takeTheClose(tc.kind)
 			var stops int
 			if err := p.st.Pool().QueryRow(p.ctx, `select count(*) from outbox where issue = $1 and (kind = 'issue_suspend'
 				or kind = 'supervise' and payload->>'op' = 'end_session')`, p.issue).Scan(&stops); err != nil {
@@ -575,6 +628,10 @@ func TestTheCloseSparesARunningRetroStoredUnderEitherKeyOfAChild(t *testing.T) {
 			}
 			if stops != 0 {
 				t.Fatalf("the close queued %d stops of the running retro or of its pod, want none", stops)
+			}
+			if worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim); err != nil || !found || worker.Session != "ses-retro" || len(p.rt.CallsOf("Spawn")) != 1 {
+				t.Fatalf("after the close the retro's claim is %+v, found %t, %v, after %d processes; want its one process in its own session",
+					worker, found, err, len(p.rt.CallsOf("Spawn")))
 			}
 		})
 	}
@@ -682,7 +739,7 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 		p.dispatch.change(func() { p.dispatch.snapshot.Open, p.dispatch.snapshot.Status = true, "backlog" })
 		execute(p, `update issues set status = 'backlog', dispatch_status = 'backlog' where key = $1`, p.issue)
 	}}
-	check := func(name, under string, leave *rootLeave, tc podCase) {
+	check := func(name, under string, kind closeKind, leave *rootLeave, tc podCase) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newRetroRig(t, under)
@@ -690,7 +747,7 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 				p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
 				p.deliverSettled()
 			}
-			p.takeTheVerifiedClose()
+			p.takeTheClose(kind)
 			if leave != nil {
 				p.theRootLeaves(*leave)
 			}
@@ -714,11 +771,14 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 		})
 	}
 	for name, tc := range cases {
-		check("a root, "+name, "", nil, tc)
-		check("a child under a running tree, "+name, closedRetroRoot, nil, tc)
+		check("a root, "+name, "", verifiedClose, nil, tc)
+		check("a child under a running tree, "+name, closedRetroRoot, verifiedClose, nil, tc)
 		for _, leave := range rootLeaves {
-			check("a child whose root "+leave.name+", "+name, closedRetroRoot, &leave, tc)
+			check("a child whose root "+leave.name+", "+name, closedRetroRoot, verifiedClose, &leave, tc)
 		}
 	}
-	check("a child under a running tree, the child is parked", closedRetroRoot, nil, parked)
+	for _, name := range []string{"the retro runs and is idle between turns", "the retro has reported"} {
+		check("a root whose done was held, "+name, "", heldClose, nil, cases[name])
+	}
+	check("a child under a running tree, the child is parked", closedRetroRoot, verifiedClose, nil, parked)
 }

@@ -1110,6 +1110,9 @@ func (q *taskIssueQueue) judgeHeldCloseAgain(ctx context.Context, snapshot dispa
 		return nil
 	}
 	issue.DeliveredCommits = delivered
+	if issue.TaskCloseRetros, err = q.work.heldTaskCloseRetros(ctx, snapshot); err != nil {
+		return err
+	}
 	q.work.log.Info("issue worker: Dispatch shows a delivery for an agent's done the record kept in verifying, so the done is judged again",
 		"issue", issue.Key, "seq", issue.Seq, "revision", snapshot.Revision, "delivered", delivered)
 	id := fmt.Sprintf("held-close:%s:%d:%d", issue.Key, issue.Seq, snapshot.Revision)
