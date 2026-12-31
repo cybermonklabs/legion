@@ -113,6 +113,7 @@ interface Sample {
   readonly question: number | null;
   readonly height: number | null;
   readonly drawing: number | null;
+  readonly eased: boolean;
   readonly options: number | null;
   readonly answer: number | null;
   readonly scrollY: number;
@@ -127,7 +128,6 @@ interface Sample {
 
 declare global {
   interface Window {
-    __plainEaseFrames?: number;
     __plainSamples?: Sample[];
   }
 }
@@ -137,23 +137,25 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
     ({ cardSelector, frameMs }) => {
       const samples: Sample[] = [];
       window.__plainSamples = samples;
-      window.__plainEaseFrames = 0;
       const focused = document.activeElement;
       const tenths = (value: number) => Math.round(value * 10) / 10;
-      const easeOneFrame = (card: Element | null) => {
+      const easeOneFrame = (card: Element | null, question: Element | null) => {
+        let eased = false;
         for (const ease of card?.getAnimations({ subtree: true }) ?? []) {
           if (!(ease instanceof CSSTransition) || ease.transitionProperty !== "height") continue;
           const at = ease.playState === "paused" ? Number(ease.currentTime) + frameMs : 0;
           ease.pause();
           if (at < Number(ease.effect?.getComputedTiming().endTime)) ease.currentTime = at;
           else ease.finish();
-          window.__plainEaseFrames = (window.__plainEaseFrames ?? 0) + 1;
+          if (ease.effect instanceof KeyframeEffect && ease.effect.target === question)
+            eased = true;
         }
+        return eased;
       };
       const sample = (t: number) => {
         const card = document.querySelector(cardSelector);
-        easeOneFrame(card);
-        const question = card?.querySelector("[data-ask-question]");
+        const question = card?.querySelector("[data-ask-question]") ?? null;
+        const eased = easeOneFrame(card, question);
         const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
           (set) => set.querySelector("[data-ask-option]") !== null
         );
@@ -174,6 +176,7 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
             question?.firstElementChild == null
               ? null
               : tenths(question.firstElementChild.getBoundingClientRect().height),
+          eased,
           height: box === undefined ? null : tenths(box.height),
           live: question?.getAttribute("aria-live") ?? null,
           options: pageTop(options),
@@ -428,7 +431,7 @@ async function pressRewrite(page: Page, askId: string): Promise<void> {
   const answered = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v1/asks/${askId}/rewrites`
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
   );
   await page.keyboard.press("r");
   expect((await answered).status()).toBe(202);
@@ -439,7 +442,7 @@ function countStreams(page: Page, askId: string): () => number {
   page.on("request", (request) => {
     if (
       request.method() === "GET" &&
-      new URL(request.url()).pathname === `/api/v1/asks/${askId}/rewrites/stream`
+      new URL(request.url()).pathname === `/api/v2/asks/${askId}/rewrites/stream`
     )
       reads += 1;
   });
@@ -458,6 +461,7 @@ function drawnSamples(move: number): Sample[] {
       badge: index >= saved - 5 ? "Rewritten" : "Rewriting…",
       busy: after ? null : "true",
       drawing: 300 + Math.min(index, 40),
+      eased: false,
       focusKept: true,
       height: 300 - (index >= saved + 1 ? 4 : 0) + (index >= saved + 20 ? 6 : 0),
       live: "polite",
@@ -535,13 +539,13 @@ for (const surface of ["reading pane", "conversation"] as const) {
       await page.waitForTimeout(AFTER_END_MS + 200);
 
       const samples = await samplesOf(page);
+      expect(
+        samples.filter((sample) => sample.eased).length,
+        "the frames in which the sampler drove the ease of the question's height"
+      ).toBeGreaterThan(0);
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
       lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
       expectStationary(samples, applied);
-      expect(
-        await page.evaluate(() => window.__plainEaseFrames ?? 0),
-        "the sampler found the card's height ease and drove it frame by frame"
-      ).toBeGreaterThan(0);
       for (const [index, paragraph] of REWRITTEN_PARAGRAPHS.entries()) {
         if (PARAGRAPHS[index] !== undefined) await expect(opened.question).toContainText(paragraph);
       }
