@@ -6,9 +6,12 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 // rulesetCutOver reports whether rules, the rules of the default branch, let the bot land: they
@@ -73,7 +76,7 @@ func (b *Bot) currentRules(ctx context.Context, repo string, seen evaluated) (me
 	case err != nil:
 		b.noticeRules(repo, "failed", func(log *slog.Logger) {
 			log.Warn("dispatch: merge bot starts and lands nothing: the rules of the default branch could not be read",
-				"repo", repo, "branch", branch, "error", err)
+				"repo", repo, "branch", branch, "error", err, "retry_at", b.rulesFailures[repo].until)
 		})
 		return mergewindow.BranchRules{}, false
 	case !live.Read || read.Ref != branch || live.Version != judged.Version:
@@ -87,12 +90,45 @@ func (b *Bot) currentRules(ctx context.Context, repo string, seen evaluated) (me
 	return live, true
 }
 
-// readRules reads the rules of repo's branch.
+// rulesFailure is the bot's last read of a repository's rules that failed: its error, the time the
+// bot asks again (until), and how many reads in a row failed (tries).
+type rulesFailure struct {
+	err   error
+	until time.Time
+	tries int
+}
+
+// rulesRetry is the wait after a failed read of the rules: each failure in a row waits twice as long
+// as the one before, from five seconds up to a minute, as the merge window waits after a failed pass.
+var rulesRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
+
+// readRules reads the rules of repo's branch. After a read that fails, the bot asks again only at
+// the retry time that failure stored: until then readRules answers the failure and sends no
+// request, whichever step or guard of a landing asks. Each failure in a row stores a longer wait
+// (rulesRetry), as the window's read of the rules does (mergewindow.Evaluator.ReadBranchRules), and
+// a rate limit's answer sets the wait. A read that answers clears the failures.
 func (b *Bot) readRules(ctx context.Context, repo, branch string) (mergewindow.GitHubReadinessRules, error) {
 	if branch == "" {
 		return mergewindow.GitHubReadinessRules{}, errNoDefaultBranch
 	}
-	return b.Rules.ReadBranchRules(ctx, repo, branch)
+	failed := b.rulesFailures[repo]
+	if failed.err != nil && b.now().Before(failed.until) {
+		return mergewindow.GitHubReadinessRules{}, failed.err
+	}
+	rules, err := b.Rules.ReadBranchRules(ctx, repo, branch)
+	if err == nil {
+		delete(b.rulesFailures, repo)
+		return rules, nil
+	}
+	wait := rulesRetry.Ceiling(failed.tries + 1)
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		wait = limited.Wait
+	}
+	if b.rulesFailures == nil {
+		b.rulesFailures = map[string]rulesFailure{}
+	}
+	b.rulesFailures[repo] = rulesFailure{err: err, until: b.now().Add(wait), tries: failed.tries + 1}
+	return mergewindow.GitHubReadinessRules{}, err
 }
 
 // noticeRules logs why the bot does not act on repo's rules, once for each reason in a row: a
