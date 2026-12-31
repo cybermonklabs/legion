@@ -351,11 +351,14 @@ func TestInvalidSubjectDoesNotPublish(t *testing.T) {
 
 func BenchmarkCopies(b *testing.B) {
 	js, _ := clusterWriter(b)
+	round := 0
 	for _, sessions := range []int{1, 100, 1000} {
 		b.Run(strconv.Itoa(sessions), func(b *testing.B) {
 			w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
+			round++
+			session := func(i int) string { return fmt.Sprintf("r%d-%d", round, i%sessions) }
 			for i := range sessions {
-				w.Known(fmt.Sprintf("s%d-%d", sessions, i), 0, time.Now().UnixNano())
+				w.Known(session(i), 0, time.Now().UnixNano())
 			}
 			var wg sync.WaitGroup
 			var mu sync.Mutex
@@ -363,7 +366,7 @@ func BenchmarkCopies(b *testing.B) {
 			wg.Add(b.N)
 			b.ResetTimer()
 			for i := range b.N {
-				c, m := copyFor(fmt.Sprintf("s%d-%d", sessions, i%sessions), strings.Repeat("a", 64), uint64(i+1))
+				c, m := copyFor(session(i), strings.Repeat("a", 64), uint64(i+1))
 				w.Send(c, m, func(r Result) {
 					if r.Answer.Outcome != Stored {
 						mu.Lock()
