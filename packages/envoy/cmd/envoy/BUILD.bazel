@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 # gazelle:build_tags testhooks
+# gazelle:exclude callers_test.go
 
 go_library(
     name = "envoy_lib",
@@ -162,5 +163,20 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/testcheckout",
         "@com_github_rogpeppe_go_internal//testscript",
+    ],
+)
+
+# The check of every text of the repository against the migration table and the command tree, so
+# its data is the whole tree; envoy_test reads none of it.
+# keep
+go_test(
+    name = "envoy_callers_test",
+    size = "small",
+    srcs = ["callers_test.go"],
+    data = ["//:tree"],
+    embed = [":envoy_lib"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "@com_github_spf13_cobra//:cobra",
     ],
 )
