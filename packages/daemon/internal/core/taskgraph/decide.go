@@ -49,7 +49,9 @@ type Slot struct {
 	Releasing   bool
 	// Checking says the slot's claim is the worker of an open production check of the issue. A closed
 	// issue keeps such a slot, as it keeps a retro's, until the check closes: the checking session stays
-	// live and reachable between looks after its issue closes.
+	// live and reachable between looks after its issue closes. While the check is open, an own checking
+	// slot whose launch Dispatch readies starts again, as a retro after the close does; Dispatch readies it
+	// only for the check's current, unreported attempt.
 	Checking bool
 }
 
@@ -73,10 +75,11 @@ func Decide(issue Issue) []Action {
 			}
 			continue
 		}
-		if !(issue.Runnable && issue.Admitted || retroAfterClose && own) {
+		launchable := issue.Runnable && issue.Admitted || retroAfterClose && own
+		if !launchable && !(checkAfterClose && own) {
 			continue
 		}
-		if slot.Ready || own && slot.LaunchReady {
+		if slot.Ready && launchable || own && slot.LaunchReady {
 			action.Kind = Launch
 			actions = append(actions, action)
 		}

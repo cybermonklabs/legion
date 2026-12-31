@@ -165,7 +165,7 @@ func AuthorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target RunReport
 }
 
 func RequireCurrentTaskLaunchTeam(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) error {
-	if !workflow.Open && workflow.HeldRetro(attempt) && attempt.TeamIssue == workflow.Issue {
+	if !workflow.Open && (workflow.HeldRetro(attempt) || workflow.HeldProductionCheck(attempt)) && attempt.TeamIssue == workflow.Issue {
 		held := workflow.Attempt(workflow.PlanCustody.Attempt)
 		if held == nil || !held.Current || held.ID != attempt.Authority.TeamPlanAttempt ||
 			held.TeamProject != attempt.TeamProject || held.TeamRun != attempt.TeamRun {

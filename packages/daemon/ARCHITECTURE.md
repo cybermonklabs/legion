@@ -305,6 +305,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It keeps a retro's task.
   It also keeps a task whose launch the worker of an open production check holds (`record.LingerCheckWorkers`), until that check closes, so the checker stays live and messageable between looks.
   A stop of the issue, a cancel of the task or a release under way still releases either.
+  When the checker's process ends while its check is open, Dispatch readies the launch of the check's current, unreported attempt again, and the reconcile starts it again, as it starts a retro after the close (`taskgraph.Decide`, `taskLaunchStands`); Dispatch readies no other task of a closed issue.
   The check's close ends its worker with an `issue_close` row; the outbox then wakes the task reconcile of the issue whose task that worker holds, because nothing else reads a done issue again, and that reconcile releases the checker's task.
   Each new decision logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_close_checkers.go`).
 
