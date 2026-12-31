@@ -99,7 +99,7 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 		if !slices.Contains(names, k.name) {
 			continue
 		}
-		if earlier, found := newest[k]; found && earlier.id > run.GetID() {
+		if earlier, found := newest[k]; found && earlier.id < run.GetID() {
 			continue
 		}
 		class := cievidence.Conclusion(run.GetConclusion()).Class()
