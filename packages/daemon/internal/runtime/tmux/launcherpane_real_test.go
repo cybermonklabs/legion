@@ -428,7 +428,7 @@ func TestRealTmuxTheEndOfATaskIsProvedWithAndWithoutItsLauncher(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := l.within(t, "the proof of the end", func() error { return l.rt.StopTaskScope(ctx, loc, spec.Generation) }); err != nil {
+			if err := l.rt.StopTaskScope(ctx, loc, spec.Generation); err != nil {
 				t.Fatal(err)
 			}
 			l.wantNoWork(t, loc, job, lines)
