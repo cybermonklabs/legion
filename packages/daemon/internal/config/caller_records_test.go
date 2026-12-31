@@ -63,6 +63,12 @@ func TestTheCallerRecordsBlockRefusals(t *testing.T) {
 			"carries a user, a query or a fragment"},
 		"an issuer with a user": {kubernetesFile + "caller_records:\n  issuer: https://me@issuer.example\n",
 			"carries a user, a query or a fragment"},
+		"an issuer with a fragment": {kubernetesFile + "caller_records:\n  issuer: https://issuer.example/clusters/test#part\n",
+			"carries a user, a query or a fragment"},
+		"an issuer with leading whitespace": {kubernetesFile + "caller_records:\n  issuer: \" " + testCallerIssuer + "\"\n",
+			"carries leading or trailing whitespace"},
+		"a member named twice": {kubernetesFile + "caller_records:\n" + issuer + issuer,
+			key + " names issuer twice"},
 		// The namespace is fixed, since the gateway reads that one alone, so naming one is an
 		// unknown key rather than a setting the reader would not follow.
 		"a namespace": {kubernetesFile + "caller_records:\n" + issuer + "  namespace: model-gateway-callers\n", "unknown key " + key + ".namespace"},

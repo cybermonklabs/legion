@@ -21,46 +21,29 @@ var _ runtime.CallerSource = (*Runtime)(nil)
 // A caller of this runtime is the current pod of one of the project's Sandboxes: the pod of the
 // Sandbox's name whose controller is the Sandbox of the UID the store holds now, and which has not
 // finished. A pod of an older Sandbox of the same name, or one no Sandbox controls, is no caller,
-// so no record is written for it. A pod being deleted stays a caller until it is gone or finished,
-// since its processes can call the gateway until they are killed. The controller's pod is the
-// project's controller. An issue pod is a caller of the issue the pod itself serves (podIssue): the
-// key its workspace-init provisions, which the pod's spec holds for its whole life, and never the
-// Sandbox's issue label, which a later write can change while the pod runs. A warm pod an issue
+// so it has no entry in the caller record. A pod being deleted stays a caller until it is gone or
+// finished, since its processes can call the gateway until they are killed. The controller's pod is
+// the project's controller. An issue pod is a caller of the issue the pod itself serves (podIssue):
+// the key its workspace-init provisions, which the pod's spec holds for its whole life, and never
+// the Sandbox's issue label, which a later write can change while the pod runs. A warm pod an issue
 // adopted serves the issue its own pod's label names, and is a caller only while the adoption binds
 // that issue to its Sandbox (adoptedGuest), the binding every reader of the issue's Sandbox asks. A
 // probe, a repository cache and a warm pod no issue has adopted run no issue and are no caller.
 
-type callerNote struct{ note func(runtime.CallerEvent) }
+type callerWake struct{ wake func() }
 
-func (r *Runtime) WatchCallers(note func(runtime.CallerEvent)) {
-	if note == nil {
-		r.callerNotes.Store(nil)
+func (r *Runtime) WatchCallers(wake func()) {
+	if wake == nil {
+		r.callerWake.Store(nil)
 		return
 	}
-	r.callerNotes.Store(&callerNote{note: note})
+	r.callerWake.Store(&callerWake{wake: wake})
 }
 
-func (r *Runtime) noteCaller(e runtime.CallerEvent) {
-	if n := r.callerNotes.Load(); n != nil {
-		n.note(e)
+func (r *Runtime) wakeCallers() {
+	if w := r.callerWake.Load(); w != nil {
+		w.wake()
 	}
-}
-
-func (r *Runtime) CallerPlace(target runtime.GatewayClassTarget) (string, error) {
-	if err := target.Validate(); err != nil {
-		return "", fmt.Errorf("sandbox runtime: %w", err)
-	}
-	switch {
-	case target.Controller:
-		return r.controllerSandboxName(), nil
-	case target.Issue != "":
-		name, err := r.issueSandbox(target.Issue)
-		if err != nil {
-			return "", fmt.Errorf("sandbox runtime: the Sandbox of %s: %w", target.Issue, err)
-		}
-		return name, nil
-	}
-	return target.Sandbox, nil
 }
 
 func (r *Runtime) callersInStep() error {
@@ -70,24 +53,12 @@ func (r *Runtime) callersInStep() error {
 	return errors.Join(r.sandboxFeed.check(), r.podFeed.check())
 }
 
-func (r *Runtime) CallerAt(_ context.Context, place string) (runtime.Caller, bool, error) {
-	if err := r.callersInStep(); err != nil {
-		return runtime.Caller{}, false, err
-	}
-	s, err := r.storedSandbox(place)
-	if err != nil {
-		return runtime.Caller{}, false, fmt.Errorf("sandbox runtime: read the stored Sandbox %s: %w", place, err)
-	}
-	c, running := r.callerOf(s)
-	return c, running, nil
-}
-
 // undecodedShown bounds how many Sandboxes that did not decode one Callers error names.
 const undecodedShown = 3
 
-// Callers lists the caller of each Sandbox of the store. A Sandbox that does not decode is skipped
-// and reported: the callers of the others are returned with an error that wraps
-// runtime.ErrCallersIncomplete, so the writer writes their records and deletes none in that pass.
+// Callers lists the caller of each Sandbox of the store, by UID. A Sandbox that does not decode is
+// skipped and reported: the callers of the others are returned with an error that wraps
+// runtime.ErrCallersIncomplete.
 func (r *Runtime) Callers(_ context.Context) ([]runtime.Caller, error) {
 	if err := r.callersInStep(); err != nil {
 		return nil, err
@@ -112,7 +83,7 @@ func (r *Runtime) Callers(_ context.Context) ([]runtime.Caller, error) {
 			callers = append(callers, c)
 		}
 	}
-	slices.SortFunc(callers, func(a, b runtime.Caller) int { return cmp.Compare(a.Place, b.Place) })
+	slices.SortFunc(callers, func(a, b runtime.Caller) int { return cmp.Compare(a.UID, b.UID) })
 	if skipped > 0 {
 		return callers, fmt.Errorf("sandbox runtime: %w: %d Sandbox(es) did not decode, so their callers are unknown; the first %d: %w",
 			runtime.ErrCallersIncomplete, skipped, len(undecoded), errors.Join(undecoded...))
@@ -128,7 +99,7 @@ func (r *Runtime) callerOf(s *sandbox) (runtime.Caller, bool) {
 	if !ownedBy(pod, s.UID) || pod.UID == "" || terminal(pod) {
 		return runtime.Caller{}, false
 	}
-	c := runtime.Caller{CallerKey: r.callerKey(pod.UID), Place: s.Name}
+	c := runtime.Caller{CallerKey: runtime.CallerKey{Issuer: r.callerIssuer, UID: string(pod.UID)}}
 	switch {
 	case s.Name == r.controllerSandboxName():
 		c.Controller = true
@@ -142,7 +113,7 @@ func (r *Runtime) callerOf(s *sandbox) (runtime.Caller, bool) {
 	}
 	if _, provisioned := provisionedIssue(pod.Spec); !provisioned {
 		// A warm pod's issue is its pod's adoption label: it counts only while the adoption binds
-		// that issue to this Sandbox, so the issue's place and its caller agree.
+		// that issue to this Sandbox, so the issue's Sandbox and its caller agree.
 		if guest, bound := r.adoptedGuest(labelValue(issue)); !bound || guest != s.Name {
 			return runtime.Caller{}, false
 		}
@@ -151,15 +122,11 @@ func (r *Runtime) callerOf(s *sandbox) (runtime.Caller, bool) {
 	return c, true
 }
 
-func (r *Runtime) callerKey(uid types.UID) runtime.CallerKey {
-	return runtime.CallerKey{Issuer: r.callerIssuer, UID: string(uid)}
-}
-
-// watchCallerChanges tells the caller watch each pod or Sandbox change that can start, replace or
+// watchCallerChanges wakes the caller watch on each pod or Sandbox change that can start, replace or
 // end a caller: a pod added, gone, finished or replaced by a pod of another UID, or whose controller
 // or issue label changed (a warm pod's adoption labels its pod); a Sandbox added, gone, replaced, or
 // given another issue label (the other half of that adoption). A status change of a running pod
-// tells it nothing.
+// wakes nothing.
 func (r *Runtime) watchCallerChanges() error {
 	if _, err := r.pods.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    func(obj any) { r.podCallerChange(nil, obj, false) },
@@ -191,7 +158,7 @@ func controllerUID(p *corev1.Pod) types.UID {
 }
 
 func (r *Runtime) podCallerChange(oldObj, obj any, gone bool) {
-	if r.callerNotes.Load() == nil {
+	if r.callerWake.Load() == nil {
 		return
 	}
 	pod, _ := untombed(obj).(*corev1.Pod)
@@ -199,25 +166,20 @@ func (r *Runtime) podCallerChange(oldObj, obj any, gone bool) {
 		return
 	}
 	old, _ := untombed(oldObj).(*corev1.Pod)
-	event := runtime.CallerEvent{Place: pod.Name}
 	switch {
-	case gone:
-		event.Ended = r.callerKey(pod.UID)
-	case old != nil && old.UID != pod.UID:
-		event.Ended = r.callerKey(old.UID)
+	case gone, old == nil, old.UID != pod.UID:
 	case terminal(pod):
-		if old != nil && terminal(old) {
+		if terminal(old) {
 			return
 		}
-		event.Ended = r.callerKey(pod.UID)
-	case old != nil && controllerUID(old) == controllerUID(pod) && old.Labels[labelIssue] == pod.Labels[labelIssue]:
+	case controllerUID(old) == controllerUID(pod) && old.Labels[labelIssue] == pod.Labels[labelIssue]:
 		return
 	}
-	r.noteCaller(event)
+	r.wakeCallers()
 }
 
 func (r *Runtime) sandboxCallerChange(oldObj, obj any) {
-	if r.callerNotes.Load() == nil {
+	if r.callerWake.Load() == nil {
 		return
 	}
 	u, _ := untombed(obj).(*unstructured.Unstructured)
@@ -228,5 +190,5 @@ func (r *Runtime) sandboxCallerChange(oldObj, obj any) {
 		old.GetUID() == u.GetUID() && old.GetLabels()[labelIssue] == u.GetLabels()[labelIssue] {
 		return
 	}
-	r.noteCaller(runtime.CallerEvent{Place: u.GetName()})
+	r.wakeCallers()
 }

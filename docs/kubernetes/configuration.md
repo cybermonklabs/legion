@@ -48,7 +48,7 @@ worker_stream_port: <the port advertise_host or bind serves it on>
 daemon_url: http://<the address pods reach the daemon at>:<the daemon's own port>
 capabilities:                   # optional: the deployment capabilities decided by name, with the reason (docs/kubernetes/the-deployments-capability-report.md); a gap is reported, never refused
   decided: { secrets: "<reason>", model-fallback: "<reason>", resource-limits: "<reason>", pool-capacity: "<reason>", repository-cache-room: "<reason>" }
-caller_records:                 # optional: the caller records the model gateway reads for a call's class (Caller records, below)
+caller_records:                 # optional: the project's caller record, which the model gateway reads for a call's class (Caller records, below)
   issuer: https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>   # required: the exact iss of the pods' projected ServiceAccount tokens
 ```
 
@@ -850,31 +850,60 @@ Reversed, a daemon holding only the `legion-pane` seed connects as `legion-pane`
 ## Caller records
 
 ```yaml
-caller_records:                 # optional: one caller record for each caller the daemon runs, which the model gateway reads for a call's class (below)
+caller_records:                 # optional: the project's caller record, which the model gateway reads for a call's class (below)
   issuer: https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>   # required: the exact iss of the pods' projected ServiceAccount tokens
-  kubeconfig: <optional: the kubeconfig that reaches the records' cluster, relative to legion.yaml's directory; the daemon's in-cluster credentials otherwise>
+  kubeconfig: <optional: the kubeconfig that reaches the record's cluster, relative to legion.yaml's directory; the daemon's in-cluster credentials otherwise>
   context: <optional, with kubeconfig: its context; required when the kubeconfig sets no current context>
 ```
 
 `caller_records` is a top-level block: it names no runtime.
-With it, the daemon writes one caller record for each caller it runs: each issue pod, each warm pod that an issue adopted, and the controller's pod.
-A caller record is a ConfigMap in the namespace `model-gateway-callers`.
-The namespace is fixed, because the gateway reads that namespace alone, so the block has no key to change it.
-The record holds the caller's token issuer and UID, its class and its issue key.
-The class is `high` for the controller and for an issue that is P0 (its own priority or a parent's), and `normal` otherwise.
-The model gateway reads the call's class from the record of the token's issuer and UID.
+With it, the daemon writes the caller record of its project.
+The model gateway reads the class of a model call from this record.
+
+The record is one ConfigMap for each project:
+
+- Name: `<project>-callers`. `<project>` is the project key in lower case, as the `legion.dev/project` label of the project's Sandboxes holds it (for example, `legion-callers`).
+
+- Namespace: `model-gateway-callers`.
+
+- Labels: `model-gateway.theorem.dev/caller-record: v1` and `legion.dev/project: <project>`.
+
+- Data: exactly two keys, `callers` and `writtenAt`.
+
+The name and the namespace are fixed, because the gateway reads that object alone. The block has no key to change them.
+The deployment makes the object (agent-infra cluster-grants), with `callers: []` and no `writtenAt`.
+The daemon does not make the object, and it does not delete it.
+
+`callers` is a JSON array, sorted by issuer and then by UID.
+It has one entry for each caller that the daemon runs: each issue pod, each warm pod that an issue adopted, and the controller's pod.
+Each entry has these fields:
+
+- `issuer`: the `iss` of the caller's token, which is the value of `caller_records.issuer`;
+
+- `uid`: the `metadata.uid` of the pod;
+
+- `class`: `high` for the controller and for an issue that is P0 (its own priority or a parent's), and `normal` for all other issues;
+
+- `issue`: the issue key. The entry of the controller has no `issue`.
+
+`writtenAt` is the time of the last write of the daemon, in RFC 3339 format and in UTC.
+
+The daemon takes the issue of a pod from the issue that the pod was started for, never from a later label of its Sandbox.
+A warm pod gets an entry only after the adoption of an issue binds that issue to the Sandbox of the pod.
+A probe pod, a repository cache pod and a warm pod that no issue adopted get no entry.
+A pod that ended or was replaced has no entry in the next write.
 The Sandbox template's gateway-class mark is still written beside the record ([The gateway-class mark](anatomy-of-a-sandbox-pod.md#the-gateway-class-mark)).
 
-The daemon takes a pod's issue from the issue that the pod was started for, never from a later label of its Sandbox.
-A warm pod gets a record only while the issue's adoption binds that issue to the pod's Sandbox.
-A probe pod, a repository cache pod and a warm pod that no issue adopted get no record.
+The daemon writes the full record at each pass, also when no entry changed.
+A pass starts at boot, when a pod starts, is replaced or ends, when the class of an issue changes, and once each minute.
+The pass reads the object, lists the callers, reads their classes, and updates the object at the `resourceVersion` that it read.
+If the update gets a conflict, the pass starts again from a new read and a new list of the callers. It does not send the same object again.
+After a failed pass, the next pass starts after 5 seconds. Each failed pass in a sequence doubles this time, up to one minute.
 
-The daemon writes or deletes a record when a pod starts, is replaced or ends, and when the class of an issue changes.
-At boot it lists the project's records and repairs each difference, and then it does this again with an interval of one minute between passes.
-One minute is the interval between two passes, not a limit on the time that a repair takes.
-The grant that the daemon needs is in [RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs).
-Without the grant or the namespace, the daemon still boots and runs its pods.
-It writes no record, logs one warning when it finds that the records are not deployed, and tries again once each interval.
+The grant that the daemon needs is get, watch and update on this one ConfigMap ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
+Without the object or the grant, the daemon still boots and runs its pods.
+It writes nothing, logs one warning, and tries again each minute.
+When the object and the grant are there again, it logs one line and writes the record.
 
 The loader refuses the file, and names the key, on any of these (`readCallerRecords`, `packages/daemon/internal/config/caller_records.go`):
 
@@ -896,27 +925,12 @@ The daemon refuses to boot with the block when its runtime tells it no callers (
 
 ### Removing the block, and rolling back
 
-A daemon that boots with no `caller_records` block deletes the records of its project one time, in the background, within 30 seconds, with its own in-cluster credentials.
-When it deletes records, it logs one line with their number.
-When it cannot delete them, it logs one line that tells why.
-When it finds no record, it logs nothing.
-It does not try again.
-Thus, when you remove the block, no record keeps a class that the daemon no longer updates.
-Without this deletion, the record of a pod whose issue left P0 after the removal would stay `high` until the pod ended, because the gateway reads the record before the mark.
-If the block named a `kubeconfig` for another cluster, this deletion cannot reach those records: delete them with the command below.
+The gateway counts the entries of a record only for 3 minutes after its `writtenAt`.
+Thus, when the daemon stops writing the record, its entries stop counting within 3 minutes.
 
-A release before this block refuses the key `caller_records`, and it does not delete records.
-Before you roll back to such a release, do these steps:
+To remove the block, remove it from `legion.yaml` and restart the daemon.
+No other step is necessary. Without the block, the daemon does not read or write the record, and the gateway stops counting the record within 3 minutes.
 
-1. Remove the `caller_records` block from `legion.yaml`.
-
-2. Delete the project's records in the cluster where the gateway reads them.
-   Replace `<project>` with the daemon's project token: the project key in lower case, with only its letters and digits, as the `legion.dev/project` label of its Sandboxes holds it.
-
-   ```sh
-   kubectl -n model-gateway-callers delete configmap -l model-gateway.theorem.dev/caller-record=v1,legion.dev/project=<project>
-   ```
-
-3. Pin the earlier image.
-
-Step 2 is necessary: a record that stays keeps the class that it had when the daemon stopped.
+A release before this block refuses the key `caller_records`.
+Before you roll back to such a release, remove the block from `legion.yaml`.
+The record needs no step.

@@ -8,16 +8,17 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// callerRecordsKey is the top-level block of the caller records. It names no runtime: the daemon
-// keeps records for whichever runtime tells it its callers (runtime.CallerSource), the Sandbox
-// runtime's pods now and the actor runtime's actors later. The records' namespace is fixed
-// (callerrecord.Namespace), since the gateway reads that one alone, so the block has no namespace.
+// callerRecordsKey is the top-level block of the caller record. It names no runtime: the daemon
+// keeps the record for whichever runtime tells it its callers (runtime.CallerSource), the Sandbox
+// runtime's pods now and the actor runtime's actors later. The record's namespace is fixed
+// (callerrecord.Namespace) and its name comes from the project (callerrecord.ObjectName), since the
+// gateway reads that object alone, so the block names neither.
 const callerRecordsKey = "caller_records"
 
-// CallerRecordsConfig is where the daemon writes one caller record for each caller it runs, which
-// the model gateway reads for a call's class (caller_records). Where the file sets no block,
-// Config.CallerRecords is nil: the daemon writes no record, and its boot deletes the records its
-// project left (a rollback's), so none outlives the setting.
+// CallerRecordsConfig is where the daemon writes its project's caller record, which the model
+// gateway reads for a call's class (caller_records). Where the file sets no block,
+// Config.CallerRecords is nil and the daemon reads and writes no record: the gateway stops counting
+// the record's entries a few minutes after its last write.
 type CallerRecordsConfig struct {
 	// Issuer is the exact iss of the tokens the project's callers present: the projected
 	// ServiceAccount tokens of its pods.

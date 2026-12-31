@@ -498,9 +498,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if err == nil {
 			callers, err = callerRecordsOf(cfg, s.runtime, st, callerRecordsClient, log)
 		}
-		if err == nil {
-			sweepCallerRecordsAtBoot(ctx, cfg, s.runtime, inClusterCallerRecordsClient, log)
-		}
 		if (writesMarks || callers != nil) && err == nil {
 			lane, endLane := context.WithCancel(ctx)
 			defer endLane()

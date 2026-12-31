@@ -171,7 +171,7 @@ type Runtime struct {
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
 	callerIssuer             string
-	callerNotes              atomic.Pointer[callerNote]
+	callerWake               atomic.Pointer[callerWake]
 	pool                     *warmPool
 	guestBoots               guestBoots
 }

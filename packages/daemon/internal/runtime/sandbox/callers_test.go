@@ -1,12 +1,11 @@
 package sandbox
 
 import (
-	"cmp"
 	"errors"
 	"maps"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -20,8 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// testCallerIssuer is a synthetic token issuer: no cluster's.
-const testCallerIssuer = "https://issuer.example/clusters/test"
+// testCallerIssuer is a made-up token issuer: no cluster's.
+const testCallerIssuer = "https://container.googleapis.com/v1/projects/example/locations/example-1/clusters/example"
 
 func callerKeyOf(uid string) runtime.CallerKey {
 	return runtime.CallerKey{Issuer: testCallerIssuer, UID: uid}
@@ -73,38 +72,22 @@ func callerPod(name, uid, sandboxUID string, labels map[string]string, spec core
 	return pod
 }
 
-type callerEvents struct {
-	mu     sync.Mutex
-	events []runtime.CallerEvent
+// wakes counts the calls of a caller watch's wake.
+type wakes struct{ n atomic.Int64 }
+
+func (w *wakes) wake()        { w.n.Add(1) }
+func (w *wakes) count() int64 { return w.n.Load() }
+
+func (g *rig) watchCallers() *wakes {
+	w := &wakes{}
+	g.r.WatchCallers(w.wake)
+	return w
 }
 
-func (c *callerEvents) note(e runtime.CallerEvent) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.events = append(c.events, e)
-}
-
-func (c *callerEvents) all() []runtime.CallerEvent {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.events)
-}
-
-func (c *callerEvents) reset() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.events = nil
-}
-
-func (g *rig) watchCallers() *callerEvents {
-	events := &callerEvents{}
-	g.r.WatchCallers(events.note)
-	return events
-}
-
-func (g *rig) awaitCallerEvent(events *callerEvents, what string, want runtime.CallerEvent) {
+// awaitWake waits until the watch has woken more than before times.
+func (g *rig) awaitWake(w *wakes, before int64, what string) {
 	g.t.Helper()
-	g.eventually(what, func() bool { return slices.Contains(events.all(), want) })
+	g.eventually(what, func() bool { return w.count() > before })
 }
 
 func (g *rig) awaitCallersInStep() {
@@ -112,13 +95,14 @@ func (g *rig) awaitCallersInStep() {
 	g.eventually("the runtime's Sandbox and pod stores are in step", func() bool { return g.r.callersInStep() == nil })
 }
 
-func (g *rig) callerAtPlace(place string) (runtime.Caller, bool) {
+// callers is the runtime's Callers, which must not fail.
+func (g *rig) callers() []runtime.Caller {
 	g.t.Helper()
-	c, running, err := g.r.CallerAt(g.ctx, place)
+	callers, err := g.r.Callers(g.ctx)
 	if err != nil {
-		g.t.Fatalf("CallerAt(%s): %v", place, err)
+		g.t.Fatalf("Callers: %v", err)
 	}
-	return c, running
+	return callers
 }
 
 // setSandboxIssue writes issue as the Sandbox's issue label, as an adoption or a relabel does, and
@@ -150,12 +134,6 @@ func (g *rig) setPodIssue(name, issue string) {
 		stored := g.r.storedPod(name)
 		return stored != nil && stored.Labels[labelIssue] == issue
 	})
-}
-
-func byPlace(callers []runtime.Caller) []runtime.Caller {
-	sorted := slices.Clone(callers)
-	slices.SortFunc(sorted, func(a, b runtime.Caller) int { return cmp.Compare(a.Place, b.Place) })
-	return sorted
 }
 
 func TestTheCallersAreIssuePodsTheControllerAndAdoptedWarmPodsOnly(t *testing.T) {
@@ -196,28 +174,14 @@ func TestTheCallersAreIssuePodsTheControllerAndAdoptedWarmPodsOnly(t *testing.T)
 	}, withoutController(), keepingSandboxes(), withCallerIssuer())
 	g.awaitCallersInStep()
 
-	want := byPlace([]runtime.Caller{
-		{CallerKey: callerKeyOf("pod-a"), Place: "issue-a", Issue: "LEGION-201"},
-		{CallerKey: callerKeyOf("pod-ctl"), Place: controller, Controller: true},
-		{CallerKey: callerKeyOf("pod-w"), Place: "pool-adopted", Issue: "LEGION-211"},
-	})
-	callers, err := g.r.Callers(g.ctx)
-	if err != nil || !slices.Equal(callers, want) {
-		t.Fatalf("Callers = %+v, %v\nwant %+v", callers, err, want)
+	// The list is by UID, and holds the three callers alone.
+	want := []runtime.Caller{
+		{CallerKey: callerKeyOf("pod-a"), Issue: "LEGION-201"},
+		{CallerKey: callerKeyOf("pod-ctl"), Controller: true},
+		{CallerKey: callerKeyOf("pod-w"), Issue: "LEGION-211"},
 	}
-	for _, c := range want {
-		if got, running := g.callerAtPlace(c.Place); !running || got != c {
-			t.Errorf("CallerAt(%s) = %+v, %v, want %+v", c.Place, got, running, c)
-		}
-	}
-	for _, place := range []string{"probe", "cache", "pool-waiting", "pool-unbound", "other-issue", "issue-old", "issue-done", "no-such-sandbox"} {
-		if got, running := g.callerAtPlace(place); running {
-			t.Errorf("CallerAt(%s) = %+v, want no caller", place, got)
-		}
-	}
-	// The adopted issue's place, which the gateway-class lane names, is the warm pod that runs it.
-	if place, err := g.r.CallerPlace(runtime.GatewayClassTarget{Issue: "LEGION-211"}); err != nil || place != "pool-adopted" {
-		t.Fatalf("CallerPlace(LEGION-211) = %q, %v, want pool-adopted", place, err)
+	if callers := g.callers(); !slices.Equal(callers, want) {
+		t.Fatalf("Callers = %+v\nwant %+v", callers, want)
 	}
 }
 
@@ -226,28 +190,26 @@ func TestAWarmPodBecomesACallerOnceAnIssueAdoptsIt(t *testing.T) {
 		sandboxObject(t, "pool-w", "sb-w", modeRunning, projectLabels(labelPool, poolGuest)),
 		callerPod("pool-w", "pod-w", "sb-w", projectLabels(labelPool, poolGuest), warmPodSpec()),
 	}, withoutController(), keepingSandboxes(), withCallerIssuer())
-	events := g.watchCallers()
+	w := g.watchCallers()
 	g.awaitCallersInStep()
-	if c, running := g.callerAtPlace("pool-w"); running {
-		t.Fatalf("CallerAt(pool-w) = %+v before an adoption, want no caller", c)
+	if callers := g.callers(); len(callers) != 0 {
+		t.Fatalf("Callers = %+v before an adoption, want none", callers)
 	}
 
 	// An adoption labels the warm pod's Sandbox with the issue, and then its pod.
+	before := w.count()
 	g.setSandboxIssue("pool-w", "LEGION-211")
-	g.awaitCallerEvent(events, "the caller event of the Sandbox's adoption label", runtime.CallerEvent{Place: "pool-w"})
-	if c, running := g.callerAtPlace("pool-w"); running {
-		t.Fatalf("CallerAt(pool-w) = %+v while its pod names no issue, want no caller: a warm pod serves its own pod's issue", c)
+	g.awaitWake(w, before, "a wake for the Sandbox's adoption label")
+	if callers := g.callers(); len(callers) != 0 {
+		t.Fatalf("Callers = %+v while the warm pod's own label names no issue, want none: a warm pod serves its own pod's issue", callers)
 	}
 
-	events.reset()
+	before = w.count()
 	g.setPodIssue("pool-w", "LEGION-211")
-	g.awaitCallerEvent(events, "the caller event of the pod's adoption label", runtime.CallerEvent{Place: "pool-w"})
-	want := runtime.Caller{CallerKey: callerKeyOf("pod-w"), Place: "pool-w", Issue: "LEGION-211"}
-	if c, running := g.callerAtPlace("pool-w"); !running || c != want {
-		t.Fatalf("CallerAt(pool-w) after the adoption = %+v, %v, want %+v", c, running, want)
-	}
-	if callers, err := g.r.Callers(g.ctx); err != nil || !slices.Equal(callers, []runtime.Caller{want}) {
-		t.Fatalf("Callers after the adoption = %+v, %v, want [%+v]", callers, err, want)
+	g.awaitWake(w, before, "a wake for the pod's adoption label")
+	want := []runtime.Caller{{CallerKey: callerKeyOf("pod-w"), Issue: "LEGION-211"}}
+	if callers := g.callers(); !slices.Equal(callers, want) {
+		t.Fatalf("Callers after the adoption = %+v, want %+v", callers, want)
 	}
 }
 
@@ -256,21 +218,19 @@ func TestARelabelledSandboxKeepsItsPodsOwnIssue(t *testing.T) {
 		sandboxObject(t, "issue-r", "sb-r", modeRunning, projectLabels(labelIssue, "LEGION-209")),
 		callerPod("issue-r", "pod-r", "sb-r", projectLabels(labelIssue, "LEGION-209"), issuePodSpec("LEGION-209")),
 	}, withoutController(), withCallerIssuer())
-	events := g.watchCallers()
+	w := g.watchCallers()
 	g.awaitCallersInStep()
-	want := runtime.Caller{CallerKey: callerKeyOf("pod-r"), Place: "issue-r", Issue: "LEGION-209"}
-	if c, running := g.callerAtPlace("issue-r"); !running || c != want {
-		t.Fatalf("CallerAt(issue-r) = %+v, %v, want %+v", c, running, want)
+	want := []runtime.Caller{{CallerKey: callerKeyOf("pod-r"), Issue: "LEGION-209"}}
+	if callers := g.callers(); !slices.Equal(callers, want) {
+		t.Fatalf("Callers = %+v, want %+v", callers, want)
 	}
 
 	// The Sandbox's label now names another issue, while the pod started for LEGION-209 runs on.
+	before := w.count()
 	g.setSandboxIssue("issue-r", "LEGION-208")
-	g.awaitCallerEvent(events, "the caller event of the Sandbox's new issue label", runtime.CallerEvent{Place: "issue-r"})
-	if c, running := g.callerAtPlace("issue-r"); !running || c != want {
-		t.Fatalf("CallerAt(issue-r) after the relabel = %+v, %v, want %+v: the pod serves the issue it was started for", c, running, want)
-	}
-	if callers, err := g.r.Callers(g.ctx); err != nil || !slices.Equal(callers, []runtime.Caller{want}) {
-		t.Fatalf("Callers after the relabel = %+v, %v, want [%+v]", callers, err, want)
+	g.awaitWake(w, before, "a wake for the Sandbox's new issue label")
+	if callers := g.callers(); !slices.Equal(callers, want) {
+		t.Fatalf("Callers after the relabel = %+v, want %+v: the pod serves the issue it was started for", callers, want)
 	}
 }
 
@@ -280,7 +240,7 @@ func TestCallersSkipsASandboxThatDoesNotDecodeAndSaysTheListIsIncomplete(t *test
 		callerPod("issue-a", "pod-a", "sb-a", projectLabels(labelIssue, "LEGION-201"), issuePodSpec("LEGION-201")),
 	}, withoutController(), withCallerIssuer())
 	g.awaitCallersInStep()
-	want := []runtime.Caller{{CallerKey: callerKeyOf("pod-a"), Place: "issue-a", Issue: "LEGION-201"}}
+	want := []runtime.Caller{{CallerKey: callerKeyOf("pod-a"), Issue: "LEGION-201"}}
 	if callers, err := g.r.Callers(g.ctx); err != nil || !slices.Equal(callers, want) {
 		t.Fatalf("Callers = %+v, %v before any Sandbox fails to decode, want %+v and no error", callers, err, want)
 	}
@@ -308,10 +268,10 @@ func TestCallersSkipsASandboxThatDoesNotDecodeAndSaysTheListIsIncomplete(t *test
 	}
 }
 
-func TestTheCallerWatchNotesEachChangeThatCanStartReplaceOrEndACaller(t *testing.T) {
-	r := &Runtime{callerIssuer: testCallerIssuer}
-	events := &callerEvents{}
-	r.WatchCallers(events.note)
+func TestTheCallerWatchWakesOnEachChangeThatCanStartReplaceOrEndACaller(t *testing.T) {
+	r := &Runtime{}
+	w := &wakes{}
+	r.WatchCallers(w.wake)
 
 	running := callerPod("p", "pod-1", "sb-1", projectLabels(labelIssue, "LEGION-201"), issuePodSpec("LEGION-201"))
 	ready := running.DeepCopy()
@@ -324,6 +284,8 @@ func TestTheCallerWatchNotesEachChangeThatCanStartReplaceOrEndACaller(t *testing
 	finishedLater.Status.Message = "a later status write"
 	recontrolled := running.DeepCopy()
 	recontrolled.OwnerReferences[0].UID = "sb-2"
+	relabelled := running.DeepCopy()
+	relabelled.Labels[labelIssue] = "LEGION-208"
 	warm := callerPod("p", "pod-1", "sb-1", projectLabels(labelPool, poolGuest), warmPodSpec())
 	adopted := warm.DeepCopy()
 	adopted.Labels[labelIssue] = "LEGION-211"
@@ -331,51 +293,62 @@ func TestTheCallerWatchNotesEachChangeThatCanStartReplaceOrEndACaller(t *testing
 	sb := sandboxObject(t, "p", "sb-1", modeRunning, projectLabels(labelIssue, "LEGION-201"))
 	sbLater := sb.DeepCopy()
 	sbLater.SetResourceVersion("2")
+	if err := unstructured.SetNestedField(sbLater.Object, "a later status write", "status", "message"); err != nil {
+		t.Fatal(err)
+	}
 	sbRelabelled := sb.DeepCopy()
 	sbRelabelled.SetLabels(projectLabels(labelIssue, "LEGION-208"))
 	sbReplaced := sb.DeepCopy()
 	sbReplaced.SetUID("sb-2")
 
-	noted := runtime.CallerEvent{Place: "p"}
-	ended := func(uid string) runtime.CallerEvent { return runtime.CallerEvent{Place: "p", Ended: callerKeyOf(uid)} }
 	for _, tc := range []struct {
 		name   string
 		change func()
-		want   []runtime.CallerEvent
+		want   int64
 	}{
-		{"a pod added", func() { r.podCallerChange(nil, running, false) }, []runtime.CallerEvent{noted}},
-		{"a status change of a running pod", func() { r.podCallerChange(running, ready, false) }, nil},
-		{"a pod replaced by one of another UID", func() { r.podCallerChange(running, replaced, false) }, []runtime.CallerEvent{ended("pod-1")}},
-		{"a pod that finished", func() { r.podCallerChange(running, finished, false) }, []runtime.CallerEvent{ended("pod-1")}},
-		{"a finished pod written again", func() { r.podCallerChange(finished, finishedLater, false) }, nil},
-		{"a pod given another controller", func() { r.podCallerChange(running, recontrolled, false) }, []runtime.CallerEvent{noted}},
-		{"a warm pod's adoption label", func() { r.podCallerChange(warm, adopted, false) }, []runtime.CallerEvent{noted}},
-		{"a pod deleted", func() { r.podCallerChange(nil, running, true) }, []runtime.CallerEvent{ended("pod-1")}},
+		{"a pod added", func() { r.podCallerChange(nil, running, false) }, 1},
+		{"a status change of a running pod", func() { r.podCallerChange(running, ready, false) }, 0},
+		{"a pod replaced by one of another UID", func() { r.podCallerChange(running, replaced, false) }, 1},
+		{"a pod that finished", func() { r.podCallerChange(running, finished, false) }, 1},
+		{"a finished pod written again", func() { r.podCallerChange(finished, finishedLater, false) }, 0},
+		{"a pod given another controller", func() { r.podCallerChange(running, recontrolled, false) }, 1},
+		{"a pod given another issue label", func() { r.podCallerChange(running, relabelled, false) }, 1},
+		{"a warm pod's adoption label", func() { r.podCallerChange(warm, adopted, false) }, 1},
+		{"a pod deleted", func() { r.podCallerChange(nil, running, true) }, 1},
 		{"a pod delete the watch reported late", func() {
 			r.podCallerChange(nil, cache.DeletedFinalStateUnknown{Key: testNamespace + "/p", Obj: running}, true)
-		}, []runtime.CallerEvent{ended("pod-1")}},
-		{"a Sandbox added", func() { r.sandboxCallerChange(nil, sb) }, []runtime.CallerEvent{noted}},
-		{"a Sandbox change that keeps its UID and issue label", func() { r.sandboxCallerChange(sb, sbLater) }, nil},
-		{"a Sandbox given another issue label", func() { r.sandboxCallerChange(sb, sbRelabelled) }, []runtime.CallerEvent{noted}},
-		{"a Sandbox replaced by one of another UID", func() { r.sandboxCallerChange(sb, sbReplaced) }, []runtime.CallerEvent{noted}},
+		}, 1},
+		{"a Sandbox added", func() { r.sandboxCallerChange(nil, sb) }, 1},
+		{"a status change of a Sandbox that keeps its UID and issue label", func() { r.sandboxCallerChange(sb, sbLater) }, 0},
+		{"a Sandbox given another issue label", func() { r.sandboxCallerChange(sb, sbRelabelled) }, 1},
+		{"a Sandbox replaced by one of another UID", func() { r.sandboxCallerChange(sb, sbReplaced) }, 1},
+		{"a Sandbox deleted", func() { r.sandboxCallerChange(nil, sb) }, 1},
 		{"a Sandbox delete the watch reported late", func() {
 			r.sandboxCallerChange(nil, cache.DeletedFinalStateUnknown{Key: testNamespace + "/p", Obj: sb})
-		}, []runtime.CallerEvent{noted}},
+		}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			events.reset()
+			before := w.count()
 			tc.change()
-			if got := events.all(); !slices.Equal(got, tc.want) {
-				t.Fatalf("events = %+v, want %+v", got, tc.want)
+			if got := w.count() - before; got != tc.want {
+				t.Fatalf("the change woke the watch %d times, want %d", got, tc.want)
 			}
 		})
 	}
 
+	// A later wake replaces the earlier one.
+	later := &wakes{}
+	r.WatchCallers(later.wake)
+	before := w.count()
+	r.podCallerChange(nil, running, true)
+	if w.count() != before || later.count() != 1 {
+		t.Fatalf("after a second WatchCallers the first wake ran %d more times and the second %d, want 0 and 1", w.count()-before, later.count())
+	}
+
 	r.WatchCallers(nil)
-	events.reset()
 	r.podCallerChange(nil, running, true)
 	r.sandboxCallerChange(nil, sb)
-	if got := events.all(); len(got) != 0 {
-		t.Fatalf("events = %+v with the watch removed, want none", got)
+	if w.count() != before || later.count() != 1 {
+		t.Fatalf("with the watch removed the wakes ran %d and %d more times, want none", w.count()-before, later.count()-1)
 	}
 }

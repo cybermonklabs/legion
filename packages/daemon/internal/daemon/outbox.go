@@ -1114,8 +1114,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 
 const gatewayClassPace = 5 * time.Second
 
-// callerNotes hears each gateway-class row the lane runs (callerrecord.Keeper.Note), so the record
-// of the target's caller takes the class the row's mark takes.
+// callerNotes hears each gateway-class row the lane runs (callerrecord.Keeper.Note), which wakes a
+// pass of the caller record, so each caller's entry takes the class the row's mark takes.
 type callerNotes interface {
 	Note(target runtime.GatewayClassTarget)
 }

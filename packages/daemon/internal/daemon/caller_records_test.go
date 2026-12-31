@@ -2,11 +2,8 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -36,89 +33,103 @@ import (
 )
 
 const (
-	// callerIssuer is a synthetic token issuer: no cluster's.
-	callerIssuer = "https://issuer.example/clusters/test"
-	// callersNamespace is the records' fixed namespace, as the contract names it.
+	// callerIssuer is a made-up token issuer: no cluster's.
+	callerIssuer = "https://container.googleapis.com/v1/projects/example/locations/example-1/clusters/example"
+	// The project legion's caller record as the caller-record contract (version 3) names it,
+	// written out here apart from the writer's code.
 	callersNamespace = "model-gateway-callers"
+	callersName      = "legion-callers"
 )
 
-// callerRecord is one record as the caller-record contract (version 1) defines it, written out here
-// apart from the writer's code: the test computes its name and lists its labels and data itself.
-type callerRecord struct {
-	project, uid, class, issue string
+// recordLabels is the record's labels as the contract gives them: these two, and no other.
+func recordLabels() map[string]string {
+	return map[string]string{"model-gateway.theorem.dev/caller-record": "v1", "legion.dev/project": "legion"}
 }
 
-// name is the contract's name of the record: the project, a dash, and the first 32 hex characters
-// of the sha256 of the issuer, a newline and the UID.
-func (c callerRecord) name() string {
-	sum := sha256.Sum256([]byte(callerIssuer + "\n" + c.uid))
-	return c.project + "-" + hex.EncodeToString(sum[:])[:32]
-}
-
-func (c callerRecord) configMap() *corev1.ConfigMap {
-	data := map[string]string{"issuer": callerIssuer, "uid": c.uid, "class": c.class}
-	if c.issue != "" {
-		data["issue"] = c.issue
-	}
+// deployedRecord is the project's record as the deployment makes it: the contract's name, namespace
+// and labels, an empty callers array, and no writtenAt.
+func deployedRecord() *corev1.ConfigMap {
 	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: c.name(), Namespace: callersNamespace,
-			Labels: map[string]string{"model-gateway.theorem.dev/caller-record": "v1", "legion.dev/project": c.project}},
-		Data: data,
+		ObjectMeta: metav1.ObjectMeta{Name: callersName, Namespace: callersNamespace, Labels: recordLabels()},
+		Data:       map[string]string{"callers": "[]"},
 	}
 }
 
-// recordProblems is every way the held ConfigMaps differ from want, in every namespace: a record
-// missing, one not wanted, two that name one caller, or one whose namespace, labels or data differ
-// from the contract's or that carries annotations, binary data, finalizers or owners. It is empty
-// exactly when held is want.
-func recordProblems(held []corev1.ConfigMap, want []callerRecord) []string {
-	var problems []string
-	expected := map[string]*corev1.ConfigMap{}
-	for _, rec := range want {
-		cm := rec.configMap()
-		expected[cm.Namespace+"/"+cm.Name] = cm
+// callerEntry is one caller the test expects in the record, of callerIssuer. Its issue is empty
+// for the controller.
+type callerEntry struct{ uid, class, issue string }
+
+// callersJSON is the callers value of entries as the contract gives it, written out here apart from
+// the writer's code: a JSON array sorted by uid (every entry has the one issuer), and in each object
+// the fields issuer, uid, class and, but for the controller, issue.
+func callersJSON(entries ...callerEntry) string {
+	sorted := slices.Clone(entries)
+	slices.SortFunc(sorted, func(a, b callerEntry) int { return strings.Compare(a.uid, b.uid) })
+	objects := make([]string, 0, len(sorted))
+	for _, e := range sorted {
+		object := `{"issuer":"` + callerIssuer + `","uid":"` + e.uid + `","class":"` + e.class + `"`
+		if e.issue != "" {
+			object += `,"issue":"` + e.issue + `"`
+		}
+		objects = append(objects, object+"}")
 	}
-	seen := map[string]bool{}
-	callers := map[string]int{}
+	return "[" + strings.Join(objects, ",") + "]"
+}
+
+// recordProblems is every way held, the ConfigMaps of every namespace, differs from the project's
+// record holding want: no record, or another ConfigMap beside it; labels other than the contract's
+// two; data keys other than callers and writtenAt; callers other than want's; a writtenAt that is no
+// RFC 3339 time in UTC, or that is earlier than since; or annotations, binary data, finalizers or
+// owners, which the deployment's record does not carry. It is empty exactly when held is that
+// record.
+func recordProblems(held []corev1.ConfigMap, want []callerEntry, since time.Time) []string {
+	var problems []string
+	var found *corev1.ConfigMap
 	for i := range held {
 		cm := &held[i]
-		key := cm.Namespace + "/" + cm.Name
-		seen[key] = true
-		callers[cm.Data["issuer"]+"\n"+cm.Data["uid"]]++
-		wanted, ok := expected[key]
-		switch {
-		case !ok:
-			problems = append(problems, fmt.Sprintf("the record %s (labels %v, data %v) is not wanted", key, cm.Labels, cm.Data))
+		if cm.Namespace == callersNamespace && cm.Name == callersName {
+			found = cm
 			continue
-		case !maps.Equal(cm.Labels, wanted.Labels):
-			problems = append(problems, fmt.Sprintf("the record %s carries the labels %v, want %v", key, cm.Labels, wanted.Labels))
-		case !maps.Equal(cm.Data, wanted.Data):
-			problems = append(problems, fmt.Sprintf("the record %s holds %v, want %v", key, cm.Data, wanted.Data))
 		}
-		if len(cm.Annotations) > 0 || len(cm.BinaryData) > 0 || len(cm.Finalizers) > 0 || len(cm.OwnerReferences) > 0 {
-			problems = append(problems, fmt.Sprintf("the record %s carries more than its labels and data: annotations %v, binary data %v, finalizers %v, owners %v",
-				key, cm.Annotations, cm.BinaryData, cm.Finalizers, cm.OwnerReferences))
+		problems = append(problems, fmt.Sprintf("the ConfigMap %s/%s (labels %v, data %v) is not the project's record", cm.Namespace, cm.Name, cm.Labels, cm.Data))
+	}
+	if found == nil {
+		problems = append(problems, "the record "+callersNamespace+"/"+callersName+" is missing")
+		slices.Sort(problems)
+		return problems
+	}
+	if !maps.Equal(found.Labels, recordLabels()) {
+		problems = append(problems, fmt.Sprintf("the record carries the labels %v, want %v", found.Labels, recordLabels()))
+	}
+	if keys := slices.Sorted(maps.Keys(found.Data)); !slices.Equal(keys, []string{"callers", "writtenAt"}) {
+		problems = append(problems, fmt.Sprintf("the record's data keys are %q, want callers and writtenAt alone", keys))
+	}
+	if callers, wanted := found.Data["callers"], callersJSON(want...); callers != wanted {
+		problems = append(problems, fmt.Sprintf("the record's callers are %s, want %s", callers, wanted))
+	}
+	if writtenAt, ok := found.Data["writtenAt"]; ok {
+		at, err := time.Parse(time.RFC3339, writtenAt)
+		switch {
+		case err != nil || at.Location() != time.UTC:
+			problems = append(problems, fmt.Sprintf("the record's writtenAt %q is no RFC 3339 time in UTC (%v)", writtenAt, err))
+		case at.Before(since):
+			problems = append(problems, fmt.Sprintf("the record's writtenAt %s is earlier than %s, so no pass of this test wrote it", writtenAt, since.Format(time.RFC3339)))
 		}
 	}
-	for key := range expected {
-		if !seen[key] {
-			problems = append(problems, "the record "+key+" is missing")
-		}
-	}
-	for caller, n := range callers {
-		if n > 1 {
-			problems = append(problems, fmt.Sprintf("%d records name the caller %q", n, caller))
-		}
+	if len(found.Annotations) > 0 || len(found.BinaryData) > 0 || len(found.Finalizers) > 0 || len(found.OwnerReferences) > 0 {
+		problems = append(problems, fmt.Sprintf("the record carries more than the deployment made: annotations %v, binary data %v, finalizers %v, owners %v",
+			found.Annotations, found.BinaryData, found.Finalizers, found.OwnerReferences))
 	}
 	slices.Sort(problems)
 	return problems
 }
 
 // callerRig is a gateway-class lane with a real store and Sandbox runtime over the fake API, and a
-// keeper whose records land in a fake clientset. Its keeper passes over the records at its start
-// and then not for an hour, so a record written or deleted after the start came from an event or a
-// gateway-class row. The fake API refuses every delete of a Sandbox, so the runtime's warm pool
-// keeper, which deletes each warm pod of a repository that has no pool, leaves the test's in place.
+// keeper whose record lands in a fake clientset that holds the record as the deployment makes it.
+// Its keeper passes at its start and then not for an hour, so a write after the start came from an
+// event or a gateway-class row. The fake API refuses every delete of a Sandbox, so the runtime's
+// warm pool keeper, which deletes each warm pod of a repository that has no pool, leaves the test's
+// in place.
 type callerRig struct {
 	pool *store.Pool
 	st   *store.Store
@@ -127,10 +138,13 @@ type callerRig struct {
 	kube *kubefake.Clientset
 	w    *workflowRuntime
 	logs *syncBuffer
+	// since is when the rig was made, to the second: no pass of the test wrote an earlier writtenAt.
+	since time.Time
 }
 
-func newCallerRig(t *testing.T, held []*corev1.ConfigMap, sandboxes ...map[string]any) *callerRig {
+func newCallerRig(t *testing.T, sandboxes ...map[string]any) *callerRig {
 	t.Helper()
+	since := time.Now().UTC().Truncate(time.Second)
 	rows := newGatewayRowRig(t)
 	log := rows.logger()
 	api := &markAPI{issueSandboxAPI: newIssueSandboxAPI(sandboxes...)}
@@ -151,15 +165,9 @@ func newCallerRig(t *testing.T, held []*corev1.ConfigMap, sandboxes ...map[strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	kube := kubefake.NewSimpleClientset()
-	for _, cm := range held {
-		if err := kube.Tracker().Add(cm); err != nil {
-			t.Fatal(err)
-		}
-	}
 	w := &workflowRuntime{pool: rows.pool, dispatchProject: "LEGION", projectID: "legion", log: log, bootRecord: 41, outboxSweep: time.Hour}
 	w.records = projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: log}
-	return &callerRig{pool: rows.pool, st: rows.st, api: api, rt: rt, kube: kube, w: w, logs: rows.logs}
+	return &callerRig{pool: rows.pool, st: rows.st, api: api, rt: rt, kube: kubefake.NewSimpleClientset(deployedRecord()), w: w, logs: rows.logs, since: since}
 }
 
 func (r *callerRig) start(t *testing.T) {
@@ -174,7 +182,7 @@ func (r *callerRig) startLane(t *testing.T, marks runtime.GatewayClassWriter) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keeper, err := callerrecord.New(callerrecord.Options{Writer: writer, Source: r.rt, Classes: r.st, Log: r.w.log, ReconcileEvery: time.Hour})
+	keeper, err := callerrecord.New(callerrecord.Options{Writer: writer, Source: r.rt, Classes: r.st, Log: r.w.log, Every: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,40 +190,27 @@ func (r *callerRig) startLane(t *testing.T, marks runtime.GatewayClassWriter) {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.w.stopGatewayClassMarks)
-	testwait.Eventually(t, "the keeper's first pass over the records", func() bool { return r.lists() >= 1 })
+	testwait.Eventually(t, "the keeper's first read of the record", func() bool { return r.reads() >= 1 })
 }
 
-func (r *callerRig) lists() int {
+// reads is how many times the keeper read the project's record.
+func (r *callerRig) reads() int {
 	var n int
 	for _, action := range r.kube.Actions() {
-		if action.GetVerb() == "list" && action.GetResource().Resource == "configmaps" {
+		if get, ok := action.(k8stesting.GetAction); ok && get.GetVerb() == "get" && get.GetResource().Resource == "configmaps" &&
+			get.GetNamespace() == callersNamespace && get.GetName() == callersName {
 			n++
 		}
 	}
 	return n
 }
 
-// reads is how many times the keeper read the record of that name, as a settle of the record's
-// caller does before it writes.
-func (r *callerRig) reads(name string) int {
-	var n int
-	for _, action := range r.kube.Actions() {
-		if get, ok := action.(k8stesting.GetAction); ok && get.GetVerb() == "get" && get.GetResource().Resource == "configmaps" && get.GetName() == name {
-			n++
-		}
-	}
-	return n
-}
-
-// writes is every ConfigMap the keeper sent in a create or an update, in order.
-func (r *callerRig) writes() []*corev1.ConfigMap {
+// updates is every ConfigMap the keeper sent in an update, in order.
+func (r *callerRig) updates() []*corev1.ConfigMap {
 	var written []*corev1.ConfigMap
 	for _, action := range r.kube.Actions() {
-		if action.GetResource().Resource != "configmaps" || (action.GetVerb() != "create" && action.GetVerb() != "update") {
-			continue
-		}
-		if carried, ok := action.(interface{ GetObject() k8sruntime.Object }); ok {
-			if cm, ok := carried.GetObject().(*corev1.ConfigMap); ok {
+		if update, ok := action.(k8stesting.UpdateAction); ok && update.GetVerb() == "update" && update.GetResource().Resource == "configmaps" {
+			if cm, ok := update.GetObject().(*corev1.ConfigMap); ok {
 				written = append(written, cm)
 			}
 		}
@@ -223,8 +218,33 @@ func (r *callerRig) writes() []*corev1.ConfigMap {
 	return written
 }
 
+// outsideTheGrant is each request for configmaps that the daemon's grant (get, watch and update of
+// model-gateway-callers/legion-callers) does not allow, or that the keeper has no need of: anything
+// but a get or an update of that one object.
+func (r *callerRig) outsideTheGrant() []string {
+	var outside []string
+	for _, action := range r.kube.Actions() {
+		if action.GetResource().Resource != "configmaps" {
+			continue
+		}
+		var name string
+		switch named := action.(type) {
+		case k8stesting.GetAction:
+			name = named.GetName()
+		case k8stesting.UpdateAction:
+			if cm, ok := named.GetObject().(*corev1.ConfigMap); ok {
+				name = cm.Name
+			}
+		}
+		if (action.GetVerb() != "get" && action.GetVerb() != "update") || action.GetNamespace() != callersNamespace || name != callersName {
+			outside = append(outside, action.GetVerb()+" "+action.GetNamespace()+"/"+name)
+		}
+	}
+	return outside
+}
+
 // held is every ConfigMap of the fake, in every namespace. It reads the fake's store, not its API,
-// so the test's own reads are no list action that lists() counts as a pass.
+// so the test's own reads are no action of the keeper's.
 func (r *callerRig) held(t *testing.T) []corev1.ConfigMap {
 	t.Helper()
 	object, err := r.kube.Tracker().List(corev1.SchemeGroupVersion.WithResource("configmaps"),
@@ -235,19 +255,24 @@ func (r *callerRig) held(t *testing.T) []corev1.ConfigMap {
 	return object.(*corev1.ConfigMapList).Items
 }
 
-// await waits until the held ConfigMaps are exactly want.
-func (r *callerRig) await(t *testing.T, what string, want ...callerRecord) {
+// await waits until the fake holds the project's record, and no other ConfigMap, listing exactly
+// want with a writtenAt of this test. It then checks that the keeper sent no request outside the
+// daemon's grant.
+func (r *callerRig) await(t *testing.T, what string, want ...callerEntry) {
 	t.Helper()
 	var problems []string
 	defer func() {
 		if t.Failed() {
-			t.Logf("the records' differences at the last look: %q", problems)
+			t.Logf("the record's differences at the last look: %q", problems)
 		}
 	}()
 	testwait.Eventually(t, what, func() bool {
-		problems = recordProblems(r.held(t), want)
+		problems = recordProblems(r.held(t), want, r.since)
 		return len(problems) == 0
 	})
+	if outside := r.outsideTheGrant(); len(outside) > 0 {
+		t.Errorf("the keeper sent %q, want only gets and updates of %s/%s", outside, callersNamespace, callersName)
+	}
 }
 
 func issuePodSpec(issue string) map[string]any {
@@ -313,6 +338,12 @@ func (r *callerRig) standAt(t *testing.T, issue record.Issue) {
 	}
 }
 
+// warnings is each line the keeper logged at WARN.
+func (r *callerRig) warnings(t *testing.T) []map[string]any {
+	t.Helper()
+	return slices.DeleteFunc(loggedMessages(t, r.logs.String(), "caller records: "), func(line map[string]any) bool { return line["level"] != "WARN" })
+}
+
 func issueSandboxNamed(t *testing.T, key string) string {
 	t.Helper()
 	return sandbox.SandboxName(mustClaimToken(t, key, claim.RoleImplementer))
@@ -340,44 +371,57 @@ func labelledSandbox(name, uid, issue, key, value string) map[string]any {
 	return object
 }
 
-func TestTheRecordAssertionFailsOnADuplicateAndOnAWrongProjectLabel(t *testing.T) {
+func TestTheRecordAssertionFailsOnAWrongProjectLabelAnExtraOrDuplicateEntryAndNoWrittenAt(t *testing.T) {
 	t.Parallel()
-	want := []callerRecord{{project: "legion", uid: "uid-pod-1", class: "high", issue: "LEGION-208"}}
-	// The test's name rule against a vector computed apart from Go:
-	// printf 'https://issuer.example/clusters/test\nuid-pod-1' | sha256sum
-	if got := want[0].name(); got != "legion-ec38d8c73c876be9659690f139548be2" {
-		t.Fatalf("the test's record name is %s, want legion-ec38d8c73c876be9659690f139548be2", got)
+	since := time.Date(2026, time.January, 2, 3, 0, 0, 0, time.UTC)
+	want := []callerEntry{{"uid-pod-1", "high", "LEGION-208"}, {"uid-pod-controller", "high", ""}}
+	const callers = `[{"issuer":"` + callerIssuer + `","uid":"uid-pod-1","class":"high","issue":"LEGION-208"},` +
+		`{"issuer":"` + callerIssuer + `","uid":"uid-pod-controller","class":"high"}]`
+	if got := callersJSON(want[1], want[0]); got != callers {
+		t.Fatalf("the test's callers value is %s, want %s", got, callers)
 	}
-	exact := []corev1.ConfigMap{*want[0].configMap()}
-	if problems := recordProblems(exact, want); len(problems) != 0 {
-		t.Fatalf("the exact record set gives %q, want no difference", problems)
+	written := func(edit func(*corev1.ConfigMap)) []corev1.ConfigMap {
+		cm := deployedRecord()
+		cm.Data = map[string]string{"callers": callers, "writtenAt": "2026-01-02T03:04:05Z"}
+		if edit != nil {
+			edit(cm)
+		}
+		return []corev1.ConfigMap{*cm}
+	}
+	if problems := recordProblems(written(nil), want, since); len(problems) != 0 {
+		t.Fatalf("the exact record gives %q, want no difference", problems)
 	}
 
-	duplicate := *want[0].configMap()
-	duplicate.Name = "legion-" + strings.Repeat("0", 32)
-	wrongProject := *want[0].configMap()
-	wrongProject.Labels = map[string]string{"model-gateway.theorem.dev/caller-record": "v1", "legion.dev/project": "other"}
-	wrongClass := *want[0].configMap()
-	wrongClass.Data = map[string]string{"issuer": callerIssuer, "uid": "uid-pod-1", "class": "normal", "issue": "LEGION-208"}
-	annotated := *want[0].configMap()
-	annotated.Annotations = map[string]string{"example": "yes"}
-	elsewhere := *want[0].configMap()
-	elsewhere.Namespace = "default"
-	for name, held := range map[string][]corev1.ConfigMap{
-		"a duplicate of the record under another name": {exact[0], duplicate},
-		"a record of the wrong project label":          {wrongProject},
-		"no record":                                    nil,
-		"a record of the wrong class":                  {wrongClass},
-		"a record with an annotation":                  {annotated},
-		"the record in another namespace":              {elsewhere},
+	extra := `{"issuer":"` + callerIssuer + `","uid":"uid-pod-2","class":"normal","issue":"LEGION-209"},`
+	duplicate := `{"issuer":"` + callerIssuer + `","uid":"uid-pod-1","class":"high","issue":"LEGION-208"},`
+	perCaller := corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "legion-" + strings.Repeat("0", 32), Namespace: callersNamespace, Labels: recordLabels()},
+		Data:       map[string]string{"issuer": callerIssuer, "uid": "uid-pod-1", "class": "high", "issue": "LEGION-208"},
+	}
+	for _, tc := range []struct {
+		name string
+		held []corev1.ConfigMap
+	}{
+		{"a wrong project label", written(func(cm *corev1.ConfigMap) { cm.Labels["legion.dev/project"] = "other" })},
+		{"an extra entry", written(func(cm *corev1.ConfigMap) { cm.Data["callers"] = "[" + extra + callers[1:] })},
+		{"a duplicate entry", written(func(cm *corev1.ConfigMap) { cm.Data["callers"] = "[" + duplicate + callers[1:] })},
+		{"no writtenAt", written(func(cm *corev1.ConfigMap) { delete(cm.Data, "writtenAt") })},
+		{"a writtenAt not in UTC", written(func(cm *corev1.ConfigMap) { cm.Data["writtenAt"] = "2026-01-02T04:04:05+01:00" })},
+		{"a writtenAt earlier than the test", written(func(cm *corev1.ConfigMap) { cm.Data["writtenAt"] = "2026-01-02T02:59:59Z" })},
+		{"a third data key", written(func(cm *corev1.ConfigMap) { cm.Data["issuer"] = callerIssuer })},
+		{"a third label", written(func(cm *corev1.ConfigMap) { cm.Labels["example"] = "yes" })},
+		{"another namespace", written(func(cm *corev1.ConfigMap) { cm.Namespace = "default" })},
+		{"a per-caller ConfigMap beside the record", append(written(nil), perCaller)},
+		{"the deployment's record, not yet written", []corev1.ConfigMap{*deployedRecord()}},
+		{"no record", nil},
 	} {
-		if problems := recordProblems(held, want); len(problems) == 0 {
-			t.Errorf("%s gives no difference, want the assertion to fail", name)
+		if problems := recordProblems(tc.held, want, since); len(problems) == 0 {
+			t.Errorf("%s gives no difference, want the assertion to fail", tc.name)
 		}
 	}
 }
 
-func TestEachStartedPodGetsACallerRecordOfItsIssuesClassAndTheControllerAHighOneWithNoIssue(t *testing.T) {
+func TestEachRunningPodIsListedWithItsIssuesClassAndTheControllerIsHighWithNoIssue(t *testing.T) {
 	t.Parallel()
 	p0, p2, child := p0Record("LEGION-208", record.P0), p0Record("LEGION-209", record.P2), p0Record("LEGION-210", record.P2)
 	child.Resolved = record.Resolved{Priority: record.P0, From: "LEGION-208", Known: true}
@@ -389,143 +433,120 @@ func TestEachStartedPodGetsACallerRecordOfItsIssuesClassAndTheControllerAHighOne
 	}
 	controller := controllerSandboxNamed()
 	sandboxes = append(sandboxes, issueSandbox(controller, "uid-sandbox-controller", "", ""))
-	r := newCallerRig(t, nil, sandboxes...)
+	r := newCallerRig(t, sandboxes...)
 	for _, issue := range []record.Issue{p0, p2, child} {
 		seedMarkRecord(t, r.pool, issue)
 	}
 	r.start(t)
-	r.await(t, "no record with no pod running")
+	r.await(t, "the first pass to write an empty list while no pod runs")
 	for _, issue := range []record.Issue{p0, p2, child} {
 		r.putPod(names[issue.Key], "uid-pod-"+issue.Key, "uid-sandbox-"+issue.Key, "Running", issuePodSpec(issue.Key))
 	}
 	r.putPod(controller, "uid-pod-controller", "uid-sandbox-controller", "Running", plainPodSpec())
-	r.await(t, "a record for each started pod",
-		callerRecord{"legion", "uid-pod-LEGION-208", "high", "LEGION-208"},
-		callerRecord{"legion", "uid-pod-LEGION-209", "normal", "LEGION-209"},
-		callerRecord{"legion", "uid-pod-LEGION-210", "high", "LEGION-210"},
-		callerRecord{"legion", "uid-pod-controller", "high", ""},
+	r.await(t, "an entry for each running pod: P0 high, P2 normal, a P2 child of a P0 parent high, the controller high with no issue",
+		callerEntry{"uid-pod-LEGION-208", "high", "LEGION-208"},
+		callerEntry{"uid-pod-LEGION-209", "normal", "LEGION-209"},
+		callerEntry{"uid-pod-LEGION-210", "high", "LEGION-210"},
+		callerEntry{"uid-pod-controller", "high", ""},
 	)
 }
 
-func TestAPriorityChangeRewritesTheRecordOfTheRunningPodWithNoRestart(t *testing.T) {
+func TestAPriorityChangeRewritesTheSamePodsEntryWithNoRestart(t *testing.T) {
 	t.Parallel()
 	issue := p0Record("LEGION-209", record.P2)
 	name := issueSandboxNamed(t, issue.Key)
-	r := newCallerRig(t, nil, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""))
+	r := newCallerRig(t, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""))
 	seedMarkRecord(t, r.pool, issue)
 	r.putPod(name, "uid-pod-1", "uid-sandbox-1", "Running", issuePodSpec(issue.Key))
 	r.start(t)
-	r.await(t, "the first pass to write the P2 pod's normal record", callerRecord{"legion", "uid-pod-1", "normal", issue.Key})
+	r.await(t, "the P2 pod's normal entry", callerEntry{"uid-pod-1", "normal", issue.Key})
 
 	issue.Priority = record.P0
 	r.standAt(t, issue)
-	r.await(t, "the move to P0 to make the same pod's record high", callerRecord{"legion", "uid-pod-1", "high", issue.Key})
+	r.await(t, "the move to P0 to make the same pod's entry high", callerEntry{"uid-pod-1", "high", issue.Key})
 
 	issue.Priority = record.P2
 	r.standAt(t, issue)
-	r.await(t, "the move back to P2 to make the record normal again", callerRecord{"legion", "uid-pod-1", "normal", issue.Key})
-
-	if r.lists() != 1 {
-		t.Errorf("the keeper listed the records %d times, want only its first pass: the lane's rows made the changes", r.lists())
-	}
+	r.await(t, "the move back to P2 to make the same pod's entry normal again", callerEntry{"uid-pod-1", "normal", issue.Key})
 }
 
-func TestAReplacedPodsRecordIsDeletedAndThePodOfTheCurrentSandboxGetsItsOwn(t *testing.T) {
+func TestAReplacedPodLeavesOnlyTheEntryOfTheNewUID(t *testing.T) {
 	t.Parallel()
 	issue := p0Record("LEGION-208", record.P0)
 	name := issueSandboxNamed(t, issue.Key)
-	r := newCallerRig(t, nil, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""))
+	r := newCallerRig(t, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""))
 	seedMarkRecord(t, r.pool, issue)
 	r.putPod(name, "uid-pod-1", "uid-sandbox-1", "Running", issuePodSpec(issue.Key))
 	r.start(t)
-	r.await(t, "the first pod's record", callerRecord{"legion", "uid-pod-1", "high", issue.Key})
+	r.await(t, "the first pod's entry", callerEntry{"uid-pod-1", "high", issue.Key})
 
-	// The informer sees the pod of the Sandbox's name come back with another UID: the old pod's
-	// record goes, and the new pod's is written.
+	// The informer sees the pod of the Sandbox's name come back with another UID.
 	r.putPod(name, "uid-pod-2", "uid-sandbox-1", "Running", issuePodSpec(issue.Key))
-	r.await(t, "the replacing pod's record alone", callerRecord{"legion", "uid-pod-2", "high", issue.Key})
+	r.await(t, "the replacing pod's entry alone", callerEntry{"uid-pod-2", "high", issue.Key})
 
 	// A new Sandbox of the same name: the pod that stands is the old Sandbox's, so it is no caller.
 	r.api.replace(name, "uid-sandbox-2", markedSandbox(name, "uid-sandbox-2", issue.Key, "", ""))
-	r.await(t, "no record while the pod belongs to a replaced Sandbox")
+	r.await(t, "no entry while the pod belongs to a replaced Sandbox")
 
 	r.deletePod(name)
 	r.putPod(name, "uid-pod-3", "uid-sandbox-2", "Running", issuePodSpec(issue.Key))
-	r.await(t, "the new Sandbox's pod's record", callerRecord{"legion", "uid-pod-3", "high", issue.Key})
-	if r.lists() != 1 {
-		t.Errorf("the keeper listed the records %d times, want only its first pass: the pod events made the changes", r.lists())
-	}
+	r.await(t, "the new Sandbox's pod's entry alone", callerEntry{"uid-pod-3", "high", issue.Key})
 }
 
-func TestADeletedOrFinishedPodsRecordIsDeleted(t *testing.T) {
+func TestADeletedOrFinishedPodHasNoEntry(t *testing.T) {
 	t.Parallel()
 	gone, done := p0Record("LEGION-208", record.P0), p0Record("LEGION-209", record.P2)
 	goneName, doneName := issueSandboxNamed(t, gone.Key), issueSandboxNamed(t, done.Key)
-	r := newCallerRig(t, nil, markedSandbox(goneName, "uid-sandbox-208", gone.Key, "", ""),
+	r := newCallerRig(t, markedSandbox(goneName, "uid-sandbox-208", gone.Key, "", ""),
 		markedSandbox(doneName, "uid-sandbox-209", done.Key, "", ""))
 	seedMarkRecord(t, r.pool, gone)
 	seedMarkRecord(t, r.pool, done)
 	r.putPod(goneName, "uid-pod-208", "uid-sandbox-208", "Running", issuePodSpec(gone.Key))
 	r.putPod(doneName, "uid-pod-209", "uid-sandbox-209", "Running", issuePodSpec(done.Key))
 	r.start(t)
-	r.await(t, "both pods' records",
-		callerRecord{"legion", "uid-pod-208", "high", gone.Key},
-		callerRecord{"legion", "uid-pod-209", "normal", done.Key},
+	r.await(t, "both pods' entries",
+		callerEntry{"uid-pod-208", "high", gone.Key},
+		callerEntry{"uid-pod-209", "normal", done.Key},
 	)
 	r.deletePod(goneName)
-	r.await(t, "the deleted pod's record to go", callerRecord{"legion", "uid-pod-209", "normal", done.Key})
+	r.await(t, "the deleted pod's entry to go", callerEntry{"uid-pod-209", "normal", done.Key})
 	r.putPod(doneName, "uid-pod-209", "uid-sandbox-209", "Succeeded", issuePodSpec(done.Key))
-	r.await(t, "the finished pod's record to go")
+	r.await(t, "the finished pod's entry to go")
 }
 
-func TestTheFirstPassDeletesItsProjectsOrphanFixesAWrongRecordAndLeavesAnotherProjects(t *testing.T) {
-	t.Parallel()
-	issue := p0Record("LEGION-208", record.P0)
-	name := issueSandboxNamed(t, issue.Key)
-	orphan := callerRecord{"legion", "uid-pod-gone", "high", "LEGION-7"}
-	wrong := callerRecord{"legion", "uid-pod-1", "normal", issue.Key}
-	theirs := callerRecord{"other", "uid-pod-other", "high", "OTHER-1"}
-	r := newCallerRig(t, []*corev1.ConfigMap{orphan.configMap(), wrong.configMap(), theirs.configMap()},
-		markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""))
-	seedMarkRecord(t, r.pool, issue)
-	r.putPod(name, "uid-pod-1", "uid-sandbox-1", "Running", issuePodSpec(issue.Key))
-	r.start(t)
-	r.await(t, "the first pass to repair the project's records and leave the other project's as it stood",
-		callerRecord{"legion", "uid-pod-1", "high", issue.Key}, theirs)
-}
-
-func TestARelabelledSandboxsPodKeepsTheRecordOfItsOwnIssue(t *testing.T) {
+func TestARelabelledSandboxsPodKeepsTheEntryOfItsOwnIssue(t *testing.T) {
 	t.Parallel()
 	own, other := p0Record("LEGION-209", record.P2), p0Record("LEGION-208", record.P0)
 	name := issueSandboxNamed(t, own.Key)
-	r := newCallerRig(t, nil, markedSandbox(name, "uid-sandbox-209", own.Key, "", ""))
+	r := newCallerRig(t, markedSandbox(name, "uid-sandbox-209", own.Key, "", ""))
 	seedMarkRecord(t, r.pool, own)
 	seedMarkRecord(t, r.pool, other)
 	r.putPod(name, "uid-pod-209", "uid-sandbox-209", "Running", issuePodSpec(own.Key))
 	r.start(t)
-	normal := callerRecord{"legion", "uid-pod-209", "normal", own.Key}
-	r.await(t, "the P2 pod's normal record", normal)
+	normal := callerEntry{"uid-pod-209", "normal", own.Key}
+	r.await(t, "the P2 pod's normal entry", normal)
 
 	// The Sandbox's label now names the P0 issue, while the pod started for LEGION-209 runs on.
-	before := r.reads(normal.name())
+	before := len(r.updates())
 	r.setLabel("sandboxes", name, "legion.dev/issue", other.Key)
-	testwait.Eventually(t, "the keeper to settle the relabelled Sandbox's caller", func() bool { return r.reads(normal.name()) > before })
+	testwait.Eventually(t, "a pass that the relabel woke", func() bool { return len(r.updates()) > before })
+	r.await(t, "the relabelled Sandbox's pod to keep the normal entry of its own issue", normal)
 
 	own.Priority = record.P0
 	r.standAt(t, own)
-	r.await(t, "LEGION-209's move to P0 to make its own pod's record high", callerRecord{"legion", "uid-pod-209", "high", own.Key})
-	for _, cm := range r.writes() {
-		if cm.Data["issue"] != own.Key {
-			t.Errorf("the keeper wrote %s holding %v, want every write to name the pod's own issue %s", cm.Name, cm.Data, own.Key)
+	r.await(t, "LEGION-209's move to P0 to make its own pod's entry high", callerEntry{"uid-pod-209", "high", own.Key})
+	for _, cm := range r.updates() {
+		if strings.Contains(cm.Data["callers"], other.Key) {
+			t.Errorf("the keeper wrote the callers %s, want every write to name the pod's own issue %s and never %s", cm.Data["callers"], own.Key, other.Key)
 		}
 	}
 }
 
-func TestAnAdoptedWarmPodGetsTheRecordOfItsIssueAndNoProbeCacheOrWaitingWarmPodGetsOne(t *testing.T) {
+func TestAnAdoptedWarmPodIsListedWithItsIssueAndNoProbeCacheOrWaitingWarmPodIs(t *testing.T) {
 	t.Parallel()
 	adopting, probed, cached := p0Record("LEGION-211", record.P0), p0Record("LEGION-212", record.P0), p0Record("LEGION-213", record.P0)
 	const warm, waiting, probe, cache = "pool-legion-acme-widgets-0", "pool-legion-acme-widgets-1", "legion-probe-test", "legion-cache-test"
-	r := newCallerRig(t, nil,
+	r := newCallerRig(t,
 		warmSandbox(warm, "uid-sandbox-warm"),
 		warmSandbox(waiting, "uid-sandbox-waiting"),
 		labelledSandbox(probe, "uid-sandbox-probe", probed.Key, "legion.dev/probe", "true"),
@@ -541,160 +562,109 @@ func TestAnAdoptedWarmPodGetsTheRecordOfItsIssueAndNoProbeCacheOrWaitingWarmPodG
 	r.putPod(probe, "uid-pod-probe", "uid-sandbox-probe", "Running", issuePodSpec(probed.Key))
 	r.putPod(cache, "uid-pod-cache", "uid-sandbox-cache", "Running", issuePodSpec(cached.Key))
 	r.start(t)
-	r.await(t, "no record before an adoption")
+	r.await(t, "no entry before an adoption")
 
 	// An adoption labels the warm pod's Sandbox with the issue, and then its pod.
 	r.setLabel("sandboxes", warm, "legion.dev/issue", adopting.Key)
 	r.setLabel("pods", warm, "legion.dev/issue", adopting.Key)
-	adopted := callerRecord{"legion", "uid-pod-warm", "high", adopting.Key}
-	r.await(t, "the adopted warm pod's record, of the project legion and the pod's UID", adopted)
+	r.await(t, "the adopted warm pod's entry, of its issue and its own UID", callerEntry{"uid-pod-warm", "high", adopting.Key})
 
-	// The gateway-class lane finds the adopted issue's caller in the warm pod.
+	// A class change of the adopted issue reaches the warm pod's entry.
 	adopting.Priority = record.P2
 	r.standAt(t, adopting)
-	r.await(t, "LEGION-211's move to P2 to make the warm pod's record normal", callerRecord{"legion", "uid-pod-warm", "normal", adopting.Key})
+	r.await(t, "LEGION-211's move to P2 to make the warm pod's entry normal", callerEntry{"uid-pod-warm", "normal", adopting.Key})
 
-	var wrote []string
-	for _, cm := range r.writes() {
-		wrote = append(wrote, cm.Data["uid"])
-	}
-	if !slices.Contains(wrote, "uid-pod-warm") {
-		t.Fatalf("the writes name %v, want the adopted warm pod's among them", wrote)
-	}
-	for _, uid := range []string{"uid-pod-waiting", "uid-pod-probe", "uid-pod-cache"} {
-		if slices.Contains(wrote, uid) {
-			t.Errorf("the keeper wrote a record of %s, want none: it serves no issue", uid)
+	for _, cm := range r.updates() {
+		for _, uid := range []string{"uid-pod-waiting", "uid-pod-probe", "uid-pod-cache"} {
+			if strings.Contains(cm.Data["callers"], uid) {
+				t.Errorf("the keeper wrote the callers %s, want no entry of %s: it serves no issue", cm.Data["callers"], uid)
+			}
 		}
 	}
 }
 
-func TestTheBootSweepDeletesTheRecordOfAPodDemotedWhileTheSettingWasRemoved(t *testing.T) {
-	t.Parallel()
-	issue := p0Record("LEGION-208", record.P0)
-	name := issueSandboxNamed(t, issue.Key)
-	theirs := callerRecord{"other", "uid-pod-other", "high", "OTHER-1"}
-	r := newCallerRig(t, []*corev1.ConfigMap{theirs.configMap()}, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""))
-	seedMarkRecord(t, r.pool, issue)
-	r.putPod(name, "uid-pod-1", "uid-sandbox-1", "Running", issuePodSpec(issue.Key))
-	r.start(t)
-	high := callerRecord{"legion", "uid-pod-1", "high", issue.Key}
-	r.await(t, "the P0 pod's high record", high, theirs)
-
-	// The setting is removed: the daemon runs no keeper, and the issue goes P2 while its pod runs on.
-	r.w.stopGatewayClassMarks()
-	issue.Priority = record.P2
-	r.standAt(t, issue)
-	if problems := recordProblems(r.held(t), []callerRecord{high, theirs}); len(problems) != 0 {
-		t.Fatalf("with no keeper the records changed: %q", problems)
-	}
-
-	done := sweepCallerRecordsAtBoot(context.Background(), config.Config{Project: "LEGION"}, r.rt,
-		func() (kubernetes.Interface, error) { return r.kube, nil }, r.w.log)
-	if done == nil {
-		t.Fatal("the boot ran no sweep with caller_records unset")
-	}
-	testwait.Receive(t, "the boot's sweep", done)
-	r.await(t, "the sweep to delete the project's record and leave the other project's", theirs)
-	if c, running, err := r.rt.CallerAt(context.Background(), name); err != nil || !running || c.UID != "uid-pod-1" {
-		t.Fatalf("the caller at %s is %+v, %v, %v; want the same pod uid-pod-1 still running", name, c, running, err)
-	}
-	swept := loggedMessages(t, r.logs.String(), sweptLine)
-	if len(swept) != 1 || swept[0]["deleted"] != float64(1) {
-		t.Fatalf("the sweep logged %v, want one line that deleted 1 record", swept)
-	}
-}
-
-func TestTheLaneWithNoMarkWriterStillKeepsTheRecords(t *testing.T) {
+func TestTheLaneWithNoMarkWriterStillWritesTheRecord(t *testing.T) {
 	t.Parallel()
 	issue := p0Record("LEGION-209", record.P2)
 	name := issueSandboxNamed(t, issue.Key)
-	r := newCallerRig(t, nil, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""))
+	r := newCallerRig(t, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""))
 	seedMarkRecord(t, r.pool, issue)
 	r.putPod(name, "uid-pod-1", "uid-sandbox-1", "Running", issuePodSpec(issue.Key))
 	r.startLane(t, nil)
-	r.await(t, "the first pass to write the P2 pod's normal record", callerRecord{"legion", "uid-pod-1", "normal", issue.Key})
+	r.await(t, "the first pass to write the P2 pod's normal entry", callerEntry{"uid-pod-1", "normal", issue.Key})
 
 	issue.Priority = record.P0
 	r.standAt(t, issue)
-	r.await(t, "the move to P0 to make the record high with no mark writer", callerRecord{"legion", "uid-pod-1", "high", issue.Key})
+	r.await(t, "the move to P0 to make the entry high with no mark writer", callerEntry{"uid-pod-1", "high", issue.Key})
 	if label, counter := r.api.templateMark(name); label != "" || counter != "" {
 		t.Errorf("the Sandbox's template carries the mark %q (counter %q), want none: the lane has no mark writer", label, counter)
 	}
 }
 
-func TestWithoutTheGrantTheLaneWritesNoRecordAndWarnsOnce(t *testing.T) {
+func TestWithoutTheGrantTheKeeperWarnsOnceAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	issue := p0Record("LEGION-208", record.P0)
 	name := issueSandboxNamed(t, issue.Key)
-	r := newCallerRig(t, nil, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""))
-	r.kube.PrependReactor("*", "configmaps", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
-		return true, nil, apierrors.NewForbidden(corev1.Resource("configmaps"), "", errors.New("no grant in the test"))
+	r := newCallerRig(t, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""))
+	r.kube.PrependReactor("get", "configmaps", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		get, ok := action.(k8stesting.GetAction)
+		if !ok || get.GetNamespace() != callersNamespace || get.GetName() != callersName {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewForbidden(corev1.Resource("configmaps"), callersName, errors.New("no grant in the test"))
 	})
 	seedMarkRecord(t, r.pool, issue)
 	r.putPod(name, "uid-pod-1", "uid-sandbox-1", "Running", issuePodSpec(issue.Key))
 	r.start(t)
-	warnings := func() []map[string]any {
-		return slices.DeleteFunc(loggedMessages(t, r.logs.String(), "caller records: "), func(line map[string]any) bool { return line["level"] != "WARN" })
+	testwait.Eventually(t, "the keeper's warning that the record is not deployed", func() bool { return len(r.warnings(t)) >= 1 })
+	if warning := r.warnings(t)[0]; warning["namespace"] != callersNamespace || warning["name"] != callersName || warning["project"] != "legion" {
+		t.Errorf("the warning is %v, want it to name the project legion and the record %s/%s", warning, callersNamespace, callersName)
 	}
-	testwait.Eventually(t, "the keeper's warning that the records are not deployed", func() bool { return len(warnings()) >= 1 })
 
-	// A pod that starts while the records are not deployed adds no warning and no write.
+	// A pod that starts while the record is not deployed adds no warning and no write.
 	r.putPod(name, "uid-pod-2", "uid-sandbox-1", "Running", issuePodSpec(issue.Key))
 	testwait.Eventually(t, "the runtime to see the new pod", func() bool {
-		c, running, err := r.rt.CallerAt(context.Background(), name)
-		return err == nil && running && c.UID == "uid-pod-2"
+		callers, err := r.rt.Callers(context.Background())
+		return err == nil && len(callers) == 1 && callers[0].UID == "uid-pod-2"
 	})
 	// testwait.Holds returns as soon as its condition is true, so the condition is the fault: a
 	// second warning or a write within the window.
-	if testwait.Holds(time.Second, 50*time.Millisecond, func() bool { return len(warnings()) != 1 || len(r.writes()) != 0 }) {
-		t.Fatalf("the keeper logged %v and wrote %d records while the records are not deployed, want one warning and no write", warnings(), len(r.writes()))
+	if testwait.Holds(time.Second, 50*time.Millisecond, func() bool { return len(r.warnings(t)) != 1 || len(r.updates()) != 0 }) {
+		t.Fatalf("the keeper logged %v and sent %d updates while the record is not deployed, want one warning and no update", r.warnings(t), len(r.updates()))
 	}
-	if n := r.lists(); n != 1 {
-		t.Errorf("the keeper listed the records %d times, want once: it tries again an interval later", n)
+	if n := r.reads(); n != 1 {
+		t.Errorf("the keeper read the record %d times, want once: it tries again a period later", n)
+	}
+	if held := r.held(t); len(held) != 1 || !maps.Equal(held[0].Data, map[string]string{"callers": "[]"}) {
+		t.Errorf("the fake holds %v, want the deployment's record alone, as the deployment made it", held)
 	}
 }
 
-func TestAPassBesideASandboxThatDoesNotDecodeWritesTheOthersRecordsAndDeletesNone(t *testing.T) {
+func TestAPassBesideASandboxThatDoesNotDecodeWritesTheOthersEntriesAndNamesIt(t *testing.T) {
 	t.Parallel()
 	issue := p0Record("LEGION-208", record.P0)
 	name := issueSandboxNamed(t, issue.Key)
 	undecodable := issueSandbox("legion-undecodable-test", "uid-sandbox-bad", "LEGION-7", "LEGION-7")
 	undecodable["spec"] = map[string]any{"operatingMode": float64(7)}
-	orphan := callerRecord{"legion", "uid-pod-gone", "high", "LEGION-7"}
-	r := newCallerRig(t, []*corev1.ConfigMap{orphan.configMap()}, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""), undecodable)
+	r := newCallerRig(t, markedSandbox(name, "uid-sandbox-1", issue.Key, "", ""), undecodable)
 	seedMarkRecord(t, r.pool, issue)
 	r.putPod(name, "uid-pod-1", "uid-sandbox-1", "Running", issuePodSpec(issue.Key))
 	r.start(t)
-	testwait.Eventually(t, "the first pass to end with its failure logged", func() bool {
-		return slices.ContainsFunc(loggedMessages(t, r.logs.String(), "caller records: "), func(line map[string]any) bool {
-			return line["level"] == "WARN" && strings.Contains(fmt.Sprint(line["errors"]), "legion-undecodable-test")
+	r.await(t, "the running pod's entry beside the Sandbox that does not decode", callerEntry{"uid-pod-1", "high", issue.Key})
+	testwait.Eventually(t, "the keeper's warning that names the Sandbox it could not read", func() bool {
+		return slices.ContainsFunc(r.warnings(t), func(line map[string]any) bool {
+			return strings.Contains(fmt.Sprint(line["errors"]), "legion-undecodable-test")
 		})
 	})
-	if problems := recordProblems(r.held(t), []callerRecord{{"legion", "uid-pod-1", "high", issue.Key}, orphan}); len(problems) != 0 {
-		t.Fatalf("after the pass that could not read every Sandbox: %q; want the running pod's record written and the orphan kept", problems)
-	}
-	for _, action := range r.kube.Actions() {
-		if action.GetVerb() == "delete" {
-			t.Errorf("the pass deleted %v, want no delete while a Sandbox's caller is unknown", action)
-		}
-	}
 }
 
 // callerSourceRuntime is a runtime that tells the daemon its callers, and runs none.
 type callerSourceRuntime struct{ *fake.Runtime }
 
-func (callerSourceRuntime) CallerPlace(runtime.GatewayClassTarget) (string, error) { return "", nil }
-func (callerSourceRuntime) CallerAt(context.Context, string) (runtime.Caller, bool, error) {
-	return runtime.Caller{}, false, nil
-}
 func (callerSourceRuntime) Callers(context.Context) ([]runtime.Caller, error) { return nil, nil }
-func (callerSourceRuntime) WatchCallers(func(runtime.CallerEvent))            {}
+func (callerSourceRuntime) WatchCallers(func())                               {}
 
 type noClasses struct{}
-
-func (noClasses) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
-	return runtime.GatewayClass{}, nil
-}
 
 func (noClasses) GatewayClassesOf(context.Context, string, []string) (map[string]runtime.GatewayClass, error) {
 	return nil, nil
@@ -702,7 +672,7 @@ func (noClasses) GatewayClassesOf(context.Context, string, []string) (map[string
 
 func TestCallerRecordsOfMakesAKeeperOnlyForTheBlockAndACallerSource(t *testing.T) {
 	t.Parallel()
-	kube := kubefake.NewSimpleClientset()
+	kube := kubefake.NewSimpleClientset(deployedRecord())
 	var asked []config.CallerRecordsConfig
 	client := func(block config.CallerRecordsConfig) (kubernetes.Interface, error) {
 		asked = append(asked, block)
@@ -734,11 +704,13 @@ func TestCallerRecordsOfMakesAKeeperOnlyForTheBlockAndACallerSource(t *testing.T
 		cancel()
 		<-done
 	})
-	testwait.Eventually(t, "the keeper to list the project's records in model-gateway-callers", func() bool {
+	testwait.Eventually(t, "the keeper to write the empty list of the project LEGION in model-gateway-callers/legion-callers", func() bool {
 		for _, action := range kube.Actions() {
-			list, ok := action.(k8stesting.ListAction)
-			if ok && list.GetVerb() == "list" && list.GetNamespace() == callersNamespace &&
-				list.GetListRestrictions().Labels.String() == "legion.dev/project=legion,model-gateway.theorem.dev/caller-record=v1" {
+			update, ok := action.(k8stesting.UpdateAction)
+			if !ok || update.GetVerb() != "update" || update.GetNamespace() != callersNamespace {
+				continue
+			}
+			if cm, ok := update.GetObject().(*corev1.ConfigMap); ok && cm.Name == callersName && cm.Data["callers"] == "[]" {
 				return true
 			}
 		}
@@ -774,80 +746,4 @@ func TestTheSandboxRuntimeTakesTheCallerIssuerFromTheTopLevelBlock(t *testing.T)
 	if err != nil || opts.CallerIssuer != callerIssuer {
 		t.Fatalf("with the block: issuer %q, error %v; want %s", opts.CallerIssuer, err, callerIssuer)
 	}
-}
-
-func TestTheBootSweepRunsOnlyWithTheSettingUnsetAndLogsOneLineForEachOutcome(t *testing.T) {
-	t.Parallel()
-	source := callerSourceRuntime{fake.NewRuntime()}
-	sweep := func(t *testing.T, cfg config.Config, rt runtime.Runtime, client func() (kubernetes.Interface, error)) (bool, []map[string]any) {
-		t.Helper()
-		logs := &syncBuffer{}
-		done := sweepCallerRecordsAtBoot(context.Background(), cfg, rt, client, slog.New(slog.NewJSONHandler(logs, nil)))
-		if done == nil {
-			return false, nil
-		}
-		testwait.Receive(t, "the boot's sweep", done)
-		return true, loggedMessages(t, logs.String(), "caller records: ")
-	}
-	unset := config.Config{Project: "LEGION"}
-
-	t.Run("the setting present or a runtime of no callers makes no client", func(t *testing.T) {
-		made := 0
-		client := func() (kubernetes.Interface, error) {
-			made++
-			return kubefake.NewSimpleClientset(), nil
-		}
-		set := config.Config{Project: "LEGION", CallerRecords: &config.CallerRecordsConfig{Issuer: callerIssuer}}
-		if ran, _ := sweep(t, set, source, client); ran || made != 0 {
-			t.Fatalf("with caller_records set: swept %v with %d clients, want no sweep", ran, made)
-		}
-		if ran, _ := sweep(t, unset, fake.NewRuntime(), client); ran || made != 0 {
-			t.Fatalf("with a runtime of no callers: swept %v with %d clients, want no sweep", ran, made)
-		}
-	})
-
-	t.Run("it deletes the project's records alone and logs the count", func(t *testing.T) {
-		mine := []callerRecord{{"legion", "uid-pod-1", "high", "LEGION-208"}, {"legion", "uid-pod-controller", "high", ""}}
-		theirs := callerRecord{"other", "uid-pod-other", "high", "OTHER-1"}
-		kube := kubefake.NewSimpleClientset(mine[0].configMap(), mine[1].configMap(), theirs.configMap())
-		ran, lines := sweep(t, unset, source, func() (kubernetes.Interface, error) { return kube, nil })
-		if !ran || len(lines) != 1 || lines[0]["msg"] != sweptLine || lines[0]["level"] != "INFO" || lines[0]["deleted"] != float64(2) {
-			t.Fatalf("swept %v and logged %v, want one Info line that deleted 2", ran, lines)
-		}
-		object, err := kube.Tracker().List(corev1.SchemeGroupVersion.WithResource("configmaps"), corev1.SchemeGroupVersion.WithKind("ConfigMap"), "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if problems := recordProblems(object.(*corev1.ConfigMapList).Items, []callerRecord{theirs}); len(problems) != 0 {
-			t.Fatalf("after the sweep: %q", problems)
-		}
-	})
-
-	t.Run("no record logs nothing", func(t *testing.T) {
-		kube := kubefake.NewSimpleClientset()
-		if ran, lines := sweep(t, unset, source, func() (kubernetes.Interface, error) { return kube, nil }); !ran || len(lines) != 0 {
-			t.Fatalf("swept %v and logged %v, want a sweep and no line", ran, lines)
-		}
-	})
-
-	t.Run("a refused list logs one line and tries no more", func(t *testing.T) {
-		kube := kubefake.NewSimpleClientset()
-		kube.PrependReactor("list", "configmaps", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-			return true, nil, apierrors.NewForbidden(corev1.Resource("configmaps"), "", errors.New("no grant in the test"))
-		})
-		ran, lines := sweep(t, unset, source, func() (kubernetes.Interface, error) { return kube, nil })
-		if !ran || len(lines) != 1 || lines[0]["msg"] != sweepUndeployedLine || lines[0]["level"] != "INFO" {
-			t.Fatalf("swept %v and logged %v, want one Info line that the records are not deployed", ran, lines)
-		}
-		if n := len(kube.Actions()); n != 1 {
-			t.Fatalf("the sweep made %d requests, want its one list", n)
-		}
-	})
-
-	t.Run("no client logs one line", func(t *testing.T) {
-		ran, lines := sweep(t, unset, source, func() (kubernetes.Interface, error) { return nil, errors.New("no in-cluster credentials in the test") })
-		if !ran || len(lines) != 1 || lines[0]["msg"] != sweepUnreachedLine || lines[0]["level"] != "INFO" {
-			t.Fatalf("swept %v and logged %v, want one Info line that the records were not reached", ran, lines)
-		}
-	})
 }

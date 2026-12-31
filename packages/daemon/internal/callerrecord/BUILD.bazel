@@ -30,7 +30,6 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/runtime",
-        "//packages/daemon/internal/testwait",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
