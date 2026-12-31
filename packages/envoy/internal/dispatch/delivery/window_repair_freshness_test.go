@@ -574,6 +574,49 @@ func TestAFirstReadWithoutTheCodeOwnersFileKeepsTheWatchedTime(t *testing.T) {
 	}
 }
 
+// A repair pass that first finds the rules asking for code owners owes the CODEOWNERS file, though
+// no read before it was refused the file: a complete read that a spent rate limit ends records
+// nothing, so a repair pass at the same tip can be the first to record the rule. While the file
+// stays unread the pass leaves read_at, so the window gives way after mergewindow.GitHubReadBound.
+//
+// Fails where the repair pass records the rule with the file not owed: it asks for no file and
+// renews read_at.
+func TestARepairThatFirstFindsTheCodeOwnersRuleOwesTheFile(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	ctx := t.Context()
+	feed := caughtUpFeed()
+	r.WithEventFeed(feed)
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the complete read before the rule: %v", err)
+	}
+	read, _ := windowReadAt(t, ctx, r.pool)
+	repair := func(name string, refused bool) (time.Time, int) {
+		t.Helper()
+		g.mu.Lock()
+		g.rules = []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})}
+		g.codeOwnersRefused = refused
+		asked := g.codeOwnersReads
+		g.mu.Unlock()
+		feed.consumer = caughtUpFeed().consumer
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		readAt, _ := windowReadAt(t, ctx, r.pool)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return readAt, g.codeOwnersReads - asked
+	}
+	if readAt, asked := repair("the repair pass that first finds the rule, refused the file", true); !readAt.Equal(read) || asked != 1 {
+		t.Errorf("the repair pass that first found the code-owner rule, refused the file, left read_at %s and asked for the file %d times; want read_at kept at %s and the file asked for once", readAt, asked, read)
+	}
+	if readAt, asked := repair("the repair pass that gets the file", false); !readAt.After(read) || asked != 1 {
+		t.Errorf("control: the repair pass that got the owed file left read_at %s and asked for it %d times; want read_at past %s and the file asked for once", readAt, asked, read)
+	}
+}
+
 // A pass that cannot read the stream leaves read_at, since it cannot tell which events are
 // applied, and has the next pass read the repository whole. A complete read brought forward that
 // fails leaves read_at and stays owed: the pass after it reads whole too, renews read_at and ends

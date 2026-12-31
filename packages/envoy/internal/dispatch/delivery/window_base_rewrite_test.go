@@ -426,17 +426,19 @@ func TestARepairTakesAnOlderGitHubTipJustAfterAPushForItsLag(t *testing.T) {
 
 // A repair pass that records a parked forced push and a later parked push with no force flag of the
 // same branch keeps the forced push's time as the rewrite's, whether or not the window already
-// recorded a newer move with no force flag. #7's list was read before the forced push and goes to
-// the regular file step; #8's list was read between the two parked pushes, so only a move nobody
-// can judge dropped it, and it waits for the catch-up allowance, which is spent before the pass.
+// recorded a newer move with no force flag, and whether or not the later push names a usable time.
+// #7's list was read before the forced push and goes to the regular file step; #8's list was read
+// between the two parked pushes, so only a move nobody can judge dropped it, and it waits for the
+// catch-up allowance, which is spent before the pass.
 //
-// Fails where the parked pushes share one time, the later one's, or where the repair marks the
-// forced push first and takes its own clock as the rewrite's: the rewrite takes a later time, and
-// #8's list is read past the allowance.
+// Fails where the parked pushes share one time, the later one's, where the repair marks the forced
+// push first and takes its own clock as the rewrite's, or where a later push with no time lets the
+// forced push count as the newest move: the rewrite takes a later time, and #8's list is read past
+// the allowance.
 func TestARepairKeepsAParkedForcePushsTimeApartFromALaterParkedMove(t *testing.T) {
 	t.Parallel()
-	for _, newer := range []bool{true, false} {
-		t.Run(fmt.Sprintf("a newer move recorded %t", newer), func(t *testing.T) {
+	for _, row := range []struct{ newer, timed bool }{{true, true}, {false, true}, {true, false}, {false, false}} {
+		t.Run(fmt.Sprintf("a newer move recorded %t, the later push timed %t", row.newer, row.timed), func(t *testing.T) {
 			t.Parallel()
 			r, g := codeOwnersRepairRig(t)
 			ctx := t.Context()
@@ -450,13 +452,17 @@ func TestARepairKeepsAParkedForcePushsTimeApartFromALaterParkedMove(t *testing.T
 				where repo = 'acme/widgets' and number in (7, 8)`, now.Add(-10*time.Minute), now.Add(-3*time.Minute)); err != nil {
 				t.Fatal(err)
 			}
-			if newer {
+			if row.newer {
 				at := now.Add(-time.Minute)
 				markWindowMove(t, r, true, &at)
 			}
 			forced, later := now.Add(-5*time.Minute), now.Add(-2*time.Minute)
 			parkWindowMove(t, r, windowBaseMoveOwed{ref: "main", pushedAt: &forced})
-			parkWindowMove(t, r, windowBaseMoveOwed{ref: "main", uncertain: true, pushedAt: &later})
+			move := windowBaseMoveOwed{ref: "main", uncertain: true}
+			if row.timed {
+				move.pushedAt = &later
+			}
+			parkWindowMove(t, r, move)
 			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
 				t.Fatalf("the pass after both parked pushes: %v", err)
 			}
