@@ -24,6 +24,17 @@ def selection(groups):
 
 
 class RoutingTest(unittest.TestCase):
+    def test_client_and_envoy_vets_run_separately_when_api_and_pi_legion_change(self):
+        client = '//packages/envoy-client:bun_test_nats_wss'
+        plugin = '//packages/pi-legion:bun_test_controller_p0_t36'
+        vets = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+        self.assert_parts(client=[client], vets=vets, other=['//packages/daemon:go_vet_darwin', API, plugin])
+        self.assert_parts(client=[client], vets=[], other=[API, plugin])
+        packages = {label[2:].partition(':')[0] for label in (client, API, plugin)}
+        for missing in packages:
+            self.assertEqual([], ROUTER['plan'](packages - {missing}))
+        self.assertEqual(['tools', 'other'], ROUTER['plan'](packages | {'', 'scripts'}))
+
     def test_programs_shares_api_when_load_and_store_run_together(self):
         load = '//packages/envoy/loadtest:cluster_test'
         store = '//packages/envoy/internal/dispatch/store:store_test'
@@ -171,6 +182,23 @@ class RoutingTest(unittest.TestCase):
         self.assert_parts(scripts=['//packages/envoy/scripts:smoke_test'],
                           other=['//packages/envoy/internal/dispatch/api/tests/delivery:envoy_gofmt_test',
                                  '//packages/envoy:go_vet_linux'])
+
+    def test_listener_runs_apart_from_scripts_and_dispatch(self):
+        listener = '//packages/envoy/cmd/listener:listener_multiprocess_state_test'
+        sibling = '//packages/envoy/cmd/listener-tools:test'
+        control = '//packages/envoy/cmd/listener:control_double_refusal_count'
+        script = '//packages/envoy/scripts:smoke_test'
+        bus = '//packages/envoy/internal/bus:bus_test'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(scripts=[script], programs=[DISPATCH, sibling], api=[listener], other=[bus, vet])
+        parts = ['scripts', 'programs', 'api', 'controls', 'other']
+        labels = [DISPATCH, listener, sibling, control, script, bus, vet]
+        self.assertEqual(ROUTER['divide'](labels, parts), {
+            'scripts': [script], 'programs': [DISPATCH, sibling], 'api': [listener], 'controls': [control],
+            'other': [bus, vet]})
+        for command in ('//packages/envoy/cmd/dispatch-seed:test', '//packages/envoy/cmd/cipherd:test'):
+            self.assertEqual(ROUTER['divide']([command, listener], parts)['programs'], [command, listener])
+        self.assert_parts(scripts=[script], programs=[DISPATCH, sibling], other=[bus])
 
     def test_dispatch_and_listener_share_work_with_existing_api_part(self):
         listener = '//packages/envoy/cmd/listener:listener_multiprocess_election_6_to_10_test'
@@ -541,13 +569,17 @@ class PackagePartsCommandTest(unittest.TestCase):
 
     def test_a_change_of_a_listener_with_controls_plans_a_part_for_them(self):
         listener, client, bus = 'packages/envoy/cmd/listener', 'packages/envoy-client', 'packages/envoy/internal/bus'
-        main = [f'{package}/BUILD.bazel' for package in (listener, client, bus, 'packages/envoy')]
+        dispatch = 'packages/envoy/cmd/dispatch'
+        main = [f'{package}/BUILD.bazel' for package in (listener, client, bus, dispatch, 'packages/envoy')]
         control = f'{listener}/faults/double_refusal_count.patch'
         controlled = [*main, control]
         for name, held, changed, want in (
             ('the listener has no control', main, [f'{listener}/1.go'], []),
             ('the change adds the first control', main, [control], ['controls', 'other']),
             ('the listener alone', controlled, [f'{listener}/2.go'], ['controls', 'other']),
+            ('both commands without controls', main, [f'{listener}/2.go', f'{dispatch}/2.go'], []),
+            ('both commands with controls', controlled, [f'{listener}/2.go', f'{dispatch}/2.go'],
+             ['dispatch', 'controls', 'other']),
             ('with the client and the bus', controlled, [f'{listener}/3.go', f'{client}/3.ts', f'{bus}/3.go'],
              ['tools', 'controls', 'other']),
             ('with the root too', controlled, [f'{listener}/4.go', f'{client}/4.ts', f'{bus}/4.go', '4.md'],
@@ -558,6 +590,13 @@ class PackagePartsCommandTest(unittest.TestCase):
             with self.subTest(name):
                 plan = self.command('plan', *self.merge_change(held, changed))
                 self.assertEqual(json.loads(plan or '[]'), want)
+
+    def test_dispatch_leaves_listener_controls_and_other_tests_apart(self):
+        control = '//packages/envoy/cmd/listener:control_first_seen_tomorrow'
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        sibling = '//packages/envoy/cmd/dispatch-seed:test'
+        groups = {'dispatch': [DISPATCH], 'controls': [control], 'other': [sibling, listener]}
+        self.assertEqual(ROUTER['divide'](selection(groups), list(groups)), groups)
 
     def test_each_control_of_the_listener_runs_in_one_part(self):
         listener = 'packages/envoy/cmd/listener'

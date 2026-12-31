@@ -79,6 +79,7 @@ type RouteDecl struct {
 	Sight       SightClassForAPI
 	OwnerRules  []store.OwnerRule
 	Description string
+	Describe    func(*Server) string
 	Handler     func(*Server, http.ResponseWriter, *http.Request)
 
 	VariesOnAsks bool
@@ -196,9 +197,17 @@ type RouteIndexEntry struct {
 	Description string   `json:"description"`
 }
 
-func SearchOwnWindowBudgetDescription() string {
-	return fmt.Sprintf("Until comments and documents have vector indexes of their own, a meaning search of the present, the related-item check's included, finds them by their words only: it takes the comments and documents its keyword arms keep in keyword order, each kind apart, and ranks each whose windows the reader may see, with every earlier one's of its kind, fit within its kind's budget - %d document windows, %d comment windows - with the cosine of its own nearest window the reader may see, and its hit names that window's block (block_id); the first of a kind that does not fit, and every later one of the same kind, ranks on its words alone and names none, whatever the offset and limit are, so a document that does not fit stops no comment's term. A window over a block the reader may not see counts for nothing.",
+func SearchOwnWindowBudgetDescription(lead string) string {
+	return lead + fmt.Sprintf(" Where it finds them by their words, it takes the comments and documents its keyword arms keep in keyword order, each kind apart, and ranks each whose windows the reader may see, with every earlier one's of its kind, fit within its kind's budget - %d document windows, %d comment windows - with the cosine of its own nearest window the reader may see, and its hit names that window's block (block_id); the first of a kind that does not fit, and every later one of the same kind, ranks on its words alone and names none, whatever the offset and limit are, so a document that does not fit stops no comment's term. A window over a block the reader may not see counts for nothing.",
 		searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows)
+}
+
+const SearchVectorArmsLead = "Where the server runs the meaning vector arms (DISPATCH_MEANING_VECTOR_ARMS on), a meaning search of the present finds comments and documents by meaning, a comment or a document that shares no word with the query among them, in each searched project, and names the block of the nearest window (block_id): it reads a small project's windows exactly, and a large project's through its meaning vector graph once that graph is read into the database's shared buffers. Where a large project's graph is not ready yet (after a server or database restart, or a rebuild of the graph), it finds that project's comments and documents by their words alone and marks the answer degraded: meaning_partial. With the arms off, a comment or a document must share a word with the query, its meaning can change its rank, and nothing is marked."
+
+const RelatedVectorArmsLead = "The related-item check finds comments and documents by their words alone."
+
+func SearchUnindexedSlotDescription(kind string) string {
+	return "A search of the present whose " + kind + " names only comments, documents or both waits for a meaning slot as any other search does where the server runs the meaning vector arms (DISPATCH_MEANING_VECTOR_ARMS on); with them off it takes a meaning slot only if one is free, and with none answers by keywords alone, unmarked unless a search index is still being built."
 }
 
 const BlockRangeAnchorDescription = "A comment may set anchor.block_range to a block ID, an exact range within that block, and the quote at that range. If the live document no longer holds that quote at that range in that block, the server refuses the comment with 409 ANCHOR_ORPHANED. "

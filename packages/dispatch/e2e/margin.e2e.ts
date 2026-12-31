@@ -139,6 +139,7 @@ test("the selection bar comments, suggests, and asks on marks that both users se
       "Suggest",
       "Ask",
       "Define",
+      "Quote reply q",
     ]);
     await barAction(alicePage, "Comment");
     const cancelledComposer = alicePage.getByRole("form", { name: "Comment composer" });
