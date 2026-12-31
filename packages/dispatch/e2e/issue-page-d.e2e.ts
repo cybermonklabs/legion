@@ -1293,7 +1293,7 @@ test("Back restores Open navigation when it was the only control focused @phone"
             } else {
               await opener.click();
             }
-            await drawer.getByRole("link", { exact: true, name: "Dispatch" }).click();
+            await drawer.getByRole("link", { name: /^Inbox/ }).click();
             await expect(page).toHaveURL((url) => url.pathname === "/");
             await inbox.expectFallback();
             await page.goBack();
