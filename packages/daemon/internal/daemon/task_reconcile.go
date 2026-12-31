@@ -365,7 +365,7 @@ type provenHold struct {
 // existingHoldOf reads, where key's record names no event that holds it (StopSeq 0), that event
 // from key's own Dispatch event log: a hold from before stop_seq existed, or a walk mark whose own
 // notice applied as a duplicate before the notice recorded its sequence. It is key's newest own stop
-// event (a move into a parked status from a status outside them, or the removal of the Legion label)
+// event (a move into a parked status from a status outside them, an explicit backlog, or the removal of the Legion label)
 // where key holds itself, else key's newest issue.stopped notice of the stop of the issue that holds
 // it, or one that names no source where that issue is of another project. A move between two parked
 // statuses is no stop event (Dispatch's stopCauseOf), so it never stands in for the park before it.
@@ -412,7 +412,7 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 				return provenHold{}, err
 			}
 			into := !intake.TaskIssueParked(prior)
-			holds = change.Parked && into || change.RemovedLabel
+			holds = change.Parked && (into || moved.ExplicitStop) || change.RemovedLabel
 			if into && moved.StatusChanged && (dispatch.Parked(moved.Status) || moved.Status == "triage") {
 				ownPark = max(ownPark, head.Seq)
 			}
@@ -1264,7 +1264,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		if err != nil {
 			return false, err
 		}
-		if current != nil && !workflow.ClosedHere(*current) {
+		if current != nil && !workflow.ClosedHere(*current) && !fact.ExplicitStop {
 			var parkEvent int64
 			if stopAt, parkEvent, err = q.parkProof(ctx, *current, &change, &fact); err != nil {
 				return false, err
@@ -1273,7 +1273,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				move = parkEvent
 			}
 		}
-		stop = current == nil || !workflow.ClosedHere(*current) && !workflow.ParkCarried(*current, fact)
+		stop = current == nil || !workflow.ClosedHere(*current) && (fact.ExplicitStop || !workflow.ParkCarried(*current, fact))
 	}
 	if stop {
 		if fact.ExplicitStop {
