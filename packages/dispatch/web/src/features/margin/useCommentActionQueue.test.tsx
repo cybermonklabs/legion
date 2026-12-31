@@ -176,7 +176,12 @@ test("a Retry of a stopped Resolve a day later sends nothing and says that the n
 });
 
 test.each([
-  { kind: "resolve", left: [], write: "resolveComment" },
+  {
+    kind: "resolve",
+    left: [],
+    name: "a Resolve of a suggestion somebody else decided leaves no notice",
+    write: "resolveComment",
+  },
   {
     kind: "accept",
     left: [
@@ -187,10 +192,11 @@ test.each([
         retryable: false,
       },
     ],
+    name: "an Accept of a suggestion somebody else decided keeps its notice",
     write: "acceptComment",
   },
 ] as const)(
-  "a $kind of a suggestion somebody else decided leaves $left.length notices, and the Resolve pressed on another thread meanwhile is sent",
+  "$name, and the Resolve pressed on another thread meanwhile is sent",
   async ({ kind, left, write }) => {
     const client = new DispatchQueryClient();
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });

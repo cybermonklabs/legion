@@ -124,6 +124,7 @@ export function useCommentActionQueue<TContext = undefined>({
     label: ({ kind }) => ACTION_LABELS[kind],
     holds,
     request: ({ id, kind }) => commentStateRequest(id, REQUESTED_STATES[kind]),
+    stored: false,
     target: () => undefined,
     write: submitCommentAction,
     onError: (error, input, context) => {
