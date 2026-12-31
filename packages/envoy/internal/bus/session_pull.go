@@ -285,7 +285,7 @@ func (p *SessionPull) restartRead(ctx context.Context, start SessionConsumerStar
 func (p *SessionPull) readQueued(ctx context.Context) error {
 	bounded, cancel := context.WithTimeout(ctx, flushWait)
 	defer cancel()
-	if err := p.watch.conn.FlushWithContext(bounded); err != nil {
+	if err := flushUnder(bounded, p.watch.conn); err != nil {
 		return fmt.Errorf("bus: the pull of consumer %q could not read what reached its connection before its adoption: %w", p.name, err)
 	}
 	tick := time.NewTicker(sessionPullDrainPoll)
@@ -404,14 +404,14 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 	}
 	p.sub = inbox
 	if !s.trackPull(p) {
-		_ = p.sub.Unsubscribe()
+		p.stopWithinLockWait()
 		return nil, fmt.Errorf("%w: consumer %q", ErrSessionPullStopped, name)
 	}
 	if p.deferred {
 		flushCtx, cancel := context.WithTimeout(ctx, flushWait)
 		defer cancel()
-		if err := conn.FlushWithContext(flushCtx); err != nil {
-			p.Stop()
+		if err := flushUnder(flushCtx, conn); err != nil {
+			p.stopWithinLockWait()
 			return nil, fmt.Errorf("bus: the server did not confirm the inbox subscription of the pull of consumer %q: %w", name, err)
 		}
 		return p, nil
@@ -425,6 +425,9 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 
 func (p *SessionPull) receive(msg *nats.Msg) {
 	defer p.handled.Add(1)
+	if p.stopped.Load() {
+		return
+	}
 	status, _ := pullStatus(msg)
 	if status == "" {
 		if _, own := p.own.Of(msg); !own {
@@ -908,6 +911,30 @@ func (p *SessionPull) Stop() {
 	}
 }
 
+func (p *SessionPull) stopWithinLockWait() {
+	p.stopped.Store(true)
+	p.consumers.forgetPull(p)
+	endPullSubscriptions([]*SessionPull{p})
+}
+
+func endPullSubscriptions(pulls []*SessionPull) {
+	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
+	defer cancel()
+	readWithin(ctx, func() struct{} {
+		conns := map[*nats.Conn]bool{}
+		for _, p := range pulls {
+			_ = p.sub.Unsubscribe()
+			conns[p.watch.conn] = true
+		}
+		for conn := range conns {
+			if conn.IsConnected() {
+				_ = conn.FlushTimeout(sessionPullStopFlush)
+			}
+		}
+		return struct{}{}
+	})
+}
+
 const sessionPullStopFlush = 2 * time.Second
 
 func (p *SessionPull) HeardServer() (time.Duration, bool) {
@@ -1140,9 +1167,12 @@ func (s *SessionConsumers) forgetPull(p *SessionPull) {
 }
 
 // StopPulls stops each pull of the consumers that was neither stopped nor detached (Pull,
-// SessionPull.Stop, SessionPull.Detach), and answers how many it stopped: each ends its inbox
-// subscription, so no delivery reaches it, and sends no more pull requests. Each Pull after it
-// fails with ErrSessionPullStopped until AllowPulls. Nil consumers hold no pulls.
+// SessionPull.Stop, SessionPull.Detach), and answers how many it stopped: none takes a delivery
+// that reaches it after that or sends another pull request, and each ends its inbox subscription.
+// StopPulls waits ConnLockWait for those ends; an end that nats.go's connection lock still holds
+// back then, as a reconnect attempt does, or whose flush a link that nats.go still counts as
+// connected leaves unanswered, completes without it. Each Pull after it fails with
+// ErrSessionPullStopped until AllowPulls. Nil consumers hold no pulls.
 func (s *SessionConsumers) StopPulls() int {
 	if s == nil {
 		return 0
@@ -1151,18 +1181,13 @@ func (s *SessionConsumers) StopPulls() int {
 	pulls := s.pulls
 	s.pulls, s.pullsStopped = nil, true
 	s.pendingMu.Unlock()
-	conns := map[*nats.Conn]bool{}
+	stopped := make([]*SessionPull, 0, len(pulls))
 	for p := range pulls {
 		p.stopped.Store(true)
-		_ = p.sub.Unsubscribe()
-		conns[p.watch.conn] = true
+		stopped = append(stopped, p)
 	}
-	for conn := range conns {
-		if conn.IsConnected() {
-			_ = conn.FlushTimeout(sessionPullStopFlush)
-		}
-	}
-	return len(pulls)
+	endPullSubscriptions(stopped)
+	return len(stopped)
 }
 
 // AllowPulls lets Pull start pulls again after StopPulls.
