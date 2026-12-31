@@ -159,10 +159,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Outside that output, it leaves out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
   A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.
   It prints how many it left out on each schema.
-  Until [#18250](https://github.com/cybermonklabs/legion/pull/18250) compares the records it leaves out, it refuses a test that fails on both schemas with any record left out.
+  It refuses a test that fails on both schemas with any record left out, and the refusal prints each such record in full.
   The replay compares no passing test's log output, and its oracle is the test's own assertions, so a logger record that the test prints itself, indented, is compared.
   It refuses any other line, even one that is the same on both schemas.
-  A database name that the run's test process drew matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as the whole of a double-quoted identifier.
+  The replay overlays the previous daemon's `testdb.RandomName` so that it appends each database name it draws to a file that the replay creates for that run, and no line that a test writes adds a name.
+  Such a name matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as the whole of a double-quoted identifier.
   Any other difference, such as a port, a time in a line the test writes, or a blank line, refuses.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1247,6 +1248,53 @@ func TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites(t *testing.T) {
 		if got := suite.cases["p/TestOldRead"].clone; got != want {
 			t.Errorf("clone after %q = %v, want %v", line, got, want)
 		}
+	}
+}
+
+// TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites reads the file that rollbackReplayDatabase
+// appends to. Each line must be one name that testdb.RandomName draws; any other content, a last
+// line without its newline, or a missing file stops the replay.
+func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, contents string
+		want           []string
+		wantError      bool
+	}{
+		{name: "no name", contents: ""},
+		{name: "two names", contents: "outbox_0123456789abcdef\nlegion_store_test_fedcba9876543210\n", want: []string{"outbox_0123456789abcdef", "legion_store_test_fedcba9876543210"}},
+		{name: "a name without its newline", contents: "outbox_0123456789abcdef\nlegion_store_test_fedcba9876543210", wantError: true},
+		{name: "a line that is not a name", contents: "outbox_0123456789abcdef\nrollback replay database outbox_0123456789abcdef\n", wantError: true},
+		{name: "a suffix in upper case", contents: "outbox_0123456789ABCDEF\n", wantError: true},
+		{name: "a suffix one digit short", contents: "outbox_0123456789abcde\n", wantError: true},
+		{name: "an empty line", contents: "\n", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-"))
+			if err := os.WriteFile(path, []byte(tc.contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			databases := map[string]bool{}
+			err := readReplayDatabases(path, databases)
+			if tc.wantError {
+				if err == nil {
+					t.Errorf("readReplayDatabases(%q) = nil with %v, want an error", tc.contents, databases)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := slices.Sorted(maps.Keys(databases))
+			want := slices.Sorted(slices.Values(tc.want))
+			if !slices.Equal(got, want) {
+				t.Errorf("names = %v, want %v", got, want)
+			}
+		})
+	}
+	if err := readReplayDatabases(filepath.Join(dir, "missing"), map[string]bool{}); err == nil {
+		t.Error("readReplayDatabases read a file that does not exist")
 	}
 }
 
