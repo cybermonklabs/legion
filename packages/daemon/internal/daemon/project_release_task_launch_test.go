@@ -40,8 +40,8 @@ func TestAProjectReleaseCutsShortAClaimLaunchingIntoItsTask(t *testing.T) {
 		t.Errorf("the release's line of the claim of %s, whose launch into its task it cut short, is %+v, want the session %q, ended project_release, which the boot starts",
 			issue.name, line, before.Session)
 	}
-	state, _, _, marked := rig.storedReleaseClaim(token)
-	if state != string(supervise.StateQueued) || !marked {
-		t.Errorf("the claim of %s is stored %s with the release mark %t, want it queued with the project release's mark", issue.name, state, marked)
-	}
+	idleRigEventually(t, "the finish starting the claim of "+issue.name+" again, its release mark cleared", func() bool {
+		state, _, _, marked := rig.storedReleaseClaim(token)
+		return state != string(supervise.StateQueued) && !marked
+	})
 }

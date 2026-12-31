@@ -90,6 +90,7 @@ type projectReleaser struct {
 	now                func() time.Time
 	boundClock         clock.Clock
 	settleOnBoundClock bool
+	atFinish           func(context.Context)
 	log                *slog.Logger
 
 	mu  sync.Mutex
@@ -112,6 +113,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		r.now = r.boundClock.Now
 		r.settleOnBoundClock = timing.settleOnBoundClock
 	}
+	r.atFinish = timing.atFinish
 	if reread := s.plan.releaseTiming.reread; reread > 0 {
 		r.reread = reread
 	}
@@ -133,6 +135,9 @@ type projectReleaseTiming struct {
 	settleOnBoundClock bool
 	reread             time.Duration
 	poll               time.Duration
+	// atFinish stands for an operator who stops the daemon the moment the release finishes: the
+	// finish waits in it, and a daemon that stops meanwhile ends no hold.
+	atFinish func(context.Context)
 }
 
 func (r *projectReleaser) wallBound(at time.Time) time.Time {
@@ -212,8 +217,9 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		return api.ProjectReleaseResponse{}, false, err
 	}
 	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, heldRefused: newRefusals()}
+	r.mark.recorded(release.ID)
 	r.run = run
-	r.log.Info("project release: recorded; the daemon starts nothing of the project until its next boot",
+	r.log.Info("project release: recorded; the daemon starts nothing of the project until the release finishes",
 		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
 		"claims", len(stop))
 	go r.release(run)
@@ -440,13 +446,15 @@ func (r *projectReleaser) writeFinish(ctx context.Context, run *releaseRun, resu
 		err := r.store.FinishProjectRelease(ctx, run.id, result, at)
 		switch {
 		case err == nil:
-			r.log.Info("project release: finished; the daemon's next boot starts each claim it stopped", "release", run.id)
+			r.log.Info("project release: finished", "release", run.id)
+			r.completed(ctx, run.id)
 			return
 		case ctx.Err() != nil:
 			return
 		case errors.Is(err, store.ErrNoUnfinishedProjectRelease):
-			r.log.Error("project release: record the release finished; the store holds no unfinished release of its id, so the finish is not written again",
+			r.log.Warn("project release: record the release finished; the store already holds its finish, from a write whose answer was lost",
 				"release", run.id, "error", err)
+			r.completed(ctx, run.id)
 			return
 		}
 		r.log.Error("project release: record the release finished; writing it again", "release", run.id, "retryIn", wait.String(), "error", err)
@@ -454,6 +462,23 @@ func (r *projectReleaser) writeFinish(ctx context.Context, run *releaseRun, resu
 			return
 		}
 		wait = min(2*wait, projectReleaseRetryMax)
+	}
+}
+
+// completed ends the pause of release id once its finish is stored, and lets the starts it held
+// go without waiting for a boot.
+func (r *projectReleaser) completed(ctx context.Context, id int64) {
+	if r.atFinish != nil {
+		if r.atFinish(ctx); ctx.Err() != nil {
+			return
+		}
+	}
+	if !r.mark.complete(id) {
+		return
+	}
+	r.log.Info("project release: its pause ended; the starts it held go now", "release", id)
+	if r.taskWorkflow != nil {
+		r.taskWorkflow.releaseEnded(ctx, true)
 	}
 }
 
