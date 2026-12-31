@@ -27,9 +27,7 @@ func (c *Client) CapturesNow(ctx context.Context, subject string) (bool, error) 
 
 func (c *Client) PublishTakesJetStream(ctx context.Context, topic string) bool {
 	jetStream := c.publishTakesJetStream(ctx, topic)
-	if c != nil && c.afterPublishTransport != nil {
-		c.afterPublishTransport(topic, jetStream)
-	}
+	c.afterPublishTransportForTest(topic, jetStream)
 	return jetStream
 }
 
