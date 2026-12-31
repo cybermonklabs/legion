@@ -85,5 +85,5 @@ func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string
 
 var revisionQuietEvents = []string{
 	"ask.%", "comment.%", "message.%", "thread.%", "subscription.%", "user\\_%", "handoff.%",
-	"decision.kept", "issue.claimed", "issue.released", "issue.role_holders_changed", "role.undelivered",
+	"decision.kept", "issue.claimed", "issue.released", "issue.role_failed", "issue.role_holders_changed", "role.undelivered",
 }
