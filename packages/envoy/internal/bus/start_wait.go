@@ -396,13 +396,9 @@ func sendRead[T any](waiting context.Context, answers chan<- sentRead[T], over <
 					return none, context.Cause(waiting)
 				}
 				run = startBounded(read)
-				select {
-				case got = <-run.answers:
-					run = nil
-					return got.value, got.err
-				case <-waiting.Done():
-					return none, context.Cause(waiting)
-				}
+				got = <-run.answers
+				run = nil
+				return got.value, got.err
 			})
 			if run == nil {
 				got.value, got.err = value, err
