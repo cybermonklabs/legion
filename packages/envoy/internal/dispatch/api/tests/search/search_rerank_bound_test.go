@@ -45,7 +45,7 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 	listed := func(marker, indent string) string {
 		return marker + strings.ReplaceAll(strings.TrimSuffix(ask, "\n"), "\n", "\n"+indent) + "\n"
 	}
-	bulleted, numbered := listed("- ", "  "), listed("> 1. ", ">    ")
+	bulleted, numbered, footnoted := listed("- ", "  "), listed("> 1. ", ">    "), listed("[^case]: ", "    ")
 	inQuestion := func(block string) int { return bound - 200 - strings.IndexByte(block, '\n') }
 	askParts, planParts := []string{asked, "urgency"}, []string{"needs", "dispatch", "gravelpit"}
 	documents := []struct {
@@ -58,6 +58,7 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 		{name: "past-a-quoted-opening.txt", block: quoting, opensAt: inQuestion(quoting), parts: askParts},
 		{name: "in-a-list-item.txt", block: bulleted, opensAt: inQuestion(bulleted), parts: askParts},
 		{name: "in-a-quoted-numbered-item.txt", block: numbered, opensAt: inQuestion(numbered), parts: askParts},
+		{name: "in-a-footnote.txt", block: footnoted, opensAt: inQuestion(footnoted), parts: askParts},
 		{name: "in-attributes.txt", block: ask, opensAt: bound - 200, parts: []string{"urgency"}},
 		{name: "after-end.txt", block: ask, opensAt: bound - 50 - len(ask), parts: askParts},
 		{name: "in-plan-attributes.txt", block: plan, opensAt: bound - 240, parts: planParts},
