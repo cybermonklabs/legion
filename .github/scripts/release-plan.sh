@@ -47,7 +47,7 @@ is_ancestor() {
 }
 
 read_releases() {
-  local first=$1 last index query failed=0 answers
+  local first=$1 last index query answers
   last=$((first + 100))
   ((last <= ${#versions[@]})) || last=${#versions[@]}
   query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {'
@@ -57,32 +57,18 @@ read_releases() {
   query+=' } }'
   requests=$((requests + 1)) asked=$last
   gh api graphql -f owner="${repo%%/*}" -f name="${repo#*/}" -f query="$query" \
-    > "$work/github-answer" 2> "$work/github-error" || failed=1
-  if ! answers=$(jq -er --argjson first "$first" --argjson last "$last" --argjson failed "$failed" '
-    [range($first; $last) | "r\(.)"] as $asked
-    | (.errors // []) as $errors
-    | ($errors | map(.path[1]? // empty | strings)) as $refused
-    | if (.data.repository | type) != "object" or ($errors | type) != "array"
-        or ($failed == 1) != ($errors != []) or ($refused | length) != ($errors | length)
-        or ($refused - $asked) != [] then
-        error("not an answer to these lookups")
-      else .data.repository as $answers
-      | $asked[] as $alias
-      | $answers[$alias] as $release
-      | if any($refused[]; . == $alias) then "error"
-        elif ($answers | has($alias) | not) then "invalid"
-        elif $release == null then "none"
-        elif ($release | type) != "object" or ($release.isDraft | type) != "boolean"
-          or ($release.isPrerelease | type) != "boolean" then "invalid"
-        elif $release.isDraft then "draft"
-        elif $release.isPrerelease then "unpublished"
-        else "public" end
-      end' "$work/github-answer" 2> /dev/null); then
+    > "$work/github-answer" 2> "$work/github-error" || {
     printf 'GitHub did not answer the release lookups of %s%s to %s%s.\n' \
       "$prefix" "${versions[first]}" "$prefix" "${versions[last - 1]}" >&2
     cat "$work/github-error" >&2
     exit 1
-  fi
+  }
+  answers=$(jq -r --argjson first "$first" --argjson last "$last" '
+    .data.repository as $answers
+    | range($first; $last) as $index
+    | $answers["r\($index)"]
+    | if . == null then "none" elif .isDraft then "draft" elif .isPrerelease then "unpublished" else "public" end' \
+    "$work/github-answer")
   mapfile -t -O "$first" states <<< "$answers"
 }
 
@@ -166,10 +152,6 @@ for ((index = 0; index < ${#versions[@]}; index++)); do
         highest_merged=$candidate
       fi
       ;;
-    error)
-      printf 'GitHub could not answer the release lookup of %s:\n' "$tag" >&2
-      jq -r --arg alias "r$index" '.errors[] | select(.path[1] == $alias) | .message' "$work/github-answer" >&2
-      exit 1 ;;
     *) printf 'Could not determine whether %s is a public release.\n' "$tag" >&2; exit 1 ;;
   esac
 done

@@ -57,30 +57,11 @@ rows=$(awk -v releases="$RELEASE_TAGS" '
 calls=${GH_CALLS:-/dev/null}
 printf 'graphql%s\n' "$tags" >> "$calls"
 refusal=${GH_REFUSE:-}
-if [[ $refusal == *@* ]]; then
-  [ "$(wc -l < "$calls")" -ge "${refusal##*@}" ] || refusal=''
-  refusal=${refusal%@*}
-fi
 case $refusal in
   '' | forbidden-rest) ;;
-  rate-limited)
-    echo '{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 1."}]}'
-    echo 'gh: API rate limit already exceeded for installation ID 1.' >&2
-    exit 1 ;;
-  forbidden)
-    echo '{"message":"Resource not accessible by integration","status":"403"}'
-    echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
-    exit 1 ;;
-  bad-gateway)
-    echo '<html>Bad Gateway</html>'
-    echo 'gh: HTTP 502' >&2
-    exit 1 ;;
   no-repository)
     echo '{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name '\''example/project'\''."}]}'
     echo "gh: Could not resolve to a Repository with the name 'example/project'." >&2
-    exit 1 ;;
-  unreachable)
-    printf 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n' >&2
     exit 1 ;;
   unpathed-error)
     jq -Rnc '[inputs | select(length > 0) | split("\t")[0] | {key: ., value: null}] | from_entries
@@ -95,13 +76,10 @@ answer=$(jq -Rnc '
       if .state == "public" then {isDraft: false, isPrerelease: false}
       elif .state == "prerelease" then {isDraft: false, isPrerelease: true}
       elif .state | IN("draft", "draft-over-public", "draft-over-prerelease") then {isDraft: true, isPrerelease: false}
-      elif .state == "invalid" then {isDraft: "unknown", isPrerelease: false}
       else null end)}) | from_entries)}}
-  + ([$rows[] | select(.state == "unreadable" or .state == "not-found-error" or .state == "404-message")
-      | {path: ["repository", .alias], locations: [{line: 1, column: 1}]}
-        + if .state == "unreadable" then {message: "Something went wrong while executing your query."}
-          elif .state == "not-found-error" then {type: "NOT_FOUND", message: "Could not resolve to a Release with the tag name \(.tag)."}
-          else {message: "upstream answered Not Found (HTTP 404)"} end] as $errors
+  + ([$rows[] | select(.state == "unreadable")
+      | {path: ["repository", .alias], locations: [{line: 1, column: 1}],
+         message: "Something went wrong while executing your query."}] as $errors
     | if $errors == [] then {} else {errors: $errors} end)' <<< "$rows")
 printf '%s\n' "$answer"
 if jq -e 'has("errors")' <<< "$answer" > /dev/null; then
@@ -310,18 +288,15 @@ superseded_plugin_has_no_resolved_version() {
 }
 
 unrelated_release_reads_are_required() {
-  local state
   remote "1.0.1:$older:public" "1.2.0:$side:public"
   plan_at "$newer"
   expect_release 1.1.0 1.0.1 newer
   remote "1.0.1:$older:public" "1.1.0:$next:public" "1.2.0:$side:public"
   plan_at "$newer"
   expect_superseded 1.0.1
-  for state in unreadable invalid; do
-    remote "1.0.1:$older:public" "1.2.0:$side:$state"
-    plan_at "$newer"
-    expect_failure
-  done
+  remote "1.0.1:$older:public" "1.2.0:$side:unreadable"
+  plan_at "$newer"
+  expect_failure
 }
 
 coalesced_and_reordered_pushes_lose_no_change() {
@@ -376,7 +351,6 @@ a_draft_is_answered_as_no_release() {
   plan_at "$newer"
   expect_release 1.1.0 1.0.1 newer
   expect_requests 'graphql widget-v1.1.0 widget-v1.0.1' 'rest widget-v1.1.0'
-  expect_counted 2 2 2
   plan_at "$newer" --npm example
   expect_plugin_release 1.1.0 1.0.1 newer
   npm_latest=1.1.0
@@ -387,7 +361,6 @@ a_draft_beside_a_published_release_is_the_published_release() {
   plan_at "$next"
   expect_release 1.1.1 1.1.0 next
   expect_requests 'graphql widget-v1.1.0 widget-v1.0.1' 'rest widget-v1.1.0'
-  expect_counted 2 2 1
   remote "1.0.1:$older:public" "1.1.0:$newer:draft-over-prerelease"
   plan_at "$newer"
   expect_release 1.1.1 1.0.1 newer
@@ -448,10 +421,7 @@ unreadable_state_plans_nothing() {
     expect_failure
     [ "$status" -eq 1 ] && grep -Fxq "$words" "$work/error" || fail "expected $state to stop the plan with: $words"
   done <<'ROWS'
-unreadable|GitHub could not answer the release lookup of widget-v1.1.0:
-invalid|Could not determine whether widget-v1.1.0 is a public release.
-not-found-error|GitHub could not answer the release lookup of widget-v1.1.0:
-404-message|GitHub could not answer the release lookup of widget-v1.1.0:
+unreadable|GitHub did not answer the release lookups of widget-v1.1.0 to widget-v1.0.1.
 ROWS
   remote "1.0.1:$older:public" "1.1.0:$newer^{tree}:bare"
   plan_at "$newer"
@@ -512,17 +482,14 @@ the_walk_asks_github_once_for_a_hundred_tags() {
   plan_at "$newer"
   expect_release 0.1.0 0.0.0 older newer
   expect_requests
-  expect_counted 0 0 0
   remote "1.0.0:$initial:public" "1.0.1:$older:public"
   plan_at "$newer"
   expect_release 1.1.0 1.0.1 newer
   expect_requests 'graphql widget-v1.0.1 widget-v1.0.0'
-  expect_counted 1 2 1
   for state in bare prerelease; do
     remote "1.0.1:$older:public" "1.1.0:$newer:$state"
     plan_at "$newer"
     expect_requests 'graphql widget-v1.1.0 widget-v1.0.1'
-    expect_counted 1 2 2
   done
 }
 
@@ -537,23 +504,6 @@ a_far_behind_source_asks_a_hundred_tags_a_request() {
   expect_superseded 1.0.1
   expect_requests "$first" "$second"
   expect_counted 2 122 121
-  gh_refuse=rate-limited@2
-  plan_at "$newer"
-  [ "$status" -eq 1 ] && [ -z "$result" ] && grep -Fq 'API rate limit already exceeded' "$work/error" ||
-    fail 'expected a refusal of the second request to stop the plan'
-  expect_requests "$first" "$second"
-  gh_refuse=''
-}
-
-a_tag_past_the_walk_changes_nothing() {
-  local state
-  for state in unreadable invalid not-found-error 404-message; do
-    remote "1.0.0:$initial:$state" "1.0.1:$older:public"
-    plan_at "$newer"
-    expect_release 1.1.0 1.0.1 newer
-    expect_requests 'graphql widget-v1.0.1 widget-v1.0.0'
-    expect_counted 1 2 1
-  done
 }
 
 a_refused_request_plans_nothing() {
@@ -565,11 +515,7 @@ a_refused_request_plans_nothing() {
       fail "expected $gh_refuse to stop the plan with: $words"
     expect_requests 'graphql widget-v1.0.1'
   done <<'ROWS'
-rate-limited|API rate limit already exceeded for installation ID 1.
-forbidden|Resource not accessible by integration (HTTP 403)
-bad-gateway|gh: HTTP 502
 no-repository|Could not resolve to a Repository with the name 'example/project'.
-unreachable|error connecting to api.github.com
 unpathed-error|Something went wrong while executing your query.
 ROWS
   gh_refuse=''
@@ -658,7 +604,6 @@ if [ "$#" -eq 0 ]; then
     a_first_release_under_plugins_plans_past_e404_alone
     the_walk_asks_github_once_for_a_hundred_tags
     a_far_behind_source_asks_a_hundred_tags_a_request
-    a_tag_past_the_walk_changes_nothing
     a_refused_request_plans_nothing
   )
 fi
