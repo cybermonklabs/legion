@@ -273,6 +273,10 @@ func CheckStatesHooksAfterComputeForTest(v *CheckStatesHooks) *func(issue string
 	return &v.AfterCompute
 }
 
+func CheckStatesHooksAfterJoinedForTest(v *CheckStatesHooks) *func(issue string, err error) error {
+	return &v.AfterJoined
+}
+
 type CheckStatesHooksForTest = CheckStatesHooks
 
 type CheckStatesScheduleFieldsForTest struct {

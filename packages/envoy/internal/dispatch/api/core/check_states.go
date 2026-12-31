@@ -21,10 +21,11 @@ type CheckStatesSchedule struct {
 }
 
 type CheckStatesHooks struct {
-	AfterMarks   func(issue string)          `json:"-" dispatch:"private"`
-	AfterCompute func(issue string)          `json:"-" dispatch:"private"`
-	AfterPart    func(issue string)          `json:"-" dispatch:"private"`
-	Waiting      func(at time.Time, ok bool) `json:"-" dispatch:"private"`
+	AfterMarks   func(issue string)                  `json:"-" dispatch:"private"`
+	AfterCompute func(issue string)                  `json:"-" dispatch:"private"`
+	AfterJoined  func(issue string, err error) error `json:"-" dispatch:"private"`
+	AfterPart    func(issue string)                  `json:"-" dispatch:"private"`
+	Waiting      func(at time.Time, ok bool)         `json:"-" dispatch:"private"`
 }
 
 type CheckStateSubject struct {

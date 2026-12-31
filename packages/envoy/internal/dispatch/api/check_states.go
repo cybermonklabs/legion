@@ -442,6 +442,9 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		}
 		if c.taskGate != nil && len(marks) != 0 {
 			err := c.taskGate.settleJoinedTaskMerges(ctx, issue)
+			if c.hooks.AfterJoined != nil {
+				err = c.hooks.AfterJoined(issue, err)
+			}
 			switch {
 			case errors.Is(err, core.ErrReportStale):
 				computed.recheckJoined = true
@@ -1365,7 +1368,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			issue, delay.Seconds(), failures+1); err != nil {
 			return settled, fmt.Errorf("leave a mark of %s to retry its evidence reads: %w", issue, err)
 		}
-	} else if len(computed.baseWaits) != 0 {
+	}
+	if len(computed.baseWaits) != 0 {
 		parked, err := c.park(ctx, tx, issue, failures, computed.baseWaits)
 		if err != nil {
 			return settled, err

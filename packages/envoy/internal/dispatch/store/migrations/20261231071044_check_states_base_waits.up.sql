@@ -9,7 +9,7 @@
 -- Each insert or update of a repository's default_branch or base_sha, one that changes nothing
 -- included, wakes the marks that wait on it (check_states_base_moved): the wake drops their rows and
 -- makes each mark due at the first time of its chain still ahead, with the failures the backoff
--- would have counted there, so the next read never comes sooner than the backoff would have made it.
+-- would have counted there, so a wake never makes the mark due sooner than the backoff would have.
 -- The settler calls check_states_wake_base_wait itself after it commits a wait, if the base it read
 -- moved before the wait was stored.
 --

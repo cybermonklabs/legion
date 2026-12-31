@@ -21,17 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// heldCount is what one path of a held task-head return costs: the GitHub requests of the
-// settler's client, charged (every answer but 304) and in total (304 answers included), the calls
-// to the conflict worker, and join's decision at the end.
 type heldCount struct {
 	charged, total, worker int
 	decision               string
 }
 
-// heldMainRequests is what each path cost on main 8e7b3e53c66a0a7f7a26d5f277467887ba3f6010, measured
-// with this file: a held return read GitHub's branch head again on each step of the settler's
-// backoff.
 var heldMainRequests = map[string]heldCount{
 	"base_push_after_5s":           {charged: 3, total: 5, worker: 2, decision: "pass"},
 	"base_push_after_20m":          {charged: 3, total: 10, worker: 2, decision: "pass"},
@@ -75,45 +69,81 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 }
 
 // TestAHeldReturnWaitsForTheBaseWrite holds the return (case 9b) and requires that it reads
-// GitHub's branch head again only after a write of the recorded base or at the backstop.
+// GitHub's branch head again only after a write of the recorded base or at the backstop, and that a
+// write makes it read again by the backoff step at which main would have read.
 //
 //   - nothing_moves: in three hours with no write of the base, and with the issue owed again for
-//     another reason after two minutes, the settler reads the branch head once when the head
-//     moves, and then at most once an hour (the backstop, CheckStatesSchedule.HeldBackstop).
+//     another reason after two minutes, the settler reads the branch head when the head moves, and
+//     then at the backstop (CheckStatesSchedule.HeldBackstop): each read comes an hour to an hour
+//     and ten minutes (an hour and a backoff step) after the one before, and the last one less than
+//     an hour and ten minutes before the end.
 //   - base_push_returns: the head is an own commit after the merge, so the return is due once the
 //     record catches up. The base write five minutes later makes the next settle read again and
 //     send join's delivery back, within the backoff step that main would have read at.
+//   - recheck_while_held: the same, with the base write after 10 seconds, and the settle that holds
+//     the return also finds a joined decision stale (core.ErrReportStale), so it leaves a mark that
+//     is due at once. The branch head is not read again before the base write.
+//   - same_base_after_revert: GitHub's head of main goes back to the recorded base with no event,
+//     and the window reconcile then writes that same base, a write that owes the issue nothing
+//     (check_states_owe_merge_basis). The write alone (the trigger check_states_base_moved) makes the
+//     settler read again by main's backoff step and send join's delivery back.
+//   - base_write_before_the_wait_is_stored: the base moves after the settle read GitHub's head and
+//     before it stored its wait (CheckStatesHooks.AfterCompute), so the trigger finds no wait to
+//     wake. The settler's own check after its commit makes it read again by main's first backoff
+//     step and send join's delivery back.
 func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("nothing_moves", func(t *testing.T) {
 		t.Parallel()
 		run := newHeldRun(t, heldPath{name: "nothing_moves", events: []heldEvent{{2 * time.Minute, heldOwe}}})
-		run.until(t, 3*time.Hour)
+		horizon, backstop := 3*time.Hour, time.Hour+10*time.Minute
+		run.until(t, horizon)
 		reads := run.github.branchReads()
 		if len(reads) == 0 || reads[0] > time.Minute {
 			t.Fatalf("the branch head was read at %v; want a read when the head moved", reads)
 		}
 		for index := 1; index < len(reads); index++ {
-			if reads[index]-reads[index-1] < time.Hour {
-				t.Fatalf("with nothing moved the branch head was read at %v: two reads less than an hour apart", reads)
+			if gap := reads[index] - reads[index-1]; gap < time.Hour || gap > backstop {
+				t.Fatalf("with nothing moved the branch head was read at %v: two reads %v apart, want an hour to %v", reads, gap, backstop)
 			}
+		}
+		if last := reads[len(reads)-1]; horizon-last >= backstop {
+			t.Fatalf("with nothing moved the branch head was read at %v: none in the last %v, want the backstop's read", reads, horizon-last)
 		}
 		if decision := run.r.Decision(t); decision != "pass" {
 			t.Fatalf("join's receipt is %q after three held hours; want pass", decision)
 		}
 	})
-	t.Run("base_push_returns", func(t *testing.T) {
-		t.Parallel()
-		run := newHeldRun(t, heldPath{name: "base_push_returns", ownCommit: true, events: []heldEvent{{5 * time.Minute, heldBasePush(1)}}})
-		run.until(t, 10*time.Minute)
-		reads := run.github.branchReads()
-		if len(reads) < 2 || reads[1] < 5*time.Minute || reads[1] > 7*time.Minute+35*time.Second {
-			t.Fatalf("the branch head was read at %v; want a read when the head moved and the next one after the base write at 5m, by main's backoff step at 7m30s", reads)
-		}
-		if decision := run.r.Decision(t); decision != "stale" {
-			t.Fatalf("join's receipt is %q ten minutes after the head moved and five after the base write; want stale", decision)
-		}
-	})
+	for _, held := range []struct {
+		path               heldPath
+		horizon, after, by time.Duration
+	}{
+		{heldPath{name: "base_push_returns", ownCommit: true, events: []heldEvent{{5 * time.Minute, heldBasePush(1)}}},
+			10 * time.Minute, 5 * time.Minute, 7*time.Minute + 35*time.Second},
+		{heldPath{name: "recheck_while_held", ownCommit: true, rechecks: 1, events: []heldEvent{{10 * time.Second, heldBasePush(1)}}},
+			time.Minute, 10 * time.Second, 35 * time.Second},
+		{heldPath{name: "same_base_after_revert", events: []heldEvent{{3 * time.Minute, heldTip(0)}, {5 * time.Minute, heldReconcile}}},
+			10 * time.Minute, 5 * time.Minute, 7*time.Minute + 35*time.Second},
+		{heldPath{name: "base_write_before_the_wait_is_stored", ownCommit: true, whileHeld: heldBasePush(1)},
+			2 * time.Minute, 0, 35 * time.Second},
+	} {
+		t.Run(held.path.name, func(t *testing.T) {
+			t.Parallel()
+			run := newHeldRun(t, held.path)
+			run.until(t, held.horizon)
+			if run.rechecks != held.path.rechecks || held.path.whileHeld != nil && !run.wroteWhileHeld {
+				t.Fatalf("the joined settle was answered stale %d times (want %d), and the base write while held made: %t",
+					run.rechecks, held.path.rechecks, run.wroteWhileHeld)
+			}
+			reads := run.github.branchReads()
+			if len(reads) < 2 || reads[1] < held.after || reads[1] > held.by {
+				t.Fatalf("the branch head was read at %v; want a read when the head moved and the next one from %v to %v", reads, held.after, held.by)
+			}
+			if decision := run.r.Decision(t); decision != "stale" {
+				t.Fatalf("join's receipt is %q at %v; want stale", decision, held.horizon)
+			}
+		})
+	}
 }
 
 type heldPath struct {
@@ -121,6 +151,8 @@ type heldPath struct {
 	ownCommit bool
 	failFor   time.Duration
 	events    []heldEvent
+	rechecks  int
+	whileHeld func(t *testing.T, run *heldRun)
 }
 
 type heldEvent struct {
@@ -145,25 +177,20 @@ func heldPaths() []heldPath {
 	}
 }
 
-// heldBasePush is the push event of main at mains[n]: Dispatch records it as the base.
 func heldBasePush(n int) func(t *testing.T, run *heldRun) {
 	return func(t *testing.T, run *heldRun) {
 		run.r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, run.mains[n], mergewindowtest.Repo)
 	}
 }
 
-// heldTip moves GitHub's head of main to mains[n] with no event.
 func heldTip(n int) func(t *testing.T, run *heldRun) {
 	return func(t *testing.T, run *heldRun) { run.github.setTip(run.mains[n]) }
 }
 
-// heldReconcile is the window reconcile's pass: it writes GitHub's head of main as the base, also
-// where the record holds it already.
 func heldReconcile(t *testing.T, run *heldRun) {
 	run.r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, run.github.currentTip(), mergewindowtest.Repo)
 }
 
-// heldOwe owes the issue's check states again for a reason other than its head or base.
 func heldOwe(t *testing.T, run *heldRun) {
 	run.r.h.Exec(`select check_states_owe($1)`, run.r.f.Issue.Key)
 }
@@ -178,13 +205,11 @@ type heldRun struct {
 	start   time.Time
 	shifted atomic.Int64
 	next    int
+
+	rechecks       int
+	wroteWhileHeld bool
 }
 
-// newHeldRun builds the approval-commit rig, a settler whose GitHub client and conflict worker
-// count what they are asked, and the commits of main the path uses: mains[0] is the recorded base,
-// and mains[1..3] each move main past the one before. Then the pull request's head moves to a
-// merge of mains[1], an own commit after it where the path says so, and GitHub's head of main is
-// mains[1] while the record holds mains[0].
 func newHeldRun(t *testing.T, path heldPath) *heldRun {
 	t.Helper()
 	r := newApprovalCommitRig(t)
@@ -208,7 +233,21 @@ func newHeldRun(t *testing.T, path heldPath) *heldRun {
 	server := httptest.NewServer(run.worker)
 	t.Cleanup(server.Close)
 	deps.ConflictWorker = conflicts.NewClient(server.URL, server.Client())
-	run.settler = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	hooks := core.CheckStatesHooksForTest{}
+	(*core.CheckStatesHooksAfterJoinedForTest(&hooks)) = func(_ string, err error) error {
+		if run.rechecks < path.rechecks {
+			run.rechecks++
+			return core.ErrReportStaleForTest
+		}
+		return err
+	}
+	(*core.CheckStatesHooksAfterComputeForTest(&hooks)) = func(string) {
+		if path.whileHeld != nil && !run.wroteWhileHeld && len(run.github.branchReads()) > 0 {
+			run.wroteWhileHeld = true
+			path.whileHeld(t, run)
+		}
+	}
+	run.settler = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, hooks)
 
 	tree := r.git(t, "merge-tree", "--write-tree", run.mains[1], r.reported)
 	head := r.git(t, "commit-tree", tree, "-p", r.reported, "-p", run.mains[1], "-m", "Merge a main newer than the recorded base")
@@ -228,29 +267,34 @@ func (run *heldRun) clock() time.Duration {
 	return time.Since(run.start) + time.Duration(run.shifted.Load())
 }
 
-// until settles the issue whenever a mark of it is due, applies each event of the path at its
-// time, and moves the clock to the next of those, up to horizon.
 func (run *heldRun) until(t *testing.T, horizon time.Duration) {
 	t.Helper()
+	events := run.path.events
 	for {
-		for run.next < len(run.path.events) && run.path.events[run.next].at <= run.clock() {
-			run.path.events[run.next].do(t, run)
+		if run.next < len(events) && events[run.next].at <= run.clock() {
+			events[run.next].do(t, run)
 			run.next++
 		}
 		settleRounds(t, run.settler, run.r.f.Issue.Key)
 		now := run.clock()
+		pending := run.next < len(events) && events[run.next].at <= horizon
+		if now >= horizon && !pending {
+			break
+		}
 		step := horizon - now
-		if run.next < len(run.path.events) {
-			step = min(step, run.path.events[run.next].at-now)
+		if pending {
+			step = min(step, events[run.next].at-now)
 		}
 		if due, held := run.nextDue(t); held {
 			step = min(step, max(due, time.Millisecond))
 		}
-		if step <= 0 {
-			return
+		if step > 0 {
+			run.shift(t, step)
+			run.shifted.Add(int64(step))
 		}
-		run.shift(t, step)
-		run.shifted.Add(int64(step))
+	}
+	if run.next != len(events) {
+		t.Fatalf("%s: %d of the path's %d events were applied by %v", run.path.name, run.next, len(events), horizon)
 	}
 }
 
@@ -267,9 +311,6 @@ func (run *heldRun) nextDue(t *testing.T) (time.Duration, bool) {
 	return time.Duration(*seconds * float64(time.Second)), true
 }
 
-// shift moves every stored time of the check-states marks back by by, which reads to the settler
-// as the clock moving on by by. It finds the columns in the catalog, so it moves the marks of
-// main's schema and of any table a later schema adds to them.
 func (run *heldRun) shift(t *testing.T, by time.Duration) {
 	t.Helper()
 	rows, err := run.r.f.Database.Pool.Query(t.Context(), `select table_name::text, column_name::text, data_type = 'ARRAY'
@@ -313,9 +354,6 @@ func (run *heldRun) count(t *testing.T) heldCount {
 	return heldCount{charged: charged, total: total, worker: run.worker.count(), decision: run.r.Decision(t)}
 }
 
-// heldGitHub counts every request of the settler's GitHub client. It answers GitHub's exact read
-// of main's head with tip, with tip as its ETag and 304 to a request that names that ETag, and
-// with 500 while the clock is below failFor; it passes every other request on.
 type heldGitHub struct {
 	next    http.RoundTripper
 	clock   func() time.Duration
@@ -397,7 +435,6 @@ func (g *heldGitHub) branchReads() []time.Duration {
 	return append([]time.Duration(nil), g.reads...)
 }
 
-// heldWorker counts the calls to the conflict worker.
 type heldWorker struct {
 	next  http.Handler
 	mu    sync.Mutex
