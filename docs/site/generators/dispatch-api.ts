@@ -100,6 +100,7 @@ interface RouteDeclaration {
   path: string;
   no_request_key: boolean;
   caller_introspection: boolean;
+  answers_as_of: boolean;
 }
 
 function checkCaller(route: Record<string, unknown>, scopes: unknown): void {
@@ -177,7 +178,7 @@ function readRoutesV2(): RouteV2[] {
 function readRouteDeclarations(): RouteDeclaration[] {
   return readTable("envoy-dispatch", ["route-declarations"], "routes", ["method", "path"]).map(
     (route) => {
-      for (const field of ["no_request_key", "caller_introspection"]) {
+      for (const field of ["no_request_key", "caller_introspection", "answers_as_of"]) {
         if (typeof route[field] !== "boolean") {
           throw new Error(
             `route ${route.method} ${route.path} has a ${field} that is not true or false`
@@ -196,7 +197,7 @@ function codeList(names: readonly string[]): string {
 
 function declaring(
   routes: readonly RouteDeclaration[],
-  declaration: "no_request_key" | "caller_introspection"
+  declaration: "no_request_key" | "caller_introspection" | "answers_as_of"
 ): string {
   const names = routes
     .filter((route) => route[declaration])
@@ -210,12 +211,12 @@ function declaring(
 const PAST_TIME_V1 =
   "A GET route that answers `as_of` takes an RFC 3339 time and answers what existed at that time, the cut. Its answer names the cut in the `Dispatch-As-Of` header, and names each member that it leaves out in `Dispatch-As-Of-Absent` where it leaves out any. Every other route below refuses `as_of` `400 AS_OF_NOT_SERVED`. The description of each GET route below says which of the two it does, and how it answers a read-only token that carries a cut.";
 
-function pastTimeV2(unbound: string, introspection: string): string {
+function pastTimeV2(unbound: string, introspection: string, answering: string): string {
   const unboundRefusal =
     unbound === ""
       ? ""
       : `, and the routes at ${unbound} refuse it \`400 AS_OF_NOT_SERVED\`, as they do under \`/api/v1\``;
-  return `Of the routes below, only \`GET /api/v2/me/inbox\` answers \`as_of\`, with the asks that were open at that time and no thread, no total and no count. Any other route whose query the server reads refuses \`as_of\` \`400 QUERY_KEY_UNKNOWN\`, as it refuses every key it does not declare${unboundRefusal}. For a read-only token that carries a cut, \`GET /api/v2/me/inbox\` answers as of the cut, \`GET /api/v2/me\` names the cut, \`GET /api/v2/reference-reads\` passes the token to each read that it names, which answers it as its own route does, and the caller-introspection routes (${introspection}) answer with no cut. Every other read refuses the token with \`403 AS_OF_TOKEN_NOT_SERVED\`.`;
+  return `Of the routes below, ${answering} answer \`as_of\`, and the description of each says what it answers then. Any other route whose query the server reads refuses \`as_of\` \`400 QUERY_KEY_UNKNOWN\`, as it refuses every key it does not declare${unboundRefusal}. For a read-only token that carries a cut, the routes that answer \`as_of\` answer as of the cut and read no \`as_of\` of the request, \`GET /api/v2/me\` names the cut, \`GET /api/v2/reference-reads\` passes the token to each read that it names, which answers it as its own route does, and the caller-introspection routes (${introspection}) answer with no cut. Every other read refuses the token with \`403 AS_OF_TOKEN_NOT_SERVED\`.`;
 }
 
 function callerSections(pastTime: string, introspection: string): string[] {
@@ -331,7 +332,10 @@ function renderV2(routes: RouteV2[], declarations: readonly RouteDeclaration[]):
           `The routes at ${unbound} keep the shape and the answers they have at the same path under \`/api/v1\`, and they name nothing of what they serve below.`,
           "",
         ]),
-    ...callerSections(pastTimeV2(unbound, introspection), introspection),
+    ...callerSections(
+      pastTimeV2(unbound, introspection, declaring(declarations, "answers_as_of")),
+      introspection
+    ),
     "## What a route serves",
     "",
     "A route below names the resource it serves and what kind of thing that is:",
