@@ -36,9 +36,15 @@ func PrivateProjectsMarker(listed Held) (found, counts bool) {
 }
 
 func markerCounts(entry nats.KeyValueEntry) bool {
-	value := string(entry.Value())
+	return PrivateProjectsMarkerCounts(string(entry.Value()), isServerWritten(entry))
+}
+
+// PrivateProjectsMarkerCounts says whether a completion marker with this value counts: the NATS server did
+// not write it, and the value is a UTC time in the one form Dispatch writes, time.RFC3339Nano, so that it
+// formats back to the same string. A deleted marker has no value, so it does not count.
+func PrivateProjectsMarkerCounts(value string, fromServer bool) bool {
 	at, err := time.Parse(time.RFC3339Nano, value)
-	return !isServerWritten(entry) && err == nil && at.Location() == time.UTC && at.UTC().Format(time.RFC3339Nano) == value
+	return !fromServer && err == nil && at.Location() == time.UTC && at.UTC().Format(time.RFC3339Nano) == value
 }
 
 // PrivateProjectsListedFor is how long a Sync or listener trusts a complete list while its stream

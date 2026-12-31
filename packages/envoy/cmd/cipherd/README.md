@@ -77,7 +77,7 @@ The watch reads the private projects bucket with two raw requests, and makes no 
 
 The bucket holds one key for each private project, and the key `synced`.
 The list is complete only while the key `synced` holds a time in RFC 3339 form with nanoseconds, in UTC, as Dispatch writes it (`time.RFC3339Nano`). Where `synced` is missing or holds anything else, the list is unknown, and the watch fails closed: it suspends no session whose token lists a project.
-`bus.PrivateProjectsMarker` (`internal/bus/private_projects_writer.go`) is the code that enforces this rule: the listener counts the marker only through it, and Dispatch's writer writes the marker again where it does not count.
+`bus.PrivateProjectsMarkerCounts` (`internal/bus/private_projects_writer.go`) is the code that enforces this rule: the listener and the role service count the marker only through it, and Dispatch's writer writes the marker again where it does not count.
 nats.go's key-value `Get`, `Keys`, `ListKeys` and `Watch` send a direct get or create a consumer, so they fail under this grant.
 
 The watch goes live in this order:
@@ -101,6 +101,10 @@ To replace a durable that was created wrong, stop the watch,
 delete the durable as a hand-written `permissions` user of the hub whose allow holds `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake`
 (a hand-written user gets no protected deny), and start the watch, which creates it again.
 
+The `dispatch-listener/<machine id>/*=<account>` kind admits the listener beside Dispatch with the rights that this listener uses (`natsgrant.DispatchListener`), and `dispatch/<machine id>/*` admits Dispatch itself.
+Both name one machine ID, Dispatch's.
+An older broker refuses this entry too: `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity", gives the order of the change.
+
 The `session-move/-/*=<account>` kind admits the tool that moves a session from one message path to the other, which may also call `/v1/nats/sessions`.
 It takes no machine ID and only the scope `*`, and its grant (`natsgrant.SessionMove`) writes the records of moves and reads what a move is decided on, with replies under `_INBOX_envoy._session_move`.
 What runs under this account can write the record of any session and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
@@ -115,7 +119,7 @@ Machine ids use that form for service ids, or `json=` followed by a JSON string 
 Only the `json=` prefix selects JSON; a value beginning with `[` alone keeps the space/comma form.
 Malformed selected JSON is refused without printing its value.
 The first list includes each `proof-frontier` entry's projects; the second includes every listener,
-webhook-listener, dispatch and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
+webhook-listener, dispatch, dispatch-listener and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
 Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
 With the auth service off, it reads neither list.

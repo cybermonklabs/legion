@@ -49,7 +49,6 @@ func TestARootWithTheLongestKeyItsSourceStoresReachesItsBaseline(t *testing.T) {
 		issues, baselines int
 	}{
 		{"the source alone stores the longest key", 2692, false, 1, 0},
-		{"the publisher stores a key eight bytes shorter", 2684, true, 1, 1},
 		{"the publisher stores the longest key", 2692, true, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -66,23 +66,26 @@ func (r *runner) prompt(t *turn) {
 	r.mu.Lock()
 	t.sent = !t.stopped
 	session := r.session
+	var note []acp.ContentBlock
 	if t.sent {
+		note = r.before(t)
 		writer := legionacp.ActorLegion
-		if t.message != "" && !strings.HasPrefix(t.message, refusalMessage("")) {
+		if t.message != "" && !strings.HasPrefix(t.message, refusalMessage("")) &&
+			!slices.ContainsFunc(r.items, func(it *item) bool { return it.id == t.message }) {
 			writer = ""
 		}
 		r.hub.Message(t.messageID(), writer, t.blocks)
 		r.watchForPrompt(t)
 	} else {
 		t.ending = &journal.Ending{Reason: launcherwire.EndReasonStopped}
-		r.notify()
 	}
+	r.notify()
 	r.mu.Unlock()
 	r.sending.Unlock()
 	if !t.sent {
 		return
 	}
-	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: t.blocks})
+	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: append(note, t.blocks...)})
 	if errors.Is(err, acpclient.ErrLost) || err != nil && r.isClosing() {
 		return
 	}
@@ -300,11 +303,21 @@ func (r *runner) place(sought Sought) Place {
 }
 
 func (r *runner) shows(conversation string, sought Sought) (shown, read bool) {
+	past, before := r.compacts()
 	shown, err := r.program.Shows(conversation, sought)
 	if err != nil {
 		r.log.Error("look for a prompt in the conversation", "error", err)
 	}
+	if now, after := r.compacts(); sought.Seen && (before || after || now != past) {
+		shown = false
+	}
 	return shown, err == nil
+}
+
+func (r *runner) compacts() (past int, compacts bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.past, r.turn != nil && r.turn.kind == journal.KindCompact
 }
 
 func (r *runner) taken(blocks []acp.ContentBlock) []acp.ContentBlock {
@@ -470,18 +483,28 @@ func (h handler) Update(update acpclient.Update) {
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.mu.Lock()
-	h.calls.read(update, h.session == nil && !h.program.Nested(update))
-	if t := h.turn; t != nil && t.kind == journal.KindCompact {
-		t.compacting.read(update)
+	if h.own(update) {
+		h.calls.read(update, h.session == nil)
+		if t := h.turn; t != nil && t.kind == journal.KindCompact {
+			t.compacting.read(update)
+		}
 	}
 	h.mu.Unlock()
 	h.heard(h.program.Update(update))
+	h.runsOn()
+}
+
+// own says whether an update is about the agent itself, and not about a subagent. The runner does not know
+// the ID of the conversation while the program opens it.
+func (r *runner) own(update acpclient.Update) bool {
+	return (r.conversation == "" || string(update.SessionID) == r.conversation) && !r.program.Nested(update)
 }
 
 func (h handler) Extension(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.heard(h.program.Extension(method, params))
+	h.runsOn()
 	return nil, acp.NewMethodNotFound(method)
 }
 
