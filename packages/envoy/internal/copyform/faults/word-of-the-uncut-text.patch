@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -131,7 +131,7 @@
+ 			return message, nil
+ 		}
+ 	}
+-	return f.word(len(text), size, envelope)
++	return f.word(len(text), size, f.envelope)
+ }
+ 
+ func (f Form) encode(kind, text string, mentions map[string]string) (Copy, error) {
