@@ -56,6 +56,7 @@ go_test(
         "silence_live_test.go",
         "silent_cut_live_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":catchup"],
     deps = [
         "//packages/envoy/clock",

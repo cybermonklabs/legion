@@ -44,9 +44,31 @@ func TestAnExactReadPreservesStoredBytesAndTime(t *testing.T) {
 }
 
 func TestStreamInfoMustComeFromTheLeader(t *testing.T) {
-	answers := &streamAnswers{t: t, replies: []string{`{"config":{"metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9},"cluster":{"leader":"n2","replicas":[{"name":"n2"}]}}`}}
+	answers := &streamAnswers{t: t, replies: []string{`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9},"cluster":{"leader":"n2","replicas":[{"name":"n2"}]}}`}}
 	_, err := bus.ReadStreamInfo(t.Context(), bus.JetStreamAPI{Requests: answers}, "S")
 	require.Error(t, err)
+}
+
+func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
+	const other = `{"config":{"name":"S_OTHER","metadata":{"envoy_stream_id":"store-b"}},"state":{"last_seq":9},"cluster":{"leader":"n1"}}`
+	for name, read := range map[string]func(bus.JetStreamAPI) error{
+		"state": func(api bus.JetStreamAPI) error {
+			_, err := bus.ReadStreamInfo(t.Context(), api, "S")
+			return err
+		},
+		"index": func(api bus.JetStreamAPI) error {
+			_, err := bus.ListSubjects(t.Context(), api, "S", "s.>")
+			return err
+		},
+		"subject": func(api bus.JetStreamAPI) error {
+			_, err := bus.ReadSubject(t.Context(), api, "S", "s.a", "test")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorContains(t, read(bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: []string{other}}}), "S_OTHER")
+		})
+	}
 }
 
 func TestANewestReadingCannotReturnAnotherSubject(t *testing.T) {
@@ -114,10 +136,10 @@ func TestAnIndexedAnswerNamesTheStoreOfEachIndexItRestsOn(t *testing.T) {
 	const (
 		missing  = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 		value    = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
-		listed   = `{"config":{"metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9,"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
-		empty    = `{"config":{"metadata":{"envoy_stream_id":"store-b"}},"state":{"last_seq":3},"cluster":{"leader":"n1"}}`
-		unnamed  = `{"state":{"last_seq":4},"cluster":{"leader":"n1"}}`
-		follower = `{"config":{"metadata":{"envoy_stream_id":"store-c"}},"state":{"last_seq":2},"cluster":{"leader":"n1","replicas":[{"name":"n1"}]}}`
+		listed   = `{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9,"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		empty    = `{"config":{"name":"S","metadata":{"envoy_stream_id":"store-b"}},"state":{"last_seq":3},"cluster":{"leader":"n1"}}`
+		unnamed  = `{"config":{"name":"S"},"state":{"last_seq":4},"cluster":{"leader":"n1"}}`
+		follower = `{"config":{"name":"S","metadata":{"envoy_stream_id":"store-c"}},"state":{"last_seq":2},"cluster":{"leader":"n1","replicas":[{"name":"n1"}]}}`
 	)
 	type index struct {
 		id   string

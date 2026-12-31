@@ -13,7 +13,7 @@ import (
 )
 
 func privateProjectsIndex(last uint64) string {
-	return fmt.Sprintf(`{"config":{"metadata":{"envoy_stream_id":"private-a"}},"state":{"subjects":{"$KV.envoy_private_projects.PRJ":1,"$KV.envoy_private_projects.synced":1},"first_seq":1,"last_seq":%d},"total":2,"cluster":{"leader":"n1"}}`, last)
+	return fmt.Sprintf(`{"config":{"name":"KV_envoy_private_projects","metadata":{"envoy_stream_id":"private-a"}},"state":{"subjects":{"$KV.envoy_private_projects.PRJ":1,"$KV.envoy_private_projects.synced":1},"first_seq":1,"last_seq":%d},"total":2,"cluster":{"leader":"n1"}}`, last)
 }
 
 func privateProjectsMessage(t *testing.T, key string, seq uint64, value, header string) string {
@@ -30,20 +30,20 @@ func TestEveryValueReadRejectsASequenceAboveTheSettledEnd(t *testing.T) {
 	for _, form := range []string{"log", "mailbox", "list", "bucket", "record", "private_project", "private_synced"} {
 		for _, seq := range []uint64{9, 12} {
 			t.Run(fmt.Sprintf("%s/%d", form, seq), func(t *testing.T) {
-				info := string(snapshotInfo("current", 9))
-				subject := native.SessionListPrefix + "ses_a"
+				stream, subject := bus.Stream, native.SessionListPrefix+"ses_a"
 				if form == "mailbox" {
-					subject = "mailbox.ses_a"
+					stream, subject = native.MailboxStream, "mailbox.ses_a"
 				}
 				if form == "bucket" {
-					subject = "$KV.envoy_fanout.owner.4"
+					stream, subject = "KV_"+native.FanoutBucket, "$KV.envoy_fanout.owner.4"
 				}
+				info := string(snapshotInfo(stream, "current", 9))
 				replies := []string{info, string(snapshotValue(subject, seq)), info}
 				if form == "record" {
 					replies = []string{recordInfo, storedRecord(t, `{"v":1}`, seq), recordInfo}
 				}
 				if strings.HasPrefix(form, "private_") {
-					info = string(snapshotInfo("private-a", 9))
+					info = string(snapshotInfo("KV_"+bus.PrivateProjectsBucket, "private-a", 9))
 					project, synced := uint64(7), uint64(8)
 					if form == "private_project" {
 						project = seq
@@ -135,18 +135,19 @@ func TestAnAbsentKeyNeedsAnIndexOfTheSettledStore(t *testing.T) {
 		return strings.Replace(body, `"records-a"`, `"`+identity+`"`, 1)
 	}
 	for form, read := range map[string]struct {
+		stream  string
 		subject string
 		value   func(*Store) (bus.StreamValue, error)
 	}{
-		"record": {recordsSubject + "session.ses_a", func(s *Store) (bus.StreamValue, error) {
+		"record": {recordsStream, recordsSubject + "session.ses_a", func(s *Store) (bus.StreamValue, error) {
 			got, err := s.ReadRecord(t.Context(), "session.ses_a")
 			return got.Value, err
 		}},
-		"bucket": {"$KV.envoy_fanout.owner.4", func(s *Store) (bus.StreamValue, error) {
+		"bucket": {"KV_" + native.FanoutBucket, "$KV.envoy_fanout.owner.4", func(s *Store) (bus.StreamValue, error) {
 			got, err := s.readBucket(t.Context(), native.FanoutBucket, "owner.4")
 			return got.Value, err
 		}},
-		"list": {native.SessionListPrefix + "ses_a", func(s *Store) (bus.StreamValue, error) {
+		"list": {bus.Stream, native.SessionListPrefix + "ses_a", func(s *Store) (bus.StreamValue, error) {
 			got, err := s.ReadList(t.Context(), "ses_a")
 			return got.Value, err
 		}},
@@ -164,8 +165,11 @@ func TestAnAbsentKeyNeedsAnIndexOfTheSettledStore(t *testing.T) {
 			{"older_leader_after_a_listing", []string{index("records-a", 9, `"`+read.subject+`":1`), missing, index("records-a", 3, "")}, bus.ErrStreamWentBack},
 		} {
 			t.Run(form+"/"+row.name, func(t *testing.T) {
-				answers := append([]string{recordInfo, missing}, row.answers...)
-				got, err := read.value(recordStore(t, append(answers, recordInfo)...))
+				answers := append(append([]string{recordInfo, missing}, row.answers...), recordInfo)
+				for i, answer := range answers {
+					answers[i] = strings.Replace(answer, `"`+recordsStream+`"`, `"`+read.stream+`"`, 1)
+				}
+				got, err := read.value(recordStore(t, answers...))
 				require.ErrorIs(t, err, row.want)
 				require.Zero(t, got)
 			})
@@ -191,7 +195,7 @@ func TestPrivateProjectsUseTheCanonicalPrivacyEntry(t *testing.T) {
 		{"malformed_channels", "130 committed [3]", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			info := string(snapshotInfo("private-a", 9))
+			info := string(snapshotInfo("KV_"+bus.PrivateProjectsBucket, "private-a", 9))
 			s := recordStore(t, info, privateProjectsIndex(9),
 				privateProjectsMessage(t, "PRJ", 7, row.value, ""),
 				privateProjectsMessage(t, "synced", 8, "", "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n"), info)
