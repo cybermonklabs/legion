@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// DispatchEventRelationships selects what the event routes of Dispatch hide: the issues outside the reader's projects that the
+// DispatchEventRelationships selects what the live socket of Dispatch hides: the issues outside the reader's projects that the
 // event of an issue, a check result, a comment or a plan names, and the agents of such projects in the event of a document. The
 // listener applies DispatchEventProjection, which covers more kinds and more names.
 type DispatchEventRelationships string

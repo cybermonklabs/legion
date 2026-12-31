@@ -39,8 +39,9 @@ func (r Reader) knowsSession(id string) bool {
 // HideSessions takes out of the payload of an event that a list shows what it says of a session that seesSession refuses, and reports
 // whether that changed it. It takes what Cut takes for a session that reads the event live, with these differences for the readers of
 // a list: a hidden session is blank where Cut leaves the member out, a list of sessions keeps those that seesSession takes, a delivery
-// keeps the ids of its session and its envelope and loses its title and its errors alone, and one that names no session keeps those too
-// unless it went to a role of a project that sees refuses. The authors of the event are not its to judge.
+// keeps the ids of its session and its envelope and loses its title and its errors alone. One to a role that names no session loses its
+// title, which can be that of any session that holds the role, and keeps its errors unless the role is of a project that sees refuses.
+// The authors of the event are not its to judge.
 func HideSessions(kind string, payload map[string]json.RawMessage, sees, seesSession func(string) bool) (bool, error) {
 	reader := Reader{Sees: sees, seesListed: seesSession}
 	sessionsHidden, err := reader.hideSessions(kind, payload)
@@ -506,7 +507,9 @@ func (r Reader) seesDelivery(session, target string) bool {
 }
 
 func (r Reader) hideDelivery(delivery map[string]json.RawMessage, target, none string) bool {
-	if r.seesDelivery(roleframe.JSONText(delivery["session_id"]), target) {
+	session := roleframe.JSONText(delivery["session_id"])
+	seen := r.seesDelivery(session, target)
+	if seen && (r.seesListed == nil || session != "" || strings.HasPrefix(target, "session:")) {
 		return false
 	}
 	changed := false
@@ -521,6 +524,9 @@ func (r Reader) hideDelivery(delivery map[string]json.RawMessage, target, none s
 		hide("envelope_id", `null`)
 	}
 	hide("title", `""`)
+	if seen {
+		return changed
+	}
 	for _, field := range [...]string{"error", "resolve_error"} {
 		if roleframe.JSONText(delivery[field]) != "" {
 			hide(field, hiddenDeliveryErrorJSON)
