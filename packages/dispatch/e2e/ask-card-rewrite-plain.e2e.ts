@@ -431,7 +431,7 @@ async function pressRewrite(page: Page, askId: string): Promise<void> {
   const answered = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v1/asks/${askId}/rewrites`
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
   );
   await page.keyboard.press("r");
   expect((await answered).status()).toBe(202);
@@ -442,7 +442,7 @@ function countStreams(page: Page, askId: string): () => number {
   page.on("request", (request) => {
     if (
       request.method() === "GET" &&
-      new URL(request.url()).pathname === `/api/v1/asks/${askId}/rewrites/stream`
+      new URL(request.url()).pathname === `/api/v2/asks/${askId}/rewrites/stream`
     )
       reads += 1;
   });
