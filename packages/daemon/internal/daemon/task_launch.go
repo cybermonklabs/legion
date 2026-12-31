@@ -1194,13 +1194,21 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 		return nil
 	}
+	// A queued worker that holds the launch's session resumes it. Where the saved launch holds no session, the session
+	// is Dispatch's: it confirmed the launch in that session, and the daemon did not record it (the answer was lost,
+	// or the write after it failed), so the session is recorded once Dispatch confirms it again below.
 	resumeHeldSession := !outside && c.State == supervise.StateQueued && c.Locator == nil &&
-		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session != "" &&
-		launch.Session == heldSession && c.HoldsSession(heldSession)
+		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && heldSession != "" &&
+		(launch.Session == "" || launch.Session == heldSession) && c.HoldsSession(heldSession)
 	if resumeHeldSession {
 		binding.Session = heldSession
 	}
 	if heldSession != "" && binding.Session != heldSession {
+		if launch.ProcessGeneration == 0 && c.Locator == nil && w.log != nil {
+			w.log.Warn("task launch: the launch holds a session that its worker cannot resume; the launch waits",
+				"issue", launch.Issue, "task", launch.Task, "attempt", launch.Attempt, "launch", launch.Launch,
+				"launch_session", heldSession, "worker", c.Token, "worker_state", c.State, "worker_session", c.Session)
+		}
 		return nil
 	}
 	if (recoverNotice != nil || attachRecoverySession) && replaceSession != "" {
@@ -1246,6 +1254,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if opening := openingPullForDefaultCheck(snapshot, attempt); opening != nil &&
 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
+	}
+	if resumeHeldSession && launch.Session == "" {
+		if err := w.bootStore.RecordTaskSession(ctx, launch, heldSession); err != nil {
+			return err
+		}
+		launch.Session = heldSession
 	}
 	attachToProcess := binding.Session != "" && !resumeHeldSession
 	if attachToProcess || awaitingProcessSession {
