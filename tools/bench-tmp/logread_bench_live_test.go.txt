@@ -1,0 +1,44 @@
+//go:build natslive
+
+package logread
+
+import (
+	"testing"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func BenchmarkLiveReadTheLog(b *testing.B) {
+	for name, subject := range map[string]string{"ordinary": "notifications.test", "lane": "notifications.envoy.brokerwake.session"} {
+		b.Run(name, func(b *testing.B) {
+			rig := newOneServerRig(b)
+			ctx := testwait.Context(b)
+			const messages = 5_000
+			for range messages {
+				if _, err := rig.js.PublishMsgAsync(&nats.Msg{Subject: subject, Data: make([]byte, 1_500)}); err != nil {
+					b.Fatal(err)
+				}
+			}
+			<-rig.js.PublishAsyncComplete()
+			sent := rig.conn.Stats().OutMsgs
+			for b.Loop() {
+				r, err := Open(ctx, rig.js, "LOG", 1)
+				if err != nil {
+					b.Fatal(err)
+				}
+				for range messages {
+					if _, err := r.Next(ctx); err != nil {
+						b.Fatal(err)
+					}
+				}
+				if err := r.Close(); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*messages), "ns/msg")
+			b.ReportMetric(float64(rig.conn.Stats().OutMsgs-sent)/float64(b.N*messages), "requests/msg")
+		})
+	}
+}

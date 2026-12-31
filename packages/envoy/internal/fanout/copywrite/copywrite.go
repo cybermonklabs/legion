@@ -397,6 +397,12 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			pos.seq, pos.at, pos.met = read[0].Answer.Seq, read[0].At, read[0].Answer.Seq
 		}
 		pos.read = append(pos.read, read...)
+		if slices.ContainsFunc(read, func(e Result) bool { return e.Header.LogID != req.message.LogID }) {
+			if err := w.owned(req.copy.Session); err != nil {
+				r.Err = errors.Join(failed, err)
+				return r, pos
+			}
+		}
 	}
 }
 

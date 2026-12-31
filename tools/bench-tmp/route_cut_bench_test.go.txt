@@ -1,0 +1,53 @@
+package route
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// BenchmarkApplyAMentionThatEachReaderSeesCut is a slice's step over a comment that mentions forty sessions
+// and quotes another project: each of its followers gets a cut text and its own mention key.
+func BenchmarkApplyAMentionThatEachReaderSeesCut(b *testing.B) {
+	const followers = 40
+	const subject = "notifications.dispatch.issue.ACME.ACME-1.comment.created"
+	for name, pad := range map[string]int{"text": 1_200, "word": 1_100_000} {
+		b.Run(name, func(b *testing.B) {
+			s := New(fakeLists{}, quoteJudge{}, InstructionsFrom(start))
+			s.Owns(func(string) bool { return true })
+			var seq uint64
+			at := start.UnixNano()
+			next := func(subject string, data []byte) Message {
+				seq++
+				at += 3_000_000
+				return Message{LogID: "log-a", Seq: seq, StoredAt: at, Subject: subject, Header: map[string][]string{"Nats-Msg-Id": {fmt.Sprint("msg-", seq)}}, Data: data}
+			}
+			keys := map[string]string{}
+			for i := range followers {
+				id := fmt.Sprintf("ses_%05d", i)
+				keys[id] = "key-of-" + id
+				body, _ := json.Marshal(entryText{Session: id, Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME"}, Context: "ctx-" + id, WriteID: "w-" + id})
+				if _, err := s.Apply(next(native.SessionListPrefix+id, body)); err != nil {
+					b.Fatal(err)
+				}
+			}
+			event := `{"type":"comment.created","project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"1","body":"` + strings.Repeat("x", pad) + `","reply_block_projects":["PRIV"],"reply_block":{"text":"Private words","node":"comment/2#b2","quote":"words","block_id":"b2"}}}`
+			data := envelope(subject, "source", "dispatch", "payload", event, "mention_dedupe_keys", keys)
+			copies := 0
+			b.ReportAllocs()
+			for b.Loop() {
+				v, err := s.Apply(next(subject, data))
+				if err != nil {
+					b.Fatal(err)
+				}
+				copies += len(v.Copies)
+			}
+			if copies != b.N*followers {
+				b.Fatalf("%d copies of %d messages, want %d of each", copies, b.N, followers)
+			}
+		})
+	}
+}

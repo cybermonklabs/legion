@@ -1,0 +1,47 @@
+//go:build natslive
+
+package copywrite
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func BenchmarkLiveCopyStoredAtItsFirstTry(b *testing.B) {
+	_, url := testnats.Start(b)
+	conn := testnats.Connect(b, url)
+	b.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := js.CreateStream(b.Context(), jetstream.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{native.SessionMailboxPrefix + ">"}, Storage: jetstream.FileStorage, AllowDirect: true}); err != nil {
+		b.Fatal(err)
+	}
+	w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
+	b.Cleanup(func() { closeWriter(b, w) })
+	const copies, sessions = 4_000, 200
+	done := make(chan Result, copies)
+	var seq uint64
+	sent := conn.Stats().OutMsgs
+	for b.Loop() {
+		for i := range copies {
+			seq++
+			c, m := copyFor(fmt.Sprintf("session-%d", i%sessions), strings.Repeat("a", 64), seq)
+			w.Send(c, m, func(r Result) { done <- r })
+		}
+		for range copies {
+			if r := <-done; r.Err != nil || r.Answer.Outcome != Stored {
+				b.Fatalf("a copy at its first try: %+v", r)
+			}
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*copies), "ns/copy")
+	b.ReportMetric(float64(conn.Stats().OutMsgs-sent)/float64(b.N*copies), "requests/copy")
+}

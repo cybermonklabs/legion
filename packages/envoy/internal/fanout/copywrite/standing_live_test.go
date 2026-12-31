@@ -269,6 +269,58 @@ func TestACopyIsNotWrittenBehindALaterStay(t *testing.T) {
 	}
 }
 
+func TestOnlyTheSessionsProcessWritesBehindAnotherLog(t *testing.T) {
+	lost := errors.New("another process has the session")
+	of := func(logID string, seq uint64) owed {
+		return func() (route.Copy, route.Message) {
+			c, m := copyFor("session", strings.Repeat("a", 64), seq)
+			m.LogID = logID
+			return c, m
+		}
+	}
+	for _, stands := range []struct {
+		name  string
+		other []owed
+	}{
+		{"the copy does not stand", []owed{of("new-log", 11), of("new-log", 12)}},
+		{"the copy stands below them", []owed{of("log", 11), of("new-log", 12)}},
+	} {
+		for name, owned := range map[string]error{"the session is still this process's": nil, "another process has the session": lost} {
+			t.Run(stands.name+", "+name, func(t *testing.T) {
+				js, reads := clusterWriter(t)
+				store(t, js, "session", of("log", 10))
+				var asked atomic.Int32
+				w := New(js, Config{MailboxID: "mailbox", Owned: func(string) error { asked.Add(1); return owned }})
+				defer closeWriter(t, w)
+				w.Known("session", 1, 1)
+				other := New(js, Config{MailboxID: "mailbox"})
+				defer closeWriter(t, other)
+				other.Known("session", 1, 1)
+				for _, next := range stands.other {
+					c, m := next()
+					send(t, other, c, m)
+				}
+				before := len(held(t, reads, "session"))
+				c, m := of("log", 11)()
+				got := send(t, w, c, m)
+				if asked.Load() != 1 {
+					t.Errorf("asked %d times whose the session is, want once", asked.Load())
+				}
+				if owned != nil {
+					if standing := held(t, reads, "session"); got.Answer.Outcome != Unknown || !errors.Is(got.Err, lost) || len(standing) != before {
+						t.Fatalf("a process that lost the session: %+v; the mailbox holds %q, want nothing of the older log behind the other one", got, kinds(standing))
+					}
+					return
+				}
+				c, m = of("log", 12)()
+				if next := send(t, w, c, m); got.Answer.Outcome != Stored || next.Answer.Outcome != Stored || next.Header.LogSeq != 12 || asked.Load() != 1 {
+					t.Fatalf("the session's own process: %+v, then %+v after %d questions, want both stored after one", got, next, asked.Load())
+				}
+			})
+		}
+	}
+}
+
 func TestAGapStandsOnceForTwoOwners(t *testing.T) {
 	js, reads := clusterWriter(t)
 	copies := []owed{
