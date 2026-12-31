@@ -371,7 +371,7 @@ func relatedUnreadRowsOf(viewer, seen string) string {
      and ` + refs.StatusCommentAuthorSQL("s.author") + ` and ` + refs.ViewerHidesProjectsSQL(viewer) + `
      and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, seen) + `
      and ` + notHeld
-	picked := `cardinality(` + relatedTermPickedOf("tsvector_to_array(s.search)") + `) > 0`
+	picked := `exists (select from unnest(tsvector_to_array(s.search)) w (lexeme) where w.lexeme = any($1::text[]))`
 	return `unread as materialized (
   ` + status + `
      and s.search @@ (select h.query from hidden_keys h)
@@ -387,8 +387,7 @@ func relatedUnreadRowsOf(viewer, seen string) string {
 var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 func relatedTermPickedOf(lexemes string) string {
-	const picked = `array_to_tsvector($1::text[])`
-	return `tsvector_to_array(ts_delete(` + picked + `, tsvector_to_array(ts_delete(` + picked + `, ` + lexemes + `))))`
+	return `array(select w.lexeme from unnest(` + lexemes + `) w (lexeme) where w.lexeme = any($1::text[]))`
 }
 
 var relatedTermSetSQL = relatedTermSetOf("", "", "")
