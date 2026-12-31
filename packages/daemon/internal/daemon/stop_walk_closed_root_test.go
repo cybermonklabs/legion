@@ -35,11 +35,11 @@ func TestAStopLeavesARootClosedInDispatchBeforeTheDaemonReadsItsClose(t *testing
 	t.Parallel()
 	for _, door := range swcDoors {
 		for _, arm := range []swcArm{
-			{name: "a closed root, its place beneath recorded here", recorded: true, status: record.DoneStatus},
-			{name: "a closed root, its place beneath known to Dispatch alone", status: record.DoneStatus},
-			{name: "a root closed at the stop and reopened after it", recorded: true, status: record.DoneStatus, after: "todo"},
+			{name: "a closed root, its place beneath recorded here", recorded: true, status: "done"},
+			{name: "a closed root, its place beneath known to Dispatch alone", status: "done"},
+			{name: "a root closed at the stop and reopened after it", recorded: true, status: "done", after: "todo"},
 			{name: "control: a parked root, its park not read", recorded: true, status: "backlog"},
-			{name: "control: a root open at the stop and closed after it", recorded: true, status: "in_progress", after: record.DoneStatus},
+			{name: "control: a root open at the stop and closed after it", recorded: true, status: "in_progress", after: "done"},
 		} {
 			t.Run(door.name+"/"+arm.name, func(t *testing.T) {
 				t.Parallel()
@@ -114,7 +114,7 @@ func testAStopLeavesAClosedRoot(t *testing.T, door swcDoor, arm swcArm) {
 	stage := "after the " + door.name + " of " + gcStopped
 	r.requireGrandchildStopped(stage)
 	r.requireBystandersUntouched(stage)
-	if arm.status != record.DoneStatus {
+	if arm.status != "done" {
 		r.requireRootStopped(stage, swcRoot)
 		return
 	}
@@ -127,7 +127,7 @@ func testAStopLeavesAClosedRoot(t *testing.T, door swcDoor, arm swcArm) {
 	// own among them, so the record takes the close's revision.
 	r.readWithAdmission(own)
 	stage = "after the daemon reads the close of " + swcRoot
-	if got := readIssue(t, r.pool, swcRoot); got == nil || got.Phase != phase.Done || got.Status != record.DoneStatus ||
+	if got := readIssue(t, r.pool, swcRoot); got == nil || got.Phase != phase.Done || got.Status != "done" ||
 		got.StoppedBy != "" || got.LastDispatchSeq != own.Revision {
 		t.Errorf("%s: %s stands as %+v, want it closed at done/done at its close's revision %d, stopped by no one", stage, swcRoot, got, own.Revision)
 	}
@@ -137,7 +137,7 @@ func testAStopLeavesAClosedRoot(t *testing.T, door swcDoor, arm swcArm) {
 // has yet to read.
 func (b *gcBoard) statusMove(key, parent, status string) intake.IssueHint {
 	eventType := "issue.updated"
-	if status == record.DoneStatus {
+	if status == "done" {
 		eventType = "issue.closed"
 	}
 	var under any
@@ -166,11 +166,11 @@ func TestTheStopWalkCountsEachDescendantByItsStatusWhenTheStopCommitted(t *testi
 	board.put(gcStopped, "in_progress", "", false)
 	board.put(swcReopened, "in_progress", gcStopped, true)
 	board.put(swcClosedAfter, "in_progress", gcStopped, true)
-	board.statusMove(swcReopened, gcStopped, record.DoneStatus)
+	board.statusMove(swcReopened, gcStopped, "done")
 	board.statusMove(swcClosedAfter, gcStopped, "in_progress")
 	move := board.statusMove(gcStopped, "", "backlog")
 	board.statusMove(swcReopened, gcStopped, "todo")
-	board.statusMove(swcClosedAfter, gcStopped, record.DoneStatus)
+	board.statusMove(swcClosedAfter, gcStopped, "done")
 	for _, walk := range []struct {
 		name            string
 		move            int64
@@ -241,9 +241,9 @@ func TestARootStopLeavesAMemberOfItsTreeClosedInDispatchBeforeTheDaemonReadsItsC
 					t.Fatalf("open the flow run of %s: %v", key, err)
 				}
 			}
-			r.board.setStatus(swcMember, record.DoneStatus)
+			r.board.setStatus(swcMember, "done")
 			own := r.board.store(swcMember, "issue.closed", gcPerson, map[string]any{"key": swcMember, "title": swcMember,
-				"status": record.DoneStatus, "rank": "Y7", "labels": []string{}, "resolved_repo": gcRepo, "changed": []string{"status"},
+				"status": "done", "rank": "Y7", "labels": []string{}, "resolved_repo": gcRepo, "changed": []string{"status"},
 				"parent": gcParent})
 			r.board.mu.Lock()
 			r.board.issues[gcParent].status, r.board.issues[gcParent].labeled = stop.status, stop.labeled
@@ -291,7 +291,7 @@ func TestARootStopLeavesAMemberOfItsTreeClosedInDispatchBeforeTheDaemonReadsItsC
 
 			r.readWithAdmission(own)
 			stage = "after the daemon reads the close of " + swcMember
-			if got := readIssue(t, r.pool, swcMember); got == nil || got.Phase != phase.Done || got.Status != record.DoneStatus ||
+			if got := readIssue(t, r.pool, swcMember); got == nil || got.Phase != phase.Done || got.Status != "done" ||
 				got.StoppedBy != "" || got.LastDispatchSeq != own.Revision {
 				t.Errorf("%s: %s stands as %+v, want it closed at done/done at its close's revision %d, stopped by no one", stage, swcMember, got, own.Revision)
 			}
