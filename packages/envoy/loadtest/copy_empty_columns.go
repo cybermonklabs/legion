@@ -20,7 +20,8 @@ var (
 // copyEmptyColumns are the columns that hold what the server's row security needs to know of a row. Its
 // triggers compute most of them from the rows that the row names, and a server fills them again on
 // what it writes to the copy. One can hold a private project's key or a person's login, so the scrub
-// empties them (emptyStoredKeys), and no rule of a table names one. In a table without such a trigger
+// empties them (emptyStoredKeys), and no rule of a table names one. Where the copy's record says
+// stored_keys carry, the multiply fills them again (fillStoredKeys). In a table without such a trigger
 // no server writes them yet, so there the copy stops at a value (copyFilledColumns).
 var copyEmptyColumns = []struct{ columns, tables []string }{
 	{[]string{"project_key"}, []string{
@@ -156,7 +157,7 @@ const copyKeyFillPausedSQL = `update key_fill_control set paused = true, go_on =
 
 // emptyStoredKeys empties the columns of copyEmptyColumns in each table that has a key trigger and
 // whose rows the copy keeps, and writes nothing to a table where they are empty. The key triggers are
-// off by then, and stay off until multiplyCopy ends, since the scrub, the multiply and the steps after
+// off by then, and stay off until multiplyCopy fills them or ends, since the scrub, the multiply and the steps after
 // it write these tables too. A scrub that goes on after a stop empties them again: a migration runs
 // before it, and one that replaces a key trigger turns it on and can then write a private key.
 func emptyStoredKeys(ctx context.Context, pool *store.Pool, colTypes map[string]map[string]colTypeInfo, checkpoint *copyScrubCheckpoint) error {

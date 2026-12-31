@@ -365,10 +365,20 @@ Go on with the copy id that the refusal names, or restore the dump afresh and co
 A source whose server had not ended a move of a project's meaning vectors at the recovery point is refused before anything is written: a partition detached from `meaning_vectors` holds vectors that the copy would lose, and a `meaning_vectors_p_*_unchecked` table holds none and shows a move whose check had not ended.
 Take another recovery point, or, where each project with such a table is public, run that server's Dispatch on the restored database until its pass over the partitions has ended, and then start the copy; a project that is not public stops the copy after that pass too.
 A copy that stopped after its own rename ends such a move itself.
-The copy holds no stored key of row security (`copyEmptyColumns`): the scrub first empties those columns in each table that holds one, and a table without one is only read.
+The scrub first empties the stored keys of row security (`copyEmptyColumns`) in each table that holds one, and a table without one is only read.
 A start that goes on with a stopped scrub empties them again, since a migration that it applies first can turn such a trigger on and write rows.
-The triggers that fill them are off from the start of the scrub until the multiply ends, and again while `copy-fills` writes `search_items`.
-So a row of the copy has no stored key until a server writes it.
+With `-stored-keys carry`, the default, the multiply then has the server's own fill (`Store.FillKeys`) write them once, before the first replica, and each replica takes over its source's: only a session's id changes to the replica's session.
+The copy then holds a row of `agent_sessions` for each session of its events, and `key_fills` with each step done.
+*copy.json* records the rows, the seconds and the bytes of write-ahead log of each step in `key_fill`.
+The fill has one walker, and no replica is written before it has ended; a multiply that stopped in it goes on where it was.
+The scrub pauses the server's own background fill in `key_fill_control`, and the multiply ends that pause once every step has ended, every replica is written and the triggers are on again.
+A server takes the keys for whole only then, so `-check-complete` refuses a copy with `carry` whose fill is paused or has a step that has not ended.
+With `empty` the fill stays paused, so no server starts one during a run, and `-check-complete` refuses a copy where it is not.
+*copy.json* records `carry` or `empty` as `stored_keys`, and a resumed multiply with the other value is refused.
+A copy that `-scrub-only` ended takes the value of the run that multiplies it.
+The triggers that fill the keys are off from the start of the scrub until the multiply ends, except in that fill and, with `carry`, in the tables whose rows the multiply does not take from a source row with keys (`copyStampedTables`).
+With `empty` they are off again while `copy-fills` writes `search_items`.
+With `empty`, or a schema without `key_fills`, a row of the copy has no stored key until a server writes it.
 The one exception is a migration that writes rows at a start after the scrub has ended: the copy keeps the keys that it stores, which can name only the replacements that the scrub made.
 Each trigger ends in the normal mode, so the copy refuses a source that has one off or in another mode, and `-check-complete` refuses a copy that does.
 In a table without such a trigger no server fills these columns, so the copy refuses a source with a value in one there.
