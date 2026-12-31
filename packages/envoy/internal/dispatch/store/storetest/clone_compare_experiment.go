@@ -78,15 +78,19 @@ func fingerprintRESTClone(ctx context.Context, name string) (restCloneFingerprin
 	dsn := databaseURL(shared.server, name)
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
-		return result, fmt.Errorf("connect to the clone for its settings: %w", err)
+		return result, fmt.Errorf("connect to the clone for its state: %w", err)
 	}
 	err = conn.QueryRow(ctx, "select current_setting('jit'), current_setting('statement_timeout')").Scan(&result.jit, &result.statementTimeout)
+	var generated [sha256.Size]byte
+	if err == nil {
+		generated, err = fingerprintStoredGeneratedRows(ctx, conn)
+	}
 	closeErr := conn.Close(ctx)
 	if err != nil {
-		return result, fmt.Errorf("read the clone's settings: %w", err)
+		return result, fmt.Errorf("read the clone's settings or stored generated values: %w", err)
 	}
 	if closeErr != nil {
-		return result, fmt.Errorf("close the clone's settings connection: %w", closeErr)
+		return result, fmt.Errorf("close the clone's audit connection: %w", closeErr)
 	}
 
 	parsed, err := url.Parse(dsn)
@@ -105,6 +109,48 @@ func fingerprintRESTClone(ctx context.Context, name string) (restCloneFingerprin
 	if !bytes.Contains(data, []byte("-- PostgreSQL database dump complete")) {
 		return result, fmt.Errorf("pg_dump did not emit a complete logical database dump")
 	}
-	result.dump = sha256.Sum256(data)
+	result.dump = sha256.Sum256(append(data, generated[:]...))
 	return result, nil
+}
+
+// pg_dump omits generated columns from COPY, including values stored in table rows.
+// Read those rows in full so a stored value remains associated with the row it belongs to.
+func fingerprintStoredGeneratedRows(ctx context.Context, conn *pgx.Conn) ([sha256.Size]byte, error) {
+	var result [sha256.Size]byte
+	if _, err := conn.Exec(ctx, "set row_security = off"); err != nil {
+		return result, err
+	}
+	rows, err := conn.Query(ctx, `
+		select format('%I.%I', n.nspname, c.relname)
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind = 'r' and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		  and exists (
+			select 1 from pg_attribute a
+			where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = 's'
+		  )
+		order by n.nspname collate "C", c.relname collate "C"
+	`)
+	if err != nil {
+		return result, err
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return result, err
+	}
+	digest := sha256.New()
+	for _, table := range tables {
+		rows, err := conn.Query(ctx, `select row(r.*)::text from only `+table+` r order by row(r.*)::text collate "C"`)
+		if err != nil {
+			return result, fmt.Errorf("read complete rows of %s: %w", table, err)
+		}
+		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return result, fmt.Errorf("read complete rows of %s: %w", table, err)
+		}
+		fmt.Fprintf(digest, "%q %d\n", table, len(values))
+		for _, value := range values {
+			fmt.Fprintf(digest, "%q\n", value)
+		}
+	}
+	return [sha256.Size]byte(digest.Sum(nil)), nil
 }
