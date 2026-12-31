@@ -82,6 +82,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 					text.WriteString(" Set `event` to `COMMENT`.")
 				} else {
 					text.WriteString(" Set `event` to `APPROVE` for a passing review or `REQUEST_CHANGES` for a failing review.")
+					text.WriteString(" If this head only adds a merge of the base branch, GitHub's `reviewDecision` is already `APPROVED`, and that approval covers all of the pull request's own changes, set `event` to `COMMENT` for a correct merge or `REQUEST_CHANGES` for a faulty one. A merge whose hand-resolved conflicts only combine the two sides counts as such a merge; any other edit in it is a change to the pull request. Do not post a new `APPROVE` for such a merge.")
 				}
 				fmt.Fprintf(&text, " Check that GitHub's `base.repo.id` is `%d` and pull request `id` is `%d`.", p.RepositoryID, p.PullID)
 				text.WriteString(" Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.")
