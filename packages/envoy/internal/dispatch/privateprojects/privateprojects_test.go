@@ -202,10 +202,8 @@ func await(t *testing.T, writer *Writer, project string) <-chan wait {
 func awaitGoingOn(t *testing.T, what string, listed <-chan wait) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, what, "the wait", listed, func() ([]string, bool) {
-		parked := slices.DeleteFunc(goroutinetest.ParkedIn("select", "privateprojects.(*Writer).AwaitListed("), func(trace string) bool {
-			_, calls, _ := strings.Cut(trace, "\n")
-			innermost, _, _ := strings.Cut(calls, "\n")
-			return !strings.Contains(innermost, "AwaitListed(")
+		parked := slices.DeleteFunc(goroutinetest.Traces(), func(trace string) bool {
+			return !goroutinetest.ParkedAt(trace, "select", "privateprojects.(*Writer).AwaitListed(")
 		})
 		return parked, len(parked) > 0
 	})
@@ -268,6 +266,11 @@ func TestASwitchDuringTheListenersReadIsAwaitedToo(t *testing.T) {
 	writer.DB = storetest.Traced(t, r.database.Pool, reads, nil)
 	start(t, writer)
 	r.awaitKeys(t, "PRIV")
+	testwait.Until(t, "the writer to note the key that it wrote", func() (map[string]int64, bool) {
+		listed, _ := writer.lastListed()
+		_, noted := listed["PRIV"]
+		return listed, noted
+	})
 	pass := func(what, visibility string) {
 		t.Helper()
 		_, passed := writer.lastListed()
