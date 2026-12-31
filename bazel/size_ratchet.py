@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bazel_patterns
 from bazel_patterns import QueryFailed, RuleGraph, values
-from ratchet_moves import Census, check_splits, consume_move, joined
+from ratchet_moves import check_splits, consume_move, joined
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
@@ -357,7 +357,7 @@ def compare_budget(label, budget, old, caps, problems):
 
 def compare(head, budgets, before, caps, problems, earlier, split=frozenset()):
     """A moved or changed row cannot exceed the base row or the source test's budget. A source moves to one new
-    row, or to several where it is a member of split, a family whose split check_splits proved. Gives each new
+    row, or to several where it is in split, the sources that check_splits lets several rows name. Gives each new
     row's source, whose shard_count one of its rows may keep (ledger)."""
     moved, moved_from = {}, {}
     for label in sorted(head.keys() | (before.keys() & budgets.keys())):
@@ -949,9 +949,8 @@ class CheckResult:
     warnings: list[str]
 
 
-def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None, case_reader=None):
-    """Compare budgets using a rule graph captured at the declared change base if supplied. case_reader lists each
-    target's cases for a split (ratchet_moves.check_splits); by default, the Go case census does."""
+def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
+    """Compare budgets using a rule graph captured at the declared change base if supplied."""
     problems = []
     check_native_refill(graph, problems)
     budgets = graph_budgets(graph, problems)
@@ -1005,11 +1004,8 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None, c
                 for label, row in head.items()
                 if label not in before and row.moved_from and not native_refill_row_problem(label, row.moved_from)
             }
-            splits = check_splits(
-                moves, earlier.budgets.keys(), budgets.keys(), graph.rules.keys(),
-                case_reader or Census(graph, previous_graph, base), str(EXCEPTIONS),
-            )
-            moved_from = compare(head, budgets, before, caps, relative, earlier.budgets, splits.members)
+            splits = check_splits(moves, earlier.budgets.keys(), graph.rules.keys(), previous_graph, str(EXCEPTIONS))
+            moved_from = compare(head, budgets, before, caps, relative, earlier.budgets, splits.sources)
             relative.extend(splits.problems)
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "

@@ -39,16 +39,17 @@ seconds. A row is its exact label and case; a row whose report path a row of the
 keeps no more seconds than that row, and a moved target row no limit above that row's target. A new
 row must name the row or target it replaces, which the same change removes or cuts; a kept row gets no
 `moved from` note, and a target row's note names no case. Each source has one destination, with no
-more seconds than the source, except in a split (ratchet_moves.check_splits): new target rows that
-name members of one family, each member gone from the head, two or more of them, or one where another
-test of the head runs a case of a gone member, and where the check proves that the targets that run
-the family's cases at the head run each of them exactly as many times as at the change base, and no
-other case, in each mode. A split's rows count against its family alone: no other removed test frees
-a limit for them. The row of a newly moved target covers its _shard_<n> parts, one for each further
-slow target that the change removes or cuts; a new part of a split row's target only with that
-target's limit and where the split's case check lists it. One target moved from a source may keep
-that source's shard_count above 1. An added part of a family with a whole-target row at the change
-base needs its own moved allowance. Case limits always name the whole family.
+more seconds than the source, except in a split (ratchet_moves.check_splits): two or more new target
+rows that name one test of the change base that the head holds no rule of, under its label or the
+label of an alias of it at the change base. Each such row keeps no limit above the source's. The check
+reads no case: which cases each new target runs is a report in the pull request's body
+(`python3 bazel/ratchet_moves.py report BASE HEAD`), which the reviewer from another model family
+reads. A split's rows count against its source alone: no other removed test frees a limit for them.
+The row of a newly moved target covers its _shard_<n> parts, one for each further slow target that
+the change removes or cuts; a new part of a split row's target only with that target's limit. One
+target moved from a source may keep that source's shard_count above 1. An added part of a family with
+a whole-target row at the change base needs its own moved allowance. Case limits always name the
+whole family.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
 
@@ -759,10 +760,9 @@ def targetless_rows(graph, rows):
     return refused
 
 
-def check(graph, base_graph, head=None, base=None, case_reader=None):
-    """The problems of the tree against the change base. base_graph None: no base to compare. case_reader lists each
-    target's cases for a split (ratchet_moves.check_splits); by default, the Go case census does."""
-    from ratchet_moves import Census, check_splits, joined
+def check(graph, base_graph, head=None, base=None):
+    """The problems of the tree against the change base. base_graph None: no base to compare."""
+    from ratchet_moves import check_splits, joined
     from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
 
     head = head or Tree()
@@ -826,8 +826,7 @@ def check(graph, base_graph, head=None, base=None, case_reader=None):
     kept = {(path_of(label), case) for label, case in rows}
     moves = {label: source[0] for (label, case), source in sources.items()
              if case == TARGET and (label, case) not in prohibited and (label, case) not in base_rows}
-    split = check_splits(moves, before.keys(), now.keys(), graph.rules.keys(),
-                         case_reader or Census(graph, base_graph, getattr(base, "commit", None)), EXCEPTIONS)
+    split = check_splits(moves, before.keys(), graph.rules.keys(), base_graph, EXCEPTIONS)
     problems.extend(split.problems)
     for (label, case), (seconds, note) in sorted(rows.items()):
         if (label, case) in prohibited:
@@ -850,7 +849,7 @@ def check(graph, base_graph, head=None, base=None, case_reader=None):
             continue
         whole = unshard(label)
         source = sources.get((label, case))
-        in_split = case == TARGET and source is not None and source[0] in split.members
+        in_split = case == TARGET and source is not None and source[0] in split.sources
         if whole != label and not in_split:
             if (base_text is None or (whole, TARGET) not in base_rows
                     or whole not in before or not above(before[whole])):
@@ -863,7 +862,7 @@ def check(graph, base_graph, head=None, base=None, case_reader=None):
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
                             f"may add one (cut the {'target' if case == TARGET else 'case'} to {LIMIT} s), "
                             "except a move, whose note reads `moved from <label> <case>` once per removed row, "
-                            "or a split that bazel/ratchet_moves.py proves")
+                            "or a split: target rows that name one test that the change removes with each alias of it")
             continue
         moved.add(source)
         if (case == WHOLE) != (source[1] == WHOLE):
@@ -907,18 +906,17 @@ def check(graph, base_graph, head=None, base=None, case_reader=None):
     added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
     freed = sum(above(budget) and not (label in now and above(now[label]))
                 for label, budget in before.items()
-                if label != NATIVE_REFILL and label not in split.members) - len(added - split.targets)
+                if label != NATIVE_REFILL and label not in split.sources) - len(added - split.rows)
     for label in sorted(now.keys() - before.keys()):
         if not above(now[label]) or label in added:
             continue
         whole = unshard(label)
-        if label in split.targets or whole in split.rows:
-            if whole != label and whole in split.rows and {label, whole} <= split.targets and now.get(whole) == now[label]:
-                continue
-            size, timeout, limit = now[label]
-            problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s) among the targets of "
-                            "a split: it needs a row of its own that names a member, unless it is a _shard_<n> part "
-                            "of such a row's target, with that target's limit, and the split's case check lists it")
+        if whole != label and whole in split.rows:
+            if now.get(whole) != now[label]:
+                size, timeout, limit = now[label]
+                problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s), a _shard_<n> "
+                                f"part of {whole}, whose row names the source of a split: it keeps that target's "
+                                "limit, or needs a row of its own")
             continue
         if whole in added and now.get(whole) == now[label] and freed > 0:
             freed -= 1

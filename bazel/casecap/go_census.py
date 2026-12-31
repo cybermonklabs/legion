@@ -99,6 +99,9 @@ def go_request(graph, label, chain, architecture):
     args = tuple(re.sub(r"^--test\.", "-test.", arg) for rule in chain for arg in rule_args[rule])
     model = next((json.loads(env["MODELS_GO_TEST_BINARY"]) for rule in chain
                   if "MODELS_GO_TEST_BINARY" in (env := env_of(graph, rule))), {})
+    if not isinstance(model, dict) or not isinstance(model.get("run", ""), str):
+        raise ValueError(f"{label}: its MODELS_GO_TEST_BINARY is {json.dumps(model)[:80]}, which is no JSON object "
+                         "whose run is a string")
     executable = test_binary(graph, label, chain, rule_args)
     if executable is None:
         return None
@@ -111,8 +114,10 @@ def go_request(graph, label, chain, architecture):
     if "--shard" in args:
         offset = args.index("--shard")
         operands = args[offset + 1 : offset + 3]
-        if len(operands) != 2 or not all(re.fullmatch(r"[0-9]+", word) for word in operands):
-            raise ValueError(f"{label}: --shard takes a shard and a count, whole numbers, and its args give {list(operands)}")
+        if (len(operands) != 2 or not re.fullmatch(r"0|[1-9][0-9]*", operands[0])
+                or not re.fullmatch(r"[1-9][0-9]*", operands[1]) or not 2 <= int(operands[1]) > int(operands[0])):
+            raise ValueError(f"{label}: its args give --shard {list(operands)}, which bazel/go/wrapper.sh refuses: the "
+                             "count is a whole number of 2 or more, and the index one from 0 to the count less one")
         shard, shards = map(int, operands)
     if "--tagged" in args:
         offset = args.index("--tagged")

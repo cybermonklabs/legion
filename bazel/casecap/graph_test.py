@@ -28,9 +28,9 @@ NEW = '["TestNew"]'
 INNER = "$(rootpath :test_inner)"
 
 
-def wrapped(*args, gotags=()):
+def wrapped(*args, gotags=(), env=None):
     """The graph of a test, A, that gives args to a wrapper of one Go test binary, INNER, whose
-    gotags a flattened query prints as given."""
+    gotags a flattened query prints as given. env: the environment of A."""
     inner = json.dumps({
         "type": "RULE",
         "rule": {
@@ -56,6 +56,8 @@ def wrapped(*args, gotags=()):
                 {"name": "data", "stringListValue": ["//a:test_inner"]},
                 {"name": "tags", "stringListValue": []},
                 {"name": "args", "stringListValue": list(args)},
+                *([{"name": "env", "stringDictValue": [{"key": key, "value": value} for key, value in env.items()]}]
+                  if env else []),
             ],
         },
     })
@@ -506,6 +508,21 @@ class CaseGraphTests(unittest.TestCase):
             with self.subTest(printed=printed):
                 req = go_request(wrapped(INNER, gotags=printed), A, [A, "//a:test_inner"], "amd64")
                 self.assertEqual(req["Tags"], built)
+
+    def test_go_census_request_reads_only_a_shard_that_the_wrapper_runs(self):
+        req = go_request(wrapped("--shard", "1", "3", INNER), A, [A, "//a:test_inner"], "amd64")
+        self.assertEqual((req["Shard"], req["Shards"]), (1, 3))
+        for operands in (("1",), ("0", "0"), ("0", "1"), ("2", "2"), ("00", "2"), ("0", "02"), ("-1", "2"),
+                         ("1", "x")):
+            with self.subTest(operands=operands), self.assertRaisesRegex(ValueError, "which bazel/go/wrapper.sh refuses"):
+                go_request(wrapped(INNER, "--shard", *operands), A, [A, "//a:test_inner"], "amd64")
+
+    def test_go_census_request_reads_only_a_model_whose_run_is_a_string(self):
+        model = {"MODELS_GO_TEST_BINARY": '{"run": "^TestA$$"}'}
+        self.assertEqual(go_request(wrapped(INNER, env=model), A, [A, "//a:test_inner"], "amd64")["Run"], "^TestA$")
+        for text in ("[1]", '{"run": 3}'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "which is no JSON object whose run is a"):
+                go_request(wrapped(INNER, env={"MODELS_GO_TEST_BINARY": text}), A, [A, "//a:test_inner"], "amd64")
 
 
 if __name__ == "__main__":
