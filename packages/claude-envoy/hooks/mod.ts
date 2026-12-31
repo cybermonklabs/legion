@@ -1029,14 +1029,11 @@ export function register(on: On): void {
             return undefined
           }
         },
-        isAbove: async (uuid, other) => {
+        placeOf: async (uuid, answer) => {
           try {
-            const [below, belowOther] = await Promise.all([
-              $.session.messages({ after: uuid }),
-              $.session.messages({ after: other }),
-            ])
-            if (!Array.isArray(below)) return false
-            return Array.isArray(belowOther) ? below.length > belowOther.length : undefined
+            const below = await $.session.messages({ after: uuid })
+            if ("deny" in below) return "gone"
+            return below.some((row) => row.uuid === answer) ? "above" : "below"
           } catch {
             return undefined
           }

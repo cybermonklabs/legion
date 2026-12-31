@@ -52,7 +52,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A message whose row Claude Code still refuses then goes back to Envoy, which sends it again (`rows-given-back`), so an idle session keeps no message that nothing shows.
   A card that Envoy no longer keeps does not go back: the mod writes it for the next prompt (`isOpen`).
   A message that came during a turn, before the model answered in it, counts only at a step that begins after that answer (`awaitsAnswer` in `hooks/mod-writer.ts`), since an Escape before it can take the row out of the conversation.
-  At the turn's end it counts only where its row stands above the turn's last answer (`isAbove`).
+  At the turn's end it counts only where its row stands above the turn's last answer (`placeOf`).
   The same holds for a row that the mod writes again in a turn, which then stands below that turn's prompt (`writeHeld`).
   It holds too for a row that is written between two turns, while a prompt of the plugin waits in Claude Code's queue (`isBelowPrompt`).
   A turn that ends without an answer leaves such a message open: the next request carries its row where that stands, and the mod writes it again where it is gone.

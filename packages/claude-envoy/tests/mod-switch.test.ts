@@ -299,7 +299,8 @@ test.each(LINES)(
         uuid: "row-1",
         message: { ...message, isMeta: true, role: "user" },
       }),
-      messages: async ({ after }) => named.slice(named.indexOf(after) + 1),
+      messages: async ({ after }) =>
+        named.slice(named.indexOf(after) + 1).map((uuid) => ({ uuid })),
     })
     await run("session.start", { cwd: directory, isInteractive: true })
     await run("turn.start", { text: "go", turnId: "turn" })
@@ -338,7 +339,7 @@ test("two cards that wait at a turn's end are in its one quote, though the secon
       return { uuid, message: { ...message, isMeta: true, role: "user" } }
     },
     messages: async ({ after }) =>
-      rows.includes(after) ? rows.slice(rows.indexOf(after) + 1) : [],
+      (rows.includes(after) ? rows.slice(rows.indexOf(after) + 1) : []).map((uuid) => ({ uuid })),
   })
   await run("session.start", { cwd: directory, isInteractive: true })
   await run("turn.start", { text: "go", turnId: "turn" })

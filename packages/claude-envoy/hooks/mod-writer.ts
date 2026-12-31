@@ -65,11 +65,13 @@ const STATUS_OF_AN_ENDED_SESSION: MessageResult = {
   deny: "the session that this line is for has ended",
 }
 
+export type RowPlace = "above" | "below" | "gone"
+
 export interface WriterHost {
   readonly append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
   readonly submit: (args: PromptSubmitArgs) => Promise<PromptSubmitResult>
   readonly rowStands: (uuid: string) => Promise<boolean | undefined>
-  readonly isAbove: (uuid: string, other: string) => Promise<boolean | undefined>
+  readonly placeOf: (uuid: string, answer: string) => Promise<RowPlace | undefined>
   readonly storeGet: (key: string) => Promise<unknown>
   readonly storeSet: (key: string, value: unknown) => Promise<void>
   readonly storeDelete: (key: string) => Promise<void>
@@ -1161,15 +1163,21 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
   }
 
+  const askPlace = async (
+    engine: WriterHost,
+    uuid: string,
+    answer: string,
+  ): Promise<RowPlace | undefined> =>
+    (await engine.placeOf(uuid, answer)) ?? (await engine.placeOf(uuid, answer))
+
   const isAboveAnswer = async (
     engine: WriterHost | undefined,
     uuid: string,
     answer: string | undefined,
-  ): Promise<boolean> => {
-    if (engine === undefined || answer === undefined) return false
-    const isAbove = (await engine.isAbove(uuid, answer)) ?? (await engine.isAbove(uuid, answer))
-    return isAbove === true
-  }
+  ): Promise<boolean> =>
+    engine !== undefined &&
+    answer !== undefined &&
+    (await askPlace(engine, uuid, answer)) === "above"
 
   const keepOrHold = async (
     turnId: string,

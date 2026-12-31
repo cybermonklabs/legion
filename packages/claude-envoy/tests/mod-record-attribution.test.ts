@@ -27,7 +27,7 @@ function host() {
       return { text }
     },
     rowStands: async () => undefined,
-    isAbove: async () => undefined,
+    placeOf: async () => undefined,
     async storeGet(key) {
       return releasedRows[key]
     },

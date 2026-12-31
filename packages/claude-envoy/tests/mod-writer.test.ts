@@ -77,9 +77,10 @@ function rig(claudeVersion: string, attribute?: Attribute) {
       losses -= 1
       return undefined
     },
-    isAbove: async (uuid) => {
+    placeOf: async (uuid) => {
       const stands = await engine.rowStands(uuid)
-      return stands === true ? !heldLines.includes(uuid) : stands
+      if (stands !== true) return stands === false ? "gone" : undefined
+      return heldLines.includes(uuid) ? "below" : "above"
     },
     storeGet: async (key) => store.get(key),
     storeSet: async (key, value) => void store.set(key, value),

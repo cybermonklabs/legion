@@ -538,7 +538,13 @@ const BROKEN: readonly (readonly [string, Start, string, StartWriter])[] = [
     "takes a row that Claude Code still holds for one that a request carried",
     { ...BEHIND_ENTER, namesHeldRows: true },
     EARLY,
-    (options) => onEngine(options, (engine) => ({ isAbove: (uuid) => engine.rowStands(uuid) })),
+    (options) =>
+      onEngine(options, (engine) => ({
+        async placeOf(uuid, answer) {
+          const place = await engine.placeOf(uuid, answer)
+          return place === "below" ? "above" : place
+        },
+      })),
   ],
   [
     "takes any row below a card for the answer to it",
@@ -553,11 +559,11 @@ const BROKEN: readonly (readonly [string, Start, string, StartWriter])[] = [
             if (stored.deny === undefined) rows.push(stored.uuid)
             return stored
           },
-          async isAbove(uuid, answer) {
-            const above = await Promise.all(
-              [answer, ...rows].map((other) => engine.isAbove(uuid, other)),
+          async placeOf(uuid, answer) {
+            const places = await Promise.all(
+              [answer, ...rows].map((other) => engine.placeOf(uuid, other)),
             )
-            return above.includes(true)
+            return places.includes("above") ? "above" : places[0]
           },
         }
       }),

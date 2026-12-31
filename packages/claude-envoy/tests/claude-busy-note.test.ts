@@ -193,7 +193,10 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       return await promise
     },
     rowStands: (uuid) => at.stands(uuid),
-    isAbove: async (uuid) => answered.includes(uuid) && (await at.stands(uuid)),
+    placeOf: async (uuid) => {
+      if (!(await at.stands(uuid))) return "gone"
+      return answered.includes(uuid) ? "above" : "below"
+    },
     storeGet: async () => undefined,
     storeSet: async () => undefined,
     storeDelete: async () => undefined,

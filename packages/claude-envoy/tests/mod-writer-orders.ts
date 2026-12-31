@@ -10,7 +10,12 @@ import {
   type ModUnreadMessage,
   personRow,
 } from "../hooks/mod-protocol"
-import type { MessageWriter, MessageWriterOptions, WriterHost } from "../hooks/mod-writer"
+import type {
+  MessageWriter,
+  MessageWriterOptions,
+  RowPlace,
+  WriterHost,
+} from "../hooks/mod-writer"
 
 export type StartWriter = (options: MessageWriterOptions) => MessageWriter
 
@@ -140,6 +145,8 @@ export function createWorld(
   const rows = (): Row[] => conversations.get(session) ?? []
   const keepRows = (kept: (row: Row) => boolean): void =>
     void conversations.set(session, rows().filter(kept))
+  const named = (uuid: string): Row | undefined =>
+    rows().find((row) => row.uuid === uuid && (namesHeldRows === true || !row.waits))
   const holds = (row: Row, { words }: Message): boolean =>
     row.text.includes(words) && !row.text.startsWith(STOP_NOTE)
   const writtenIn = (text: string): Message | undefined =>
@@ -280,14 +287,15 @@ export function createWorld(
       rowStands: (uuid) =>
         alive(() => {
           if (losesLookup()) return undefined
-          return rows().some((row) => row.uuid === uuid && (namesHeldRows === true || !row.waits))
+          return named(uuid) !== undefined
         }),
-      isAbove: (uuid, other) =>
-        alive(() => {
+      placeOf: (uuid, answer) =>
+        alive((): RowPlace | undefined => {
           if (losesLookup()) return undefined
-          const placeOf = (asked: string) => rows().find((row) => row.uuid === asked)?.place
-          const below = placeOf(other)
-          return below === undefined ? undefined : (placeOf(uuid) ?? below) < below
+          const place = named(uuid)?.place
+          if (place === undefined) return "gone"
+          const below = rows().find((row) => row.uuid === answer)?.place
+          return below !== undefined && place < below ? "above" : "below"
         }),
       storeGet: async (key) => store.get(key),
       storeSet: async (key, value) => void store.set(key, value),

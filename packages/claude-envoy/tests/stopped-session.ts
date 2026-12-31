@@ -518,7 +518,7 @@ function terminal(around: Around): Claude {
     },
     rowStands: async (uuid) =>
       (await readFile(machine.transcript(identity.id), "utf8")).includes(uuid),
-    isAbove: async () => undefined,
+    placeOf: async () => undefined,
     storeGet: async () => undefined,
     storeSet: async () => undefined,
     storeDelete: async () => undefined,

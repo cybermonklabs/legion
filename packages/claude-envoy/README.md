@@ -1242,7 +1242,8 @@ end counts a message that was there when the turn's last request went out: a pro
 turn, from 2.1.326 on a row that stands above the turn's last answer, and before 2.1.326 a row that
 was stored before the turn began. From 2.1.326 on, Claude Code holds a row until a request carries
 it, and writes its line with that request. It can name a row that it still holds, so the mod asks
-what stands below the row and what stands below the answer, and compares the two (`isAbove`).
+what stands below the row, and the row stands above the answer where that list names the answer
+(`placeOf`).
 A Stop cannot tell whether a request went out with a message that was there when a step began. So
 where such a message of a person has not counted yet, the mod lets go of it: with host records its
 person hears that the outcome is not known, and without them the message counts as read.
