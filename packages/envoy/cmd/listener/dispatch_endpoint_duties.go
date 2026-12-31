@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -205,7 +206,10 @@ func (d *listenerDeps) refusedSend(err error) error {
 }
 
 func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.SendsResolveReadRequest) (string, any, error) {
-	target, err := readDispatchTarget(ctx, d, request.SessionID, sendRequestBound(roleHolderReadTimeout), request.Project)
+	bound := sendRequestBound(roleHolderReadTimeout)
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, bound)
+	defer cancel()
+	target, err := readDispatchTarget(readCtx, d, request.SessionID, bound, request.Project)
 	answer := listenerwire.SendsResolveAnswer{RequestID: request.RequestID}
 	resolved := listenerwire.ResolvedSession{
 		SessionID: request.SessionID, State: listenerwire.ResolvedUnknown,
@@ -222,7 +226,12 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 	case target.hasEntry:
 		resolved.State = string(target.state)
 	case target.recorded:
-		resolved.State = listenerwire.ResolvedStopped
+		heard, probeErr := probeWithin(readCtx, d.probeOf(request.SessionID))
+		verdict := judgeSession(sessionReading{heard: heard})
+		if verdict == sessionUnread {
+			return "", nil, &sessionUnreadError{sessionID: request.SessionID, err: probeErr}
+		}
+		resolved.State = verdict.viewState()
 		resolved.Title, resolved.Capabilities = target.known.Title, append([]string{}, target.known.Capabilities...)
 		resolved.LastSeen = recordedLastSeen(target.entry, target.known)
 	default:

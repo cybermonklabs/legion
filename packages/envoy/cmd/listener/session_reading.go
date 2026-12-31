@@ -158,6 +158,14 @@ func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listene
 	return true
 }
 
+func probeWithin(ctx context.Context, probe relayProber) (relayProbe, error) {
+	heard, err := probe(ctx)
+	if heard == relayFailed && ctx.Err() != nil && errors.Is(err, ctx.Err()) && !errors.Is(err, bus.ErrReconnecting) {
+		return relayUnprobed, nil
+	}
+	return heard, err
+}
+
 const listProbeConcurrency = 128
 
 func probeEach(ctx context.Context, ids []string, probe func(ctx context.Context, sessionID string) (relayProbe, error)) ([]relayProbe, []error) {
@@ -169,10 +177,7 @@ func probeEach(ctx context.Context, ids []string, probe func(ctx context.Context
 			if ctx.Err() != nil {
 				return nil
 			}
-			heard[i], errs[i] = probe(ctx, id)
-			if heard[i] == relayFailed && ctx.Err() != nil && errors.Is(errs[i], ctx.Err()) && !errors.Is(errs[i], bus.ErrReconnecting) {
-				heard[i], errs[i] = relayUnprobed, nil
-			}
+			heard[i], errs[i] = probeWithin(ctx, func(ctx context.Context) (relayProbe, error) { return probe(ctx, id) })
 			return nil
 		})
 	}

@@ -355,6 +355,13 @@ func (rig *endpointsRig) sendAsDispatch(t *testing.T, sessionID string, fields m
 	return readSendAnswer(t, recorder)
 }
 
+func (rig *endpointsRig) lookUp(t *testing.T, path string) (int, map[string]any) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, httptest.NewRequestWithContext(withVerifiedPrincipal(testwait.Context(t), testDispatchPrincipal), http.MethodGet, "/v1/registry/"+path, nil))
+	return recorder.Code, asJSON(t, json.RawMessage(recorder.Body.Bytes())).(map[string]any)
+}
+
 func TestTheSendRouteAndTheResolveJudgeTheRelayProbeAlike(t *testing.T) {
 	t.Parallel()
 	const running, undeclared, unheld, stopped = "ses_probe_running", "ses_probe_undeclared", "ses_probe_unheld", "ses_probe_stopped"
@@ -362,6 +369,8 @@ func TestTheSendRouteAndTheResolveJudgeTheRelayProbeAlike(t *testing.T) {
 	sessions := []string{running, undeclared, unheld, stopped}
 	live, unresponsive := string(session.Live), string(session.Unresponsive)
 	rig := newEndpointsRig(t)
+	held := heldToTheGiveUp(t)
+	rig.deps.clock = held
 	agents := withLegionAgent(t, rig.deps, legionAgentEntry(running, "INFRA-300", "implementer"))
 	for index, sessionID := range sessions[1:] {
 		putLegionAgent(t, agents, legionAgentEntry(sessionID, fmt.Sprintf("INFRA-%d", 301+index), "implementer"))
@@ -376,14 +385,58 @@ func TestTheSendRouteAndTheResolveJudgeTheRelayProbeAlike(t *testing.T) {
 	for _, sessionID := range []string{running, undeclared} {
 		rig.standIn(t, sessionID)
 	}
-	var failing atomic.Bool
+	var probed atomic.Int64
+	var unanswered atomic.Pointer[func(context.Context) error]
 	rig.deps.probeRequest = func(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
-		if failing.Load() {
-			return nil, fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.DeadlineExceeded)
+		probed.Add(1)
+		if fails := unanswered.Load(); fails != nil {
+			return nil, (*fails)(ctx)
 		}
 		return rig.harness.client.RequestCore(ctx, subject, reply, header)
 	}
+	failed := func(context.Context) error {
+		return fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.DeadlineExceeded)
+	}
+	endsAfter := func(wait time.Duration, cause error) func(context.Context) error {
+		return func(ctx context.Context) error {
+			held.Advance(wait)
+			if ctx.Err() == nil {
+				t.Errorf("a probe goes on after %s, past its time", wait)
+			}
+			return fmt.Errorf("bus: %w: %w", cause, context.DeadlineExceeded)
+		}
+	}
+	var spent atomic.Int64
+	faultSessionReads(t, rig.deps.consumers, rig.harness.sessions, func(string) error {
+		held.Advance(time.Duration(spent.Swap(0)))
+		return nil
+	})
 	rig.serve(t)
+	requireRead := func(t *testing.T, sessionID string, project any, state string) {
+		t.Helper()
+		before := probed.Load()
+		got := rig.resolve(t, map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": sessionID, "project": project})
+		if state == unavailable {
+			requireRefusal(t, "the read", got, unavailable, listenerwire.DispatchUnavailableFailed)
+		} else if read, _ := got["session"].(map[string]any); got["outcome"] != listenerwire.DispatchOutcomeSession || read["state"] != state {
+			t.Fatalf("the read is answered %v, want the state %s", got, state)
+		}
+		want := int64(1)
+		if sessionID == unheld {
+			want = 0
+		}
+		if probes := probed.Load() - before; probes != want {
+			t.Errorf("the read probed %s %d times, want %d", sessionID, probes, want)
+		}
+	}
+	requireReadAsLookup := func(t *testing.T, sessionID, state string) {
+		t.Helper()
+		status, looked := rig.lookUp(t, sessionID+"?include=unresponsive,stopped")
+		if state == unavailable && status != http.StatusServiceUnavailable || state != unavailable && (status != http.StatusOK || looked["state"] != state) {
+			t.Fatalf("control: the lookup answers %d %v, want %s", status, looked, state)
+		}
+		requireRead(t, sessionID, nil, state)
+	}
 	requireUntouched := func(t *testing.T, sessionID string) {
 		t.Helper()
 		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sessionID)
@@ -395,19 +448,23 @@ func TestTheSendRouteAndTheResolveJudgeTheRelayProbeAlike(t *testing.T) {
 		outcome                string
 		status                 int
 		state, recipient       string
+		read                   string
 	}{
-		{"no entry, and its plugin answers", running, false, false, connected, http.StatusOK, sessionStateConnected, unresponsive},
-		{"no entry, and its plugin answers, connected_only", running, true, false, connected, http.StatusOK, sessionStateConnected, unresponsive},
-		{"no entry and no delivery mode, and its plugin answers", undeclared, false, false, connected, http.StatusOK, sessionStateConnected, unresponsive},
-		{"no entry and no delivery mode, and its plugin answers, connected_only", undeclared, true, false, listenerwire.DispatchOutcomeStopped, http.StatusConflict, "", ""},
-		{"an entry that nobody answers", unheld, false, false, connected, http.StatusOK, "", unresponsive},
-		{"an entry that nobody answers, connected_only", unheld, true, false, listenerwire.DispatchOutcomeStopped, http.StatusConflict, "", ""},
-		{"no entry, and the probe fails", running, false, true, unavailable, http.StatusServiceUnavailable, "", ""},
-		{"an entry, and the probe fails", unheld, false, true, connected, http.StatusOK, sessionStateConnected, live},
+		{"no entry, and its plugin answers", running, false, false, connected, http.StatusOK, sessionStateConnected, unresponsive, unresponsive},
+		{"no entry, and its plugin answers, connected_only", running, true, false, connected, http.StatusOK, sessionStateConnected, unresponsive, unresponsive},
+		{"no entry and no delivery mode, and its plugin answers", undeclared, false, false, connected, http.StatusOK, sessionStateConnected, unresponsive, unresponsive},
+		{"no entry and no delivery mode, and its plugin answers, connected_only", undeclared, true, false, listenerwire.DispatchOutcomeStopped, http.StatusConflict, "", "", unresponsive},
+		{"an entry that nobody answers", unheld, false, false, connected, http.StatusOK, "", unresponsive, live},
+		{"an entry that nobody answers, connected_only", unheld, true, false, listenerwire.DispatchOutcomeStopped, http.StatusConflict, "", "", live},
+		{"no entry, and the probe fails", running, false, true, unavailable, http.StatusServiceUnavailable, "", "", unavailable},
+		{"an entry, and the probe fails", unheld, false, true, connected, http.StatusOK, sessionStateConnected, live, live},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			failing.Store(row.unheard)
-			defer failing.Store(false)
+			if row.unheard {
+				unanswered.Store(&failed)
+				defer unanswered.Store(nil)
+			}
+			requireReadAsLookup(t, row.sessionID, row.read)
 			got := rig.resolve(t, resolveRequest(dispatchItem(row.sessionID), row.sessionID, map[string]any{"connected_only": row.connectedOnly}))
 			if row.outcome == unavailable {
 				requireRefusal(t, "the resolve", got, unavailable, listenerwire.DispatchUnavailableFailed)
@@ -421,7 +478,33 @@ func TestTheSendRouteAndTheResolveJudgeTheRelayProbeAlike(t *testing.T) {
 			requireUntouched(t, row.sessionID)
 		})
 	}
+	t.Run("a read for a private item to a session that only its record names", func(t *testing.T) {
+		requireRead(t, running, "PRIV", unresponsive)
+		requireRead(t, stopped, "PRIV", listenerwire.ResolvedStopped)
+	})
+	probe, read := sendRequestBound(connectionProbeTimeout), sendRequestBound(roleHolderReadTimeout)
+	for _, row := range []struct {
+		name  string
+		spent time.Duration
+		probe func(context.Context) error
+		state string
+	}{
+		{"a read whose probe is silent for its whole second", 0, endsAfter(probe, bus.ErrNoReply), listenerwire.ResolvedStopped},
+		{"a read whose time ends during a silent probe", read - probe/2, endsAfter(probe/2, bus.ErrNoReply), listenerwire.ResolvedStopped},
+		{"a read whose time ends while the connection reconnects", read - probe/2, endsAfter(probe/2, bus.ErrReconnecting), unavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			unanswered.Store(&row.probe)
+			defer unanswered.Store(nil)
+			if row.spent == 0 {
+				requireReadAsLookup(t, running, row.state)
+			}
+			spent.Store(int64(row.spent))
+			requireRead(t, running, nil, row.state)
+		})
+	}
 	t.Run("control: no entry, and nobody answers", func(t *testing.T) {
+		requireReadAsLookup(t, stopped, listenerwire.ResolvedStopped)
 		rig.requireOutcome(t, "the resolve", resolveRequest(dispatchItem(stopped), stopped), listenerwire.DispatchOutcomeHandedOff)
 		if sent := rig.sendAsDispatch(t, stopped, nil); sent.status != http.StatusOK || sent.RecipientState != string(session.Gone) {
 			t.Fatalf("the route answers %d %s, want 200 for a hand-off", sent.status, sent.raw)
@@ -882,12 +965,6 @@ func TestAReadOnlyResolveActsOnNothing(t *testing.T) {
 		}
 		return fmt.Sprint(last)
 	}
-	route := func(t *testing.T, path string) (int, map[string]any) {
-		t.Helper()
-		recorder := httptest.NewRecorder()
-		rig.mux.ServeHTTP(recorder, httptest.NewRequestWithContext(withVerifiedPrincipal(testwait.Context(t), testDispatchPrincipal), http.MethodGet, "/v1/registry/"+path, nil))
-		return recorder.Code, asJSON(t, json.RawMessage(recorder.Body.Bytes())).(map[string]any)
-	}
 	before := stored()
 	for _, row := range []struct {
 		sessionID, state string
@@ -901,7 +978,7 @@ func TestAReadOnlyResolveActsOnNothing(t *testing.T) {
 		{agent, listenerwire.ResolvedUnknown, http.StatusNotFound},
 	} {
 		t.Run("send/"+row.sessionID, func(t *testing.T) {
-			status, routed := route(t, row.sessionID+"?include=unresponsive,stopped")
+			status, routed := rig.lookUp(t, row.sessionID+"?include=unresponsive,stopped")
 			if status != row.status || (status == http.StatusOK && routed["state"] != row.state) || (routed["handoff"] == true) != (row.sessionID == agent) {
 				t.Fatalf("control: the route answers %d %v for %s", status, routed, row.sessionID)
 			}
@@ -924,7 +1001,7 @@ func TestAReadOnlyResolveActsOnNothing(t *testing.T) {
 	} {
 		for _, sessionID := range []string{live, stopped, unresponsive, unknown} {
 			t.Run(row.word+"/"+sessionID, func(t *testing.T) {
-				status, routed := route(t, sessionID+"?view="+row.view)
+				status, routed := rig.lookUp(t, sessionID+"?view="+row.view)
 				want := map[string]any{"outcome": listenerwire.DispatchOutcomeNotFound, "error": routed["error"]}
 				if (status == http.StatusOK) != (sessionID == row.found) {
 					t.Fatalf("control: the route answers %d %v for %s", status, routed, sessionID)
