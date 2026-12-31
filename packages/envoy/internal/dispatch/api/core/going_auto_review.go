@@ -88,9 +88,11 @@ type goingRowEvent struct {
 }
 
 type goingRowLookups struct {
-	parentOf    func(key string) (string, error)
-	descendants func(key string) ([]string, error)
-	openAsks    func(key string) ([]string, error)
+	parentOf       func(key string) (string, error)
+	descendants    func(key string) ([]string, error)
+	openAsks       func(key string) ([]string, error)
+	issue          func(key string) (model.Issue, error)
+	stopRecipients func(key string) ([]string, error)
 }
 
 func goingRowEvents(row goingplan.Row, call goingapi.Call, login string, look goingRowLookups) ([]goingRowEvent, error) {
@@ -137,6 +139,10 @@ func goingRowEvents(row goingplan.Row, call goingapi.Call, login string, look go
 			updated.routeSet = &route
 		}
 		events = append(events, updated)
+		current, err := look.issue(row.Issue)
+		if err != nil {
+			return nil, err
+		}
 		if kind == "issue.closed" {
 			open, err := look.openAsks(row.Issue)
 			if err != nil {
@@ -144,6 +150,10 @@ func goingRowEvents(row goingplan.Row, call goingapi.Call, login string, look go
 			}
 			for _, ask := range open {
 				events = append(events, issueEvent(row.Issue, "ask.resolved", map[string]any{"id": ask}))
+			}
+			if current.Claim != nil {
+				events = append(events, issueEvent(row.Issue, "issue.released", map[string]any{"previous_claim": map[string]any{
+					"actor": map[string]any{"kind": current.Claim.Actor.Kind, "id": current.Claim.Actor.ID}}}))
 			}
 		}
 		parent, err := goingShownParent(row, look)
@@ -175,6 +185,31 @@ func goingRowEvents(row goingplan.Row, call goingapi.Call, login string, look go
 				events = append(events, issueEvent(key, "issue.updated", map[string]any{"changed": []any{"resolved_priority", "priority_from"}}))
 			}
 		}
+		next := current
+		if status, set := text("status"); set {
+			next.Status = status
+		}
+		if labels, set := arguments["labels"].([]any); set {
+			next.Labels = nil
+			for _, label := range labels {
+				if name, ok := label.(string); ok {
+					next.Labels = append(next.Labels, name)
+				}
+			}
+		}
+		_, folds := arguments["folded_into"]
+		if folds {
+			next.Status = "done"
+		}
+		if cause, stops := stopCauseOf(current, next, folds); stops {
+			below, err := look.stopRecipients(row.Issue)
+			if err != nil {
+				return nil, err
+			}
+			for _, key := range below {
+				events = append(events, issueEvent(key, model.IssueStopped.Type(), map[string]any{"by": row.Issue, "cause": cause}))
+			}
+		}
 	}
 	return events, nil
 }
@@ -194,15 +229,8 @@ func goingShownParent(row goingplan.Row, look goingRowLookups) (string, error) {
 	return look.parentOf(row.Issue)
 }
 
-func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row goingplan.Row, login string) (string, error) {
-	if held, err := autoReviewSessionClaims(ctx, q, row.Issue); err != nil || held {
-		return reviewAgentSession, err
-	}
-	call, _, err := s.goingRowCall(row)
-	if err != nil {
-		return "", err
-	}
-	events, err := goingRowEvents(row, call, login, goingRowLookups{
+func goingRowLookupsOn(ctx context.Context, q store.Queryer) goingRowLookups {
+	return goingRowLookups{
 		parentOf: func(key string) (string, error) {
 			var parent string
 			err := q.QueryRow(ctx, `select coalesce(parent_key, '') from issues where key = $1`, key).Scan(&parent)
@@ -229,7 +257,39 @@ func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 			}
 			return pgx.CollectRows(rows, pgx.RowTo[string])
 		},
-	})
+		issue: func(key string) (model.Issue, error) {
+			var issue model.Issue
+			var claim []byte
+			err := q.QueryRow(ctx, `select status, coalesce(labels, '{}'), claimed_by from issues where key = $1`, key).Scan(&issue.Status, &issue.Labels, &claim)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return model.Issue{}, nil
+			}
+			if err != nil {
+				return model.Issue{}, fmt.Errorf("read the status, labels and claim of %s: %w", key, err)
+			}
+			if claim != nil {
+				issue.Claim = &model.IssueClaim{}
+				if err := json.Unmarshal(claim, &issue.Claim.Actor); err != nil {
+					return model.Issue{}, fmt.Errorf("read the claim of %s: %w", key, err)
+				}
+			}
+			return issue, nil
+		},
+		stopRecipients: func(key string) ([]string, error) {
+			return StopFanoutRecipients(ctx, q, key)
+		},
+	}
+}
+
+func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row goingplan.Row, login string) (string, error) {
+	if held, err := autoReviewSessionClaims(ctx, q, row.Issue); err != nil || held {
+		return reviewAgentSession, err
+	}
+	call, _, err := s.goingRowCall(row)
+	if err != nil {
+		return "", err
+	}
+	events, err := goingRowEvents(row, call, login, goingRowLookupsOn(ctx, q))
 	if err != nil {
 		return "", err
 	}
@@ -246,6 +306,20 @@ func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 	seen, err := autoReviewSeenIssues(ctx, q, sight, keys)
 	if err != nil {
 		return "", err
+	}
+	var stopped []string
+	takesBack := false
+	for _, event := range events {
+		switch {
+		case event.event.Type == model.IssueStopped.Type():
+			stopped = append(stopped, *event.event.IssueKey)
+		case row.Class == goingtools.Field && goingCloseTakesBack(event.event.Type):
+			takesBack = true
+		}
+	}
+	beneath, err := autoReviewStoppedHeld(ctx, q, sight, stopped)
+	if err != nil || beneath == reviewAgentSession {
+		return beneath, err
 	}
 	rule := s.Deps.WouldDeliver
 	var owners, hiddenOwners []string
@@ -276,6 +350,12 @@ func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 	if hiddenReach || s.autoReviewHeard(ctx, hiddenOwners) {
 		return reviewAlwaysWaits, nil
 	}
+	if beneath != "" {
+		return beneath, nil
+	}
+	if takesBack {
+		return reviewAlwaysWaits, nil
+	}
 	return "", nil
 }
 
@@ -297,6 +377,14 @@ func (s *Server) autoReviewWritten(ctx context.Context, tx store.Queryer, row go
 	if err != nil {
 		return "", err
 	}
+	stopped, takesBack, err := autoReviewStoredEffects(ctx, tx, stored)
+	if err != nil {
+		return "", err
+	}
+	beneath, err := autoReviewStoppedHeld(ctx, tx, sight, stopped)
+	if err != nil || beneath == reviewAgentSession {
+		return beneath, err
+	}
 	for _, part := range []struct {
 		ids    []int64
 		reason string
@@ -312,7 +400,65 @@ func (s *Server) autoReviewWritten(ctx context.Context, tx store.Queryer, row go
 			return part.reason, nil
 		}
 	}
+	if beneath != "" {
+		return beneath, nil
+	}
+	if takesBack && row.Class == goingtools.Field {
+		return reviewAlwaysWaits, nil
+	}
 	return "", nil
+}
+
+func goingCloseTakesBack(kind string) bool {
+	return kind == "ask.resolved" || kind == "issue.released"
+}
+
+func autoReviewStoredEffects(ctx context.Context, q store.Queryer, ids []int64) (stopped []string, takesBack bool, err error) {
+	if len(ids) == 0 {
+		return nil, false, nil
+	}
+	rows, err := q.Query(ctx, `select type, coalesce(issue_key, '') from events where id = any($1) order by id`, ids)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, issue string
+		if err := rows.Scan(&kind, &issue); err != nil {
+			return nil, false, err
+		}
+		switch {
+		case kind == model.IssueStopped.Type() && issue != "":
+			stopped = append(stopped, issue)
+		case goingCloseTakesBack(kind):
+			takesBack = true
+		}
+	}
+	return stopped, takesBack, rows.Err()
+}
+
+func autoReviewStoppedHeld(ctx context.Context, q store.Queryer, sight []byte, stopped []string) (string, error) {
+	if len(stopped) == 0 {
+		return "", nil
+	}
+	rows, err := q.Query(ctx, `select key from issues where key = any($1) and claimed_by ->> 'kind' = 'session' order by key`, stopped)
+	if err != nil {
+		return "", fmt.Errorf("read the claims of the issues a stop reaches: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(held) == 0 {
+		return "", err
+	}
+	seen, err := autoReviewSeenIssues(ctx, q, sight, held)
+	if err != nil {
+		return "", err
+	}
+	for _, key := range held {
+		if seen[key] {
+			return reviewAgentSession, nil
+		}
+	}
+	return reviewUnsure, nil
 }
 
 func autoReviewSight(ctx context.Context, q store.Queryer, login string) ([]byte, error) {
