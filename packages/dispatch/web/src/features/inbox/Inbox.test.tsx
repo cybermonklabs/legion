@@ -28,7 +28,7 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import {
@@ -11352,13 +11352,21 @@ test("a pending bulk Snooze does not advance the reading view when another devic
     const view = await screen.findByTestId("inbox-reading-view");
     expect(within(view).getByTestId("ask-ask-c")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "More selection actions" }));
-    await pickIn(user, () => screen.getByLabelText("Snooze selected asks"), "Tomorrow");
-    await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
-    await screen.findByText("Snoozing 2…");
+    await onFakeClock(async () => {
+      await pickIn(
+        userOnFakeClock(),
+        () => screen.getByLabelText("Snooze selected asks"),
+        "Tomorrow"
+      );
+      await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
+      await screen.findByText("Snoozing 2…");
 
-    getInbox.mockResolvedValue(remaining);
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+      getInbox.mockResolvedValue(remaining);
+      await act(async () => {
+        const read = queryClient.refetchQueries({ queryKey: ["inbox"] });
+        await jump(SEND_DEADLINE_MS);
+        await read;
+      });
     });
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     expect(screen.getByText("This item left your Inbox.")).toHaveAttribute("role", "status");
