@@ -1453,7 +1453,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
 	}
-	if stored.Outdates(record.EventSeq, observation.Seq) {
+	if stored.Outdates(record.EventSeq, observation.Seq) && observation.Seq == 0 {
 		o.Title, o.Rank, o.Priority, o.Resolved, o.Seq = stored.Title, stored.Rank, stored.Priority, stored.Resolved, stored.LastDispatchSeq
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {
