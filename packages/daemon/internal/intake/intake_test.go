@@ -834,7 +834,7 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecoveryBeforeCallingAck(t *t
 	delivery := newDelivery(t, dispatchConsumerName(spec.Project), replayIssueSubject("CAPTURE-3"), []byte(`{`), 1, spec.Clock.Now())
 	watched := &ackWatch{fakeDelivery: delivery, onAck: func() { calls = append(calls, "ack") }}
 
-	if !consumers.handoffIssue(t.Context(), watched, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}, &consumerProgress{}) {
+	if !consumers.handoffIssue(t.Context(), watched, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}) {
 		t.Fatal("the native receiver did not take the invalid owned notification")
 	}
 	if want := []string{"recover", "ack"}; !slices.Equal(calls, want) {
@@ -853,7 +853,7 @@ func TestAnIssueNotificationTheWorkerCannotTakeNowNamesItsIssueWhenItReturnsToJe
 		delivery := newDelivery(t, dispatchConsumerName(spec.Project), "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 			capturedIssueUpdatedEnvelope(t), 1, spec.Clock.Now())
 
-		if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}, &consumerProgress{}) {
+		if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}) {
 			t.Fatal("the native receiver did not take the owned notification")
 		}
 		logged := logs.String()

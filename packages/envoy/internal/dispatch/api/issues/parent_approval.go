@@ -134,7 +134,7 @@ func (s *Server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	answer, refusal, err := s.takeParentApproval(r.Context(), r.PathValue("key"), core.Deref(actor.Project), recorded, input)
+	answer, refusal, err := s.takeParentApproval(r.Context(), r.PathValue("key"), core.TieOf(actor), recorded, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -150,7 +150,7 @@ func (s *Server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, status, answer)
 }
 
-func (s *Server) takeParentApproval(ctx context.Context, key, project string, actor model.Actor, input parentApprovalInput) (parentApprovalResponse, string, error) {
+func (s *Server) takeParentApproval(ctx context.Context, key string, project core.ProjectTie, actor model.Actor, input parentApprovalInput) (parentApprovalResponse, string, error) {
 	var response parentApprovalResponse
 	owner := core.IssueOwner(key)
 	var parent string
@@ -307,7 +307,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key, project string, ac
 	return response, "", nil
 }
 
-func lockParentApprover(ctx context.Context, tx pgx.Tx, key, callerProject, session string) (string, error) {
+func lockParentApprover(ctx context.Context, tx pgx.Tx, key string, callerProject core.ProjectTie, session string) (string, error) {
 	forbidden := core.Errorf(apicode.ParentApproverRequired, "Only the session that holds the child's parent architect claim can approve it.")
 	var parent *string
 	if err := tx.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent); err != nil {
@@ -335,7 +335,7 @@ func lockParentApprover(ctx context.Context, tx pgx.Tx, key, callerProject, sess
 	}
 	_, issue, agent, proved := legionclaim.CutClaimToken(claim)
 	if !stillParent || !proved || issue != *parent || agent != "architect" ||
-		callerProject != "" && !access.CredentialCovers(core.ListedCredential(ctx, callerProject), project, private) {
+		callerProject.Tied() && !access.CredentialCovers(core.ListedCredential(ctx, callerProject), project, private) {
 		return "", forbidden
 	}
 	if childProject != project {

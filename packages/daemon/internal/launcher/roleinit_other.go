@@ -39,7 +39,7 @@ func (m *manager) signalRoleTree(*child, syscall.Signal) error { return errRoleN
 
 func (m *manager) unstoppedRoleTree(*child) ([]int, error) { return nil, errRoleNamespacesNeedLinux }
 
-var errAdoptionNeedsLinux = errors.New("ending every process of an agent needs Linux, where a process can adopt the orphans of what it starts")
+var errAdoptionNeedsLinux = errors.New("--reap-orphans needs Linux, where a process can adopt the orphans of what it starts")
 
 func adoptOrphans() error { return errAdoptionNeedsLinux }
 

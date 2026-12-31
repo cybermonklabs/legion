@@ -164,6 +164,7 @@ type Runtime struct {
 	stranded                 map[string]string
 	strandedGen              uint64
 	lostCreates              map[string]bool
+	reportsUnknown           map[string]unknownReports
 	intendedEnds             map[string]intendedEnd
 	endReadings              map[string]endReading
 	taken                    map[string]sandboxTaken
@@ -174,6 +175,7 @@ type Runtime struct {
 	cacheBearers             map[string]string
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
+	callerWake               atomic.Pointer[callerWake]
 	pool                     *warmPool
 	guestBoots               guestBoots
 }
@@ -273,6 +275,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no disk size for the virtual workspaces' block devices: %s is not a positive quantity", opts.Sandbox.Virtual.DiskSize.String())
 	case opts.IssueVolume.Sign() <= 0:
 		return refuse("no issue volume size: %s is not a positive quantity", opts.IssueVolume.String())
+	case opts.SessionStore.Kind == ompsessions.StoreRDSIAM:
+		return refuse("rds-iam requires the Agent Substrate runtime with a peer-admitted session proxy")
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
 	case opts.CaptureSessionEvidence && (opts.SessionStore.Kind != ompsessions.StorePostgres ||
@@ -501,6 +505,9 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 		}); err != nil {
 			return fmt.Errorf("sandbox runtime: %w", err)
 		}
+	}
+	if err := r.watchCallerChanges(); err != nil {
+		return fmt.Errorf("sandbox runtime: %w", err)
 	}
 	running, stop := context.WithCancel(ctx)
 	go r.sandboxes.RunWithContext(running)
