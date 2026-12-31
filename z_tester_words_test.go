@@ -46,6 +46,10 @@ func TestZTesterEachStatementOfASearchAtACutReadsNoAskOrMessageItsTextsDoNotReac
 					apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
 					apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
 				}
+				// The rows that the search needs go behind all others: each is read with limit 1, so a read of the whole table that meets them first would count as a short one.
+				if _, err := w.database.Pool.Exec(t.Context(), `do $$ begin perform set_config('session_replication_role', 'replica', true); update public.asks set question = question where id = '`+ask+`'; update public.messages set body = body where id = '`+message+`'; end $$`); err != nil {
+					t.Fatal(err)
+				}
 				if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 					t.Fatal(err)
 				}
