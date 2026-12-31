@@ -51,7 +51,7 @@ DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.d
 
 BROKER_DECLARATION_PACKAGES = {
     '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
-    'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
+    'packages/contracts', 'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
     'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
     'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
     'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
@@ -122,6 +122,7 @@ def is_broker_input(path):
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
         'bazel/postgres/pg_server_in_memory.sh',
+        'packages/contracts/fixtures/envoy-native/role-service.json',
         'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
         'packages/daemon/internal/daemon/daemon_credentials.go',
         'packages/daemon/internal/fixturegit/jj_rows.yaml',
@@ -444,7 +445,7 @@ def gazelle_changed(base, head):
         if not changed:
             continue
         builds, paths = tree_files(commit)
-        go = {path.rpartition('/')[0] for path in paths if path.endswith('.go')}
+        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
         for status, path in changed:
             parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
             if path.endswith('.go'):
@@ -481,6 +482,9 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
+        unselected = extra_tests.intersection({GAZELLE_TEST, NOTE_CHECK}) - labels
+        if unselected:
+            sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(unselected))}')
         vet_native_modules(native, paths, status_pipe)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)

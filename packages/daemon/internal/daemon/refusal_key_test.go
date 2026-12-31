@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +54,8 @@ var (
 		body: `{"error":"the session is stopped","reason":"session_stopped"}`}
 	refusedNoJSON404  = listenerAnswer{name: "404 whose body is no JSON", status: http.StatusNotFound, body: "404 page not found\n", refusal: true}
 	refusedNoJSON403  = listenerAnswer{name: "403 whose body is no JSON", status: http.StatusForbidden, body: "Forbidden\n", refusal: true}
+	refusedBare400    = listenerAnswer{name: "400 without a reason", status: http.StatusBadRequest, body: `{}`, refusal: true}
+	refusedBare413    = listenerAnswer{name: "413 whose body is no JSON", status: http.StatusRequestEntityTooLarge, body: "<html>413 Request Entity Too Large</html>", refusal: true}
 	refusedCut404     = listenerAnswer{name: "404 whose body is cut off", status: http.StatusNotFound, body: listenerNoHolder, cut: true, refusal: true}
 	refusedCapability = listenerAnswer{name: "403 capability", status: http.StatusForbidden, refusal: true,
 		body: `{"error":"session ses_holder (holder) does not advertise steer","reason":"capability","holder":"ses_holder"}`}
@@ -218,6 +221,7 @@ var refusalRows = []refusalRow{
 	{name: "a phase-ended message", kind: record.OutboxKindPhaseEnded, queue: queuePhaseEnded},
 	{name: "the review round cap's prompt", kind: record.OutboxKindCapPrompt, queue: queueCapPrompt},
 	{name: "an architect's notice", kind: record.OutboxKindNotice, queue: queueWorkingArchitectsNotice, ends: []listenerAnswer{refusedCapability, refusedDenied}},
+	{name: "the notice of a closed child's failed check", kind: record.OutboxKindNotice, queue: queueClosedChildNotice, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "a controller's notice", kind: record.OutboxKindControllerNotice, queue: queueControllerNotice},
 	{name: "a role message", kind: record.OutboxKindRoleMessage, queue: queueRoleMessage, ends: []listenerAnswer{refusedUnclaimed, refusedGone, refusedCapability, refusedDenied}},
 	{name: "a role message a project's pause still owes its role", kind: record.OutboxKindRoleMessage, queue: queuePauseHeldRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
@@ -251,6 +255,16 @@ func queueWorkingArchitectsNotice(t *testing.T, listener *listenerStandIn) (*out
 	runner, id, topic := queueNotice(t, listener, supervise.StateWorking, "ses_live")
 	listener.holds(strings.TrimPrefix(topic, notify.RoleTopicPrefix), "ses_live")
 	return runner, id, topic
+}
+
+func queueClosedChildNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	r := newClosedReholdRig(t)
+	r.offer(t)
+	r.runner.notices = listener.publisher
+	topic := architectTopic(t, closedReholdRoot)
+	listener.holds(strings.TrimPrefix(topic, notify.RoleTopicPrefix), "ses_live")
+	return r.runner, r.noticeRowID(t), topic
 }
 
 func queueReleaseAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
@@ -934,7 +948,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				if err := json.Unmarshal(saved, &pin); err != nil {
 					t.Fatal(err)
 				}
-				sent := listener.publishes()[0]
+				sent := listener.publishAt(t, 0)
 				if pin.DedupeKey != base || pin.Message != sent.Message || sent.Payload == nil || pin.Payload != *sent.Payload {
 					t.Fatalf("saved publication %+v differs from the uncertain HTTP publication %+v", pin, sent)
 				}
@@ -1235,7 +1249,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 				if err := json.Unmarshal(saved, &pin); err != nil || pin.DedupeKey != timed || count != 0 {
 					t.Fatalf("inherited unread delivery saved %s and count %d (%v), want its timed publication and zero refusals", saved, count, err)
 				}
-				firstCopy := listener.publishes()[2]
+				firstCopy := listener.publishAt(t, 2)
 				if pin.Message != firstCopy.Message || firstCopy.Payload == nil || pin.Payload != *firstCopy.Payload {
 					t.Fatalf("inherited unread delivery saved %+v, want complete HTTP publication %+v", pin, firstCopy)
 				}
@@ -1251,7 +1265,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 					copied, string(saved)).Scan(&samePin, &count, &storedAt); err != nil || !samePin || count != 0 || !storedAt.Equal(copyAt) {
 					t.Fatalf("inherited restart retained pin %t, count %d and timestamp %s (%v), want the same pin, zero count and %s", samePin, count, storedAt, err, copyAt)
 				}
-				retry := listener.publishes()[3]
+				retry := listener.publishAt(t, 3)
 				if retry.DedupeKey != pin.DedupeKey || retry.Message != pin.Message || retry.Payload == nil || *retry.Payload != pin.Payload ||
 					!slices.Equal(service.takenKeys(), []string{legacy, timed}) {
 					t.Fatalf("inherited restart sent %+v and delivered %v, want the whole timed publication unchanged with no additional delivery", retry, service.takenKeys())
@@ -1759,7 +1773,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			topic := listener.publishes()[0].Topic
+			topic := listener.publishAt(t, 0).Topic
 			if _, err := listener.publisher.Publish(ctx, topic, first.Message, json.RawMessage(first.Payload), first.DedupeKey); err != nil {
 				t.Fatal(err)
 			}
@@ -1968,8 +1982,9 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 // three refusals stored on its row, goes out under its key with :r3 after it. refusalRows holds
 // every kind the lanes run that publishes to one role (record.OutboxKind.WaitsForRole), so a kind
 // added to that list fails this test until somebody gives it a row, which
-// TestEachSendAfterARefusalTakesANewKey then runs too. The state lane's message is no role send,
-// and keeps its head's own key whatever count the head holds.
+// TestEachSendAfterARefusalTakesANewKey then runs too. So does a mark that gives a role message or
+// a notice a sender of its own, as Conflict does. The state lane's message is no role send, and
+// keeps its head's own key whatever count the head holds.
 func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2016,6 +2031,35 @@ func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 			t.Fatalf("state publishes = %+v, want the one message under %s, its head's own key", published, want)
 		}
 	})
+	for kind, stored := range map[record.OutboxKind]reflect.Type{
+		record.OutboxKindRoleMessage: reflect.TypeFor[record.RoleMessage](),
+		record.OutboxKindNotice:      reflect.TypeFor[record.StoredNotice](),
+	} {
+		t.Run("each mark of a stored "+string(kind), func(t *testing.T) {
+			t.Parallel()
+			marked := map[string]bool{}
+			for _, row := range refusalRows {
+				if row.kind != kind {
+					continue
+				}
+				runner, id, _ := row.queue(t, newListenerStandIn(t, 0, ""))
+				payload := reflect.New(stored)
+				if err := runner.pool.QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(payload.Interface()); err != nil {
+					t.Fatalf("%s: read the payload of row %d: %v", row.name, id, err)
+				}
+				for i := range stored.NumField() {
+					if field := payload.Elem().Field(i); field.Kind() == reflect.Pointer && !field.IsNil() {
+						marked[stored.Field(i).Name] = true
+					}
+				}
+			}
+			for i := range stored.NumField() {
+				if field := stored.Field(i); field.Type.Kind() == reflect.Pointer && !marked[field.Name] {
+					t.Errorf("a %s marked %s has a sender of its own, and no row of refusalRows carries that mark: give it a row", kind, field.Name)
+				}
+			}
+		})
+	}
 	held := map[record.OutboxKind]bool{}
 	for _, row := range refusalRows {
 		held[row.kind] = true
