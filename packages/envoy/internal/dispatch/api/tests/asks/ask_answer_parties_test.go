@@ -57,8 +57,8 @@ func answeredParties(t *testing.T, database *store.Store, askID string) []record
 
 func answerWithText(t *testing.T, handler http.Handler, askID, text string, replaces *string) model.Ask {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-		"selected": []string{"Ship"}, "text": text, "expected_answer_at": replaces,
+	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"}, "text": text, "expected_answer_at": replaces,
 	}, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("answer %q: status=%d body=%s", text, response.Code, response.Body.String())

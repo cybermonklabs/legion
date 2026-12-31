@@ -52,7 +52,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		apitest.DeclineTheAsk(t, handler, declinedID, note)
 		declined := theDeclinedAsk(declinedID)
 
-		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which store should the exporter write to?", "actor": actor,
 		})
 		if asked.Code != http.StatusCreated {
@@ -111,7 +111,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 			apitest.DeclineTheAsk(t, handler, want[index].ID, want[index].Note)
 		}
 
-		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which window do we deploy in?", "actor": apitest.AdviceSessionActor("session-each"),
 		})
 		if asked.Code != http.StatusCreated {
@@ -142,7 +142,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 			t.Fatalf("decline the row of the open ask %s alone, as the release before writes it: %v", openID, err)
 		}
 
-		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which window do we deploy in?", "actor": apitest.AdviceSessionActor("session-node"),
 		})
 		if asked.Code != http.StatusCreated {
@@ -167,7 +167,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		apitest.DeclineTheAsk(t, handler, declinedID, note)
 		declined := theDeclinedAsk(declinedID)
 
-		crowded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		crowded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": crowding, "actor": apitest.AdviceSessionActor("session-crowded"),
 		})
 		if crowded.Code != http.StatusCreated {
@@ -180,7 +180,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		testserver.RequireNamesTheDeclinedAsk(t, "the ask whose check filled every place", crowded.Body.String(), declined)
 
 		(*api.ServerSuggestionTimeoutForTest(served)) = apitest.SpentRelatedAllowance
-		unchecked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		unchecked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which of them comes last?", "actor": apitest.AdviceSessionActor("session-crowded"),
 		})
 		if unchecked.Code != http.StatusCreated {
@@ -196,7 +196,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		handler, _ := testserver.NewFailingAdviceHandler(t, "declined_asks", 0)
 		issueKey, _, blocker := testserver.IssueWithADeclinedAsk(t, handler, "STANDS", "session-standing")
 
-		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/asks", map[string]any{
+		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/asks", map[string]any{
 			"question": "Which store should the exporter write to?", "actor": apitest.AdviceSessionActor("session-standing"),
 		})
 		if asked.Code != http.StatusCreated {
@@ -233,7 +233,7 @@ func TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote(t *testing.T) 
 		apitest.DeclineTheAsk(t, handler, testserver.OpenAskAs(t, handler, issue.Key, "session-heavy", question), note)
 	}
 
-	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which window do we deploy in?", "actor": apitest.AdviceSessionActor("session-heavy"),
 	})
 	if asked.Code != http.StatusCreated {

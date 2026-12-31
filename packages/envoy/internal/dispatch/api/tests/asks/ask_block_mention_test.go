@@ -156,7 +156,7 @@ func documentRefsTo(t *testing.T, database *store.Store, artifactID, key string)
 
 // A mention inside an ask block has one source, the document, so it makes one edge and one
 // backlink after every writer of that ask's edges: the settlement of the new block, an edit of
-// the block in the document, a reword through PATCH /api/v1/asks/{id}, the answer,
+// the block in the document, a reword through PATCH /api/v2/asks/{id}, the answer,
 // the drain of the ask's owed index, refs.RebuildAll and the drain after
 // it. An ask no block holds keeps its own question's edge, which the stand-alone ask at the end
 // shows. The answer is the ask's own, so a key its text names is the ask's one edge, a label it
@@ -201,15 +201,15 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	// A reword through the ask route, which writes the text into the document itself
 	// (docs.SetAskBlockText) and reconciles the ask's own references beside it.
 	read := testserver.ReadBlockAsk(t, handler, ask)
-	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
+	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+ask, map[string]any{
 		"question": "Which road for " + question.Key + "?", "expected_edited_at": read.EditedAt,
 	}, "alice")
 	if patched.Code != http.StatusOK {
 		t.Fatalf("reword the block ask: status=%d body=%s", patched.Code, patched.Body.String())
 	}
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
-	requireOneBacklink(t, handler, database, base, "a reword through PATCH /api/v1/asks/{id}", question.Key, "/spec#b-")
-	requireOneBacklink(t, handler, database, base, "a reword through PATCH /api/v1/asks/{id}", option.Key, "/spec#b-")
+	requireOneBacklink(t, handler, database, base, "a reword through PATCH /api/v2/asks/{id}", question.Key, "/spec#b-")
+	requireOneBacklink(t, handler, database, base, "a reword through PATCH /api/v2/asks/{id}", option.Key, "/spec#b-")
 
 	// The answer, whose own words are the ask's one text: its key is the ask's edge.
 	apitest.AnswerPartAsk(t, handler, testserver.ReadBlockAsk(t, handler, ask), "alice", nil, "Take "+answer.Key+" instead.")
@@ -267,7 +267,7 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	// the ask's edge, and a reword moves that edge to the key the new question names.
 	standalone := apitest.CreatePartAsk(t, handler, issue.Key, "Should we take "+alone.Key+"?")
 	requireOneBacklink(t, handler, database, base, "a stand-alone ask's create", alone.Key, "/ask/")
-	if patched := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+standalone.ID, map[string]any{
+	if patched := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+standalone.ID, map[string]any{
 		"actor": apitest.SessionActor(), "question": "Should we take " + reworded.Key + "?",
 		"expected_edited_at": standalone.EditedAt,
 	}); patched.Code != http.StatusOK {
