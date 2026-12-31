@@ -1452,9 +1452,7 @@ cmd_restart_dispatch() {
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
   env_file=$(jq -r '.dispatch_env_file // empty' "$STACK")
-  if [ "$command" = cold-restart ]; then
-    need_postgres
-  fi
+  need_postgres
   [ "$binary" != "$BIN/envoy-dispatch" ] || stack_seed_check "$db"
   stop_one dispatch
   if [ "$command" = cold-restart ]; then
