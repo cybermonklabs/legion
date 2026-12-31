@@ -6,7 +6,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
 
@@ -158,4 +160,84 @@ func TestAMessageWhileASubagentRunsStartsItsOwnTurn(t *testing.T) {
 			t.Fatalf("the second turn ended as %+v, want the turn %s with a cost of 1 dollar", ends[1], started.Turn)
 		}
 	})
+}
+
+// Claude Code 2.1.270 and later says neither that it is idle nor that it runs while a subagent runs in the background:
+// "user result → task_notification → followup result → ONE idle" (claude-agent-acp 0.120.1,
+// dist/v1/acp-agent.js:3558-3560 and 3766-3768). Of the subagent's end the adapter passes on only the new list of
+// tasks (acp-agent.js:4331-4347), and of Claude Code's own turn for that end nothing before its first output. While
+// Claude Code works on the end, the runner says that a turn or a job runs, also before that first output.
+func TestClaudeCodesOwnTurnForASubagentsEndRunsWithoutRunningOrIdle(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		stop bool
+		play func(*agentruntest.Turn) agentruntest.Outcome
+	}{
+		"after the result of the prompt": {play: func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Say("The subagent reads.")
+			return agentruntest.Outcome{}
+		}},
+		"after a stop": {stop: true, play: func(turn *agentruntest.Turn) agentruntest.Outcome {
+			return turn.Hold()
+		}},
+		"after a stop that the adapter answers before the result": {stop: true, play: func(turn *agentruntest.Turn) agentruntest.Outcome {
+			<-turn.Done()
+			turn.Dismiss()
+			turn.Say("I stop.")
+			return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var program agentrun.Program
+				r.wrap = func(claude agentrun.Program) agentrun.Program {
+					program = claude
+					return claude
+				}
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					r.agent.Subagents("a1")
+					return tc.play(turn)
+				}
+				r.launch()
+				r.turn("m1", "Start a subagent.").next()
+				pass(time.Second)
+				if tc.stop {
+					wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+					pass(time.Second)
+				}
+				if turn, jobs := r.running(), len(program.Background()); turn != "" || jobs != 1 {
+					t.Fatalf("only the subagent works, and the runner says that the turn %q and %d jobs run, want no turn and one job", turn, jobs)
+				}
+				r.agent.Subagents()
+				said, finish, worked := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				go func() {
+					defer close(worked)
+					r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+						<-said
+						turn.Say("The subagent is done.")
+						turn.Until(finish)
+						return agentruntest.Outcome{}
+					})
+				}()
+				pass(time.Second)
+				if turn, jobs := r.running(), len(program.Background()); turn == "" && jobs == 0 {
+					t.Errorf("Claude Code works on the end of the subagent and has given no output yet, and the runner says that no turn and no job runs")
+				}
+				close(said)
+				pass(time.Second)
+				if turn, jobs := r.running(), len(program.Background()); turn == "" && jobs == 0 {
+					t.Errorf("Claude Code gives its output for the end of the subagent, and the runner says that no turn and no job runs")
+				}
+				close(finish)
+				<-worked
+				pass(time.Second)
+				if turn := r.running(); turn != "" {
+					t.Errorf("Claude Code has given its result and its one idle, and the runner says that the turn %s runs", turn)
+				}
+			})
+		})
+	}
 }

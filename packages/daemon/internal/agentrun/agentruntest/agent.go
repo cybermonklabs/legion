@@ -121,7 +121,9 @@ func (a *Agent) Work(play func(*Turn) Outcome) {
 	}
 }
 
-// Subagents says that these subagents run now, and no other one.
+// Subagents says that these subagents run now, and no other one. While one runs, Claude Code 2.1.270 and later says
+// neither that it is idle after a result nor that it runs when its next turn begins (claude-agent-acp 0.120.1,
+// dist/v1/acp-agent.js:3558-3560 and 3766-3768), as with Outcome.Subagent.
 func (a *Agent) Subagents(ids ...string) {
 	a.mu.Lock()
 	served := a.live
@@ -130,6 +132,9 @@ func (a *Agent) Subagents(ids ...string) {
 	for _, id := range ids {
 		tasks = append(tasks, map[string]any{"task_id": id, "task_type": "local_agent", "description": "Look"})
 	}
+	served.mu.Lock()
+	served.subagents = len(ids)
+	served.mu.Unlock()
 	served.raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": tasks})
 }
 
@@ -201,6 +206,7 @@ type live struct {
 	turn        *Turn
 	idle        chan struct{}
 	busy        bool
+	subagents   int
 }
 
 func (l *live) send(message map[string]any) {
@@ -639,7 +645,10 @@ func (t *Turn) end(outcome Outcome) {
 	default:
 		l.reply(t.answer, map[string]any{"stopReason": acp.StopReasonEndTurn})
 	}
-	if l.busy = outcome.Subagent; !l.busy {
+	l.mu.Lock()
+	l.busy = outcome.Subagent || l.subagents > 0
+	l.mu.Unlock()
+	if !l.busy {
 		l.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
 	}
 }
