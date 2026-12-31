@@ -953,7 +953,9 @@ test("a mod finds each server that was started again after another /clear", asyn
     await until("the /clear at the server", () => last.sessionId() === session)
     await last.close()
     last = await startServer()
-    found.push(await comesWithinAMinute(passes, last.connected))
+    const isFound = await comesWithinAMinute(passes, last.connected)
+    found.push(isFound)
+    if (!isFound) break
   }
   expect(found).toEqual([true, true])
 })
