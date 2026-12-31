@@ -113,6 +113,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"embeddings_write_counts_append":                       {},
 	"event_recipients_deleted":                             {},
 	"event_recipients_truncated":                           {},
+	"events_controller_feed":                               {},
 	"events_issue_last_event_delete":                       {},
 	"events_issue_last_event_insert":                       {},
 	"events_issue_last_event_truncate":                     {},
