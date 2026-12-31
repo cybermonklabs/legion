@@ -1878,15 +1878,16 @@ test(`safe delete: store across processes: held append: no socket on B receives 
 // SLOW(>=2s): three raw sockets, the document's lock held for crossProcessHeldMs, then the wait for
 test(`safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails${storeProbeBuildSuffix}`, async ({
   browser,
-}) => {
-  await setSafeDeleteSwitches("b", {});
-  const document = await crossProcessDocument("Receipt on B");
-  const { id } = document;
-  const installed = await readStoreProbeSchemas();
+}, testInfo) => {
   const opened: RoomProbe[] = [];
   let gate: StoreGate | undefined;
-  let resetFailureHook = false;
+  const settleDelayMs = 2 * testInfo.timeout;
   try {
+    await startProcess("b", { settleDelayMs });
+    await setSafeDeleteSwitches("b", {});
+    const document = await crossProcessDocument("Receipt on B");
+    const { id } = document;
+    const installed = await readStoreProbeSchemas();
     const replayer = await syncedProbe(browser, "b", document, installed, capableSocket);
     opened.push(replayer);
     const capableOnB = await syncedProbe(browser, "b", document, installed, capableSocket);
@@ -1953,10 +1954,9 @@ test(`safe delete: store across processes: receipt on B: a socket on B gets no r
     expect(last?.stored, "doc_updates holds G once the store is let go").toBe(true);
     expect(last?.receipts.replayer, "the socket's answer to G, once stored").toEqual([true]);
 
-    resetFailureHook = true;
-    await setSafeDeleteSwitches("b", { fail_next_append: id });
-    const failed = paragraphEdit(replayer.state(), `Edit H ${randomUUID()}`);
     const answeredBefore = receiptsOf(replayer).length;
+    const failed = paragraphEdit(replayer.state(), `Edit H ${randomUUID()}`);
+    await setSafeDeleteSwitches("b", { fail_next_append: id });
     await sendUpdate(replayer, id, failed);
     for (const [name, probe] of Object.entries({ replayer, ...others })) {
       await expect
@@ -1986,11 +1986,21 @@ test(`safe delete: store across processes: receipt on B: a socket on B gets no r
         receipts: receiptsOf(replayer).slice(answeredBefore),
       })}`
     );
+
+    const retry = await syncedProbe(browser, "b", document, installed, capableSocket);
+    opened.push(retry);
+    await sendUpdate(retry, id, failed);
+    await expect
+      .poll(() => receiptsOf(retry), { message: "the fresh socket's receipt for its replay of H" })
+      .toEqual([true]);
+    expect(await storedHolds(id, failed), "doc_updates holds H after the replay's receipt").toBe(
+      true
+    );
   } finally {
     try {
       await closeStoreProbes(gate, opened);
     } finally {
-      if (resetFailureHook) await setSafeDeleteSwitches("b", {});
+      await restoreProcesses();
     }
   }
 });
