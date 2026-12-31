@@ -32,7 +32,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	transport, err := credential(target, *session)
 	if err != nil {
 		fmt.Fprintln(stderr, "could not configure the request credential")
-		return 1
+		return 3
 	}
 	client := &http.Client{Transport: transport, Timeout: time.Minute}
 	response, err := client.Get(target)
@@ -40,10 +40,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		var refusal *cipherclient.RefusedError
 		if errors.As(err, &refusal) {
 			fmt.Fprintln(stderr, "the broker refused the trade")
-		} else {
-			fmt.Fprintln(stderr, "the request failed")
+			return 5
 		}
-		return 1
+		fmt.Fprintln(stderr, "the request failed")
+		return 4
 	}
 	defer response.Body.Close()
 	fmt.Fprintf(stdout, "%d %s\n", response.StatusCode, http.StatusText(response.StatusCode))

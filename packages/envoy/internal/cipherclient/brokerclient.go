@@ -125,18 +125,20 @@ type RefusedError struct {
 }
 
 func newRefusedError(identity string, status int, code, description string, secrets ...string) *RefusedError {
+	return tradeRefusedError(identity, status, code, description, refusalContext{}, secrets...)
+}
+
+type refusalContext struct {
+	person, session string
+}
+
+func tradeRefusedError(identity string, status int, code, description string, sent refusalContext, secrets ...string) *RefusedError {
 	code = brokerOAuthCode(code)
 	podSessionUnregistered := code == "invalid_grant" && strings.HasPrefix(description, oauthwire.PodSessionNotRegistered+":")
 	subjectNotHonoured := status == http.StatusBadRequest &&
 		(code == "invalid_request" && strings.HasSuffix(description, "Token is not valid or has expired.") ||
 			code == "invalid_grant" && strings.HasSuffix(description, "The machine login the subject token belongs to has ended."))
-	for _, secret := range secrets {
-		if secret != "" && strings.Contains(description, secret) {
-			description = refusalDescriptionWithheld
-			break
-		}
-	}
-	description = redact.Description(description)
+	description = safeBrokerDescription(description, sent, secrets)
 	return &RefusedError{
 		Status: status, Code: code, Description: description, Identity: identity,
 		podSessionUnregistered: podSessionUnregistered, subjectNotHonoured: subjectNotHonoured,
@@ -146,6 +148,18 @@ func newRefusedError(identity string, status int, code, description string, secr
 			ErrorDescription: description,
 		},
 	}
+}
+
+func safeBrokerDescription(description string, sent refusalContext, secrets []string) string {
+	if description == "" {
+		return ""
+	}
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(description, secret) {
+			return refusalDescriptionWithheld
+		}
+	}
+	return redact.BrokerDescription(description, sent.session, sent.person)
 }
 
 func brokerOAuthCode(code string) string {
@@ -888,7 +902,11 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	}
 	code := brokerOAuthCode(answer.Error)
 	if resp.StatusCode/100 == 4 && refusal {
-		refused := newRefusedError(refusedIdentity(c.subject), resp.StatusCode, code, answer.ErrorDescription,
+		sent := refusalContext{session: form.Get(oauthwire.FormSession)}
+		if person, ok := c.subject.(*PersonIdentity); ok {
+			sent.person = person.Person
+		}
+		refused := tradeRefusedError(refusedIdentity(c.subject), resp.StatusCode, code, answer.ErrorDescription, sent,
 			form.Get("subject_token"), form.Get("actor_token"), answer.AccessToken, answer.RefreshToken)
 		return nil, shown, c.brokerURL.Error(refused)
 	}
@@ -903,15 +921,26 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 
 func brokerIOError(err error) error {
 	switch {
+	case err == nil:
+		return nil
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
 		return context.DeadlineExceeded
+	}
+	var classified *brokerIOFailure
+	if errors.As(err, &classified) && classified != nil {
+		return classified
+	}
+	text := redact.Class(err).Error()
+	switch text {
+	case redact.ClassNotAURL, redact.ClassNameResolution, redact.ClassRefused, redact.ClassTimedOut, redact.ClassTLS:
 	default:
-		return &brokerIOFailure{
-			text:    redact.Class(err).Error(),
-			matches: func(target error) bool { return errors.Is(err, target) },
-		}
+		text = redact.ClassRequestFailed
+	}
+	return &brokerIOFailure{
+		text:    text,
+		matches: func(target error) bool { return errors.Is(err, target) },
 	}
 }
 

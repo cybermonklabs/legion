@@ -80,14 +80,14 @@ func TestARefusalNamesTheIdentityItRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
-				return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this identity"}
+				return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists the account this token names"}
 			})
 			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: tc.source, HTTP: &http.Client{Transport: ownTransport(t)}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, err = client.Token(context.Background())
-			want := "the secrets broker refused " + tc.names + ": HTTP 400 invalid_grant: no entry lists this identity"
+			want := "the secrets broker refused " + tc.names + ": HTTP 400 invalid_grant: no entry lists the account this token names"
 			if err == nil || err.Error() != want {
 				t.Fatalf("the refusal reads %v; want %q", err, want)
 			}

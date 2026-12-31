@@ -82,7 +82,7 @@ func TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine(t *testing.T) {
 	}
 }
 
-const refusalBody = "the fleet example-fleet is listed with no session of its own, so the request names one"
+const refusalBody = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names no session and the entry fixes none: system:serviceaccount:legion:worker is listed with no session of its own, so the request names one."
 
 func TestARefusalCarriesTheBrokersWordsThroughTheRedaction(t *testing.T) {
 	t.Parallel()

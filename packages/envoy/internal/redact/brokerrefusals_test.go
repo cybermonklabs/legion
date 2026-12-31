@@ -20,19 +20,58 @@ func TestDescriptionPrintsTheBrokersOwnRefusals(t *testing.T) {
 			}
 		}
 	}
+	for _, description := range brokerRefusalCorpus(t) {
+		if got := Description(description); got != description {
+			t.Errorf("Description(%q) = %q, want it as the broker sends it", description, got)
+		}
+	}
+}
+
+const (
+	corpusSession = "ses_corpus"
+	corpusPerson  = "ada@example.com"
+)
+
+func TestBrokerDescriptionAcceptsTheGeneratedRefusals(t *testing.T) {
+	for i, description := range brokerRefusalCorpus(t) {
+		if BrokerDescription(description, corpusSession, corpusPerson) != description {
+			t.Errorf("broker refusal %d was withheld", i+1)
+		}
+	}
+}
+
+func TestBrokerDescriptionWithholdsAnotherSessionOrPerson(t *testing.T) {
+	var sessions, people int
+	for i, description := range brokerRefusalCorpus(t) {
+		if strings.Contains(description, "'"+corpusSession+"'") {
+			sessions++
+			if got := BrokerDescription(description, "other-session", corpusPerson); got == "" || got == description {
+				t.Errorf("broker refusal %d did not replace the description naming another session", i+1)
+			}
+		}
+		if strings.Contains(description, corpusPerson) {
+			people++
+			if got := BrokerDescription(description, corpusSession, "other@example.com"); got == "" || got == description {
+				t.Errorf("broker refusal %d did not replace the description naming another person", i+1)
+			}
+		}
+	}
+	if sessions == 0 || people == 0 {
+		t.Fatalf("expected corpus entries to name the sent session and person, found %d and %d", sessions, people)
+	}
+}
+
+func brokerRefusalCorpus(t *testing.T) []string {
+	t.Helper()
 	raw, err := os.ReadFile("../cipher/oauth/testdata/refusal-descriptions.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var corpus []string
-	if err := json.Unmarshal(raw, &corpus); err != nil || len(corpus) == 0 {
-		t.Fatalf("the broker's refusal corpus holds %d descriptions: %v", len(corpus), err)
+	if err := json.Unmarshal(raw, &corpus); err != nil || len(corpus) < 114 {
+		t.Fatalf("expected at least 114 generated broker refusals, found %d: %v", len(corpus), err)
 	}
-	for _, description := range corpus {
-		if got := Description(description); got != description {
-			t.Errorf("Description(%q) = %q, want it as the broker sends it", description, got)
-		}
-	}
+	return corpus
 }
 
 func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
@@ -46,17 +85,21 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 	}
 	samples := map[string]string{
 		"account": "system:serviceaccount:legion:daemon", "audience": "example-broker", "bytes": "230", "days": "30", "keys": "FLEET OPS", "list": "public,FLEET,OPS", "machine": "node-12", "machines": "node-[0-9]*", "mailbox": "ada@example.test",
+		"fixedSession": "service-session", "person": "ada@example.test",
 		"project": "fleet-prod-1", "ref": "refs/heads/main", "refs": "refs/heads/release-*, refs/tags/v*", "repository": "ops/fleet",
 		"session": "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "sessions": "example-probe or example=probe,1", "url": "https://broker.example.test/v1", "workflow": ".github/workflows/deploy.yaml",
 	}
-	slot := regexp.MustCompile(`\{[a-z]+\}`)
+	slot := regexp.MustCompile(`\{[a-zA-Z]+\}`)
 	printed := func(description string) string {
 		return Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_request", ErrorDescription: description}, "http://127.0.0.1:1").Error()
 	}
 	for _, template := range refusalTemplates {
+		if !template.general {
+			continue
+		}
 		filled := func(at int, value string) string {
 			n := -1
-			return slot.ReplaceAllStringFunc(template, func(name string) string {
+			return slot.ReplaceAllStringFunc(template.text, func(name string) string {
 				if n++; n == at {
 					return value
 				}
@@ -66,7 +109,7 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 		if whole := filled(-1, ""); Description(whole) != whole {
 			t.Errorf("Description(%q) does not print it", whole)
 		}
-		for at := range slot.FindAllString(template, -1) {
+		for at := range slot.FindAllString(template.text, -1) {
 			for _, credential := range credentials {
 				if got, want := printed(filled(at, credential)), `oauth2: "invalid_request" `+descriptionNotPrinted; got != want {
 					t.Errorf("the refusal prints %q, want the code alone", got)

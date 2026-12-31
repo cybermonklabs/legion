@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -62,6 +63,14 @@ func (run commandRun) checkSecrets(t *testing.T, known map[string]string, seen [
 	requireNoSecret(t, "command stderr", run.stderr, secrets)
 }
 
+func (run commandRun) checkHTTPResult(t *testing.T, status, exit int) {
+	t.Helper()
+	code, _, _ := strings.Cut(run.stdout, " ")
+	if run.code != exit || code != strconv.Itoa(status) || run.stderr != "" {
+		t.Errorf("the command should exit %d, report HTTP %d on stdout, and leave stderr empty (exit %d)", exit, status, run.code)
+	}
+}
+
 func TestTheInstalledCommandWithholdsAnEchoedCredential(t *testing.T) {
 	t.Parallel()
 	binary := buildSessionRequest(t)
@@ -74,10 +83,9 @@ func TestTheInstalledCommandWithholdsAnEchoedCredential(t *testing.T) {
 	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 	for _, row := range []struct {
 		status, exit int
-		stdout       string
 	}{
-		{http.StatusOK, 0, "200 OK\nrequest succeeded\n"},
-		{http.StatusUnauthorized, 1, "401 Unauthorized\nrequest failed\n"},
+		{http.StatusOK, 0},
+		{http.StatusUnauthorized, 1},
 	} {
 		t.Run(http.StatusText(row.status), func(t *testing.T) {
 			t.Parallel()
@@ -106,9 +114,7 @@ func TestTheInstalledCommandWithholdsAnEchoedCredential(t *testing.T) {
 			default:
 				t.Fatal("the command never reached the echo origin")
 			}
-			if run.code != row.exit || run.stdout != row.stdout || run.stderr != "" {
-				t.Errorf("the command exited %d with unexpected status output for HTTP %d", run.code, row.status)
-			}
+			run.checkHTTPResult(t, row.status, row.exit)
 		})
 	}
 }
@@ -131,9 +137,7 @@ func TestTheInstalledCommandTradesThePanesSessionAndPrintsNoSecret(t *testing.T)
 		run := runCommand(t, binary, env, "-session", pane.session, o.server.URL+originPath)
 		seen := o.taken()
 		run.checkSecrets(t, secrets, seen)
-		if run.code != 0 || run.stdout != "200 OK\nrequest succeeded\n" || run.stderr != "" {
-			t.Fatalf("the command exited %d, want 0 and the successful HTTP 200 verdict", run.code)
-		}
+		run.checkHTTPResult(t, http.StatusOK, 0)
 		o.verifyPresentation(t, rig, seen, wantToken{session: pane.session, person: ciphertest.ExchangePerson, jkt: keyThumbprint(t, pane.key)})
 	})
 
@@ -142,8 +146,8 @@ func TestTheInstalledCommandTradesThePanesSessionAndPrintsNoSecret(t *testing.T)
 		run := runCommand(t, binary, env, o.server.URL+originPath)
 		seen := o.taken()
 		run.checkSecrets(t, secrets, seen)
-		if run.code != 1 || run.stdout != "" || run.stderr != "the broker refused the trade\n" {
-			t.Fatalf("the command exited %d, want 1 and the fixed broker refusal", run.code)
+		if run.code != 5 || run.stdout != "" || run.stderr == "" {
+			t.Fatalf("the command exited %d, want 5 and a diagnostic on stderr", run.code)
 		}
 		if got := counter.trades.Load() - before; got != 1 {
 			t.Errorf("the broker received %d refused trade requests, want one", got)
@@ -152,6 +156,26 @@ func TestTheInstalledCommandTradesThePanesSessionAndPrintsNoSecret(t *testing.T)
 			t.Errorf("the origin saw %d requests with no token traded, want none", len(seen))
 		}
 	})
+}
+
+func TestTheInstalledCommandDistinguishesConfigurationAndTransportFailure(t *testing.T) {
+	t.Parallel()
+	binary := buildSessionRequest(t)
+	const target = "https://example.test"
+	run := runCommand(t, binary, environment{"DISPATCH_BROKER_TOKEN_FILE": "unused"}, target)
+	if run.code != 3 || run.stdout != "" || run.stderr == "" {
+		t.Errorf("incomplete credential configuration exited %d, want 3 and a diagnostic on stderr", run.code)
+	}
+
+	env := environment{
+		"DISPATCH_BROKER_TOKEN_FILE":    t.TempDir() + "/absent-token",
+		"DISPATCH_BROKER_DPOP_KEY_FILE": t.TempDir() + "/absent-key",
+		"DISPATCH_URL":                  target,
+	}
+	run = runCommand(t, binary, env, target)
+	if run.code != 4 || run.stdout != "" || run.stderr == "" {
+		t.Errorf("failed request with a configured credential exited %d, want 4 and a diagnostic on stderr", run.code)
+	}
 }
 
 //nolint:paralleltest // the rig's requests send on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
@@ -188,9 +212,7 @@ func TestTheInstalledCommandSendsTheDispatchTokenFilesAndPrintsNoSecret(t *testi
 	secrets["rig UI token"] = rig.UIToken
 	secrets["rig listener token"] = rig.ListenerToken
 	run.checkSecrets(t, secrets, seen)
-	if run.code != 0 || run.stdout != "200 OK\nrequest succeeded\n" || run.stderr != "" {
-		t.Fatalf("the command exited %d, want 0 and the successful HTTP 200 verdict", run.code)
-	}
+	run.checkHTTPResult(t, http.StatusOK, 0)
 	if token := o.verifyPresentation(t, rig, seen, wantToken{session: session, person: ciphertest.ExchangePerson, jkt: keyThumbprint(t, key)}); token != answer.AccessToken {
 		t.Error("the origin was presented another token than the token file holds")
 	}

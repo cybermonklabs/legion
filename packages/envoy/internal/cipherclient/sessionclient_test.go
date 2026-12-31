@@ -142,7 +142,7 @@ func TestSessionClientTradesEachMachineIdentity(t *testing.T) {
 
 func TestSessionClientReturnsTheBrokersSessionRequiredRefusal(t *testing.T) {
 	t.Parallel()
-	const description = "The subject token was refused: exchange: the request names no session and the entry fixes none: fixture-account is listed with no session of its own, so the request names one."
+	const description = refusalBody
 	broker := newStubBroker(t, func(n int, form url.Values) (int, map[string]any) {
 		if form.Has("session") {
 			return acceptSessionTrade(n, form)
@@ -293,7 +293,7 @@ func TestSessionClientRunsTheTradeInsideSpend(t *testing.T) {
 		life        time.Duration
 	}{{"ordinary", "", 0}, {"read", "read", 5*time.Minute + time.Second}} {
 		t.Run(row.name, func(t *testing.T) {
-			const description = "fixture subject was refused"
+			const description = "no entry lists the account this token names"
 			broker := newStubBroker(t, func(n int, form url.Values) (int, map[string]any) {
 				if n == 0 {
 					return http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": description}

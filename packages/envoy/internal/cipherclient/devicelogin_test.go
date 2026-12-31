@@ -129,6 +129,7 @@ func TestDeviceLoginSpend(t *testing.T) {
 		returnedScopes []string
 		wantRefresh    int32
 		wantTrade      int32
+		wantRefusal    bool
 		wantError      string
 	}{
 		{name: "live without refresh or session", accessLife: 15 * time.Minute, wantTrade: 1},
@@ -137,9 +138,9 @@ func TestDeviceLoginSpend(t *testing.T) {
 		{name: "half of a short life still covers read", accessLife: 2 * time.Minute, least: 5*time.Minute + time.Second, wantTrade: 1},
 		{name: "read asks for more access life", accessLife: 75 * time.Second, least: 5*time.Minute + time.Second, wantRefresh: 1, wantTrade: 1},
 		{name: "subject expired", accessLife: 10 * time.Minute, refusals: 1, refusalCode: "invalid_request", refusalHint: "Token is not valid or has expired.", wantRefresh: 1, wantTrade: 2},
-		{name: "second refusal returned", accessLife: 10 * time.Minute, refusals: 2, refusalCode: "invalid_grant", refusalHint: "The machine login the subject token belongs to has ended.", wantRefresh: 1, wantTrade: 2, wantError: "the secrets broker refused"},
-		{name: "session required returned", accessLife: 10 * time.Minute, refusals: 1, refusalCode: "invalid_request", refusalHint: "This identity must name a session.", wantTrade: 1, wantError: "the secrets broker refused"},
-		{name: "no second refresh", refusals: 1, refusalCode: "invalid_request", refusalHint: "Token is not valid or has expired.", wantRefresh: 1, wantTrade: 1, wantError: "the secrets broker refused"},
+		{name: "second refusal returned", accessLife: 10 * time.Minute, refusals: 2, refusalCode: "invalid_grant", refusalHint: "The machine login the subject token belongs to has ended.", wantRefresh: 1, wantTrade: 2, wantRefusal: true},
+		{name: "session required returned", accessLife: 10 * time.Minute, refusals: 1, refusalCode: "invalid_request", refusalHint: refusalBody, wantTrade: 1, wantRefusal: true},
+		{name: "no second refresh", refusals: 1, refusalCode: "invalid_request", refusalHint: "Token is not valid or has expired.", wantRefresh: 1, wantTrade: 1, wantRefusal: true},
 		{name: "refresh network failure resends", loseRequest: true, wantRefresh: 1, wantTrade: 1},
 		{name: "wrong broker", accessLife: 10 * time.Minute, wrongBroker: true, wantError: "was made at another secrets broker"},
 		{name: "login changed keys", accessLife: 10 * time.Minute, replacedKey: true, wantError: "holds another login"},
@@ -257,7 +258,13 @@ func TestDeviceLoginSpend(t *testing.T) {
 					}
 				}
 			}
-			if row.wantError == "" {
+			if row.wantRefusal {
+				var refused *RefusedError
+				if !errors.As(err, &refused) || refused.Status != http.StatusBadRequest ||
+					refused.Code != row.refusalCode || refused.Description != row.refusalHint {
+					t.Error("spend did not return the broker's refusal")
+				}
+			} else if row.wantError == "" {
 				if err != nil {
 					t.Errorf("spend valid login: %v", err)
 				}

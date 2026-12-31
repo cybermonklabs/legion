@@ -105,6 +105,70 @@ func TestBrokerClientWithholdsRefusalValues(t *testing.T) {
 	}
 }
 
+func TestBrokerClientRecognizesOnlyBrokerRefusalDescriptions(t *testing.T) {
+	t.Parallel()
+	const (
+		secret  = "garden lantern"
+		session = "fixture-session"
+	)
+	podRefusal := func(name string) string {
+		return "pod_session_not_registered: No registration says this pod may write under the session name '" + name +
+			"'. A pod writes under a session name its deployment registered for it."
+	}
+	for _, row := range []struct {
+		name, description, secret string
+		keep                      bool
+	}{
+		{name: "description-only value", description: "The broker refused: " + secret, secret: secret},
+		{name: "lookalike permission refusal", description: podRefusal("garden-lantern"), secret: "garden-lantern"},
+		{name: "known pod refusal", description: podRefusal(session), keep: true},
+		{name: "known fixed refusal", description: "The machine login the subject token belongs to has ended.", keep: true},
+		{name: "empty description", keep: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			broker := newStubBroker(t, func(_ int, form url.Values) (int, map[string]any) {
+				if form.Get("session") != session {
+					t.Error("the trade did not send the session fixture")
+				}
+				return http.StatusBadRequest, map[string]any{
+					"error": "invalid_grant", "error_description": row.description,
+				}
+			})
+			client, err := New(Config{
+				BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(),
+				HTTP: ownHTTPClient(t), Session: session,
+			})
+			if err != nil {
+				t.Fatal("could not create the broker client")
+			}
+			_, err = client.Token(t.Context())
+			var refusal *RefusedError
+			var retrieved *oauth2.RetrieveError
+			if !errors.As(err, &refusal) || !errors.As(err, &retrieved) {
+				t.Fatal("the broker answer did not return a typed OAuth refusal")
+			}
+			if refusal.Code != "invalid_grant" || retrieved.ErrorCode != refusal.Code {
+				t.Error("the error did not keep the broker's OAuth code")
+			}
+			if row.keep {
+				if refusal.Description != row.description || retrieved.ErrorDescription != row.description ||
+					row.description != "" && !strings.Contains(err.Error(), row.description) {
+					t.Error("the refusal did not preserve the broker's recognized description")
+				}
+				return
+			}
+			rejectBrokerMarker(t, err, row.secret)
+			if refusal.Description == "" || strings.Contains(refusal.Description, row.secret) {
+				t.Error("the structured broker refusal did not withhold the description")
+			}
+			if retrieved.ErrorDescription == "" || strings.Contains(retrieved.ErrorDescription, row.secret) {
+				t.Error("the unwrapped OAuth refusal did not withhold the description")
+			}
+		})
+	}
+}
+
 func TestBrokerClientLogsOnlyCredentialIDsOfTheBrokerForm(t *testing.T) {
 	t.Parallel()
 	const id = "01234567-89ab-4cde-8fab-0123456789ab"

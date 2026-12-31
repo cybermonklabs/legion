@@ -9,8 +9,10 @@ import (
 	"time"
 )
 
+var errDeviceLoginUnsupported = errors.New("device-login files are unsupported on this platform")
+
 func init() {
-	deviceLoginUnsupported = errors.New("device-login files are unsupported on this platform")
+	deviceLoginUnsupported = errDeviceLoginUnsupported
 }
 
 func deviceLoginOwner(fs.FileInfo) (uid, gid int, known bool) {
