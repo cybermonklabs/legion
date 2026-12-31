@@ -189,6 +189,12 @@ func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() { ended <- r.m.Run(ctx, roleCommand{Generation: 1, Argv: leaves(file)}) }()
 	job := left(t, file)
+	t.Cleanup(func() {
+		stopped := r.stop(1)
+		if gone := job.gone(); !stopped.OK || !stopped.ScopeEnded || gone != "yes" {
+			t.Errorf("the stop of the run was answered %+v, and what its command left is gone: %s, want the proof and yes", stopped, gone)
+		}
+	})
 	r.m.mu.Lock()
 	agentSpace := r.m.child.space
 	agentHeld := agentSpace != nil && r.m.spaces[agentSpace] && agentSpace.user != nil
@@ -210,6 +216,7 @@ func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}); err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files) }()
 	r.m.mu.Lock()
 	_, lookErr := r.m.guard.within([]*roleSpace{commandSpace})
 	r.m.mu.Unlock()
@@ -228,10 +235,6 @@ func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
 	}
 	if agentAlive != "yes" {
 		t.Errorf("the agent is alive after the end of the command: %s, want yes", agentAlive)
-	}
-	stopped := r.stop(1)
-	if gone := job.gone(); !stopped.OK || !stopped.ScopeEnded || gone != "yes" {
-		t.Errorf("the stop of the run was answered %+v, and what its command left is gone: %s, want the proof and yes", stopped, gone)
 	}
 }
 
