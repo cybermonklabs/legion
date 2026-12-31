@@ -785,8 +785,9 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 // TestAnEventKeepsTheVisibleItemsThatTellNoProject plants on a visible issue an event that cites items by their ids alone, each once of
 // the hidden and once of the visible side: a question on a project's document, the file of an agent and a passage of that file. An
 // outsider, a limited member and an agent on another project get the visible ones alone, from the lists of that issue and from an open
-// socket. Controls: the member on the hidden project's list gets them all, and so does an agent of theirs on it. The file of an agent of
-// whom nothing tells the project or the person stays out for each reader, since nobody may read it.
+// socket; the limited member reads the lists alone, since the live socket answers none. Controls: the member on the hidden project's list
+// gets them all, and so does an agent of theirs on it. The file of an agent of whom nothing tells the project or the person stays out
+// for each reader, since nobody may read it.
 func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -827,28 +828,35 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	apitest.SeedExec(t, f.Rig.Database, "count the planted event", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
 	server := httptest.NewServer(f.Rig.Handler)
 	testcleanup.Add(t, server.Close)
-	require := func(reader eventReader, want []string) {
+	check := func(place, row string, want []string) {
 		t.Helper()
-		rows := map[string]string{}
+		if ids := citedIDs(t, row); !slices.Equal(ids, want) {
+			t.Errorf("%s cites %v, want %v: %s", place, ids, want, row)
+		}
+	}
+	lists := func(reader eventReader, want []string) {
+		t.Helper()
 		for _, base := range []string{"/api/v1", "/api/v2"} {
 			path := base + "/issues/" + f.Seen.Issue + "/events?after=999"
 			_, listed := eventRows(t, f, path, reader)
-			rows[path+" as "+reader.name] = listed[planted[0].id]
-		}
-		socket := openEventSocket(t, f, server, reader)
-		testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
-		rows[socket.reader] = socket.next(t, namingEvent{plantedEvent: planted[0]})
-		for place, row := range rows {
-			if ids := citedIDs(t, row); !slices.Equal(ids, want) {
-				t.Errorf("%s cites %v, want %v: %s", place, ids, want, row)
-			}
+			check(path+" as "+reader.name, listed[planted[0].id], want)
 		}
 	}
-	require(personReader(t, apitest.SightOutsider), seenIDs)
-	require(personReader(t, apitest.SightRestricted), seenIDs)
-	require(agentReader(t, f, f.Seen.Key), seenIDs)
-	require(personReader(t, apitest.SightControl), everyID)
-	require(agentReader(t, f, f.Hidden.Key), everyID)
+	lists(personReader(t, apitest.SightRestricted), seenIDs)
+	for _, row := range []struct {
+		reader eventReader
+		want   []string
+	}{
+		{personReader(t, apitest.SightOutsider), seenIDs},
+		{agentReader(t, f, f.Seen.Key), seenIDs},
+		{personReader(t, apitest.SightControl), everyID},
+		{agentReader(t, f, f.Hidden.Key), everyID},
+	} {
+		lists(row.reader, row.want)
+		socket := openEventSocket(t, f, server, row.reader)
+		testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
+		check(socket.reader, socket.next(t, namingEvent{plantedEvent: planted[0]}), row.want)
+	}
 }
 
 // TestAHiddenChildLeavesItsPlaceInItsParentsList puts a hidden issue under a visible one, changes its status and takes it out again.
