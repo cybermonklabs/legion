@@ -1876,7 +1876,7 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
     await settledWithin(
       Promise.allSettled([
         ...saves,
-        ...Array.from(recordRuntimes, (active) => active.savesSettled()),
+        ...Array.from(recordRuntimes, (active) => active.idle()),
       ]),
       Math.max(0, savedBy - closing - Date.now()),
     )
