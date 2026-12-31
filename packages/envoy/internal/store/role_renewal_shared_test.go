@@ -128,7 +128,7 @@ func TestEveryPodOfAMachineReadsTheRenewalFailureOneOfThemRecorded(t *testing.T)
 	}
 }
 
-func TestASharedRenewalFailureReadThatFailsIsAnError(t *testing.T) {
+func TestAnUndecodableSharedRenewalRecordIsAnErrorAndAForeignOneIsNone(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(registryClockStart)
 	a := openPod(t, clock, "m1", nil)

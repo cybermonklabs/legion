@@ -47,10 +47,11 @@ func RenewalFailureDigest(role, sessionID string) string {
 // (cmd/listener's roleOwnSessionVerdict). It answers this registry's own record first
 // (RenewalFailedWithin), and where that holds no failure inside window, the record any listener pod
 // of the machine shared (WithSharedRenewalFailures), read by key within ctx and the registry's
-// request wait. So once the pod that recorded a failure has written it, a second process of a session
-// gets the same answer from each pod of the machine, whichever pod's renewals failed. A shared failure recorded window or more ago on this registry's
-// clock is no answer, as one of its own is not, and the bucket removes the record 20 minutes after
-// its last write (topology.ListenerStateMaxAge).
+// request wait. So once the pod that recorded a failure has written it, a second process of a
+// session gets the same answer from each pod of the machine, whichever pod's renewals failed. A
+// shared failure recorded window or more ago on this registry's clock is no answer, as one of its own
+// is not, and the bucket removes the record 20 minutes after its last write
+// (topology.ListenerStateMaxAge).
 //
 // A renewal that lands clears the registry's own record of that role and session and not the shared
 // one. The guard reads either only for a claim that nobody renewed inside the window, and a failure
@@ -62,10 +63,10 @@ func RenewalFailureDigest(role, sessionID string) string {
 // A read the server refuses for want of the grant (bus.ErrPublishDenied) answers false too, and is
 // logged at WARN once: the grant that refuses the read refuses each pod's write as well, so no pod
 // of the machine shares a failure, and each pod answers from its own record, as one pod alone does.
-// A refused read is known only once the request wait ends, so for a minute after one the registry
-// answers false without a read. Any other failed read, and a record this build cannot decode, is the
-// error: the caller cannot tell whether another pod recorded a failure, and refuses the claim rather
-// than grant it.
+// A refused read is known only once its wait ends, at ctx's deadline or the request wait, whichever
+// comes first, so for a minute after one the registry answers false without a read. Any other failed
+// read, and a record this build cannot decode, is the error: the caller cannot tell whether another
+// pod recorded a failure, and refuses the claim rather than grant it.
 func (r *Registry) RenewalFailedFor(ctx context.Context, role, sessionID string, window time.Duration) (RenewalFailure, bool, error) {
 	if failure, failed := r.RenewalFailedWithin(role, sessionID, window); failed || r.sharedFailures == nil {
 		return failure, failed, nil
