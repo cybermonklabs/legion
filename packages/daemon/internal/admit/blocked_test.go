@@ -322,7 +322,7 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 			carried.HandedOverFrom = "LEGION-700"
 		}
 		putIssue(t, pool, carried)
-		seedMirror(t, pool, recorded, "todo", "LEGION-UNKNOWN")
+		seedMirrorChildAt(t, pool, recorded, "todo", "", 2, "LEGION-UNKNOWN")
 	}
 	seedOrphan := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase, shown string, seq int64) record.Issue {
 		t.Helper()
@@ -438,8 +438,8 @@ func TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedWaiting(t, pool, root, "A")
-	seedMirror(t, pool, root, "todo", blocker)
-	seedMirror(t, pool, blocker, "backlog")
+	seedMirrorChildAt(t, pool, root, "todo", "", 2, blocker)
+	seedMirrorChildAt(t, pool, blocker, "backlog", "", 2)
 	moved := func(seq int64, status string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
 			Status: status, StatusChanged: true, Title: root, Rank: "A", HandedOver: handed, Blockers: []string{blocker}}
@@ -449,10 +449,10 @@ func TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked(t *testing.T) {
 	assertSlots(t, pool, nil)
 	assertWaiting(t, pool, []string{root})
 
-	applyMirrored(t, pool, admission, "to-backlog", moved(2, "backlog"), admission.engine)
+	applyMirrored(t, pool, admission, "to-backlog", moved(3, "backlog"), admission.engine)
 	assertWaiting(t, pool, nil)
 
-	applyMirrored(t, pool, admission, "back-to-todo", moved(3, "todo"), admission.engine)
+	applyMirrored(t, pool, admission, "back-to-todo", moved(4, "todo"), admission.engine)
 	if got := issue(t, pool, root); got.TakenBack {
 		t.Fatalf("the root back in todo = %#v, marked taken back though it never ran", got)
 	}

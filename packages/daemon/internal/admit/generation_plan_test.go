@@ -200,7 +200,7 @@ func lingeringRoot(t *testing.T, pool *pgxpool.Pool) {
 func pathsRootUntil(t *testing.T, pool *pgxpool.Pool, until time.Time) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: pathsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
-		Project: testProject, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
+		Project: testProject, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 4})
 }
 
 func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -213,7 +213,7 @@ func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 func readmitPathsRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	confirmNeverMerged(t, pool, pathsRoot)
-	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: handed}, admission.engine)
 	if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.LingerUntil != nil {
 		t.Fatalf("re-admitted %s = %#v, want generation 2 at admitted with no linger: the fixture must re-admit the root", pathsRoot, got)
@@ -225,7 +225,7 @@ func orphanOfLingeringTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.
 	pathsRootUntil(t, pool, fixedNow.Add(-time.Hour))
 	parent := pathsRoot
 	child := record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot, Project: testProject,
-		Title: pathsChild, Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}
+		Title: pathsChild, Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 4}
 	shape(&child)
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
@@ -241,7 +241,7 @@ func orphanOfLingeringTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.
 			}
 		}
 	})
-	return handOverEvent(pathsChild, pathsRoot, 2)
+	return handOverEvent(pathsChild, pathsRoot, 5)
 }
 
 func assertCarriedOrphan(t *testing.T, pool *pgxpool.Pool, want phase.Phase, hold *record.Hold) {
@@ -391,7 +391,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 				parent := pathsRoot
 				putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Project: testProject, Title: pathsChild, Tree: pathsRoot, Parent: &parent, Phase: phase.Reviewing,
-					Generation: 2, Status: "needs_review", Rank: "B", LastDispatchSeq: 1})
+					Generation: 2, Status: "needs_review", DispatchStatus: "needs_review", Rank: "B", LastDispatchSeq: 6})
 				counts := record.ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
 				if tc.owner {
 					seedOwnersPlan(t, pool, pathsChild, pathsRoot, 2, record.PlanTask{State: record.TaskRunning,
