@@ -423,6 +423,7 @@ func TestConversationShowsAPromptUnderItsID(t *testing.T) {
 		result = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Read: MANGO","tool_use_id":"toolu_01"}]},"uuid":"c639248a-631d-4f02-86d1-184c2225f883","timestamp":"2026-12-27T07:16:33.302Z"}`
 		joined = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Say also TEAL.\n"},{"type":"text","text":"Say also TEAL."}]},"uuid":"7553f632-499a-4075-8899-3270941d8efa","mergedSendUuids":["ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a7"],"timestamp":"2026-12-31T09:17:08.159Z","origin":{"kind":"human"},"promptSource":"sdk"}`
 		during = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":"Reply with DELTA.","source_uuid":"ec8041b5-bac5-46f3-8fb9-6570a9c5eeb7","commandMode":"prompt","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}},"type":"attachment","uuid":"47211d9e-2d47-47d4-9885-b751bba73f22","timestamp":"2026-12-27T07:21:04.279Z"}`
+		filed  = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Read [@c.pdf](file:///work/c.pdf)"},{"type":"text","text":"[@c.pdf](file:///work/c.pdf)"},{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERg=="}},{"type":"text","text":"Yes."}]},"uuid":"7553f632-499a-4075-8899-3270941d8efb","mergedSendUuids":["ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a8"],"timestamp":"2026-12-31T09:15:41.000Z","origin":{"kind":"human"}}`
 		own    = `{"isSidechain":false,"type":"user","message":{"role":"user","content":"<command-name>/compact</command-name>"},"uuid":"ee17b2aa-4b80-4378-9d04-6c14f6a82a06","timestamp":"2026-12-31T09:17:22.534Z","rowSource":"local"}`
 	)
 	const (
@@ -456,6 +457,10 @@ func TestConversationShowsAPromptUnderItsID(t *testing.T) {
 	keep(t, settings, joined, failed, loaded, subagent)
 	want("the first of two with one text in one row", agentrun.Shown{ID: first, Message: last, Blocks: 2, After: []string{last}}, first)
 	want("the last of them, with no answer of the model after it", agentrun.Shown{ID: last, Message: last, Blocks: 2, After: []string{}}, last)
+	keep(t, settings, filed)
+	want("one with a document, which a load of the conversation leaves out",
+		agentrun.Shown{ID: "ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a8", Message: "7553f632-499a-4075-8899-3270941d8efb", Blocks: 3, After: []string{"7553f632-499a-4075-8899-3270941d8efb"}},
+		"ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a8")
 	keep(t, settings, cancelled)
 	want("one after which a person stopped the request", agentrun.Shown{ID: last, Message: last, Blocks: 2, After: []string{}, Read: true}, last)
 }
@@ -528,7 +533,7 @@ func TestPlaceOfAMessage(t *testing.T) {
 
 func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 	t.Parallel()
-	pdf, zip := "application/pdf", "application/zip"
+	pdf, page, zip := "application/pdf", "text/html", "application/zip"
 	claude, _ := prepare(t)
 	for name, tc := range map[string]struct {
 		block acp.ContentBlock
@@ -542,7 +547,8 @@ func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 		"a drawing":       {acp.ImageBlock("AA==", "image/svg+xml"), false, 0},
 		"a sound":         {acp.AudioBlock("AA==", "audio/wav"), false, 0},
 		"a file of text":  {acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///a", Text: "a"}}), true, 2},
-		"a document":      {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA==", MimeType: &pdf}}), true, 2},
+		"a document":      {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA==", MimeType: &pdf}}), true, 1},
+		"a page":          {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA==", MimeType: &page}}), true, 2},
 		"an archive":      {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA==", MimeType: &zip}}), false, 0},
 		"an unknown file": {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA=="}}), false, 0},
 	} {

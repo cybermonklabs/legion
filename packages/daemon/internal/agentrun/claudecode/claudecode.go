@@ -239,6 +239,11 @@ func isDocument(kind string) bool {
 		}, kind)
 }
 
+func isPDF(file *acp.ContentBlockResource) bool {
+	return file.Resource.BlobResourceContents != nil && file.Resource.BlobResourceContents.MimeType != nil &&
+		plain(*file.Resource.BlobResourceContents.MimeType) == "application/pdf"
+}
+
 func plain(kind string) string {
 	kind, _, _ = strings.Cut(kind, ";")
 	return strings.ToLower(strings.TrimSpace(kind))

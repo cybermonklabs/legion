@@ -203,7 +203,8 @@ type Daemon interface {
 //
 // Shows looks in the conversation, as the program keeps it on the disk, for the message that the runner sent
 // under these IDs, a new one for each try (legionacp.KeyMessageID). It gives the zero Shown when none of them
-// is there. Size says how many blocks the program makes of a message in such a row.
+// is there. Size says how many blocks of such a row a message is. Both count only what a load of the
+// conversation sends.
 //
 // Place says where the model can see a message there, whoever put it there, and gives the zero Place when it
 // cannot. Shows and Place can come at any time, also several at once.

@@ -83,8 +83,12 @@ func (c *Claude) Shows(id string, sent []string) (agentrun.Shown, error) {
 			return true
 		}
 		ids := append(slices.Clone(line.Merged), last)
+		loaded := slices.DeleteFunc(line.content(), func(block any) bool {
+			fields, _ := block.(map[string]any)
+			return fields["type"] == "document"
+		})
 		for i, prompt := range ids {
-			c.kept.prompts[prompt] = agentrun.Shown{ID: prompt, Message: last, Blocks: len(line.content()), After: ids[i+1:]}
+			c.kept.prompts[prompt] = agentrun.Shown{ID: prompt, Message: last, Blocks: len(loaded), After: ids[i+1:]}
 		}
 		c.kept.unread = append(c.kept.unread, ids...)
 		return true
@@ -110,13 +114,14 @@ func (r row) seen() bool {
 	return r.Type == "assistant" && !r.Sidechain && !r.Failed && r.Message.Model != "<synthetic>" || r.Stopped
 }
 
-// Size counts two blocks for a file: the adapter makes a link and its content of it. It leaves out a picture
-// that has neither its data nor an address on the web.
+// Size counts the blocks of a message that a load of the conversation sends. The adapter makes two of a file, a link
+// and its content, but a load leaves out the content of a PDF. A picture that has neither its data nor an address on
+// the web never gets into the conversation.
 func (*Claude) Size(blocks []acp.ContentBlock) int {
 	size := 0
 	for _, block := range blocks {
 		switch {
-		case block.Resource != nil:
+		case block.Resource != nil && !isPDF(block.Resource):
 			size += 2
 		case block.Image == nil || block.Image.Data != "" || block.Image.Uri != nil && strings.HasPrefix(*block.Image.Uri, "http"):
 			size++
