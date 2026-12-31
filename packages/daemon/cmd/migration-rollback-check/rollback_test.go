@@ -569,7 +569,9 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			migrated: run(true, event(record, "", "output", "    rollback replay database legion_record_test_fedcba9876543210\n"),
 				measured("01:14:17", "8.82s", "    connected to legion_record_test_fedcba9876543210", captured)),
 			wantError: changed(test, compared("    connected to legion_record_test_0123456789abcdef", captured),
-				compared("    connected to legion_record_test_fedcba9876543210", captured)),
+				compared("    connected to legion_record_test_fedcba9876543210", captured)) + "\n" +
+				record + " package failure changed after the candidate migrations\nuntouched:     rollback replay database legion_record_test_0123456789abcdef" +
+				"\nmigrated:     rollback replay database legion_record_test_fedcba9876543210",
 		},
 		{
 			name:      "a clone marker from another source site",
