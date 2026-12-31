@@ -1160,3 +1160,20 @@ test("each control stays inside its row in order on a narrow screen", async ({ p
   }
   expect(outside).toEqual([]);
 });
+
+test("the Colour roles page draws each role in the value the package expects, light and dark", async ({
+  page,
+}) => {
+  for (const scheme of SCHEMES) {
+    await openPage(page, { hash: "theme", heading: "Colour roles", scheme });
+    const drawn = await page.evaluate(() =>
+      Object.fromEntries(
+        [...document.querySelectorAll<HTMLElement>("[data-role]")].map((swatch) => [
+          swatch.getAttribute("data-role"),
+          getComputedStyle(swatch).backgroundColor,
+        ])
+      )
+    );
+    expect(drawn, `the roles in ${scheme}`).toEqual(await expectedRoles(page, scheme));
+  }
+});

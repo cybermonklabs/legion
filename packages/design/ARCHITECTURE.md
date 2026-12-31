@@ -13,6 +13,8 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/ui` provides React controls such as buttons, fields, menus, dialogs, popovers and tooltips.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
+  `EarlyDialogPopup` draws the frame of a dialog without Base UI, for an app that opens a dialog before the script that holds `DialogPopup` has come.
+  The two take their look from `src/ui/dialog-look.ts`.
   A pending or refused `Button` stays focusable and suppresses activation.
 
 - `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
@@ -67,12 +69,15 @@ This package has no `AGENTS.md`.
 
 - While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
   The list of open modals and the Tab ring are in `src/ui/modals.ts`.
+  While that list holds a modal, the page does not scroll, and the room of its scrollbar stays, so the modal's dark layer covers the whole window.
   Tab goes from the modal's last control to the parts that stand above it and back, and stops only where the browser itself would stop.
   Escape closes the part that holds the focus, after a preview of something inside that part.
   The modal hands a letter to the page, so a page that listens for letters asks `innermostModal()` before it answers one.
   A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it.
   When the modal opens, Base UI hides each other part of the page from a screen reader, except an `aria-live` element.
   So a part that has to stay readable, such as Dispatch's update notice, stands in an `aria-live` element that is there before the modal opens.
+  `EarlyDialogPopup`, which is drawn without Base UI, does the same with `holdPageModal` (`src/ui/page-modal.ts`).
+  Inside an editor it hides nothing, since an editor draws its content again when an attribute there changes.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.

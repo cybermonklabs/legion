@@ -1,0 +1,47 @@
+import { EarlyDialogPopup, type EarlyDialogPopupProps } from "@legion/design/ui";
+import { type ReactNode, type RefObject, useEffect, useState } from "react";
+
+import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
+import { usePackageDialog } from "./useDialog";
+
+export interface AppDialogProps
+  extends Pick<
+    EarlyDialogPopupProps,
+    "backdrop" | "children" | "className" | "placement" | "render" | "width"
+  > {
+  readonly initialFocusRef?: RefObject<HTMLElement | null>;
+  readonly label: string;
+  readonly onClose: () => void;
+}
+
+export function AppDialog({
+  initialFocusRef,
+  label,
+  onClose,
+  ...popup
+}: AppDialogProps): ReactNode {
+  const parts = usePanelParts();
+  const [openedWith] = useState(parts);
+  useEffect(() => {
+    if (openedWith === undefined) loadPanelParts().catch(() => {});
+  }, [openedWith]);
+  const dialog = usePackageDialog({ initialFocusRef, onClose });
+  if (openedWith === undefined) {
+    const { hidden, ref } = dialog.popup;
+    return (
+      <EarlyDialogPopup
+        {...popup}
+        aria-label={label}
+        hidden={hidden}
+        onPressBackdrop={onClose}
+        ref={ref}
+      />
+    );
+  }
+  const { Dialog, DialogPopup } = openedWith;
+  return (
+    <Dialog {...dialog.root}>
+      <DialogPopup {...popup} {...dialog.popup} aria-label={label} />
+    </Dialog>
+  );
+}

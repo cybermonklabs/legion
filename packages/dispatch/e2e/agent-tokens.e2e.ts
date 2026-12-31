@@ -15,6 +15,7 @@ import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choic
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
+import { dismissBanner, updateBanner } from "./foot-floats";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -1642,7 +1643,7 @@ test("expiry choices that cannot load say so in their place with a Retry, and th
   await expect.poll(choices.asks, { message: "the page asked for the choices" }).toBe(1);
   const project = page
     .locator("form")
-    .filter({ has: page.getByRole("button", { name: "New project" }) })
+    .filter({ has: page.getByRole("button", { includeHidden: true, name: "New project" }) })
     .getByLabel("Name", { exact: true });
   await project.fill("Kept name");
   const dialog = await openNewToken(page);
@@ -2126,4 +2127,85 @@ test("the new token's one-time value stands in view once the New token dialog cl
     shownOnce(page),
     "the token's one-time value, once the dialog closed"
   ).toBeInViewport();
+});
+
+test("while New token is open a screen reader reaches only the dialog, and Settings again once Escape closes it", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const opener = page.getByRole("button", { name: "New token" });
+  const dialog = await openNewToken(page);
+  await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
+  await expect(opener).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Agent tokens" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Agent tokens" })).toHaveCount(1);
+});
+
+test("with New token open, Dismiss on the update notice leaves the dialog open with the focus, and Tab goes to its Label", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/dashboard/builds", (route) =>
+    route.fulfill({
+      json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
+    })
+  );
+  await page.goto("/settings");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(updateBanner(page)).toBeVisible();
+
+  const dialog = await openNewToken(page);
+  const label = dialog.getByLabel("Label", { exact: true });
+  await expect(label).toBeFocused();
+  await dismissBanner(page);
+  await expect(dialog).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(label).toBeFocused();
+});
+
+// SLOW(>=2s): a second Chromium launched, whose scrollbar takes room.
+test("where the scrollbar takes room, the dark layer behind New token covers its strip too, and the page keeps its place", async ({
+  baseURL,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}) => {
+  const browser = await playwright.chromium.launch({
+    ...launchOptions,
+    channel,
+    headless,
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+  });
+  try {
+    const alice = await asUser(browser, "alice", {
+      baseURL,
+      viewport: { height: 720, width: 1280 },
+    });
+    const page = await alice.newPage();
+    await page.goto("/settings");
+    const opener = page.getByRole("button", { name: "New token" });
+    await expect(opener).toBeVisible();
+    await page.waitForFunction(() => document.documentElement.scrollHeight > innerHeight);
+    expect(await page.evaluate(() => innerWidth - document.documentElement.clientWidth)).toBe(15);
+    const place = await opener.boundingBox();
+    const dialog = await openNewToken(page);
+    const layer = () =>
+      page.evaluate(() => {
+        const box = document
+          .elementFromPoint(innerWidth - 1, innerHeight / 2)
+          ?.getBoundingClientRect();
+        return box && [box.x, box.y, box.width, box.height];
+      });
+    await expect.poll(layer).toEqual([0, 0, 1280, 720]);
+    const covered = page.getByRole("button", { includeHidden: true, name: "New token" });
+    expect(await covered.boundingBox(), "New token behind the dialog").toEqual(place);
+    await page.mouse.click(1278, 360);
+    await expect(dialog).toHaveCount(0);
+    expect(await page.evaluate(() => innerWidth - document.documentElement.clientWidth)).toBe(15);
+  } finally {
+    await browser.close();
+  }
 });

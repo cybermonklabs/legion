@@ -14,6 +14,7 @@ import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
 import { borderStrong, surfaceBg, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { writeStorage } from "../writes/write-storage";
+import { focusOnDocument } from "./roving";
 import { reloadAfterSave, UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
@@ -343,9 +344,9 @@ export function DeploymentResilience(): ReactNode {
               aria-label="Dismiss update notice"
               onClick={() => {
                 const modal = innermostModal();
-                if (modal !== null && bannerRef.current?.contains(document.activeElement)) {
-                  focusOwnStop(modal);
-                }
+                const focusHere =
+                  focusOnDocument() || bannerRef.current?.contains(document.activeElement);
+                if (modal !== null && focusHere) focusOwnStop(modal);
                 dismissed.current = true;
                 setUpdateAvailable(false);
               }}
