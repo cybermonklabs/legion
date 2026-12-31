@@ -12,6 +12,7 @@ export function ConfirmDialog({
   busyLabel,
   changes,
   confirmLabel,
+  focusFirst = "confirm",
   onCancel,
   onConfirm,
   problem,
@@ -21,16 +22,17 @@ export function ConfirmDialog({
   busyLabel?: string;
   changes?: readonly string[];
   confirmLabel: string;
+  focusFirst?: "cancel" | "confirm";
   onCancel: () => void;
   onConfirm: (control: HTMLButtonElement) => void;
   problem?: string;
 }): ReactNode {
-  const confirmRef = useRef<HTMLButtonElement>(null);
+  const firstRef = useRef<HTMLButtonElement>(null);
   return (
     <AppDialog
       backdrop={50}
       className="space-y-3"
-      initialFocusRef={confirmRef}
+      initialFocusRef={firstRef}
       label={title}
       onClose={onCancel}
       placement="top"
@@ -55,14 +57,16 @@ export function ConfirmDialog({
         </p>
       )}
       <div className="flex items-center justify-end gap-2">
-        <Button onClick={onCancel}>Cancel</Button>
+        <Button onClick={onCancel} ref={focusFirst === "cancel" ? firstRef : undefined}>
+          Cancel
+        </Button>
         <Button
           onClick={(event) => {
             armHeldClick(event);
             onConfirm(event.currentTarget);
           }}
           pending={busyLabel !== undefined}
-          ref={confirmRef}
+          ref={focusFirst === "confirm" ? firstRef : undefined}
           variant="primary"
         >
           {busyLabel ?? confirmLabel}

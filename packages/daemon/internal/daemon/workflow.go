@@ -51,6 +51,7 @@ type workflowRuntime struct {
 	records                                                 record.Store
 	architectStarts                                         sync.Map
 	admissionWaits                                          sync.Map
+	stopReleases                                            sync.Map
 	engine                                                  *workflow.Engine
 	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission
@@ -102,6 +103,7 @@ type workflowRuntime struct {
 	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
 	finalsWaitBegan                                         func(agents []claim.Token)
 	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
+	beforeAdmissionMove                                     func(ctx context.Context, issue, operation string) error
 	pauses                                                  *projectPause
 	limits                                                  supervise.Limits
 	dropConsumedEvent                                       func(intake.Fact) bool
@@ -751,8 +753,6 @@ func (w *workflowRuntime) recoveryMirrorTransaction(ctx context.Context, what st
 	return store.TransactScoped(attempt, w.pool, what, treelock.Exclusive(), write)
 }
 
-// takeDispatchRefill takes the project's refill mark for the boot whose listing is listed. A row
-// that a read of this boot wrote above the sequence the listing shows stays (TakeDispatchRefill).
 func (w *workflowRuntime) takeDispatchRefill(ctx context.Context, tx pgx.Tx, listed []dispatch.IssueSummary) (bool, error) {
 	seqs := make(map[string]int64, len(listed))
 	for _, summary := range listed {

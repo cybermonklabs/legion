@@ -109,13 +109,13 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 			reply rolestandin.Reply
 			want  string
 		}{
-			{serviceUnclaimed, twin(row, refusedUnclaimed)}, {serviceGone, twin(row, refusedGone)}, {serviceLapsed, twin(row, refusedLapsed)},
-			{serviceMode, twin(row, refusedCapability)}, {serviceTooLarge, twin(row, refusedTooLarge)},
-			{serviceKeyTaken, twin(row, refusedLost)}, {serviceUnknownWord, twin(row, refusedStopped)},
-			{serviceUnavailable, twin(row, answeredBusDown)}, {serviceLimited, twin(row, answeredBusDown)}, {serviceMaybeStored, twin(row, answeredMaybe)},
+			{serviceUnclaimed(), twin(row, refusedUnclaimed)}, {serviceGone(), twin(row, refusedGone)}, {serviceLapsed(), twin(row, refusedLapsed)},
+			{serviceMode(), twin(row, refusedCapability)}, {serviceTooLarge(), twin(row, refusedTooLarge)},
+			{serviceKeyTaken(), twin(row, refusedLost)}, {serviceUnknownWord(), twin(row, refusedStopped)},
+			{serviceUnavailable(), twin(row, answeredBusDown)}, {serviceLimited(), twin(row, answeredBusDown)}, {serviceMaybeStored(), twin(row, answeredMaybe)},
 			{serviceBroken, twin(row, answeredClaimUnread)}, {serviceSilent, twin(row, answeredNot)},
-			{serviceCaller, newKey}, {serviceProject, newKey}, {serviceUnreadable, newKey}, {serviceForbidden, newKey}, {serviceConflict, newKey},
-			{serviceStored, ends}, {serviceEnded, ends},
+			{serviceCaller(), newKey}, {serviceProject(), newKey}, {serviceUnreadable, newKey}, {serviceForbidden, newKey}, {serviceConflict, newKey},
+			{serviceStored(), ends}, {serviceEnded(), ends},
 		} {
 			t.Run(row.name+", "+tc.reply.Name, func(t *testing.T) {
 				t.Parallel()
@@ -225,7 +225,7 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 	for _, notice := range noticesNobodyHolds {
 		rows = append(rows, notice.refusalRow)
 	}
-	for _, reply := range []rolestandin.Reply{serviceStored, serviceEnded, serviceEndedUnread} {
+	for _, reply := range []rolestandin.Reply{serviceStored(), serviceEnded(), serviceEndedUnread()} {
 		var reasons []any
 		if reply.Answer.Reason != "" {
 			reasons = []any{reply.Answer.Reason}
@@ -808,7 +808,7 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 	t.Parallel()
 	for _, row := range refusalRows {
 		kept := slices.Contains([]record.OutboxKind{record.OutboxKindHookPrompt, record.OutboxKindPhaseEnded, record.OutboxKindCapPrompt}, row.kind)
-		for _, reply := range []rolestandin.Reply{serviceUnavailable, serviceSilent, serviceBroken, serviceGarbled} {
+		for _, reply := range []rolestandin.Reply{serviceUnavailable(), serviceSilent, serviceBroken, serviceGarbled()} {
 			t.Run(row.name+", "+reply.Name+" for more than an hour", func(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, reply)
@@ -841,9 +841,9 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 		for _, tc := range []struct {
 			reply rolestandin.Reply
 			ends  bool
-		}{{serviceUnclaimed, true}, {serviceLapsed, true}, {serviceGone, true}, {serviceMode, true}, {serviceTooLarge, true},
-			{serviceKeyTaken, true}, {serviceUnknownWord, true}, {serviceForbidden, true}, {serviceConflict, true},
-			{serviceCaller, false}, {serviceProject, false}, {serviceUnreadable, false}} {
+		}{{serviceUnclaimed(), true}, {serviceLapsed(), true}, {serviceGone(), true}, {serviceMode(), true}, {serviceTooLarge(), true},
+			{serviceKeyTaken(), true}, {serviceUnknownWord(), true}, {serviceForbidden, true}, {serviceConflict, true},
+			{serviceCaller(), false}, {serviceProject(), false}, {serviceUnreadable, false}} {
 			t.Run(row.name+", "+tc.reply.Name+" as the first answer after its hour", func(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, serviceSilent)
@@ -858,7 +858,7 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 	}
 
 	for _, notice := range noticesNobodyHolds {
-		for _, reply := range []rolestandin.Reply{serviceUnavailable, serviceMaybeStored, serviceSilent, serviceBroken, serviceGarbled} {
+		for _, reply := range []rolestandin.Reply{serviceUnavailable(), serviceMaybeStored(), serviceSilent, serviceBroken, serviceGarbled()} {
 			t.Run(notice.name+", "+reply.Name+", and then the answer that nobody holds its role", func(t *testing.T) {
 				t.Parallel()
 				r := notice.served(t, reply)
@@ -870,7 +870,7 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 					t.Fatalf("%d sends without a decision parked %d decisions and queued %d starts, and the row waits: %t; want four, none, none and the row waiting",
 						sends, parked, starts, r.waits(t))
 				}
-				r.service.Answers(serviceUnclaimed)
+				r.service.Answers(serviceUnclaimed())
 				r.run(t, 25*time.Minute)
 				if parked, starts := keptDecisionCount(t, r.runner), roleStarts(t, r.runner)-before; parked != notice.parked || starts != notice.starts {
 					t.Fatalf("UNKNOWN: the answer that nobody holds the role parked %d decisions and queued %d starts, want %d and %d, or this case tests nothing",
@@ -940,7 +940,7 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 func TestNothingGoesOutBeforeTheTimeThatTheRoleServiceNames(t *testing.T) {
 	t.Parallel()
 	limited := func(wait uint64) rolestandin.Reply {
-		reply := serviceLimited
+		reply := serviceLimited()
 		reply.Answer.RetryAfterMS = wait
 		return reply
 	}
@@ -970,7 +970,7 @@ func TestNothingGoesOutBeforeTheTimeThatTheRoleServiceNames(t *testing.T) {
 			ready(t, r)
 		}},
 		"its architect is ready, and the message waited for the setup before": {"an architect's notice", tenMinutes, func(t *testing.T, r *servedRow) {
-			r.service.Answers(serviceCaller)
+			r.service.Answers(serviceCaller())
 			r.run(t, 0)
 			r.service.Answers(limited(tenMinutes))
 			r.run(t, 5*time.Minute)
@@ -1010,9 +1010,9 @@ func TestNothingGoesOutBeforeTheTimeThatTheRoleServiceNames(t *testing.T) {
 	}
 
 	for name, answers := range map[string][]rolestandin.Reply{
-		"control: its architect is ready, and the message waited for a holder":             {serviceUnclaimed},
-		"its architect is ready, and nobody held its role at the send after that answer":   {limited(tenMinutes), serviceUnclaimed},
-		"its architect is ready, and the setup was at fault at the send after that answer": {limited(tenMinutes), serviceCaller},
+		"control: its architect is ready, and the message waited for a holder":             {serviceUnclaimed()},
+		"its architect is ready, and nobody held its role at the send after that answer":   {limited(tenMinutes), serviceUnclaimed()},
+		"its architect is ready, and the setup was at fault at the send after that answer": {limited(tenMinutes), serviceCaller()},
 		"its architect is ready, and no answer came to the send after that answer":         {limited(tenMinutes), serviceSilent},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1123,7 +1123,7 @@ func rowNamed(t *testing.T, name string) refusalRow {
 
 func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	t.Parallel()
-	for _, reply := range []rolestandin.Reply{serviceCaller, serviceProject, serviceUnreadable} {
+	for _, reply := range []rolestandin.Reply{serviceCaller(), serviceProject(), serviceUnreadable} {
 		t.Run(reply.Name+" while the daemon runs", func(t *testing.T) {
 			t.Parallel()
 			r := rowNamed(t, "a hook prompt").served(t, reply)
@@ -1149,7 +1149,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			if err := r.runner.pool.QueryRow(t.Context(), `select last_error from outbox where id = $1`, r.id).Scan(&lastError); err != nil {
 				t.Fatalf("the message is lost: %v", err)
 			}
-			if names, want := strings.Contains(lastError, "ENVOY_ROLE_TRUSTED_SCOPES"), reply.Name == serviceCaller.Name; names != want || !strings.Contains(lastError, "do not fit") {
+			if names, want := strings.Contains(lastError, "ENVOY_ROLE_TRUSTED_SCOPES"), reply.Name == serviceCaller().Name; names != want || !strings.Contains(lastError, "do not fit") {
 				t.Fatalf("the error of the waiting message is %q, want it to name releases that do not fit, and the setting: %t", lastError, want)
 			}
 
@@ -1204,7 +1204,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	} {
 		t.Run("a start with "+name, func(t *testing.T) {
 			t.Parallel()
-			service := rolestandin.New(t, "legion", serviceStored)
+			service := rolestandin.New(t, "legion", serviceStored())
 			service.Trusts(row)
 			ended, _ := startOn(t, service, normal)
 			if err := testwait.Receive(t, "the start to end", ended); err == nil || !strings.Contains(err.Error(), "ENVOY_ROLE_TRUSTED_SCOPES") || !strings.Contains(err.Error(), "role_service") {
@@ -1219,7 +1219,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		t.Parallel()
 		rig := newCheckWakeRig(t)
 		listener := newListenerStandIn(t, http.StatusOK, `{"holder":""}`)
-		service := rolestandin.On(t, rig.cfg.NatsURLs[0], rig.cfg.Project, serviceStored)
+		service := rolestandin.On(t, rig.cfg.NatsURLs[0], rig.cfg.Project, serviceStored())
 		rig.cfg.RoleService, rig.cfg.EnvoyURL = true, listener.url
 		rig.cfg.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
 		enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, rig.root, record.RoleMessage{Role: string(rig.implementer), Body: "words for the implementer"}, time.Now()))
@@ -1253,7 +1253,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	} {
 		t.Run("a start with "+name, func(t *testing.T) {
 			t.Parallel()
-			service := rolestandin.New(t, "legion", serviceStored)
+			service := rolestandin.New(t, "legion", serviceStored())
 			silence(service, true)
 			ended, logs := startOn(t, service, short)
 			testwait.Eventually(t, "the start to say what it waits for", func() bool {
@@ -1274,7 +1274,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	for name, lease := range map[string]*native.RoleLeaseRead{"unavailable": leaseUnavailable, "no lease": nil} {
 		t.Run("a start on "+name, func(t *testing.T) {
 			t.Parallel()
-			service := rolestandin.New(t, "legion", serviceStored)
+			service := rolestandin.New(t, "legion", serviceStored())
 			service.AnswersEachQuestion(lease)
 			ended, _ := startOn(t, service, normal)
 			if err := testwait.Receive(t, "the start to go on", ended); err != nil || service.Asked() != 1 {
@@ -1285,24 +1285,24 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 
 	t.Run("a repaired setup, and a message that then waits for its holder", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "a controller's notice").served(t, serviceCaller)
+		r := rowNamed(t, "a controller's notice").served(t, serviceCaller())
 		a := r.alerting(t)
 		a.at(time.Minute)
 		a.at(50 * time.Minute)
-		r.service.Answers(serviceUnclaimed)
+		r.service.Answers(serviceUnclaimed())
 		a.at(58 * time.Minute)
 		a.at(70 * time.Minute)
 		a.at(3 * time.Hour)
 		a.wantOpened("while the message waits for its holder", 0)
 
-		r.service.Answers(serviceCaller)
+		r.service.Answers(serviceCaller())
 		a.at(4 * time.Hour)
 		a.at(4*time.Hour + 50*time.Minute)
 		a.wantOpened("within an hour of the second fault", 0)
 		r.service.Answers(serviceSilent)
 		a.at(5*time.Hour + 10*time.Minute)
 		a.wantOpened("after an hour whose last send had no answer", 1)
-		r.service.Answers(serviceUnclaimed)
+		r.service.Answers(serviceUnclaimed())
 		a.at(5*time.Hour + 30*time.Minute)
 		a.wantClosed("once the message waits for its holder again", notify.FaultCaller)
 		if !r.waits(t) {
@@ -1312,7 +1312,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 
 	t.Run("a setup fault, and then a wait for the holder that the question alone says", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "a merge-conflict notice").served(t, serviceCaller)
+		r := rowNamed(t, "a merge-conflict notice").served(t, serviceCaller())
 		a := r.alerting(t)
 		a.at(5 * time.Minute)
 		a.at(50 * time.Minute)
@@ -1328,7 +1328,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 
 	t.Run("a notice whose role changes while it waits for the setup", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "a controller's notice").served(t, serviceCaller)
+		r := rowNamed(t, "a controller's notice").served(t, serviceCaller())
 		row := claimedRow(t, r.runner, r.id)
 		since := time.Now().UTC().Truncate(time.Second)
 		for i, role := range []string{"legion-legion-legion-1-architect", "legion-legion-legion-2-architect"} {
@@ -1348,7 +1348,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 
 	t.Run("the way back to the listener", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "a controller's notice").served(t, serviceCaller)
+		r := rowNamed(t, "a controller's notice").served(t, serviceCaller())
 		a := r.alerting(t)
 		a.at(time.Minute)
 		a.at(63 * time.Minute)

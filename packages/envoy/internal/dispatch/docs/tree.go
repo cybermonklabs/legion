@@ -373,8 +373,8 @@ func rewriteLive(doc *crdt.Doc, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, 
 	})
 }
 
-func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) error {
-	_, err := rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
+func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) (bool, error)) error {
+	_, err := rewriteLiveUnlessRefused(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
 		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
 	})
 	return err
@@ -389,6 +389,10 @@ func (rewrite liveRewrite) uncounted(transaction *crdt.Transaction) error {
 }
 
 func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
+	return rewriteLiveUnlessRefused(doc, func(live *pmdoc.Node) (bool, error) { return edit(live), nil }, write, transact)
+}
+
+func rewriteLiveUnlessRefused(doc *crdt.Doc, edit func(live *pmdoc.Node) (bool, error), write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := transact(func(transaction *crdt.Transaction, mayWrite func() error) error {
@@ -396,8 +400,8 @@ func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write tree
 		if live, readErr = treeOfTransaction(transaction, fragment); readErr != nil {
 			return readErr
 		}
-		if !edit(live) {
-			return nil
+		if changed, err := edit(live); err != nil || !changed {
+			return err
 		}
 		if err := mayWrite(); err != nil {
 			return err
@@ -492,14 +496,6 @@ func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc
 	markdown, offsets, err := tree.RenderWithBlockOffsets()
 	countDocumentRender(markdown)
 	return markdown, offsets, documentSchemaError(err)
-}
-
-func renderDocument(doc *crdt.Doc) (string, error) {
-	tree, err := treeOf(doc)
-	if err != nil {
-		return "", err
-	}
-	return documentMarkdown(tree)
 }
 
 func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {

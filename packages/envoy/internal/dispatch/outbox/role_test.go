@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -98,7 +97,7 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	var clientOptions []envoybustest.ConnectOption
+	clientOptions := []envoybustest.ConnectOption{envoybustest.WithEnvironment(testnats.SeedOnly(""))}
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, envoybustest.WithPublishAcknowledgementClock(acknowledgement))
 	}
@@ -883,8 +882,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		t.Fatalf("connect the test's connection: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	// The test's own server: seedRoleHolders' registries create the role and session buckets they
-	// find missing, as newRoleRigOn's do, since no listener creates a copied bucket.
+	// Mark the connection so seedRoleHolders can create missing role and session buckets.
 	envoybustest.Fixture(conn)
 	rig := &roleRig{url: url, conn: conn, client: client, database: storetest.Open(t), broker: events.NewBroker()}
 	rig.silent(t, contracts.RoleTopicPrefix+">")
@@ -1060,23 +1058,23 @@ func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error 
 	return relayed
 }
 
-func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	sends := w.Sender.PublishBatchAsync(ctx, items)
-	relayed := make(chan bus.BatchOutcome, 1)
+	relayed := make(chan envoybustest.BatchOutcome, 1)
 	go func() {
 		answered := <-sends.Outcome
 		relayed <- answered
 		for i, item := range items {
-			if _, legacy, _ := contracts.IssueEventKey(item.Topic); legacy {
+			if _, legacy, _ := contracts.IssueEventKey(item.Subject); legacy {
 				continue
 			}
 			select {
-			case w.result <- topicAnswer{topic: item.Topic, err: bus.BatchItemAnswer(i, answered)}:
+			case w.result <- topicAnswer{topic: item.Subject, err: envoybustest.BatchItemAnswer(i, answered)}:
 			default:
 			}
 		}
 	}()
-	return bus.BatchSends{Answers: sends.Answers, Outcome: relayed}
+	return envoybustest.BatchSends{Answers: sends.Answers, Outcome: relayed}
 }
 
 // Waiting on an earlier copy races the project acknowledgement against the forward's deadline.

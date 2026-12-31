@@ -97,7 +97,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 		return registeredSession{}, nil, nil
 	}
 	row, revision, found := d.registry.CachedWithRevision(body.SessionID)
-	if !found || revision != kept.registered.rowRevision || row.Stopped || row.MachineID != machineID {
+	if !found || revision != kept.registered.rowRevision || row.Stopped || row.MachineID != machineID || d.registry.RemovalUnanswered(body.SessionID, revision) {
 		return registeredSession{}, nil, nil
 	}
 	plan, err := d.registry.PlanInterest(ctx, body.SessionID, requested)
@@ -123,10 +123,10 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 	registered.row, registered.plan = row, plan
 	registered.dropped, registered.leftOut = dropped, leftOut
 	registered.unchanged = true
-	registered.epochChanged, registered.returning = false, false
+	registered.epochChanged, registered.returning, registered.rescoped = false, false, false
 	registered.uncaptured = kept.uncaptured
 	registered.delivery.heard = m.mark()
-	registered.delivery.floor = relayConsumerFloor{}
+	registered.delivery.floor, registered.delivery.pastEnd = relayConsumerFloor{}, false
 	retained := registered.entry
 	retained.ToldResumeGap = entry.ToldResumeGap
 	registered.delivery.toldResume = m.heldResumeGap(body, kept, entry.ToldResumeGap)

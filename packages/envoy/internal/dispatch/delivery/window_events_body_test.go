@@ -173,10 +173,10 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
-// A deletion of a branch sent as a marker moves its base at the push time its envelope's fields
-// carry. Where those fields carry the push's force flag, the move is known; without it, the move
+// Each push to a branch below, sent as a marker, moves its base at the push time its envelope's
+// fields carry. Where those fields carry the push's force flag, the move is known; without it, the move
 // is one the window cannot judge. A tag's push marks no base.
-func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testing.T) {
+func TestAPushWithoutItsBodyMarksTheBaseOfABranchAndNoneForATag(t *testing.T) {
 	t.Parallel()
 	const pushedAt = 1788433500
 	for _, tc := range []struct {
@@ -187,6 +187,9 @@ func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testin
 		{"a branch deleted without a force flag", "refs/heads/release", "4", "0", "release uncertain=true at the push time=true", false},
 		{"a tag deleted", "refs/tags/release", "4", "0", "", true},
 		{"a tag made", "refs/tags/release", "0", "5", "", true},
+		{"a branch made with its force flag", "refs/heads/release", "0", "5", "release uncertain=false at the push time=true", true},
+		{"a branch moved without a force flag", "refs/heads/release", "4", "5", "release uncertain=true at the push time=true", false},
+		{"a tag moved without a force flag", "refs/tags/release", "4", "5", "", false},
 	} {
 		for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
 			t.Run(tc.name+", "+format, func(t *testing.T) {

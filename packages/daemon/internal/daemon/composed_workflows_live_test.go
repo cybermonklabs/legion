@@ -51,11 +51,13 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"handover":                      composedHandover,
 		"subset":                        composedSubset,
 		"outside-verified-close":        composedOutsideGrantDeliversVerifiedClose,
+		"outside-backlog":               composedOutsideBacklog,
 		"launch-identity":               composedLaunchIdentity,
 		"review-pass-first":             composedReviewPassFirst,
 		"review-pass-merge-only":        composedReviewPassMergeOnly,
 		"review-pass-ci-ok":             composedReviewPassCIOK,
 		"review-pass-ci-ok-after-merge": composedReviewPassCIOKAfterMerge,
+		"nested-join":                   composedNestedJoin,
 	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {

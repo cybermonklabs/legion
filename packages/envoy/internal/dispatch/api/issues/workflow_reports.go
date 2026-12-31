@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -701,7 +702,7 @@ func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueW
 	if err != nil {
 		return "", err
 	}
-	if teamIssue != "" && writer.CallerProject != teamProject {
+	if teamIssue != "" && !writer.CallerProject.Is(teamProject) {
 		return "", core.ErrReportSession
 	}
 	if teamProject != "" {
@@ -891,7 +892,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if write.teamIssue != "" && write.writer.CallerProject != write.teamProject {
+	if write.teamIssue != "" && !write.writer.CallerProject.Is(write.teamProject) {
 		return nil, core.ErrReportSession
 	}
 	author, err := reportSubmitter(r, write.writer, write.executingProject(), input, launch.Session)
@@ -1060,9 +1061,28 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		events = append(events, notices...)
+		headless, err := s.noticeTestWithoutRevision(ctx, write.tx, write.Issue, taskReport, receipt, launch.Placement)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, headless...)
 	}
 	write.events = events
 	return receipt, nil
+}
+
+func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
+	if task.decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
+		workflowstore.TestedHead(placement, receipt.Commit) != "" {
+		return nil, nil
+	}
+	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	body := fmt.Sprintf("Tester report `%s` for task `%s` names no tested revision, and neither does its launch, so no check can decide it. "+
+		"Dispatch keeps the task in testing.", receipt.ID, task.attempt.Task)
+	return core.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, []core.TaskNoticeMessage{{Session: architect, Body: body, DedupeID: "task-tester-wait:" + receipt.ID}})
 }
 
 func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, afterReceipt string, author model.Actor) (bool, any, error) {
@@ -1226,9 +1246,14 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 			s.WriteHandlerError(w, r, errors.New("the request key has no original report answer"))
 			return
 		}
-		receipt = *point.Answer
+		core.WriteJSON(w, http.StatusOK, *point.Answer)
+		return
 	}
-	core.WriteJSON(w, http.StatusOK, receipt)
+	read := core.RunReportRead{Receipt: receipt}
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
+	core.ShapeHandoffBody(reader, read.Body, &read.FieldTrees)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, read)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {

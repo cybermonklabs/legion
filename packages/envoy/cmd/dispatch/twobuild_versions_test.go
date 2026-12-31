@@ -956,7 +956,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		problems = append(problems, "the "+builds.previousName()+", beside it: "+line)
 	}
 	for _, addition := range additions {
-		t.Logf("the %s: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
+		t.Logf("the %s: %s: the previous release does not have it, and the comparison does not compare it", builds.currentName(), addition)
 	}
 	for index, id := range versionIDs() {
 		fact := facts[index]
@@ -1287,7 +1287,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		named := nameVersion(t, p, id, "The "+label+"'s edit, named")
 		typed := "Typed on the document socket of the " + label + "."
 		settled, settles := settleThroughTheSocket(t, builds, *writer, id, edit, typed)
-		waitForSettled(t, builds, id)
+		waitForSettlementOwed(t, builds.database, id, false)
 		document := readServedDocument(t, p, id, issueArtifacts, twinRoute)
 		own[writer] = document
 		written = append(written,
@@ -1396,7 +1396,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 			t.Errorf("the %s reads otherwise than the %s, which wrote it, with the %s's answers as the manifest: %s", group.reader.name, group.writer.name, previousSide.name, line)
 		}
 		for _, addition := range additions {
-			t.Logf("the %s's answer, of what the %s wrote: %s: the previous release does not send this member, and the comparison does not compare it", currentSide.name, group.writer.name, addition)
+			t.Logf("the %s's answer, of what the %s wrote: %s: the previous release does not have it, and the comparison does not compare it", currentSide.name, group.writer.name, addition)
 		}
 	}
 	for _, version := range written {
@@ -1928,7 +1928,7 @@ func writeHeadVersions(t *testing.T, builds *twoBuilds, world *previousWorld) ([
 		current.uploadBase(t, owner, "chain.md"))
 	record(number, "an upload")
 	if settled, settles := settleThroughTheSocket(t, builds, builds.documentSides(t)[1], world.chain.id, uploaded, "The edit this build's page typed at the head."); settles {
-		waitForSettled(t, builds, world.chain.id)
+		waitForSettlementOwed(t, builds.database, world.chain.id, false)
 		record(settled, "an edit through the document's socket")
 	}
 	approved := written[len(written)-1]

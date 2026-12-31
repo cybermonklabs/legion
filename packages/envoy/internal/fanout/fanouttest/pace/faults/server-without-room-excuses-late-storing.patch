@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/pace/result.go b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+--- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+@@ -422,7 +422,7 @@
+ }
+ 
+ func (r *Result) room() (hot *fanouttest.MinuteUse, had bool) {
+-	minutes := r.Servers.Minutes
++	minutes := slices.Concat(append(r.Servers.MemberMinutes, r.Servers.Minutes)...)
+ 	for i, m := range minutes {
+ 		if max(m.Container, m.Machine) > HotShare {
+ 			return &minutes[i], false
