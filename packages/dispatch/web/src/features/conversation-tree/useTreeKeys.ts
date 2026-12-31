@@ -249,7 +249,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Edit the proposal's words",
       run: () => {
         const row = current();
-        if (row !== undefined && keys().mayWrite) keys().startEdit(row);
+        if (row === undefined) keys().enter();
+        else if (keys().mayWrite) keys().startEdit(row);
       },
     },
     {
