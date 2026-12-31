@@ -4,7 +4,6 @@ package legion_test
 
 import (
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -22,13 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // A plan that binds a pull request also stores events of that pull request: which issue lost it,
 // which one gained it, and its end where it is no longer open. The server publishes and counts each
 // once and names it in the answer. The same plan again announces nothing more, and one that cancels a
-// task names the first answer's events. A plan refused at its commit announces nothing.
+// task names the first answer's events. A plan refused at its commit announces nothing, whether or
+// not it cancels a task.
 func TestAPlanThatBindsAPullRequestAnnouncesEachEventItStores(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -37,20 +36,22 @@ func TestAPlanThatBindsAPullRequestAnnouncesEachEventItStores(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		another bool
-		closed  []int
+		pulls   []int
+		closed  bool
 		cancels bool
 		refused bool
 		want    map[string]int64
 	}{
-		{name: "no issue holds it", want: map[string]int64{recorded: 1, moved: 1}},
+		{name: "no issue holds it", pulls: []int{73}, want: map[string]int64{recorded: 1, moved: 1}},
 		{
 			name:    "the plan's issue holds another pull request of its number",
-			another: true, want: map[string]int64{recorded: 1, moved: 2},
+			another: true, pulls: []int{73}, want: map[string]int64{recorded: 1, moved: 2},
 		},
-		{name: "it is closed", closed: []int{73}, want: map[string]int64{recorded: 1, moved: 1, ended: 1}},
-		{name: "the plan binds two closed ones", closed: []int{73, 74}, want: map[string]int64{recorded: 1, moved: 2, ended: 2}},
-		{name: "the plan also cancels a task", cancels: true, want: map[string]int64{recorded: 1, moved: 1}},
-		{name: "the plan is refused at its commit", refused: true, want: map[string]int64{}},
+		{name: "it is closed", pulls: []int{73}, closed: true, want: map[string]int64{recorded: 1, moved: 1, ended: 1}},
+		{name: "the plan binds two closed ones", pulls: []int{73, 74}, closed: true, want: map[string]int64{recorded: 1, moved: 2, ended: 2}},
+		{name: "the plan also cancels a task", pulls: []int{73}, cancels: true, want: map[string]int64{recorded: 1, moved: 1}},
+		{name: "the plan is refused at its commit", pulls: []int{73}, refused: true, want: map[string]int64{}},
+		{name: "the plan that also cancels a task is refused at its commit", pulls: []int{73}, cancels: true, refused: true, want: map[string]int64{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -58,17 +59,17 @@ func TestAPlanThatBindsAPullRequestAnnouncesEachEventItStores(t *testing.T) {
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-			tasks := []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}}
 			if tc.another {
 				storeOpenHead(t, rig.Database, repo, 73)
 				apitest.SeedExec(t, rig.Database, "make it another pull request, credited to the plan's issue", `
 					update pull_request_heads set pull_request_id = $1, issue_key = $2, attribution_source = 'branch' where number = 73`,
 					pullID+1, rig.Issue.Key)
 			}
-			for i, number := range tc.closed {
-				storeClosedHead(t, rig.Database, repo, number)
-				if i > 0 {
-					tasks = append(tasks, map[string]any{"id": fmt.Sprintf("check-%d", number), "role": "reviewer", "pull_request": number})
+			tasks := make([]map[string]any, len(tc.pulls))
+			for i, number := range tc.pulls {
+				tasks[i] = map[string]any{"id": fmt.Sprintf("check-%d", number), "role": "reviewer", "pull_request": number}
+				if tc.closed {
+					storeClosedHead(t, rig.Database, repo, number)
 				}
 			}
 			planID := uuid.NewString()
@@ -84,7 +85,7 @@ func TestAPlanThatBindsAPullRequestAnnouncesEachEventItStores(t *testing.T) {
 			stored, repeat := wantPlanEvents(t, rig, tc.want, func() *httptest.ResponseRecorder {
 				return rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, plan)
 			})
-			if tc.cancels {
+			if tc.cancels && !tc.refused {
 				if named := slices.Sorted(slices.Values(apitest.NamedEventIDs(t, repeat))); !slices.Equal(named, stored) {
 					t.Errorf("the repeated plan names the events %v, want %v", named, stored)
 				}
@@ -94,7 +95,8 @@ func TestAPlanThatBindsAPullRequestAnnouncesEachEventItStores(t *testing.T) {
 }
 
 // A plan that drops a task another issue waits for is committed with the notice to that issue's
-// architect. The events of the pull request it binds are announced with the notice.
+// architect. The events of the pull request it binds are announced with the notice, and a plan like
+// it that is refused at its commit announces none of them.
 //
 //nolint:paralleltest // The staged writer setting is process-wide.
 func TestAPlanThatDropsAnAwaitedTaskAnnouncesItsPullRequestsEvents(t *testing.T) {
@@ -111,7 +113,11 @@ func TestAPlanThatDropsAnAwaitedTaskAnnouncesItsPullRequestsEvents(t *testing.T)
 		apitest.GraphTask("wait", producer.Need("target")))), http.StatusOK)
 	kept := apitest.GraphTask("independent")
 	kept["pull_request"] = 73
-	planID := uuid.NewString()
+	planID, refusedID := uuid.NewString(), uuid.NewString()
+	apitest.RefuseEventsAtCommit(t, tour.Database, refusedID)
+	wantPlanEvents(t, producer.TaskWorkflowRig, map[string]int64{}, func() *httptest.ResponseRecorder {
+		return tour.Serve(producer.Selection(t, refusedID, 2, kept))
+	})
 
 	wantPlanEvents(t, producer.TaskWorkflowRig, map[string]int64{
 		model.PlanRecorded.Type(): 1, model.CommentCreated.Type(): 1,
@@ -166,6 +172,54 @@ func TestAPlanThatBindsAMergeAnnouncesTheIssuesItFrees(t *testing.T) {
 	})
 }
 
+// A plan that binds a pull request ends the mark that a result's commit read left on it, so the
+// next read takes its identity from GitHub again. The mark of another pull request stays, and so
+// does each mark where the plan is refused at its commit.
+func TestAPlanEndsTheReadMarkOfThePullItBinds(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, tc := range []struct {
+		name    string
+		refused bool
+		want    []int
+	}{
+		{name: "the plan is stored", want: []int{74}},
+		{name: "the plan is refused at its commit", refused: true, want: []int{73, 74}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+			storeOpenHead(t, rig.Database, repo, 73)
+			apitest.SeedExec(t, rig.Database, "mark both", `insert into pull_request_commit_read_heads (repo, number) values ($1, 73), ($1, 74)`, repo)
+			planID := uuid.NewString()
+			if tc.refused {
+				apitest.RefuseEventsAtCommit(t, rig.Database, planID)
+			}
+			answer := rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
+				"source": "default", "generation": 1,
+				"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
+			})
+			if tc.refused != (answer.Code >= http.StatusInternalServerError) || !tc.refused && answer.Code != http.StatusOK {
+				t.Fatalf("the plan answered %d %s, want it refused at its commit = %t", answer.Code, answer.Body, tc.refused)
+			}
+			rows, err := rig.Database.Pool.Query(t.Context(), `select number from pull_request_commit_read_heads order by number`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			left, err := pgx.CollectRows(rows, pgx.RowTo[int])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(left, tc.want) {
+				t.Errorf("the pull requests %v keep their marks, want %v", left, tc.want)
+			}
+		})
+	}
+}
+
 func storeOpenHead(t *testing.T, database *store.Store, repo string, number int) {
 	t.Helper()
 	apitest.SeedExec(t, database, "store a pull request of this name and number", `
@@ -186,45 +240,24 @@ func storeClosedHead(t *testing.T, database *store.Store, repo string, number in
 
 func wantPlanEvents(t *testing.T, rig testserver.TaskWorkflowRig, want map[string]int64, send func() *httptest.ResponseRecorder) (stored []int64, repeat *httptest.ResponseRecorder) {
 	t.Helper()
-	broker, registry := api.ServerDepsForTest(rig.Served).Events, metrics.New()
-	broker.Count(registry)
-	stream, unsubscribe := broker.Subscribe()
-	t.Cleanup(unsubscribe)
-	before, last := apitest.EventTypeRows(t, rig.Database), apitest.LastEventID(t, rig.Database)
-	announced := map[string]int64{}
-	require := func(when string) {
-		t.Helper()
-		for _, eventType := range apitest.AnnouncedTypes(t, stream) {
-			announced[eventType]++
-		}
-		gained, counted := apitest.GainedSince(before, apitest.EventTypeRows(t, rig.Database)), apitest.CommittedCounts(t, registry)
-		if !maps.Equal(gained, want) || !maps.Equal(announced, want) || !maps.Equal(counted, want) {
-			t.Errorf("%s: stored %v, announced %v and counted %v; want %v each", when, gained, announced, counted, want)
-		}
-	}
+	tally, end := apitest.TallyEvents(t, api.ServerDepsForTest(rig.Served).Events, rig.Database)
+	defer end()
 
 	answer := send()
 	if len(want) == 0 {
 		if answer.Code < http.StatusInternalServerError {
 			t.Fatalf("the plan refused at its commit answered %d %s, want a server error", answer.Code, answer.Body)
 		}
-		require("after the refused plan")
+		tally.Require(t, "after the refused plan", want)
 		return nil, nil
 	}
 	apitest.WantStatus(t, "select the plan", answer, http.StatusOK)
-	require("after the plan")
-	rows, err := rig.Database.Pool.Query(t.Context(), `select id from events where id > $1 order by id`, last)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
-		t.Fatal(err)
-	}
+	stored = tally.Require(t, "after the plan", want)
 	if named := slices.Sorted(slices.Values(apitest.NamedEventIDs(t, answer))); !slices.Equal(named, stored) {
 		t.Errorf("the answer names the events %v, want %v", named, stored)
 	}
 
 	repeat = apitest.WantStatus(t, "send the same plan again", send(), http.StatusOK)
-	require("after the same plan again")
+	tally.Require(t, "after the same plan again", want)
 	return stored, repeat
 }

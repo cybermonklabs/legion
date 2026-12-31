@@ -1846,6 +1846,13 @@ func (p *Pool) Close() {
 	p.healthRetirementsDone.Wait()
 }
 
+// Closed reports whether Close has begun.
+func (p *Pool) Closed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
+}
+
 func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
 	pools := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.eventWakes, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
 	for _, request := range p.requests {
