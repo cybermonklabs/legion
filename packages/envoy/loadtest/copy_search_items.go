@@ -1,9 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -17,7 +21,29 @@ const copySearchItemWorkers = 16
 
 const copySearchWordsTable = "select to_regclass('public.search_word_projects') is not null"
 
-// copySearchSource is one kind of search item as store's searchItemSources writes it.
+// copySearchFilesTable says whether the schema is one whose server can search uploaded files. The
+// search items worker of an older server deletes a file's row of search_items.
+const copySearchFilesTable = "select to_regclass('public.file_text_search_owed') is not null"
+
+// The values of -file-search, and of the copy record's file_search, are those of the server's setting
+// DISPATCH_FILE_SEARCH.
+const (
+	copyFileSearchAll = "all"
+	copyFileSearchOff = "off"
+)
+
+func copyFileSearch(ctx context.Context, pool *store.Pool, asked string) (string, error) {
+	var searched bool
+	if err := pool.QueryRow(ctx, copySearchFilesTable).Scan(&searched); err != nil {
+		return "", fmt.Errorf("read whether the schema's server can search files: %w", err)
+	}
+	if !searched {
+		return copyFileSearchOff, nil
+	}
+	return cmp.Or(asked, copyFileSearchAll), nil
+}
+
+// copySearchSource is a source of search items as store's searchItemSources writes them.
 // TestTheCopyWritesTheSearchItemsTheServersFillWrites holds the two to the same rows.
 type copySearchSource struct {
 	kind, table, key, keyType string
@@ -25,10 +51,19 @@ type copySearchSource struct {
 	names                     string
 	name                      func(first, second string) string
 	columns, from             string
+	files                     bool
 }
 
-func copySearchSources(form versions.Form) []copySearchSource {
-	return []copySearchSource{
+// label tells apart the two sources of the kind document.
+func (s copySearchSource) label() string {
+	if s.files {
+		return "file"
+	}
+	return s.kind
+}
+
+func copySearchSources(form versions.Form, files bool) []copySearchSource {
+	sources := []copySearchSource{
 		{
 			kind: "issue", table: "issues i", key: "i.key", keyType: "text", shardRows: 5000,
 			names: "i.key, i.title", name: store.SearchNameOfIssue,
@@ -67,15 +102,36 @@ func copySearchSources(form versions.Form) []copySearchSource {
 			from: `messages m join issues i on i.key = m.issue_key`,
 		},
 	}
+	if files {
+		sources = append(sources, copySearchSource{
+			kind: "document", files: true, key: "a.id", keyType: "uuid", shardRows: 50,
+			table: "artifacts a join file_text f on f.artifact_id = a.id and f.state = 'text'",
+			names: "a.name, a.slug", name: store.SearchNameOfDocument,
+			columns: `a.id::text, a.project_key, a.issue_key, a.created_by, v.created_at, 'artifact', a.ref_key, n.name,
+				search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || t.text, search_vector('', t.text)`,
+			// A left join, since PostgreSQL would put the function in place of both uses of a joined t.text.
+			from: `artifacts a
+				join projects p on p.key = a.project_key
+				join file_text f on f.artifact_id = a.id and f.state = 'text'
+				join artifact_versions v on v.artifact_id = a.id and v.number = f.number and a.kind = 'file'
+				left join lateral (select search_document_text(f.text) as text) t on true`,
+		})
+	}
+	return sources
 }
 
 type copySearchShard struct {
 	source      copySearchSource
 	number      int
 	after, upto *string
+	// ids, where it is set, takes the place of after and upto.
+	ids []string
 }
 
 func (s copySearchShard) where() (string, []any) {
+	if s.ids != nil {
+		return fmt.Sprintf("%s = any($1::text[]::%s[])", s.source.key, s.source.keyType), []any{s.ids}
+	}
 	predicate, args := "true", []any{}
 	if s.after != nil {
 		args = append(args, *s.after)
@@ -112,6 +168,77 @@ func (s copySearchShard) write(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
+// writeFiles writes the shard's text files as writeTextFiles does, and answers what it answers.
+func (s copySearchShard) writeFiles(ctx context.Context, tx pgx.Tx) (map[string]string, error) {
+	where, args := s.where()
+	rows, err := tx.Query(ctx, fmt.Sprintf("select %[1]s::text from %[2]s where %[3]s order by %[1]s", s.source.key, s.source.table, where), args...)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	return writeTextFiles(ctx, tx, ids, func(ctx context.Context, tx pgx.Tx, ids []string) error {
+		s.ids = ids
+		return s.write(ctx, tx)
+	})
+}
+
+// writeTextFiles writes the rows of text files together. Where a limit of PostgreSQL refuses them, as
+// its text parser refuses a text that passes the parser's stack, it writes each file alone, and answers
+// each one refused alone with the error's code. The server's worker writes no row for such a file either.
+func writeTextFiles(ctx context.Context, tx pgx.Tx, ids []string, write func(ctx context.Context, tx pgx.Tx, ids []string) error) (map[string]string, error) {
+	err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return write(ctx, tx, ids) })
+	refusal := store.ReadSQLState(err)
+	switch {
+	case !refusal.ProgramLimitExceeded():
+		return nil, err
+	case len(ids) == 1:
+		return map[string]string{ids[0]: refusal.PgError().Code}, nil
+	}
+	leftOut := map[string]string{}
+	for _, id := range ids {
+		alone, err := writeTextFiles(ctx, tx, []string{id}, write)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(leftOut, alone)
+	}
+	return leftOut, nil
+}
+
+// copyStepFileLeftOut records a text file that writeTextFiles left out: its table_name is the file's id
+// and its record the error's code.
+const copyStepFileLeftOut = copyStepSearch + " file left out"
+
+func (p copyProgress) markFilesLeftOut(ctx context.Context, q copyExecer, leftOut map[string]string) error {
+	for id, code := range leftOut {
+		if err := p.markRaw(ctx, q, copyStepFileLeftOut, id, 0, []byte(strconv.Quote(code))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func logFilesLeftOut(logger *log.Logger, leftOut map[string]string) {
+	for _, id := range slices.Sorted(maps.Keys(leftOut)) {
+		logger.Printf("search_items gets no row of file %s, which PostgreSQL refused with %s", id, leftOut[id])
+	}
+}
+
+func copyFilesLeftOut(ctx context.Context, pool *store.Pool, copyID string) ([]string, error) {
+	rows, err := pool.Query(ctx, `select table_name from public.loadtest_copy_progress where copy_id = $1 and step = $2 order by 1`, copyID, copyStepFileLeftOut)
+	if err != nil {
+		return nil, fmt.Errorf("read the text files that the copy left out of search_items: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the text files that the copy left out of search_items: %w", err)
+	}
+	return ids, nil
+}
+
 func copySearchIndexSet(opts copyOptions) copyIndexSet {
 	tuples, _ := copyIndexSets(opts)
 	return copyIndexSet{
@@ -140,7 +267,7 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 	if err != nil {
 		return err
 	}
-	sources := copySearchSources(form)
+	sources := copySearchSources(form, mp.rec.FileSearch == copyFileSearchAll)
 	if opts.SearchShardRows > 0 {
 		for i := range sources {
 			sources[i].shardRows = opts.SearchShardRows
@@ -152,7 +279,7 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 	}
 	began := time.Now()
 	logger.Printf("%s: writing %d shards of search_items with %d workers", copyStepSearch, len(shards), copySearchItemWorkers)
-	if err := mp.writeSearchShards(ctx, shards); err != nil {
+	if err := mp.writeSearchShards(ctx, logger, shards); err != nil {
 		return err
 	}
 	logger.Printf("%s: wrote them in %s", copyStepSearch, time.Since(began).Round(time.Millisecond))
@@ -239,8 +366,8 @@ func (mp *copyMultiplier) searchShards(ctx context.Context, sources []copySearch
 				with bounds as (select (n / $2)::integer as number, id from (select %s::text as id, row_number() over (order by %s) as n from %s) numbered where n %% $2 = 0),
 				starts as (select 0 as number, null::text as id union all select number, id from bounds)
 				select $1, s.number, s.id, b.id from starts s left join bounds b on b.number = s.number + 1`,
-				source.key, source.key, source.table), source.kind, int64(source.shardRows)); err != nil {
-				return fmt.Errorf("%s: %w", source.kind, err)
+				source.key, source.key, source.table), source.label(), int64(source.shardRows)); err != nil {
+				return fmt.Errorf("%s: %w", source.label(), err)
 			}
 		}
 		return nil
@@ -251,7 +378,7 @@ func (mp *copyMultiplier) searchShards(ctx context.Context, sources []copySearch
 	for _, source := range sources {
 		rows, err := mp.db.Pool.Query(ctx, `select k.number, k.after, k.upto from loadtest_copy.search_items_shards k where k.kind = $3
 			and not exists (select from public.loadtest_copy_progress p where p.copy_id = $1 and p.step = $2 and p.table_name = k.kind and p.replica = k.number)
-			order by k.number`, mp.progress.copyID, copyStepSearch, source.kind)
+			order by k.number`, mp.progress.copyID, copyStepSearch, source.label())
 		if err != nil {
 			return nil, err
 		}
@@ -266,17 +393,26 @@ func (mp *copyMultiplier) searchShards(ctx context.Context, sources []copySearch
 	return shards, nil
 }
 
-func (mp *copyMultiplier) writeSearchShards(ctx context.Context, shards []copySearchShard) error {
+func (mp *copyMultiplier) writeSearchShards(ctx context.Context, logger *log.Logger, shards []copySearchShard) error {
 	var stopping sync.Mutex
 	return inParallel(ctx, copySearchItemWorkers, shards, func(ctx context.Context, shard copySearchShard) error {
-		if _, err := mp.runStep(ctx, copyStepSearch, shard.source.kind, shard.number, func(tx pgx.Tx) error {
+		var leftOut map[string]string
+		if _, err := mp.runStep(ctx, copyStepSearch, shard.source.label(), shard.number, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_custom_plan"); err != nil {
 				return err
 			}
-			return shard.write(ctx, tx)
+			if !shard.source.files {
+				return shard.write(ctx, tx)
+			}
+			var err error
+			if leftOut, err = shard.writeFiles(ctx, tx); err != nil {
+				return err
+			}
+			return mp.progress.markFilesLeftOut(ctx, tx, leftOut)
 		}); err != nil {
-			return fmt.Errorf("write shard %d of the %s rows of search_items: %w", shard.number, shard.source.kind, err)
+			return fmt.Errorf("write shard %d of the %s rows of search_items: %w", shard.number, shard.source.label(), err)
 		}
+		logFilesLeftOut(logger, leftOut)
 		stopping.Lock()
 		defer stopping.Unlock()
 		return mp.stopper.step()

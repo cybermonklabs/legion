@@ -126,6 +126,24 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 			return fmt.Errorf("copy %q is not complete: %w", copyID, err)
 		}
 	}
+	if rec != nil && rec.FileSearch == copyFileSearchAll {
+		leftOut, err := copyFilesLeftOut(ctx, database.Pool, copyID)
+		if err != nil {
+			return err
+		}
+		files, err := copyTextFiles(ctx, database.Pool, leftOut)
+		if err != nil {
+			return err
+		}
+		if files.Unsearched > 0 {
+			return fmt.Errorf("copy %q is not complete: %d of its %d text files have no row of search_items, its record's file_search says that each has one, and no step recorded that PostgreSQL refused them",
+				copyID, files.Unsearched, files.Texts)
+		}
+		if logger != nil {
+			logger.Printf("copy %s: each of its %d text files has a row of search_items, except %d that PostgreSQL refused; the texts of %d more files are still pending",
+				copyID, files.Texts, files.LeftOut, files.Pending)
+		}
+	}
 	if logger != nil {
 		logger.Printf("copy %s is complete: every step of public.loadtest_copy_progress is recorded, and the schema %s is gone", copyID, copyScratchSchema)
 	}

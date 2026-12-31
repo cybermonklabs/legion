@@ -20,6 +20,9 @@ const copyRemapCandidate = `[A-Z][A-Z0-9]{1,9}-[0-9]|dispatch://|https?://|agent
 const (
 	copyTextWorkers     = 16
 	copyTextShardBlocks = 25
+	// A block lists some 185 files, each with up to 1 MiB of text, and a worker holds the texts of its
+	// whole shard in memory.
+	copyFileTextShardBlocks = 1
 )
 
 func copyTextsTable(table string) string { return copyScratchSchema + "." + quoteIdent("texts_"+table) }
@@ -117,6 +120,9 @@ func (mp *copyMultiplier) cutTexts(ctx context.Context, opts copyOptions, table 
 		return nil, nil
 	}
 	blocks := int64(copyTextShardBlocks)
+	if table == "file_text" {
+		blocks = copyFileTextShardBlocks
+	}
 	if opts.TextShardBlocks > 0 {
 		blocks = opts.TextShardBlocks
 	}

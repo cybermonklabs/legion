@@ -59,6 +59,7 @@ type copyOptions struct {
 	SkipMigrate       bool
 	ImageMigrated     bool
 	WriteDisplayTrees bool
+	FileSearch        string
 	AfterCopyFills    []string
 	Probe             copyTargetProbe
 	StopAfterSteps    int
@@ -248,6 +249,14 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			return nil, fmt.Errorf("copy schema refused before writing:\n%s", strings.Join(failures, "\n"))
 		}
 	}
+	fileSearch, err := copyFileSearch(ctx, database.Pool, opts.FileSearch)
+	if err != nil {
+		return nil, err
+	}
+	if rec != nil && rec.FileSearch != fileSearch {
+		return nil, fmt.Errorf("the saved copy's file_search is %q and this invocation's is %q: go on with the saved one (-file-search)", rec.FileSearch, fileSearch)
+	}
+	logger.Printf("the rows of uploaded text files in search_items: %s", fileSearch)
 	counts, err := progress.requireDumpCounts(ctx, opts, rec, logger)
 	if err != nil {
 		return nil, err
@@ -288,6 +297,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		rec.DumpCounts = counts
 		rec.ImageMigrated = opts.ImageMigrated
 		rec.WriteDisplayTrees = opts.ImageMigrated && opts.WriteDisplayTrees
+		rec.FileSearch = fileSearch
 		openChecks, err := countOpenChecks(ctx, database.Pool)
 		if err != nil {
 			return nil, err
@@ -376,7 +386,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if started {
 			return nil, errors.New("the image-migrated copy has started multiplying without a saved five-kind search source snapshot")
 		}
-		rec.SearchSources, err = copySearchExpectedCounts(ctx, database.Pool)
+		rec.SearchSources, err = copySearchExpectedCounts(ctx, database.Pool, rec.FileSearch == copyFileSearchAll)
 		if err != nil {
 			return nil, fmt.Errorf("count eligible search source rows: %w", err)
 		}
@@ -800,6 +810,7 @@ type copyCLIConfig struct {
 	serviceUser       string
 	imageMigrated     bool
 	writeDisplayTrees bool
+	fileSearch        string
 	afterCopyFills    []string
 	titleCheckAccept  string
 	endBy             string
@@ -903,6 +914,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
 	fs.BoolVar(&cfg.imageMigrated, "image-migrated", false, "the Dispatch image already migrated this database: check its supported schema without running the load generator's compiled migrations")
 	fs.BoolVar(&cfg.writeDisplayTrees, "write-display-trees", false, "with -image-migrated: opt in to building display trees with the load generator's parser; ordinary copies always build them")
+	fs.StringVar(&cfg.fileSearch, "file-search", copyFileSearchAll, "the rows of uploaded text files in search_items, as a server with that DISPATCH_FILE_SEARCH writes them: all, or off for none; a schema whose server cannot search files gets none")
 	fs.Func("after-copy-fill", "a harness fill preparation will run after the multiply; search_items is required with -image-migrated", func(name string) error {
 		if name != "search_items" {
 			return fmt.Errorf("-after-copy-fill %q is unknown; the supported fill is search_items", name)
@@ -995,6 +1007,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		CheckTargetOnly:   cfg.checkTarget,
 		ImageMigrated:     cfg.imageMigrated,
 		WriteDisplayTrees: cfg.writeDisplayTrees,
+		FileSearch:        cfg.fileSearch,
 		AfterCopyFills:    cfg.afterCopyFills,
 		ProxyAddress:      strings.TrimSpace(cfg.proxyAddress),
 		CheckComplete:     cfg.checkComplete,
@@ -1016,6 +1029,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 	if len(opts.AfterCopyFills) > 0 && !opts.ImageMigrated {
 		return nil, copyOptions{}, errors.New("-after-copy-fill requires -image-migrated")
+	}
+	if cfg.fileSearch != copyFileSearchAll && cfg.fileSearch != copyFileSearchOff {
+		return nil, copyOptions{}, fmt.Errorf("-file-search %q is neither all nor off", cfg.fileSearch)
 	}
 
 	for _, v := range []struct{ flag, value string }{{"-probe-visibility", cfg.probeVisibility}, {"-check-visibility", cfg.checkVisibility}} {

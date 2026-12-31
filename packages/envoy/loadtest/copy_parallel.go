@@ -29,8 +29,8 @@ const (
 // connections that share a table wait for each other.
 var copyQuietTables = []string{
 	"artifact_deletions", "artifact_versions", "artifacts", "asks", "block_refs", "check_results", "comment_block_refs", "comment_blocks",
-	"comment_deliveries", "comment_mentions", "comments", "document_blocks", "document_search", "embeddings", "events", "graph_nodes",
-	"graph_tuples", "legion_observations", "messages", "refs",
+	"comment_deliveries", "comment_mentions", "comments", "document_blocks", "document_search", "embeddings", "events", "file_text",
+	"graph_nodes", "graph_tuples", "legion_observations", "messages", "refs",
 }
 
 const copyQuietTriggersSQL = `select c.relname::text as table_name, t.tgname::text as name, t.tgenabled::text as enabled

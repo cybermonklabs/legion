@@ -327,6 +327,9 @@ var copyPlantPartners = map[string]map[string]copyPlantTie{
 			return "coalesce(" + value("text_sha256") + ", sha256(''::bytea))"
 		}},
 	},
+	"file_text": {
+		"state": {reads: []string{"text"}, form: func(func(string) string) string { return "'text'" }},
+	},
 	"search_records": {
 		"result_kinds": {reads: []string{"result_ids"}, form: func(value func(string) string) string {
 			length := "cardinality(" + value("result_ids") + ")"

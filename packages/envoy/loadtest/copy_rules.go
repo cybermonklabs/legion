@@ -683,11 +683,10 @@ var copyRules = map[string]copyTableRule{
 	},
 	"search_items_queue": {
 		Table: copyRuleOmit,
-		Why: "queue of items owed a search_items write, filled by 20261201082432's six triggers inside " +
-			"each write; the copy writes with triggers on, so its own inserts queue every copied item here, " +
-			"and the copy empties the queue in its rebuild step as it empties every queue. Its search-items " +
-			"step then writes every item's row, and the triggers on later live writes fill the queue again " +
-			"for the server's worker",
+		Why: "queue of items owed a search_items write, filled inside each write by the triggers of migrations " +
+			"20261201082432 and 20261229151922; the copy empties the queue in its rebuild step as it empties " +
+			"every queue. Its search-items step then writes every item's row, and the triggers on later live " +
+			"writes fill the queue again for the server's worker",
 	},
 	"search_items_bm25_terms": {
 		Table: copyRuleOmit,
@@ -2608,13 +2607,32 @@ var copyRules = map[string]copyTableRule{
 			"saves the rows it owes beside the snapshot's, owed at the clone's recovery point (copyMultiplier.finishSeed)" + copyOwedWhy,
 	},
 	"file_text": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		TextCols:     []string{"text"},
+		MetaTextCols: []string{"state"},
+		PKCols:       []string{"artifact_id"},
+		PrivateScrubWhere: `exists (
+			select 1 from artifacts a left join issues i on i.key = a.issue_key
+			where a.id = t.artifact_id and (
+				coalesce(a.project_key, i.project_key) = any($1::text[])
+				or ` + hiddenFileWhere("a") + `
+				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
+			)
+		)`,
+		Why: "the text of each uploaded file's latest version, which the copy's search-items step reads; the server writes no row for a file " +
+			"that an agent session owns (artifact_versions_file_text)",
+	},
+	"file_text_search_owed": {
 		Table: copyRuleOmit,
-		Why: "the text of each uploaded file's latest version and the extractor's queue of the versions owed it (migration 20261224024523), private text " +
-			"of the file's project; no reader of this build reads the text: an upload writes it in its own transaction, the extractor fills a pending row " +
-			"from the file store, and a file made a document deletes its row (api/artifacts.go, store/file_text.go). The copy carries none, and its " +
-			"truncate after the replicas' inserts drops the pending rows the trigger made for them (migration 20261224024627), so the copy owes the " +
-			"extractor nothing, as production owes it nothing once its backfill of the files stored before the trigger is done; the run's uploads " +
-			"write their own text",
+		Why: "the text files that search_items lacked when a server started, which its backlog lane queues one at a time (migration 20261229151922); " +
+			"the copy's search-items step writes the row of every text file, and a server with DISPATCH_FILE_SEARCH=all lists here what is missing",
+	},
+	"file_text_backlog_turn": {
+		Table:  copyRuleGlobal,
+		PKCols: []string{"one"},
+		Why:    "the one row that says when the file text extractor's backlog lanes may run their next batch (migration 20261229151922)",
 	},
 	"push_subscriptions": {
 		Table: copyRuleOmit,

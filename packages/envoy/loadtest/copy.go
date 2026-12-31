@@ -48,6 +48,7 @@ type copyRecord struct {
 	CopyID            string                `json:"copy_id"`
 	ImageMigrated     bool                  `json:"image_migrated,omitempty"`
 	WriteDisplayTrees bool                  `json:"write_display_trees,omitempty"`
+	FileSearch        string                `json:"file_search,omitempty"`
 	SearchSources     map[string]int64      `json:"search_sources,omitempty"`
 	StartedAt         time.Time             `json:"started_at"`
 	FinishedAt        time.Time             `json:"finished_at"`
