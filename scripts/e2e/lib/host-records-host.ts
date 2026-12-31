@@ -140,6 +140,8 @@ export class Host {
   dispatch: string;
   /** The Bun that runs the plugin's server, where it is not the driver's own. */
   serverBun: string | undefined = undefined;
+  /** The plugin's own configuration starts its server, and not the driver's. */
+  startsOwnServer = false;
   /** What a start adds to the environment of the host itself. */
   environment: Readonly<Record<string, string>> = {};
   /** Files that each start writes, by their path below the host's root. */
@@ -309,6 +311,7 @@ export class Host {
       resume,
       forkFrom: this.forkFrom,
       isBeside: this.isBeside,
+      startsOwnServer: this.startsOwnServer,
       terminal: this.terminal,
       pluginData: this.pluginData,
       bun: this.placement === "pod" ? "/usr/local/bin/bun" : (this.serverBun ?? process.execPath),

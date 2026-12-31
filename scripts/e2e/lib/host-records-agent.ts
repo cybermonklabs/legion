@@ -138,9 +138,7 @@ const argv = [
       ]),
   "--permission-mode",
   "bypassPermissions",
-  "--strict-mcp-config",
-  "--mcp-config",
-  `${config}/mcp.json`,
+  ...(launch.startsOwnServer === true ? [] : ["--strict-mcp-config", "--mcp-config", `${config}/mcp.json`]),
   ...pluginFolders.flatMap((folder) => ["--plugin-dir", folder]),
   ...(launch.forkFrom
     ? ["--resume", launch.forkFrom, "--fork-session", "--session-id", session]

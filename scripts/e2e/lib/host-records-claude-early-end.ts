@@ -5714,6 +5714,108 @@ export async function claudeTerminalsThatExchangeSessions(scenarios: Scenarios, 
   await terminalsThatExchangeSessions(scenarios, dir);
 }
 
+/**
+ * The person types `/reload-plugins`, once in the first session and once after a `/clear`. The plugin's own configuration starts the server here, as it
+ * does for a person. The row tells whether the plugin and its server are new afterwards, and whether messages show.
+ */
+async function pluginsReloaded(scenarios: Scenarios, dir: string, isAfterAClear: boolean): Promise<void> {
+  const { model, relay } = scenarios;
+  const own = join(dir, isAfterAClear ? "after-a-clear" : "in-the-first-session");
+  const host = scenarios.host(own, true);
+  host.pluginData = PLUGIN_DIR_DATA;
+  host.startsOwnServer = true;
+  reportsItsSessions(host, own);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  let session = host.id;
+  if (isAfterAClear) {
+    await host.prompt("/clear");
+    session = await sessionNamedAtTheClear(own);
+    const words = tag("after-the-clear");
+    const from = model.requests.length;
+    await relay.publish(session, words);
+    if (!(await soon(() => model.requests.slice(from).some((request) => reads(request, words)), SHOWS_WITHIN_MS))) throw new Refusal("A message does not show after the /clear");
+    await orRefuse("The terminal stays busy", async () => !(await isBusy(host)));
+  }
+  const serversNow = (): Json[] => serversOf(host).map(({ pid, started, argv }) => ({ pid, started, script: argv.find((each) => each.endsWith("/envoy-channel.js")) ?? null, listens: serverStanding(pid)?.listens ?? [] }));
+  const pluginNow = async (): Promise<string | null> => {
+    const [socket] = serverStandings(host).flatMap(({ listens }) => listens);
+    return socket === undefined ? null : pluginAt(socket);
+  };
+  const before = { servers: serversNow(), plugin: await pluginNow() };
+  if (before.servers.length !== 1 || before.plugin === null) throw new Refusal(`The session has no server with a plugin before the reload: ${JSON.stringify(before)}`);
+  const asked = model.requests.length;
+  const switchesBefore = jsonl(readFileSync(join(own, SWITCHES), "utf8")).length;
+  const typedAt = Date.now();
+  await host.prompt("/reload-plugins");
+  const servers: Json[] = [];
+  let isOver = false;
+  const watching = (async (): Promise<void> => {
+    for (; !isOver; await Bun.sleep(200)) {
+      const now = serversNow();
+      if (JSON.stringify(now) !== JSON.stringify(servers.at(-1)?.now)) servers.push({ afterMs: Date.now() - typedAt, now });
+    }
+  })();
+  void watching.catch(() => undefined);
+  const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
+  const refusals: string[] = [];
+  const words = { ofAnAgent: tag("after-the-reload-of-an-agent"), ofAPerson: tag("after-the-reload-of-a-person") };
+  let sentAt = 0;
+  let screen = "";
+  try {
+    await Bun.sleep(20_000);
+    screen = await host.file("output");
+    await host.capture("after-the-reload");
+    sentAt = Date.now();
+    await relay.publish(session, words.ofAnAgent);
+    await sentByAPerson(relay, { to: session, body: words.ofAPerson, end: sentAt + SHOWS_WITHIN_MS }, () => readBy(words.ofAPerson).length > 0, {
+      refused: (reason) => refusals.push(reason),
+      taken: () => undefined,
+    });
+    await soon(() => readBy(words.ofAnAgent).length > 0, Math.max(0, sentAt + SHOWS_WITHIN_MS - Date.now()));
+    await Bun.sleep(QUIET_MS);
+  } finally {
+    isOver = true;
+  }
+  await watching;
+  await host.capture("at-the-end");
+  // The question makes the asker the plugin of a server that has none, so it comes last.
+  const after = { servers: serversNow(), plugin: await pluginNow() };
+  const of = isAfterAClear ? scenarios.host(join(own, "the-next-session"), true, session, undefined, host.root) : host;
+  of.pluginData = host.pluginData;
+  const transcript = await of.stored("transcript");
+  const seen = {
+    isAfterAClear,
+    session,
+    screen: screen.split("\n").filter((line) => /reload|plugin|unknown/i.test(line)).map((line) => line.trim().slice(0, 200)).slice(-6),
+    events: jsonl(readFileSync(join(own, SWITCHES), "utf8")).slice(switchesBefore).map(({ hook_event_name, source, session_id }) => ({ hook_event_name, source, session_id })),
+    before,
+    after,
+    isServerTheSame: before.servers[0]!.pid === after.servers[0]?.pid && before.servers[0]!.started === after.servers[0]?.started,
+    isPluginTheSame: before.plugin === after.plugin,
+    servers,
+    refusals: [...new Set(refusals)],
+    messages: Object.fromEntries(
+      Object.entries(words).map(([name, each]) => [
+        name,
+        { readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - sentAt, rows: matching(transcript, session, each).length, most: whatTheAgentHad(scenarios, each, asked) },
+      ])
+    ),
+  };
+  record(join(dir, "plugins-reloaded.jsonl"), { at: Date.now(), ...seen });
+  const said = JSON.stringify(seen);
+  if (!/reloaded/i.test(screen) || /unknown (?:command|skill)/i.test(screen)) throw new Refusal(`The terminal does not say that it reloaded its plugins: ${said}`);
+  for (const [name, { readAfterMs, rows, most }] of Object.entries(seen.messages)) {
+    assert(readAfterMs !== null && rows > 0, `${name} never shows after the reload: ${said}`);
+    assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${name} twice after the reload: ${said}`);
+  }
+}
+
+export async function claudePluginsReloaded(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide([false, true].map((isAfterAClear) => () => pluginsReloaded(scenarios, dir, isAfterAClear)), 1);
+}
+
 const SLEEPS_MS = 12_000;
 const SLEEP_BESIDE = process.env.HOST_RECORDS_SLEEP_BESIDE ?? "0";
 
