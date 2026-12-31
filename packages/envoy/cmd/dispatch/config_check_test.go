@@ -1207,6 +1207,7 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 		{"a CI gate with neither, whose window is off", stagingWith(printing, map[string]string{gate: repo}), nil},
 		{"a CI gate with the broker and no App, whose window is off", stagingWith(printing, broker, map[string]string{gate: repo}), nil},
 		{"an app.json with a key of no form", fileOf("not a key"), []string{clientID + ": invalid"}},
+		{"a NATS list of two transports", map[string]string{"NATS_URLS": "nats://127.0.0.1:4222,ws://127.0.0.1:8080"}, []string{"NATS_URLS: invalid"}},
 		{"a broker of access tokens with no server URL", accessTokens, []string{server + ": required"}},
 		{"a broker of access tokens with an envoy.json server URL that has a path",
 			together(accessTokens, map[string]string{"XDG_CONFIG_HOME": userEnvoyJSON(t, `{"dispatch":{"serverUrl":"https://dispatch.example/path"}}`)}),

@@ -170,17 +170,20 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		setMigrateStep(args)
 		markSetDispatchInputs(reflect.ValueOf(args), "", inputs)
 	}
-	generated := dispatchArgsWithGeneratedInputs(inputs)
+	generated := dispatchArgsWithGeneratedInputs(dispatchArgs(), inputs)
+	generatedSplit := dispatchArgsWithGeneratedInputs(dispatchRoleArgs(), inputs)
 	markSetDispatchInputs(reflect.ValueOf(generated), "", inputs)
 	for _, input := range slices.Sorted(maps.Keys(inputs)) {
 		if !inputs[input] {
 			t.Errorf("no row sets %s: set it in one", input)
 		}
 	}
-	rows = append(rows, inputRow{"each input that no row above sets, at a value made from its type", func() *gcp.DispatchArgs {
-		args := *generated
-		return &args
-	}, nil})
+	for name, set := range map[string]*gcp.DispatchArgs{"one deployment": generated, "a split deployment": generatedSplit} {
+		rows = append(rows, inputRow{"each input that no row above sets, at a value made from its type, in " + name, func() *gcp.DispatchArgs {
+			args := *set
+			return &args
+		}, nil})
+	}
 
 	var mu sync.Mutex
 	rendered := map[string]string{}
@@ -261,8 +264,7 @@ func markSetDispatchInputs(value reflect.Value, prefix string, inputs map[string
 	}
 }
 
-func dispatchArgsWithGeneratedInputs(inputs map[string]bool) *gcp.DispatchArgs {
-	args := dispatchArgs()
+func dispatchArgsWithGeneratedInputs(args *gcp.DispatchArgs, inputs map[string]bool) *gcp.DispatchArgs {
 	value := reflect.ValueOf(args).Elem()
 	for i := range value.NumField() {
 		name, _, _ := strings.Cut(value.Type().Field(i).Tag.Get("pulumi"), ",")
