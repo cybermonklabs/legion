@@ -483,7 +483,8 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	testcleanup.Add(t, restore)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	service, artifactID := newTestService(t)
-	service.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
+	closeFrameTimeout := socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
+	service.srv.CloseFrameTimeout = closeFrameTimeout
 	seedServiceText(t, service, artifactID, sizedMarkdown(size))
 	server := newRecordingServer(t, service)
 
@@ -502,8 +503,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	if len(revoked) != 1 || revoked[0].key.room != artifactID {
 		t.Fatalf("the re-check revoked %d sockets, want the page's alone", len(revoked))
 	}
-	testwait.Span(t, revokedPageReadsAfter,
-		"a close that does not wait for the frame in flight cuts it at a moment of ygo's own: no state the test reads shows that close coming, synctest.Wait cannot hold the real sockets and ygo goroutines it would run on, and no later step of the test's brings it on, so the frame is held this long for such a close to come")
+	waitForTheRevokedCloseToQueue(t, serverConn, stall.write)
 	serverConn.releaseReturn()
 
 	documentFrames := 0
@@ -513,8 +513,8 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		if err != nil {
 			var closed *gws.CloseError
 			if !errors.As(err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
-				t.Fatalf("the revoked page's socket ended with %v after %d whole frames of the document, want a close with %d once the frame in flight at the revoke is out, which ygo waits for until the test's give-up, and the page began taking %v after the revoke",
-					err, documentFrames, contracts.DocumentAdmissionRevokedCloseCode, revokedPageReadsAfter)
+				t.Fatalf("the revoked page's socket ended with %v after %d whole frames of the document, want a close with %d once the frame in flight at the revoke is out, which ygo waits for until the test's give-up",
+					err, documentFrames, contracts.DocumentAdmissionRevokedCloseCode)
 			}
 			break
 		}
@@ -523,6 +523,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		}
 	}
 	writes, _ := serverConn.record()
+	requireTheRevokedCloseWaitedUntil(t, writes, revokedAt.Add(closeFrameTimeout))
 	inFlight := stall.write
 	before, err := readServerStream(streamOf(writes[:inFlight]))
 	if err != nil {

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -1137,6 +1138,38 @@ func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 
 const killedBuildChildEnv, killedBuildIndexEnv = "STORE_KILLED_SEARCH_INDEX_BUILD_URL", "STORE_KILLED_SEARCH_INDEX_BUILD_INDEX"
 
+func TestASearchIndexBuildsSessionNeverChecksForItsClient(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	opened := openTestStore(t)
+	config := opened.Pool.Config()
+	config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a pool whose sessions check for their client: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the checking pool to come back, so the pool closes", pool.Close)
+	})
+	store := &Store{Pool: NewPool(pool), storeSettings: opened.storeSettings}
+	conns, err := store.backgroundBuildConns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := store.acquireIndexBuildSession(ctx, conns, SearchIndexLockKey, ErrSearchIndexBuildHeld)
+	if err != nil {
+		t.Fatalf("take the build's session: %v", err)
+	}
+	var interval, before string
+	read := session.QueryRow(ctx, `select setting, reset_val from pg_settings where name = 'client_connection_check_interval'`).Scan(&interval, &before)
+	if err := store.finishIndexBuildSession(ctx, session, SearchIndexLockKey, searchIndexKeyName, read); err != nil {
+		t.Fatalf("read the setting of the build's session and end it: %v", err)
+	}
+	if interval != "0" || before != "100" {
+		t.Fatalf("the build's session checks for its client every %s ms, and its pool's sessions every %s ms; want 0, which never checks, and 100", interval, before)
+	}
+}
+
 func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1170,10 +1203,9 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 		t.Fatalf("kill the child that builds %s: %v", index.Name, err)
 	}
 	_ = child.Wait()
-	for watched := time.Now(); time.Since(watched) < time.Second; time.Sleep(testwait.Poll) {
-		if backendState(t, store, pid) == "" {
-			t.Fatalf("the killed build's backend %d ended while the build waited for the writer, so Postgres saw its client's close; want it to wait on. The child's output:\n%s", pid, output.String())
-		}
+	waitForAClosedClientsCheck(t, store)
+	if backendState(t, store, pid) == "" {
+		t.Fatalf("the killed build's backend %d ended while the build waited for the writer, so Postgres saw its client's close; want it to wait on. The child's output:\n%s", pid, output.String())
 	}
 	if err := writing.Rollback(ctx); err != nil {
 		t.Fatalf("end the writer: %v", err)
@@ -1184,6 +1216,37 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 			pid, index.Name, found, valid, now, oid, output.String())
 	}
 	requireSearchIndexKeyFree(t, store, fmt.Sprintf("once the killed build's backend %d ended", pid))
+}
+
+func waitForAClosedClientsCheck(t *testing.T, store *Store) {
+	t.Helper()
+	ctx := context.Background()
+	for range 2 {
+		connected, err := pgconn.Connect(ctx, store.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatalf("connect the client whose close Postgres checks: %v", err)
+		}
+		client, err := connected.Hijack()
+		if err != nil {
+			t.Fatalf("take the connection from pgx, which cancels a statement whose connection breaks, so that a check alone ends it: %v", err)
+		}
+		pid := int32(client.PID)
+		client.Frontend.SendQuery(&pgproto3.Query{String: "select pg_sleep(3600)"})
+		if err := client.Frontend.Flush(); err != nil {
+			t.Fatalf("send the statement of backend %d: %v", pid, err)
+		}
+		testwait.Until(t, fmt.Sprintf("backend %d to sleep in its client's statement", pid), func() (string, bool) {
+			var waits string
+			if err := store.Pool.QueryRow(ctx, "select coalesce(wait_event, '') from pg_stat_activity where pid = $1", pid).Scan(&waits); err != nil {
+				t.Fatalf("read what backend %d waits for: %v", pid, err)
+			}
+			return waits, waits == "PgSleep"
+		})
+		if err := client.Conn.Close(); err != nil {
+			t.Fatalf("close the client of backend %d: %v", pid, err)
+		}
+		waitForGoneBackend(t, store, pid, "Postgres has not checked for its client's close")
+	}
 }
 
 //nolint:paralleltest // it runs only as the child process TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid starts with -test.run naming this test alone, and kills.
