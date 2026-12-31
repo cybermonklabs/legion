@@ -174,6 +174,15 @@ func (state *roomState) observeAskBlocks(ids map[string]struct{}, author *model.
 	return attributed
 }
 
+func (state *roomState) observeMoreAskBlocks(ids map[string]struct{}, author *model.Actor) map[string]model.Actor {
+	if state.askBlocks == nil {
+		return nil
+	}
+	known := maps.Clone(state.askBlocks)
+	maps.Copy(known, ids)
+	return state.observeAskBlocks(known, author)
+}
+
 type askBlockSources struct {
 	observed map[string]struct{}
 	authors  map[string]model.Actor

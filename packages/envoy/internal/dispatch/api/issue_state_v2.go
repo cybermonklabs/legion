@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -147,8 +146,14 @@ func (preparation *issueStatePreparation) lockDeploys(ctx context.Context, tx pg
 }
 
 type issueStateDiscovery struct {
-	projections map[string]*core.IssueStateVerification
-	keys        []string
+	projections   map[string]*core.IssueStateVerification
+	keys          []string
+	checksChanged bool
+}
+
+func (run *issueStateRun) planContended() error {
+	return core.Errorf(apicode.ParentContended,
+		"the issues that the state write of %s changes moved at every attempt, and nothing was written; read the issue and retry", run.key)
 }
 
 func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, error) {
@@ -157,7 +162,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]issueStateCheck),
 	}
-	contentions, checkAttempts := 0, 0
+	contentions, lookups, stale := 0, 0, false
 	for {
 		answer, discovery, err := run.attempt(ctx, preparation)
 		if err == nil && discovery == nil {
@@ -168,7 +173,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		case errors.As(err, &failed):
 			document := failed.Snapshot.DocumentID()
 			preparation.failures[document]++
-			if preparation.failures[document] >= issueStateSettleAttempts || !run.server.Clock().Now().Before(preparation.deadline[preparation.issue]) {
+			if errors.Is(err, docs.ErrDocumentTooLarge) || preparation.failures[document] >= issueStateSettleAttempts || !run.server.Clock().Now().Before(preparation.deadline[preparation.issue]) {
 				preparation.deferred = append(preparation.deferred, failed.Snapshot)
 			} else if err := run.server.Clock().Sleep(ctx, min(issueStateSettleRetryPause, preparation.deadline[preparation.issue].Sub(run.server.Clock().Now()))); err != nil {
 				return core.StatusChangeAnswer{}, err
@@ -177,12 +182,11 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		case errors.Is(err, core.ErrIssueStatePlanMoved):
 			contentions++
 			if contentions >= core.ParentLockAttempts {
-				return core.StatusChangeAnswer{}, core.Errorf(apicode.ParentContended,
-					"the issues that the state write of %s changes moved while it waited to lock them; read the issue and retry", run.key)
+				return core.StatusChangeAnswer{}, run.planContended()
 			}
 			continue
 		case errors.Is(err, core.ErrStaleCloseChecks):
-			preparation.checks, preparation.reading = make(map[string]issueStateCheck), true
+			preparation.checks, preparation.reading, stale = make(map[string]issueStateCheck), true, true
 		case err != nil && preparation.reading:
 			preparation.reading = false
 		case err != nil:
@@ -191,10 +195,13 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		if discovery == nil {
 			continue
 		}
-		checkAttempts++
-		if checkAttempts > core.CloseCheckAttempts {
-			return core.StatusChangeAnswer{}, core.CloseCheckInputsChanged(run.key)
+		if lookups == core.CloseCheckAttempts {
+			if stale || discovery.checksChanged {
+				return core.StatusChangeAnswer{}, core.CloseCheckInputsChanged(run.key)
+			}
+			return core.StatusChangeAnswer{}, run.planContended()
 		}
+		lookups, stale = lookups+1, false
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
 			read, err := run.server.ReadProjectedCloseChecks(ctx, key, nil, run.change.DryRun, projection)
@@ -313,21 +320,9 @@ func (run *issueStateRun) plan(
 			return nil, nil, core.ErrIssueStatePlanMoved
 		}
 	}
-	named, err := s.LoadIssue(ctx, tx, run.key)
+	named, err := s.loadStatusChangeIssue(ctx, tx, run.key, change, run.writer, nil)
 	if err != nil {
 		return nil, nil, err
-	}
-	if run.writer.CallerProject != "" {
-		project, private, err := core.IssueProject(ctx, tx, run.key)
-		if err != nil {
-			return nil, nil, err
-		}
-		if project == "" || !access.CredentialCovers(core.ListedCredential(ctx, run.writer.CallerProject), project, private) {
-			return nil, nil, core.OutsideProjectScopeError(run.writer.CallerProject)
-		}
-	}
-	if change.ExpectedSeq != nil && *change.ExpectedSeq != int64(named.LastSeq) {
-		return nil, nil, core.ErrIssueChanged()
 	}
 	steps, writes, err := visibleStatusChangeSteps(ctx, tx, run.writer, again, again.Steps(change))
 	if err != nil {
@@ -362,7 +357,8 @@ func (run *issueStateRun) plan(
 		return nil, nil, plan.conflict
 	}
 	joined := &core.IssueWriteTransaction{
-		Plan: writes, Chains: chains, Owners: held,
+		Server: s.Server,
+		Chains: chains, Owners: held,
 		Named: run.key, Reason: run.reason,
 		Trees: trees, ProvenSessions: provenSessions,
 	}
@@ -389,10 +385,11 @@ func (run *issueStateRun) plan(
 				return nil, nil, err
 			}
 		}
-		checked, held := preparation.checks[step.Key]
-		if !held || !sameIssueStateVerification(checked.projection, projection) {
+		checked := preparation.checks[step.Key]
+		if checked.read == nil || !sameIssueStateVerification(checked.projection, projection) {
 			discovery.projections[step.Key] = projection
 			discovery.keys = append(discovery.keys, step.Key)
+			discovery.checksChanged = discovery.checksChanged || checked.read != nil
 		}
 	}
 	if len(discovery.projections) != 0 {

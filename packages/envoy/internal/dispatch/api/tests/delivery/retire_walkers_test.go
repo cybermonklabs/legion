@@ -84,39 +84,51 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 	}
 }
 
-func TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion(t *testing.T) {
+func TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
 	decisions := apitest.SeedDecisionsDocument(t, database, documents, issue.Key, "# Decisions\n\n"+
-		":::ask{#d1 urgency=\"low\" multiple=\"false\"}\nShould the census print the corpus size?\n\n- Yes: Print it.\n- No: Leave it out.\n:::\n")
+		":::ask{#d1 urgency=\"low\" multiple=\"false\"}\nShould the census print the corpus size?\n\n- Yes: Print it.\n- No: Leave it out.\n:::\n\n"+
+		":::ask{#d2 urgency=\"low\" multiple=\"false\"}\nShould the census print the run's date?\n\n- Yes: Print it.\n- No: Leave it out.\n:::\n")
 	apitest.SettleIssue(t, documents, issue.Key)
-	askID := apitest.BlockAskID(t, handler, issue.Key, "d1")
-	var named string
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(block_artifact_id::text, '') from asks where id = $1`, askID).Scan(&named); err != nil || named != decisions {
-		t.Fatalf("the ask of block d1 names block document %q (%v), want the decisions document %s", named, err, decisions)
+	answers := []struct {
+		block, method, route, askID string
+		body                        map[string]any
+	}{
+		{block: "d1", method: http.MethodPost, route: "/api/v1/asks/{id}/answer",
+			body: map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}},
+		{block: "d2", method: http.MethodPut, route: "/api/v2/asks/{id}/state",
+			body: map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}},
 	}
-	before := apitest.LatestVersion(t, database, decisions).Number
+	for index := range answers {
+		answer := &answers[index]
+		answer.askID = apitest.BlockAskID(t, handler, issue.Key, answer.block)
+		var named string
+		if err := database.Pool.QueryRow(context.Background(), `select coalesce(block_artifact_id::text, '') from asks where id = $1`, answer.askID).Scan(&named); err != nil || named != decisions {
+			t.Fatalf("the ask of block %s names block document %q (%v), want the decisions document %s", answer.block, named, err, decisions)
+		}
+	}
 	apitest.RetireTestDocument(t, database, decisions)
+	before := apitest.ReadDocumentWrites(t, database, decisions)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
-		map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("POST /api/v1/asks/%s/answer, the ask's block in the retired decisions document %s: status=%d body=%s, want 200: KeepAskBlockInStep writes nothing into a retired document",
-			askID, decisions, response.Code, response.Body.String())
-	}
-	if ask := testserver.ReadBlockAsk(t, handler, askID); ask.State != "answered" {
-		t.Fatalf("after the answer the ask reads %s, want answered", ask.State)
-	}
-	if after := apitest.LatestVersion(t, database, decisions).Number; after != before {
-		t.Fatalf("the answer wrote version %d of the retired decisions document, past its version %d", after, before)
+	for _, answer := range answers {
+		path := strings.Replace(answer.route, "{id}", answer.askID, 1)
+		response := apitest.DispatchRequest(t, handler, answer.method, path, answer.body, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("%s %s, the ask's block %s in the retired decisions document %s: status=%d body=%s, want 200: KeepAskBlockInStep writes nothing into a retired document",
+				answer.method, path, answer.block, decisions, response.Code, response.Body.String())
+			continue
+		}
+		if ask := testserver.ReadBlockAsk(t, handler, answer.askID); ask.State != "answered" {
+			t.Errorf("after %s %s the ask reads %s, want answered", answer.method, path, ask.State)
+		}
+		apitest.Unwritten(t, database, decisions, answer.method+" "+path, before)
 	}
 	apitest.SettleIssue(t, documents, issue.Key)
-	if after := apitest.LatestVersion(t, database, decisions).Number; after != before {
-		t.Fatalf("the settlement after the answer wrote version %d of the retired decisions document, past its version %d", after, before)
-	}
+	apitest.Unwritten(t, database, decisions, "the settlement after the answer", before)
 }
 
 func TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes(t *testing.T) {
