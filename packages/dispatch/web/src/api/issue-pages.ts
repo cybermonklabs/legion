@@ -1,24 +1,21 @@
 import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 
-import { everyRow, type PagedList, pageSlots } from "./every-row";
 import type { IssueSummary, IssueSummaryPage } from "./types";
+import { type PageRequest, pageSlots, wholeList } from "./whole-list";
 
 export const ISSUE_PAGE_ROWS = 200;
 
-const ISSUES: PagedList<IssueSummary> = {
-  ifItKeepsMoving: { error: "The issues kept changing while they were read. Try again." },
+const wholeIssueList = wholeList<IssueSummaryPage, IssueSummary>({
+  keptChanging: "The issues kept changing while they were read. Try again.",
   keyOf: ({ key }) => key,
-  meets: (last, first) =>
-    last.key === first.key && last.status === first.status && last.rank === first.rank,
-  slot: pageSlots(),
-  totalsMustHold: true,
-};
+  limit: MAX_ISSUE_PAGE_LIMIT,
+  pageSlot: pageSlots(),
+  rowsOf: ({ issues }) => issues,
+  sameRow: (before, after) => before.status === after.status && before.rank === after.rank,
+});
 
-export function everyIssue(
-  readPage: (page: { limit: number; offset: number }) => Promise<IssueSummaryPage>
+export async function everyIssue(
+  readPage: (page: PageRequest) => Promise<IssueSummaryPage>
 ): Promise<IssueSummary[]> {
-  return everyRow(async (offset) => {
-    const { issues, total } = await readPage({ limit: MAX_ISSUE_PAGE_LIMIT, offset });
-    return { items: issues, total };
-  }, ISSUES);
+  return (await wholeIssueList(readPage)).rows;
 }
