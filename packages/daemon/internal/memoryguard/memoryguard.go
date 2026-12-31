@@ -532,7 +532,7 @@ func (g *Guard) decideReading(now time.Time, s Settings, on bool, reading, limit
 	g.decide(now, s, on, reading, limit)
 	if before != waiting && g.phase == waiting {
 		g.stop.end()
-		g.wantScan(triggerKill)
+		g.wantScan(triggerStopped)
 	}
 }
 
