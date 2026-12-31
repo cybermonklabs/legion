@@ -316,7 +316,7 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 		t.Fatalf("the shared token named the tester's session before the setting was on: stored role %q, want tester", off.Result.Role)
 	}
 
-	apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
+	apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"proven_sessions": true}), http.StatusOK)
 	unproven := recordAs(t, rig.Handler, issue, apitest.BrokerTestSession, unnamed("k1", "pass", apitest.HeadCommit))
 	if unproven.Result.Role != "" || unproven.Result.Session != apitest.BrokerTestSession {
 		t.Fatalf("the shared token named the tester's session on a proven-sessions project: stored role %q as %q, want no role as %s",
