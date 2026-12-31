@@ -170,7 +170,7 @@ func readCopyAt(ctx context.Context, reader copyReader, subject string, seq uint
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
 	if stored.Subject != agent && !contracts.DispatchFormFor(stored.Subject, session) {
-		return bus.StoredMessage{}, fmt.Errorf("the stream holds no copy for %s at sequence %d", subject, seq)
+		return bus.StoredMessage{}, fmt.Errorf("%w: the stream holds sequence %d on %s, not on %s", errStoredCopyRefused, seq, stored.Subject, subject)
 	}
 	return stored, nil
 }

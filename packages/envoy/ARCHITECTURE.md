@@ -1125,7 +1125,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A forward past a withdrawn one takes its words from the stored holder copy, and its origin from the kept copy that the drain is walking, except that a copy on Dispatch's per-session form keeps that form as its origin.
   Two role topics do not distinguish the same message for one holder, even across projects; the comparison grants no access to either copy.
   An unreadable recorded copy leaves the message kept unless the stream independently proves that copy is gone.
-  A copy that the listener refuses to relay (`copyrules.ReadStoredFrame`), or that holds another dedupe key, is not unread: it counts as no delivery, and the forward goes past it under an id of its own, as it goes past a withdrawn one, with the kept message's own words and origin.
+  A copy that took the forward's id and cannot be the forward is not unread: one that the listener refuses (`copyrules.ReadStoredFrame`) or cannot decode, one on a subject that is not the holder's, and one under another dedupe key.
+  It counts as no delivery, and the forward goes past it under an id of its own, as it goes past a withdrawn one, with the kept message's own words and origin.
   A message of a session under a key of the minted form that meets a refused copy ends with the `key_conflict` letter instead, because a listener of an earlier release relayed such a copy, and a host that keeps no durable records remembers that key alone.
 
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under (`copyrules.LaneMessageRefusal`).

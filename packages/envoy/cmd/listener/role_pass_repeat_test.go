@@ -89,6 +89,28 @@ func TestADaemonsHandOverOfAMessageThatIsKeptAlreadyIsAnsweredWithThatCopy(t *te
 		})
 	}
 
+	t.Run("a copy behind one that nobody can decode", func(t *testing.T) {
+		t.Parallel()
+		rig := setUp(t, privateRigOptions{})
+		item := daemonsTask()
+		rig.plants(t, bus.KeptRoleSubject(passRole), undecodableCopy(t, item), "planted-"+id.New())
+		item.SourceSession = passDaemonSession
+		first := rig.route(t, "daemon", item, nil).require(t, "the task on the daemon's own route", http.StatusAccepted)
+		item.SourceSession = ""
+		handOver(t, rig, item).require(t, "the task, handed over", http.StatusAccepted).
+			requireOwnRepeat(t, "the task, handed over", first.taken.EventID)
+	})
+
+	t.Run("a forged copy that spells the daemon's key as another member", func(t *testing.T) {
+		t.Parallel()
+		rig := setUp(t, privateRigOptions{})
+		item := daemonsTask()
+		forged := item
+		forged.DedupeKey = "forged-" + id.New()
+		rig.plants(t, bus.KeptRoleSubject(passRole), withKeyAfter(t, forged, "Dedupe_Key", item.DedupeKey), "planted-"+id.New())
+		handOver(t, rig, item).require(t, "the task, handed over", http.StatusNotFound)
+	})
+
 	t.Run("a copy whose keep time has ended", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, privateRigOptions{})
