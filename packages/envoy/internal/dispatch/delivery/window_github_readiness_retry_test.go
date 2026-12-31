@@ -125,6 +125,7 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 	ctx := t.Context()
 	clk := clocktest.New(windowTestStart)
 	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base"), windowTestPull(8, "main")}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
 	if err := r.Pass(ctx); err != nil {
@@ -134,6 +135,10 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 	_ = r.sweepGitHubReadiness(ctx)
 	if readGitHubReadinessTest(t, r) == nil {
 		t.Fatal("setup: the sweep stored no facts of #7")
+	}
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
+		values ('acme/widgets', 8, 'head-8') on conflict do nothing`); err != nil {
+		t.Fatalf("setup: a facts row of #8: %v", err)
 	}
 	now := clk.Now()
 	asked := now.Add(10 * time.Second)
