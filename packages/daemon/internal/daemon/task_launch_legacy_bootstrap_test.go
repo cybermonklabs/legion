@@ -174,6 +174,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "worker_live_first_import_after_another_session_takes_the_claim", worker: true, live: "replaced"},
 		{name: "worker_live_continuation_after_same_session_advances", worker: true, continuation: true, live: "advanced"},
 		{name: "worker_live_continuation_after_another_session_takes_the_claim", worker: true, continuation: true, live: "replaced"},
+		{name: "live_first_import_while_the_same_session_launches_again", live: "relaunching"},
+		{name: "worker_live_first_import_while_the_same_session_launches_again", worker: true, live: "relaunching"},
+		{name: "worker_live_continuation_while_the_same_session_launches_again", worker: true, continuation: true, live: "relaunching"},
 		{name: "released_continuation_after_a_refused_restart_advanced_the_generation", continuation: true, refused: true},
 		{name: "left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true},
 		{name: "daemon_stopped_left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true, daemonStop: true},
@@ -262,6 +265,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				current.WorkingRepository = &working
 				if tc.live == "replaced" {
 					current.Session = "ses-replacement"
+				}
+				if tc.live == "relaunching" {
+					current.State, current.Locator = supervise.StateLaunching, nil
 				}
 			}
 			if tc.refused {
@@ -534,6 +540,23 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 				if pending, err := pendingArchitectTaskImport(ctx, st, machine.Claim()); err != nil || pending {
 					t.Fatalf("the settled import of an over claim still holds its start: pending %t, %v", pending, err)
+				}
+				return
+			}
+			if tc.live == "relaunching" {
+				for range 2 {
+					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
+						t.Fatalf("import the captured launch while its claim launches the captured session again: %v", err)
+					}
+				}
+				held, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+				got := machine.Claim()
+				if err != nil || !found || held.Launch != owner.Generation || held.Claim != owner.Token || held.Session != owner.Session ||
+					held.BindingID != binding || held.ProcessGeneration != 0 || held.ProcessLocator != nil || held.EndedAt != nil ||
+					imports.Load() != 1 || starts() != 0 || got.Session != current.Session || got.Generation != current.Generation ||
+					got.State != supervise.StateLaunching || got.Locator != nil {
+					t.Fatalf("a claim that launches the captured session again must hold the captured launch for the process that resumes it: "+
+						"launch %+v (found %t, %v), claim %+v, starts %d, imports %d", held, found, err, got, starts(), imports.Load())
 				}
 				return
 			}
