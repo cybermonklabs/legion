@@ -1020,7 +1020,7 @@ test("every item link lands on exactly one marked card, and a reply link marks i
     await expect(marked(page)).toHaveAttribute("data-turn", `comment:${resolvedRoot.id}`);
 
     const hits = await search("quadrant");
-    const hit = (hits.results ?? []).find((result) => result.id === found.id);
+    const hit = (hits.items ?? []).find((result) => result.id === found.id);
     expect(hit?.href).toBe(`/issues/${issue.key}/comments/${found.id}`);
     await navigateInApp(page, hit?.href ?? "");
     if (isPhone) {
