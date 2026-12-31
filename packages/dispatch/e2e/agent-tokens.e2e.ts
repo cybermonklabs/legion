@@ -2099,43 +2099,40 @@ test("c-c-token-layout (5): at 390 px, Tab and Enter alone copy the made token's
   await panel.screenshot({ path: testInfo.outputPath("c-c-token-layout-5-390.png") });
 });
 
-test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its days left in full", async ({
-  page,
-}, testInfo) => {
-  const laptop = (await mintSevenNames()).find((token) => token.name === "laptop");
-  if (laptop === undefined) throw new Error("the 90-day token laptop is not made");
-  const { displayTime, expiry } = await page.evaluate(() => {
-    const date = new Date();
-    const displayTime = date.setHours(12, 0, 0, 0);
-    date.setDate(date.getDate() + 6);
-    // Keep fewer than six 24-hour periods left, even when the clocks go back.
-    date.setHours(10, 0, 0, 0);
-    return { displayTime, expiry: date.toISOString() };
+test.describe(() => {
+  test.use({ timezoneId: "UTC" });
+
+  test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its days left in full", async ({
+    page,
+  }, testInfo) => {
+    const laptop = (await mintSevenNames()).find((token) => token.name === "laptop");
+    if (laptop === undefined) throw new Error("the 90-day token laptop is not made");
+    const beforeMidnight = await page.evaluate(() => new Date().setHours(23, 59, 50, 0));
+    await mintAsAlice({
+      expires_at: new Date(beforeMidnight + 6 * DAY_MS).toISOString(),
+      name: "Six days left",
+    });
+    await page.clock.setFixedTime(beforeMidnight + 20_000);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/settings");
+    await setSettingsColumn(page, 896);
+    const card = tokenCard(page, "Six days left");
+    await expect(card).toHaveCount(1);
+    const facts = card.locator(":scope > p");
+    await expect(facts).toHaveText(/ · Expires in 6 days$/, { useInnerText: true });
+    const days = facts.getByText("in 6 days", { exact: true });
+    await expect(days).toBeVisible();
+    await expect(facts.getByText("in 6d", { exact: true })).toBeHidden();
+    const warning = await colourOf(page, inlineWarningText);
+    expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(warning);
+    const plain = tokenCard(page, laptop.name).locator("time").last();
+    await expect(plain).toHaveAttribute("datetime", laptop.expires_at);
+    expect(
+      await plain.evaluate((time) => getComputedStyle(time).color),
+      "the 90-day card's plain date, in a colour other than the warning's"
+    ).not.toBe(warning);
+    await card.screenshot({ path: testInfo.outputPath("c-c-token-layout-6.png") });
   });
-  await mintAsAlice({
-    expires_at: expiry,
-    name: "Six days left",
-  });
-  await page.clock.setSystemTime(displayTime);
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto("/settings");
-  await setSettingsColumn(page, 896);
-  const card = tokenCard(page, "Six days left");
-  await expect(card).toHaveCount(1);
-  const facts = card.locator(":scope > p");
-  await expect(facts).toHaveText(/ · Expires in 6 days$/, { useInnerText: true });
-  const days = facts.getByText("in 6 days", { exact: true });
-  await expect(days).toBeVisible();
-  await expect(facts.getByText("in 6d", { exact: true })).toBeHidden();
-  const warning = await colourOf(page, inlineWarningText);
-  expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(warning);
-  const plain = tokenCard(page, laptop.name).locator("time").last();
-  await expect(plain).toHaveAttribute("datetime", laptop.expires_at);
-  expect(
-    await plain.evaluate((time) => getComputedStyle(time).color),
-    "the 90-day card's plain date, in a colour other than the warning's"
-  ).not.toBe(warning);
-  await card.screenshot({ path: testInfo.outputPath("c-c-token-layout-6.png") });
 });
 
 function shownOnce(page: Page): Locator {
