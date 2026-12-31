@@ -3787,12 +3787,19 @@ func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, 
 	return found
 }
 
+// slice gives the lists a slice expression gives. A slice from a constant start with no end keeps
+// its list in order from that offset, stopped one past the list's end, since every offset past
+// its last element reads none; so a function that hands itself its list without its first element
+// reaches a fixed point. A slice with an end or a start the check cannot compute, or of a literal
+// with keys, whose offsets count elements and not indexes, gives a loose list: its elements, in no
+// order the check can tell.
 func (flow *goFlow) slice(info *types.Info, values originSet, e *ast.SliceExpr) originSet {
-	low := 0
+	low, exact := 0, e.High == nil
 	if e.Low != nil {
+		exact = false
 		if typed := info.Types[e.Low]; typed.Value != nil && typed.Value.Kind() == constant.Int {
 			if n, ok := constant.Int64Val(typed.Value); ok {
-				low = int(n)
+				low, exact = int(n), e.High == nil
 			}
 		}
 	}
@@ -3800,8 +3807,12 @@ func (flow *goFlow) slice(info *types.Info, values originSet, e *ast.SliceExpr) 
 	for o := range values {
 		switch o.kind {
 		case listOrigin:
-			if !o.loose {
-				o.offset += low
+			switch {
+			case o.loose:
+			case exact && !keyed(o):
+				o.offset = min(o.offset+low, flow.listEnd(o)+1)
+			default:
+				o.loose = true
 			}
 			found[o] = struct{}{}
 		case unknownOrigin, outsideOrigin, globOrigin:
@@ -3811,6 +3822,16 @@ func (flow *goFlow) slice(info *types.Info, values originSet, e *ast.SliceExpr) 
 		}
 	}
 	return found
+}
+
+// listEnd is the offset of a list origin's end: the number of its strings for a sequence, and of
+// its node's elements or arguments otherwise. A list make gives starts there.
+func (flow *goFlow) listEnd(o origin) int {
+	o.offset = 0
+	if isSequence(o) {
+		return len(sequenceTexts(o))
+	}
+	return len(flow.listItems(o, false))
 }
 
 // copyTables gives the statement a CopyFrom runs for each table identifier it can copy into.

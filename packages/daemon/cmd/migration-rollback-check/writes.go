@@ -1135,11 +1135,11 @@ func (flow *goFlow) writtenLists() originSet {
 func (flow *goFlow) reachable(values originSet) originSet {
 	found := originSet{}
 	seen := map[ast.Node]bool{}
-	queue := values.sorted()
+	queue := listsOf(values)
 	for len(queue) > 0 {
 		o := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
-		if o.kind != listOrigin || o.node == nil || seen[o.node] {
+		if seen[o.node] {
 			continue
 		}
 		seen[o.node] = true
@@ -1148,10 +1148,24 @@ func (flow *goFlow) reachable(values originSet) originSet {
 		whole.offset = 0
 		// A map's keys are comparable, so they hold no list or map.
 		for _, item := range flow.listItems(whole, false) {
-			queue = append(queue, flow.eval(item, nil).sorted()...)
+			queue = append(queue, listsOf(flow.eval(item, nil))...)
 		}
 	}
 	return found
+}
+
+// listsOf gives the list and map literals of values in the order sorted gives them.
+func listsOf(values originSet) []origin {
+	var found originSet
+	for o := range values {
+		if o.kind == listOrigin && o.node != nil {
+			if found == nil {
+				found = originSet{}
+			}
+			found[o] = struct{}{}
+		}
+	}
+	return found.sorted()
 }
 
 // changed refuses a list or map literal that code can change after the literal: a store to an

@@ -2623,6 +2623,41 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 		{name: "a chain of lists, each of whose room the next two lists fill", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + roomChain(24)),
 			refusal: []string{"DELETE on public.claims at jobs/jobs.go:73:18"}},
+		// A slice from a constant start stops one past its list's end, so a function that hands itself
+		// its list without its first element reaches a fixed point; a slice with an end, a start the
+		// check cannot compute, or of a literal with keys gives the list's elements in no order.
+		{name: "a function that hands itself its list without its first element", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func walk(ctx context.Context, tx pgx.Tx, stmts []string) {\n\tif len(stmts) == 0 {\n\t\treturn\n\t}\n" +
+				"\t_, _ = tx.Exec(ctx, stmts[0])\n\twalk(ctx, tx, stmts[1:])\n}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n" +
+				"\twalk(ctx, tx, []string{\"delete from audit\", \"delete from audit\", \"delete from audit\"})\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a function that hands itself its list without its first element, whose third deletes claims", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func walk(ctx context.Context, tx pgx.Tx, stmts []string) {\n\tif len(stmts) == 0 {\n\t\treturn\n\t}\n" +
+				"\t_, _ = tx.Exec(ctx, stmts[0])\n\twalk(ctx, tx, stmts[1:])\n}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n" +
+				"\twalk(ctx, tx, []string{\"delete from audit\", \"delete from audit\", \"delete from claims\"})\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:67"}},
+		{name: "an element of a list sliced from a start a parameter gives", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, n int) {\n\tstmts := []string{\"delete from audit\", \"delete from claims\"}\n" +
+				"\t_, _ = tx.Exec(ctx, stmts[n:][0])\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:41"}},
+		{name: "a join of a list cut to its first element", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n" +
+				"\twords := []string{\"delete from claims\", \"_archive\"}\n\t_, _ = tx.Exec(ctx, strings.Join(words[:1], \"\"))\n}\n"),
+			refusal: []string{"a join of a list the check cannot read in order at jobs/jobs.go:5:"}},
+		{name: "an element of a slice of a list literal with keys", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tstmts := []string{2: \"delete from claims\"}\n" +
+				"\t_, _ = tx.Exec(ctx, stmts[1:][1])\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:23"}},
+		{name: "a list a loop appends to, joined from past its last string", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n\tvar parts []string\n" +
+				"\tfor _, part := range []string{\"x\", \"y\", \"z\", \"delete from claims\"} {\n\t\tparts = append(parts, part)\n\t}\n" +
+				"\t_, _ = tx.Exec(ctx, \"select 1;\"+strings.Join(parts[4:], \" \"))\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a list a loop fills by index, joined from its second element", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n" +
+				"\tsrc := []string{\"select 1\", \"select 2\"}\n\tout := make([]string, len(src))\n\tfor i, s := range src {\n\t\tout[i] = s\n\t}\n" +
+				"\t_, _ = tx.Exec(ctx, strings.Join(out[1:], \"; \"))\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:7:3 can change after its literal"}},
 
 		// A builder of a list of strings: appends onto itself, read in order; and a list a loop sets
 		// by index, read in order once the loop is done.
