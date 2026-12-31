@@ -5653,10 +5653,13 @@ impl<'a> Engine<'a> {
     }
 
     /// Takes away each file that was set aside where nobody has it now either, and puts back each other one, unless something else
-    /// came to its place meanwhile: then it stays beside that. Gives the units of those that went.
+    /// came to its place meanwhile: then it stays beside that. Gives the units of those that went. The look that found a file as
+    /// the result left it came before it was set aside, and somebody can have written to it in between: so it goes only where it
+    /// is still so, beside, where nobody else can name it.
     fn take_aside(&mut self, aside: &[(&str, &Leftover, PathBuf)], whys: Vec<Option<String>>) -> Vec<String> {
         let mut went = Vec::new();
         for ((unit, one, to), why) in aside.iter().zip(whys) {
+            let why = why.or_else(|| (!is_aside_as_left(to, &one.content)).then(|| "it changed as it went".to_owned()));
             let (write, beside) = (self.writes_at(&one.at), self.writes_at(to));
             let done = match why {
                 None => fs::remove_file(to).map(|()| None),
@@ -7632,6 +7635,21 @@ fn in_dir(path: &Below, below: &Path) -> Below {
     let below = Path::new(&path.path).join(below);
     // A path that is joined with nothing gets a slash at its end.
     Below { path: below.components().collect::<PathBuf>().to_string_lossy().into_owned(), ..path.clone() }
+}
+
+/// Whether the file or the link at `to`, which was set aside ([`Engine::set_aside`]), is still as a result left it: `content`.
+fn is_aside_as_left(to: &Path, content: &str) -> bool {
+    let Ok(there) = fs::symlink_metadata(to) else { return false };
+    let found = match world::kind_of(content).0 {
+        world::Kind::Link if there.is_symlink() => {
+            fs::read_link(to).map(|link| world::link_content(link.as_os_str().as_bytes()))
+        }
+        world::Kind::Link | world::Kind::Tree => return false,
+        // As where it was ([`Engine::is_as_left`]): a link to the host's copy of the content counts as the file.
+        _ if fs::metadata(to).is_ok_and(|there| there.is_file()) => world::content(to, &mut |object| object.digest()),
+        _ => return false,
+    };
+    found.is_ok_and(|found| found == content)
 }
 
 /// The path and the content of this entry of a directory at this path, where it is a file, a link or a directory with nothing in it.
