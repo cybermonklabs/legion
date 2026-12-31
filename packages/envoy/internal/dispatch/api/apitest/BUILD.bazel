@@ -438,6 +438,7 @@ go_library(
         "results_after_merge_rig.go",
         "results_branch_newest.go",
         "results_carry.go",
+        "results_ci_bridge.go",
         "results_ci_each_head.go",
         "results_ci_events.go",
         "results_ci_listener.go",
