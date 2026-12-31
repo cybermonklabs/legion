@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use incremental::drive::drive;
+use incremental::drive::{End, drive};
 use incremental::message::{Asked, Own, Question, Ran, Why};
 use incremental::place::Below;
 use incremental::plugin::StartsLater;
@@ -96,6 +96,46 @@ fn a_unit_of_which_an_earlier_result_holds_is_told_by_the_engine_alone() {
         Closures::new(vec![unit("again"), unit("other")], |_, asked| yes(asked), |unit| done(unit, Vec::new()));
     scratch.drive(&mut plugin);
     assert_eq!(plugin.started.borrow().len(), 0);
+}
+
+/// The same where more results came after that one than a decision looks at first, which nothing but the plug-in tells apart.
+#[test]
+fn a_unit_of_which_a_result_far_back_holds_is_told_so() {
+    incremental::aside::tell_by(|text| TOLD.lock().unwrap().push(text.to_owned()));
+    let (scratch, mode, is_raced) = (Scratch::new(), Cell::new(0), Cell::new(false));
+    let does = |unit: &str| {
+        let path = || vec!["r/x".to_owned()];
+        let (asked, seen) = if unit == "far" {
+            (vec![got(own("mode", ""), &mode.get().to_string())], path())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let own = is_raced.get().then(|| Box::new(Own { changed: path(), seen, ..Own::default() }));
+        Ran { own, ..done(unit, asked) }
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(kind, _) if kind == "mode" => found(&mode.get().to_string()),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(vec![unit("far"), unit("beside")], answer, does);
+    plugin.takes = 2;
+    for one in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        mode.set(one);
+        assert!(matches!(scratch.drive(&mut plugin)["far"], End::Ran(..)), "{one}");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    mode.set(0);
+    is_raced.set(true);
+    let mut engine = scratch.engine(&mut plugin);
+    engine.force(["far".to_owned(), "beside".to_owned()]);
+    drive(&mut engine, &[], 4).unwrap();
+    drop(engine);
+    let told = told_of("far");
+    assert!(told.len() == 1 && told[0].ends_with(": the next run puts back what an earlier run made"), "{told:?}");
+    is_raced.set(false);
+    let ends = scratch.drive(&mut plugin);
+    assert!(!matches!(ends["far"], End::Ran(..)), "{ends:?}");
 }
 
 /// One run can have both: a unit that the next run starts, which the plug-in tells its user, and one of which an earlier result

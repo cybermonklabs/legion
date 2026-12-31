@@ -6,9 +6,12 @@
 mod common;
 
 use common::*;
-use incremental::drive::{End, Now, status};
-use incremental::message::{Asked, Complete, Ended, Given, Output, Question, Ran, Why};
+use incremental::drive::{End, Now, drive, status};
+use incremental::message::{
+    Answer, Asked, Complete, Ended, Given, Output, Question, Ran, Seen, Unit, Used, Verdict, Why,
+};
 use incremental::store::Withdrawal;
+use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
@@ -130,6 +133,247 @@ fn an_older_result_whose_input_is_back_is_asked_about_and_comes_back() {
     }
 }
 
+/// However many results came after the one that holds, it comes back, and is the only one asked about, also in the runs after
+/// that. Where none holds, the content of a file speaks against all but the newest ones, so no more are asked about than those
+/// and the one whose outputs are there, which says why the unit runs.
+#[test]
+fn no_number_of_later_results_hides_the_one_that_holds() {
+    let mut asked = BTreeMap::new();
+    for runs in [20, 21, 25, 60] {
+        let project = Project::new();
+        project.made(runs);
+        assert_eq!(project.drive(), (KEPT, vec![runs - 1]), "{runs} runs before, nothing changed");
+        assert_eq!(project.with("content 0"), (RESTORED, vec![0]), "{runs} runs before");
+        assert_eq!(project.out(), "made by run 0", "{runs} runs before");
+        assert_eq!(project.drive(), (KEPT, vec![0]), "{runs} runs before, and it stays the one that came back");
+        let (end, keys) = project.with("never seen before");
+        assert!(ran_for(&end, &file("in")), "{end:?}");
+        asked.insert(runs, keys.len());
+    }
+    assert_eq!(asked, BTreeMap::from([(20, 20), (21, 21), (25, 21), (60, 21)]), "questions where none holds");
+}
+
+/// The same where no file says which result fits, but an answer of the plug-in does.
+#[test]
+fn no_number_of_later_results_hides_one_that_only_the_plug_in_tells_apart() {
+    let project = Project::new();
+    project.scratch.write("in", "one");
+    for mode in 0..30 {
+        project.scratch.write("mode", &mode.to_string());
+        assert!(matches!(project.drive().0, End::Ran(..)), "mode {mode}");
+    }
+    project.scratch.write("mode", "0");
+    assert_eq!(project.drive(), (RESTORED, vec![0, 29]), "what is said of the newest one chooses the next");
+    assert_eq!(project.out(), "made by run 0");
+    // Nothing that was asked says which one the plug-in lets stand, so all are asked about, and each counts.
+    project.scratch.write("mode", "0");
+    for run in 30..60 {
+        project.refused.borrow_mut().push(if run == 30 { "0".to_owned() } else { (run - 1).to_string() });
+        assert!(matches!(project.drive().0, End::Ran(..)), "run {run}");
+    }
+    project.refused.borrow_mut().retain(|run| run != "31");
+    project.refused.borrow_mut().push("59".to_owned());
+    let (end, keys) = project.drive();
+    assert_eq!((end, project.out().as_str()), (RESTORED, "made by run 31"), "{keys:?}");
+}
+
+/// A run can set an answer itself that is known before it, as a forced one is sent something else than what counts from then on.
+/// Its result has that answer behind the others, and is found all the same.
+#[test]
+fn a_result_whose_run_set_what_is_known_before_it_is_found() {
+    let sent = || own("sent", "");
+    for forced in [false, true] {
+        let scratch = Scratch::new();
+        scratch.write("sent", if forced { "forced" } else { "code" });
+        let runs = Cell::new(0);
+        let run = |name: &str| {
+            let run = runs.replace(runs.get() + 1);
+            scratch.write("sent", "code");
+            scratch.write("out", &format!("made by run {run}"));
+            let beside = got(own("beside", ""), &scratch.read("beside"));
+            let asked = vec![got(sent(), "code"), got(own("name", ""), "u"), beside];
+            let mut ran = with_path(done(name, asked), "text", "out");
+            ran.sets = vec![sent()];
+            ran
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => value(json!({"asks": [sent(), own("name", "")]})),
+            Question::Own(kind, _) if kind == "name" => found("u"),
+            Question::Own(kind, _) => found(&scratch.read(kind)),
+            _ => yes(asked),
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        for beside in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            scratch.write("beside", &beside.to_string());
+            assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)), "{beside}, forced: {forced}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        scratch.write("beside", "0");
+        assert_eq!(scratch.drive(&mut plugin)["u"], RESTORED, "forced: {forced}");
+        assert_eq!(scratch.read("out"), "made by run 0", "forced: {forced}");
+    }
+}
+
+/// Where the newest result fails for what it saw in part, the older ones are compared by the looks that are there: a file is
+/// looked at as often as where that newest one is not there. One of the others that holds comes back, however many results came
+/// after it, and where none does the unit runs.
+#[test]
+fn where_the_newest_one_saw_another_list_nothing_is_looked_at_twice() {
+    let looks = [(20, 1), (20, 2), (20, 30)].map(|(files, results)| {
+        let scratch = Scratch::new();
+        (0..files).for_each(|one| scratch.write(&format!("in {one}"), "x"));
+        let runs = Cell::new(0);
+        let run = |name: &str| {
+            let run = runs.replace(runs.get() + 1);
+            scratch.write("out", &format!("made by run {run}"));
+            let asked = (0..files).map(|one| Asked::Alone(file(&format!("in {one}")))).collect();
+            let used = Some(Used { keys: vec![(vec![1], vec![1])], list: false });
+            Ran { used, ..with_path(done(name, asked), "text", "out") }
+        };
+        let sees = || {
+            let seen = Seen::Got(own("seen", ""), Answer::Found(scratch.read("seen")));
+            Unit { sees: Some(vec![seen]), ..unit("u") }
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Units(None) => value(json!([sees()])),
+            _ => yes(asked),
+        };
+        let mut plugin = Closures::new(Vec::new(), answer, run);
+        plugin.differs = Box::new(|_| Some(vec![(vec![1], vec![1])]));
+        for seen in 0..results {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            scratch.write("seen", &seen.to_string());
+            assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)), "{seen}");
+        }
+        let mut looks = Vec::new();
+        for (seen, holds) in [("0", true), ("never seen before", false)] {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            scratch.write("seen", seen);
+            let mut engine = scratch.engine(&mut plugin);
+            let verdicts = engine.hold(&[sees()]).unwrap();
+            assert_eq!(!matches!(verdicts[..], [Verdict::Run(_)]), holds, "{seen}, {results} results: {verdicts:?}");
+            looks.push(engine.paths_looked_at() + engine.looked_again());
+        }
+        looks
+    });
+    println!("LOOKS {looks:?}");
+    assert_eq!(
+        [&looks[0]; 2],
+        [&looks[1], &looks[2]],
+        "looks at paths with 1 result, 2 and 30, where one holds and where none does"
+    );
+}
+
+/// Among those that are many results back the order is the same: of two that hold the newer one counts, one that was withdrawn
+/// does not, and a unit that is to run whatever holds has nothing asked about them.
+#[test]
+fn what_counts_of_two_results_does_not_depend_on_how_far_back_they_are() {
+    let project = Project::new();
+    project.with("same");
+    project.refused.borrow_mut().push("0".to_owned());
+    project.with("same");
+    project.refused.borrow_mut().clear();
+    project.made(23);
+    assert_eq!(project.runs.get(), 25);
+    assert_eq!(project.with("same"), (RESTORED, vec![1]));
+    assert_eq!(project.out(), "made by run 1");
+    let store = project.scratch.store();
+    let id = |run: &str| {
+        let all = store.records("u").iter().chain(store.older("u"));
+        let asked = |record: &&std::rc::Rc<incremental::store::Record>| {
+            let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| store.facts.question(*note));
+            notes.into_iter().any(|question| *question == own("key", run))
+        };
+        all.filter(asked).map(|record| record.first().to_owned()).next().expect("a record of that run")
+    };
+    store.withdraw(&Withdrawal::Record { id: id("1"), why: "a test".to_owned() }).unwrap();
+    assert_eq!(project.drive(), (RESTORED, vec![0]));
+    assert_eq!(project.out(), "made by run 0");
+    store.withdraw(&Withdrawal::Record { id: id("0"), why: "a test".to_owned() }).unwrap();
+    let (end, keys) = project.drive();
+    assert!(matches!(end, End::Ran(..)) && !keys.contains(&0) && !keys.contains(&1), "{end:?} {keys:?}");
+}
+
+/// Behind more runs that failed than the engine looks at first, one result is asked about at a time too, the newest first.
+#[test]
+fn one_result_is_asked_about_behind_many_runs_that_failed() {
+    let project = Project::new();
+    for mode in ["a", "b", "c"] {
+        project.scratch.write("mode", mode);
+        assert!(matches!(project.with("one").0, End::Ran(..)), "{mode}");
+    }
+    project.ends.set((Ended::Failed, true));
+    for run in 0..24 {
+        assert!(!matches!(project.with("two").0, End::Kept(_) | End::Restored(_)), "run {run} after them");
+    }
+    assert_eq!(project.with("one"), (RESTORED, vec![2]));
+}
+
+/// A unit that is to run whatever holds runs, so nothing is asked about results that would come after the newest ones.
+#[test]
+fn a_forced_unit_has_nothing_asked_about_its_older_results() {
+    let project = Project::new();
+    project.scratch.write("in", "one");
+    for mode in 0..30 {
+        project.scratch.write("mode", &mode.to_string());
+        assert!(matches!(project.drive().0, End::Ran(..)), "mode {mode}");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let mut plugin = project.plugin();
+    let mut engine = project.scratch.engine(&mut plugin);
+    engine.force(["u".to_owned()]);
+    let end = drive(&mut engine, &[], 1).unwrap().remove("u").unwrap();
+    drop(engine);
+    assert!(matches!(end, End::Ran(..)), "{end:?}");
+    let mut old = Vec::new();
+    for (_, question) in plugin.asked.borrow().iter() {
+        if let Question::Own(kind, run) = question {
+            old.extend((kind == "key" && run.parse::<usize>().unwrap() < 10).then(|| run.clone()));
+        }
+    }
+    assert!(old.is_empty(), "{old:?}");
+}
+
+/// `make` writes `made.txt`, and `use` reads it. Both go back to their first result. A status says the same of the two however
+/// many results came between, and the run puts both back. Where the first one of `use` alone has the plug-in say what is in
+/// that file, nobody can say it before the file is back, and the status says that.
+#[test]
+fn a_status_knows_a_result_that_is_many_results_back() {
+    for by_plugin in [false, true] {
+        let mut said = BTreeMap::new();
+        for runs in [5, 25] {
+            let scratch = Scratch::new();
+            let made = || std::fs::read_to_string(scratch.path("made.txt")).unwrap_or_default();
+            let run = |name: &str| {
+                let (from, to) = if name == "make" { ("in", "made.txt") } else { ("made.txt", "use.txt") };
+                scratch.write(to, &format!("{name} of {}", scratch.read(from)));
+                let is_first = name == "use" && by_plugin && scratch.read("in") == "0";
+                let asked = if is_first { got(own("made", ""), &made()) } else { Asked::Alone(file(from)) };
+                with_path(done(name, vec![asked]), "text", to)
+            };
+            let answer = |_: Option<&str>, asked: &Question| -> Given {
+                if matches!(asked, Question::Own(..)) { layer(&made(), &[file("made.txt")]) } else { yes(asked) }
+            };
+            let mut plugin = Closures::new(vec![unit("make"), needs("use", &["make"])], answer, run);
+            for text in 0..runs {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                scratch.write("in", &text.to_string());
+                assert!(matches!(scratch.drive(&mut plugin)["use"], End::Ran(..)), "{text}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            scratch.write("in", "0");
+            said.insert(runs, status(&mut scratch.engine(&mut plugin), &[]).unwrap());
+            let ends = scratch.drive(&mut plugin);
+            assert_eq!((&ends["make"], &ends["use"]), (&RESTORED, &RESTORED), "{runs} runs before, {by_plugin}");
+            assert_eq!(scratch.read("use.txt"), "use of make of 0");
+        }
+        assert_eq!(said[&5], said[&25], "{by_plugin}");
+        let waits = matches!(&said[&5]["use"], Now::Waits(unit) if unit == "make");
+        assert!(if by_plugin { waits } else { matches!(said[&5]["use"], Now::Restores(..)) }, "{said:?}");
+    }
+}
+
 #[test]
 fn of_two_results_that_hold_the_newer_one_counts() {
     let project = Project::new();
@@ -184,15 +428,22 @@ fn an_older_result_holds_where_the_newest_may_not_be_used() {
 /// changed the first as the record has it. The plug-in answers that, and is asked it for this one alone.
 #[test]
 fn why_a_unit_runs_is_said_by_the_result_whose_outputs_are_there() {
-    let project = Project::new();
-    project.made(6);
-    assert_eq!(project.with("content 2").0, RESTORED);
-    project.refused.borrow_mut().push("2".to_owned());
-    let (end, keys) = project.with("never seen before");
-    assert!(ran_for(&end, &own("key", "2")), "{end:?}");
-    assert_eq!(keys, [0, 1, 2, 3, 4, 5], "no file lets one hold, so all are asked about in one request");
-    let End::Ran(Why::Changed { then, now, .. }, _) = end else { panic!("{end:?}") };
-    assert_eq!((then, now), (found_of("yes"), found_of("no")));
+    for runs in [6, 30] {
+        let project = Project::new();
+        project.made(runs);
+        assert_eq!(project.with("content 2").0, RESTORED);
+        project.refused.borrow_mut().push("2".to_owned());
+        let (end, keys) = project.with("never seen before");
+        assert!(ran_for(&end, &own("key", "2")), "{runs} runs before: {end:?}");
+        let asked = [2].into_iter().chain(10..30).collect::<Vec<usize>>();
+        assert_eq!(
+            keys,
+            if runs == 6 { (0..6).collect() } else { asked },
+            "no file lets one hold, so all in one request"
+        );
+        let End::Ran(Why::Changed { then, now, .. }, _) = end else { panic!("{end:?}") };
+        assert_eq!((then, now), (found_of("yes"), found_of("no")));
+    }
 }
 
 fn found_of(text: &str) -> incremental::message::Answer {

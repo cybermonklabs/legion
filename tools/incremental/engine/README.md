@@ -593,6 +593,7 @@ Where one is another answer now, the engine decides all units once more, and fro
 An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
 Of a unit with several results, the engine asks your plug-in about one first, the newest against which no such look speaks.
 Where that one does not hold, all that your plug-in answers for the next one is asked for anew, and only these looks serve on.
+A unit runs only where none of its results holds, however many it has: of the older ones, your plug-in is asked about those alone that had today's answers to what it `asks` of the unit and against which no look speaks.
 Where a unit read what another one writes and nobody declared that, the two can run in either order, and the result can be out of date as the run ends.
 Then the run ends with one line that says how many such results there are, and of the first three which path to declare and who writes it.
 A host gets all of them in `out_of_date` and can say it in its own way.

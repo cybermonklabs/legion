@@ -9,7 +9,7 @@ mod unchanged;
 
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status_from};
-use incremental::engine::Engine;
+use incremental::engine::{Engine, OwnNames};
 use incremental::foreseen::{Entry, StartPut};
 use incremental::hidden::Key;
 use incremental::message::{
@@ -551,6 +551,10 @@ struct Asked {
     command: Vec<OsString>,
     name: String,
     version: String,
+    /// What the host says of itself in each record that this call writes ([`Maker::by`]).
+    by: BTreeMap<String, String>,
+    /// The names of the host's project, whose results come first ([`Engine::own_first`]).
+    own: OwnNames,
     /// What the host read of the project before, and since when.
     loaded: (Instant, SystemTime, Vec<Question>),
     /// Other stores whose results serve too, and to which nothing is written ([`Store::also_from`]).
@@ -724,8 +728,13 @@ fn whole(
         asks_before_put,
     };
     drop(open);
-    let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
+    let maker = Maker {
+        by: asked.by,
+        ..Maker::default()
+    };
+    let mut engine = Engine::new(world, store, Some(&mut plugin), maker)?;
     engine.take_over(asked.take_over);
+    engine.own_first(asked.own);
     let told = if asked.does_run {
         let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
         let told = |(unit, end): (String, End)| {
@@ -837,9 +846,13 @@ fn whole(
 /// whose answers hold in `store` (`"own"`) and in each store of `keep_from` (`"keep_from"`), each store by itself, as
 /// `{"record": name, "outputs": "in_place" | "put_back"}` or `None`.
 ///
+/// `by` is what the host says of itself in each record that this call writes, and `own` has for each key of that all names of
+/// the host's project, each with its end in milliseconds since 1970 or `None`. The results of the project then come before
+/// those of others on the same store ([`Engine::own_first`]).
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), take_over = None, promised = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), take_over = None, promised = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None, by = BTreeMap::new(), own = BTreeMap::new()))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -869,6 +882,8 @@ fn settle(
     checkouts: Vec<PathBuf>,
     start: Vec<(PathBuf, String, Option<PathBuf>)>,
     stamps: Option<PathBuf>,
+    by: BTreeMap<String, String>,
+    own: OwnNames,
 ) -> PyResult<Py<PyAny>> {
     if does_run && !start.is_empty() {
         return Err(PyValueError::new_err(
@@ -929,6 +944,8 @@ fn settle(
         command,
         name,
         version,
+        by,
+        own,
         loaded,
         keep_from,
         take_over: take_over
@@ -1019,14 +1036,18 @@ fn noted(
 /// The newest record of a good run of this unit, to be carried to another machine ([`Store::packed`]), or `None`: `name` and
 /// `bytes` of its file, the names of the `objects` of its outputs, the name `first` under which it is withdrawn, why it was
 /// `withdrawn` here, and why no record of this store may be used (`off`). The last two are `None` where nothing forbids it.
+/// The keys of the maker's `by` that `without` names do not go along ([`Store::packed_without`]).
 #[pyfunction]
+#[pyo3(signature = (store, unit, without = Vec::new()))]
 fn packed<'py>(
     py: Python<'py>,
     store: PathBuf,
     unit: String,
+    without: Vec<String>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let without: Vec<&str> = without.iter().map(String::as_str).collect();
     let found = py.detach(|| match Store::open_there(&store)? {
-        Some(store) => store.packed(&unit),
+        Some(store) => store.packed_without(&unit, &without),
         None => Ok(None),
     });
     let Some(one) = found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))?
@@ -1061,12 +1082,34 @@ fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(Stri
 /// `newest` is the caller's promise about results, which can be larger than the sixteen a decision reads, and is sixteen
 /// where the caller gives none. `age_s` is of the UNIT: a unit that was used within it keeps its `newest` records, however
 /// old they are.
+///
+/// Where `key` is given, a record whose maker says it in `by` is kept by the promise in `keeps` for its text, as `(newest,
+/// age_s)`, and goes where its text has none ([`Store::collect_by`]). The others are kept by `newest` and `age_s`.
+///
+/// `in_use` names, for a unit, results that the caller still uses, each as outputs by name with their content: the newest
+/// complete record of the unit that has them stays, whatever its age and its text.
 #[pyfunction]
-#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT))]
-fn collect(py: Python, store: PathBuf, age_s: u64, newest: usize) -> PyResult<(usize, usize)> {
+#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = HashMap::new()))]
+fn collect(
+    py: Python,
+    store: PathBuf,
+    age_s: u64,
+    newest: usize,
+    key: Option<String>,
+    keeps: HashMap<String, (usize, u64)>,
+    in_use: store::InUse,
+) -> PyResult<(usize, usize)> {
+    let keeps = key.map(|key| store::Keeps {
+        key,
+        of: keeps
+            .into_iter()
+            .map(|(text, (newest, age_s))| (text, (newest, Duration::from_secs(age_s))))
+            .collect(),
+    });
     let found = py.detach(|| match Store::open_there(&store)? {
         Some(mut store) => {
-            let gone = store.collect(Duration::from_secs(age_s), newest)?;
+            let gone =
+                store.collect_by(Duration::from_secs(age_s), newest, keeps.as_ref(), &in_use)?;
             Ok((gone.records, gone.objects))
         }
         None => Ok((0, 0)),
