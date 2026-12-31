@@ -64,6 +64,8 @@ def plan(packages):
             return ['tools', 'other']
         if dispatch and {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'api', 'other']
+        if dispatch and {PROGRAMS + '/listener', ENVOY + '/loadtest'} <= packages:
+            return ['programs', 'vets', 'other']
         if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'other']
         if plugins and {'', 'scripts', CLIENT, BUS} <= packages:
