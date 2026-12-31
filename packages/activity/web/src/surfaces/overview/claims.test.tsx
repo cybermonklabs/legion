@@ -366,9 +366,16 @@ test("an issue row shows its own open counts, its tree's hours, and folds its me
     ],
     agentMs: 5_400_000,
   };
+  // A complete merged claim, so the row's whole count reads plainly; the "recorded" wording of a
+  // partial claim is checked in issue-coverage.test.tsx.
+  const merged = { ...checkin.claims.merged, state: "complete" as const, detail: null };
   const container = show({
     ...pages.ready,
-    checkin: { ...checkin, doneByIssue: { total: 1, rows: [row], next: null } },
+    checkin: {
+      ...checkin,
+      claims: { ...checkin.claims, merged },
+      doneByIssue: { total: 1, rows: [row], next: null },
+    },
   });
   const node =
     container.querySelector<HTMLElement>(`[data-done-issue="${row.key}"]`) ?? expect.unreachable();
