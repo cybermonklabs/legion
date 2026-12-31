@@ -157,6 +157,10 @@ func TestEngineOutputFailuresHoldNoEngineBytes(t *testing.T) {
 		{"sealed manifest file list is a path", paths, func(p *pipelineFixture, planted string) map[string]string {
 			return map[string]string{"engine-manifest.json": boundaryManifest(p, "12345", `"`+planted+`"`)}
 		}},
+		{"sealed manifest names a member in two cases", paths, func(p *pipelineFixture, planted string) map[string]string {
+			members := `[],"` + planted + `":1,"` + strings.ToUpper(planted) + `":1`
+			return map[string]string{"engine-manifest.json": boundaryManifest(p, "12345", members)}
+		}},
 		{"phase completes without a start", phases, func(p *pipelineFixture, planted string) map[string]string {
 			return map[string]string{"engine-phases": `{"phase":"` + planted + `","wallMs":5}` + "\n"}
 		}},
