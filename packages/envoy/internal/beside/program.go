@@ -102,7 +102,7 @@ func Run(ctx context.Context, s Settings) error {
 			}
 		},
 	})
-	l.hub, err = bus.Dial(programName, s.NATSURLs, os.LookupEnv, append(options,
+	l.hub, err = bus.Dial(programName, s.NATSURLs, environment, append(options,
 		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(s.Log), bus.WithConnectionChanges(l.connection))...)
 	if err != nil {
 		return err
@@ -119,6 +119,15 @@ func Run(ctx context.Context, s Settings) error {
 	agent.link = l
 	close(agent.joined)
 	return <-ended
+}
+
+// environment is the process's own, but bus may reach a server on another machine: in a cluster every
+// pod's server is one, and the program goes only to the one that its caller names.
+func environment(name string) (string, bool) {
+	if name == bus.AllowRemoteEnvVar {
+		return "1", true
+	}
+	return os.LookupEnv(name)
 }
 
 func (s Settings) namesFile(session string) string {
