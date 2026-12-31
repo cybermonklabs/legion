@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -267,6 +268,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		}
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
+	rig.selectTaskPlans()
 	if options.controllerPlan != nil {
 		rig.agents.setPlan(idleRigControllerPod, string(claim.RoleController), *options.controllerPlan)
 	}
@@ -463,13 +465,10 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		}, phase.Implementing); err != nil {
 			return err
 		}
-		if !root {
-			return nil
-		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		if !seed.pull {
+		if !root || !seed.pull {
 			return nil
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -971,6 +970,40 @@ func (r *idleWakeRig) childrenOf(parents map[string]string, parent idleRigIssue)
 		}
 	}
 	return children
+}
+
+// selectTaskPlans holds in Dispatch, for each seeded issue, the plan an owner selected for the phase the rig seeds it
+// in. Since #13801 the daemon gives a phase worker no step from its claim (workflow/catch_up.go claimReady) and starts
+// it only for a task of the issue's selected plan (task_reconcile.go taskgraph.Decide, task_launch.go
+// launchSelectedTask), so each role the seed launches but the architect has its task: its agent is the role, so the
+// task launches the seeded claim (task_launch.go runSelectedTask: claim.AgentToken of the role is claim.NewToken), and
+// its type is the role's type in the deployment, as the daemon's default plan types it (workflow_configuration.go).
+// The daemon still starts the architect from its claim. A parent's plan delegates to each child a task that binds it
+// (child_issue), and the parent's own tasks need those delegations, so no role of the parent works while a child is
+// open.
+func (r *idleWakeRig) selectTaskPlans() {
+	r.t.Helper()
+	roles := r.cfg.Deployment().Roles
+	for _, issue := range r.issues {
+		tasks := []dispatch.WorkflowTask{}
+		needs := []string{}
+		for i, child := range r.childrenOf(r.options.Parents, issue) {
+			id := fmt.Sprintf("child-%d", i+1)
+			needs = append(needs, id)
+			tasks = append(tasks, dispatch.WorkflowTask{ID: id, Role: string(child.role), Type: string(roles[string(child.role)].Type),
+				Needs: []string{}, ChildIssue: child.key, Merges: new(false)})
+		}
+		for _, role := range issue.roles {
+			if role == claim.RoleArchitect {
+				continue
+			}
+			tasks = append(tasks, dispatch.WorkflowTask{ID: string(role), BlockID: string(role), Role: string(role), Agent: string(role),
+				Type: string(roles[string(role)].Type), Needs: slices.Clone(needs), Merges: new(false)})
+		}
+		if len(tasks) > len(needs) {
+			r.board.selectTaskPlan(issue.key, tasks)
+		}
+	}
 }
 
 func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigIssue) {
