@@ -123,9 +123,16 @@ func (f preparedPlacementFixture) binding(t *testing.T) report.Binding {
 
 func (f preparedPlacementFixture) observePull(t *testing.T, repository, head, state string, owner *string, attributed bool) {
 	t.Helper()
+	repositoryID, pullID := apitest.TestPullIDs(apitest.PreparedFixtureRepo, preparedPlacementNumber)
+	f.observePullWithIDs(t, repository, head, state, owner, attributed, repositoryID, pullID)
+}
+
+func (f preparedPlacementFixture) observePullWithIDs(t *testing.T, repository, head, state string, owner *string, attributed bool, repositoryID, pullID int64) {
+	t.Helper()
 	at := time.Now().UTC()
 	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, nil, delivery.PullRequestHead{
 		Repo: apitest.PreparedFixtureRepo, Number: preparedPlacementNumber, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key + ".d",
+		PullRepositoryID: repositoryID, PullRequestID: pullID,
 		BaseRef: "main", State: state, IssueKey: owner, AttributionComplete: attributed, AttributionSource: "branch",
 		VerifiedHeadRepository: repository, EventAt: &at, CheckedAt: &at, URL: "https://github.com/acme/widgets/pull/47",
 	}); err != nil {
@@ -554,6 +561,15 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			worker := f.Worker(t, "session-prepared-identity")
 			binding.Session = worker.Token
 			confirm("attach the session", true)
+			f.observePullWithIDs(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true, 0, 0)
+			confirm("repeat the same binding while the stored pull has no IDs", tc.imported == identity{})
+			savedBinding := binding.BindingID
+			binding.BindingID = uuid.NewString()
+			confirm("refuse a different binding while the stored pull has no IDs", false)
+			binding.BindingID = savedBinding
+
+			f.observePullWithIDs(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true, repositoryID, pullID)
+			confirm("repeat the same binding when the pull has its IDs again", true)
 			store(identity{repositoryID, pullID + 1})
 			confirm("repeat it once the number names another pull", false)
 			store(identity{repositoryID + 1, pullID})
