@@ -161,6 +161,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The replay overlays the previous daemon's `testdb.RandomName` so that it appends each database name it draws to a file that the replay creates for that run, and no line that a test writes adds a name.
   Such a name matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as the whole of a double-quoted identifier.
   Any other difference, such as a port, a time in a line the test writes, or a blank line, refuses.
+  The hook fails, and so does the name's draw, when `LEGION_ROLLBACK_DATABASES` names no file.
+  testdb draws a migrated template's name through `RandomName` before it prints `testdb: migrated template`, so the check prints, for each run, how many names the file holds and how many such lines it read, and refuses as UNKNOWN when the names are fewer than those lines.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.
   For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.

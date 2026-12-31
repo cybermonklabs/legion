@@ -435,12 +435,15 @@ const replayDatabaseHook = "rollback_replay_databases.go"
 
 const replayDatabaseSource = `package testdb
 
-import "os"
+import (
+	"errors"
+	"os"
+)
 
 func rollbackReplayDatabase(name string) error {
 	path := os.Getenv("` + replayDatabases + `")
 	if path == "" {
-		return nil
+		return errors.New("rollback replay: ` + replayDatabases + ` names no file for the database names that testdb draws")
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
@@ -498,6 +501,7 @@ type replayCase struct {
 	unplaced []string
 	crashed  bool
 	clone    bool
+	template int
 	partial  string
 	pending  bool
 	kind     string
@@ -516,6 +520,14 @@ func (suite replaySuite) hasTestFailures() bool {
 		}
 	}
 	return false
+}
+
+func (suite replaySuite) templates() int {
+	count := 0
+	for _, test := range slices.Concat(slices.Collect(maps.Values(suite.cases)), slices.Collect(maps.Values(suite.packages))) {
+		count += test.template
+	}
+	return count
 }
 
 var (
@@ -609,7 +621,11 @@ func (test *replayCase) classify(line, kind string) {
 			return
 		}
 	case kind == "":
-		if replayApplied.MatchString(line) || replayTemplate.MatchString(line) {
+		if replayApplied.MatchString(line) {
+			return
+		}
+		if replayTemplate.MatchString(line) {
+			test.template++
 			return
 		}
 		if test.name == "" && replayTraceSummary.MatchString(line) {
@@ -984,12 +1000,20 @@ func (suite replaySuite) validate(schema string) error {
 			problems = append(problems, fmt.Errorf("UNKNOWN: %s failed outside a named test on the %s schema", pkg, schema))
 		}
 	}
+	if len(suite.databases) < suite.templates() {
+		problems = append(problems, fmt.Errorf("UNKNOWN: the %s", suite.drawn(schema)))
+	}
 	return errors.Join(problems...)
+}
+
+func (suite replaySuite) drawn(schema string) string {
+	return fmt.Sprintf("database hook wrote %d names for %d migrated templates on the %s schema", len(suite.databases), suite.templates(), schema)
 }
 
 func compareReplay(out io.Writer, release string, baseline, migrated replaySuite) error {
 	fmt.Fprintf(out, "%s not covered: asserts no newer migration exists\n", exactCatalogTest)
 	fmt.Fprintf(out, "%s not covered: exact catalog-equivalence assertion\nThe private database is upgraded only through the old catalog, so it lacks candidate columns and migration versions.\n", catalogEquivalenceTest)
+	fmt.Fprintf(out, "The %s\nThe %s\n", baseline.drawn("untouched"), migrated.drawn("candidate-migrated"))
 	var problems []error
 	if err := errors.Join(baseline.validate("untouched"), migrated.validate("candidate-migrated")); err != nil {
 		if len(baseline.cases) == 0 || len(migrated.cases) == 0 {
