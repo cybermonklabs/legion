@@ -13,13 +13,20 @@
 # .dispatch/architecture/dispatch-platform.md names a component, not a subject of this file.
 # A package of no subject that imports subjects is denied by its exact path alone: its
 # subpackages can belong to no subject and import none, and a lower subject may import those.
-# A rule covers its packages' test files too, unless its files list "!$test". The target
-# subject_order_test_files_test loads the packages of such a rule with their tests: name its
-# packages there.
+# The order holds in test files too: a lower subject's test that imports a higher subject runs
+# again at every change of the higher one. Only api/tests and app, whose tests test the whole
+# server, stand above every subject. A pattern that ends in _test.go puts a folder's test files
+# under a rule before its other files comply; shared-tests does so for the folders of no subject.
+# subject_order_test reads the files that ship, and subject_order_test_files_test reads the test
+# files and those under the build tags of the tests.
+# exclusions.rules, at the end, holds the imports of test files that broke the order when test
+# files came under it. Add no entry. A move that renames a file or a package renames it there, and
+# subject_order_test_files_test fails on an entry whose import is gone.
 # A subject's read package, such as asks/rows, stands above platform, access and graphstore and
 # below every other subject, so it has a rule of its own.
 # A subject's routes, such as asks/routes, stand above usecases and below app, so they have a rule of
-# their own too, and the rule of every other subject refuses them.
+# their own too, and the rule of every other subject refuses them. The folder routes, which holds
+# the sign-in and GitHub pages and mounts every subject's routes, stands there with them.
 # list-mode lax: a rule allows what it does not deny, so an allow line is an exception to its
 # deny list rather than a list of the only imports allowed.
 # Beside the order: the wire families import only the standard library and dispatchwire, never
@@ -36,8 +43,6 @@ run:
 linters:
   default: none
   enable: [depguard, revive]
-  exclusions:
-    generated: disable
   settings:
     depguard:
       rules:
@@ -54,8 +59,21 @@ linters:
             - "**/internal/dispatch/store/internal/txsample/**"
             - "**/internal/dispatch/store/storetest/cmd/buildtemplate/**"
             - "**/internal/dispatch/platform/**"
-            - "!$test"
-          deny:
+            - "**/internal/dispatch/asof/**_test.go"
+            - "**/internal/dispatch/dashboard/**_test.go"
+            - "**/internal/dispatch/duty/**_test.go"
+            - "**/internal/dispatch/events/**_test.go"
+            - "**/internal/dispatch/processes/**_test.go"
+            - "**/internal/dispatch/push/**_test.go"
+            - "**/internal/dispatch/readiness/**_test.go"
+            - "**/internal/dispatch/store/**_test.go"
+            - "**/internal/dispatch/texttrees/**_test.go"
+            - "**/internal/dispatch/horizontest/**"
+            - "**/internal/dispatch/startup/**"
+            - "**/internal/dispatch/testlimits/**"
+            - "**/internal/dispatch/xidwindowtest/**"
+            - "!**/internal/dispatch/store/peoplestore/**"
+          deny: &above-platform
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/access$", desc: "platform stands below access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/access/", desc: "platform stands below access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/identity$", desc: "platform stands below access"}
@@ -174,27 +192,29 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "platform may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "platform may not reach a subject through benchtime"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "platform may not reach a subject through cichecks"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "platform may not reach a subject through dashboard"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/decisionread$", desc: "platform may not reach a subject through decisionread"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$", desc: "platform may not reach a subject through deliveryaudit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "platform may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "platform may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "platform may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "platform may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "platform may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "platform may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "platform may not reach a subject through lanerepair"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "platform may not reach a subject through pmdoc/schemanodes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "platform may not reach a subject through privateprojects"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "platform may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "platform may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "platform may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "platform stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "platform stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "platform may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "platform may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "platform may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "platform may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "platform may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "platform may not reach a subject through xidwindowtest"}
+        refs-refstest:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/refs/refstest/**"
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$"
+          deny: *above-platform
         access:
           list-mode: lax
           files:
@@ -202,7 +222,9 @@ linters:
             - "**/internal/dispatch/identity/**"
             - "**/internal/dispatch/auth/**"
             - "**/internal/dispatch/store/peoplestore/**"
-            - "!$test"
+            - "**/internal/dispatch/privateprojects/**_test.go"
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapp$", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapp/", desc: "access stands below github"}
@@ -320,21 +342,17 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "access may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "access may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "access may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "access may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "access may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "access may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "access may not reach a subject through lanerepair"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "access may not reach a subject through pmdoc/schemanodes"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "access may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "access may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "access may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "access may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "access stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "access stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "access may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "access may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "access may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "access may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "access may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "access may not reach a subject through xidwindowtest"}
         github:
           list-mode: lax
           files:
@@ -343,9 +361,10 @@ linters:
             - "**/internal/dispatch/githuboauth/**"
             - "**/internal/dispatch/githubreads/**"
             - "**/internal/dispatch/joblogrefusals/**"
-            - "!$test"
+            - "**/internal/dispatch/githubauthority/**_test.go"
           # architecture/notes is platform's, though it stands in the folder of a subject above.
           allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$"
             - "github.com/sjawhar/envoy/internal/dispatch/architecture/notes$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "github stands below search"}
@@ -451,7 +470,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "github may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "github may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "github may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "github may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "github may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "github may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "github may not reach a subject through lanerepair"}
@@ -459,21 +477,25 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "github may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "github may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "github may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "github may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "github stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "github stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "github may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "github may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "github may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "github may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "github may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "github may not reach a subject through xidwindowtest"}
         search:
           list-mode: lax
           files:
             - "**/internal/dispatch/textversions/filltest/**"
             - "**/internal/dispatch/upkeep/**"
-            - "!$test"
+            - "**/internal/dispatch/embed/**_test.go"
+            - "**/internal/dispatch/embedqueue/**_test.go"
+            - "**/internal/dispatch/hnswfreeze/*_test.go"
+            - "**/internal/dispatch/rerank/**_test.go"
+            - "**/internal/dispatch/textversions/**_test.go"
           # refs, a package of graph, is not denied: search reads its list of window kinds there until
           # that list moves below search.
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore$", desc: "search stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "search stands below graph"}
@@ -568,10 +590,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "search may not reach a subject through dashboard"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/decisionread$", desc: "search may not reach a subject through decisionread"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$", desc: "search may not reach a subject through deliveryaudit"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "search may not reach a subject through embed"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "search may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "search may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "search may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "search may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "search may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "search may not reach a subject through lanerepair"}
@@ -579,18 +598,16 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "search may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "search may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "search may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "search may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "search stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "search stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "search may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "search may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "search may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "search may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "search may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "search may not reach a subject through xidwindowtest"}
         inbox:
           list-mode: lax
           files:
             - "**/internal/dispatch/inbox/threads/**"
-            - "!$test"
+            - "**/internal/dispatch/inbox/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "inbox stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank/", desc: "inbox stands below issues"}
@@ -676,7 +693,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "inbox may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "inbox may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "inbox may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "inbox may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "inbox may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "inbox may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "inbox may not reach a subject through lanerepair"}
@@ -684,18 +700,19 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "inbox may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "inbox may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "inbox may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "inbox may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "inbox stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "inbox stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "inbox may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "inbox may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "inbox may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "inbox may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "inbox may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "inbox may not reach a subject through xidwindowtest"}
         graph:
           list-mode: lax
           files:
             - "**/internal/dispatch/treelocks/**"
-            - "!$test"
+            - "**/internal/dispatch/graphcensus/**_test.go"
+            - "**/internal/dispatch/graphstore/**_test.go"
+            - "**/internal/dispatch/pmdoc/schemanodes/**_test.go"
+            - "**/internal/dispatch/refs/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "graph stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "graph stands below inbox"}
@@ -772,21 +789,17 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "graph may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "graph may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "graph may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "graph may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "graph may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "graph may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "graph may not reach a subject through lanerepair"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "graph may not reach a subject through pmdoc/schemanodes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "graph may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "graph may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "graph may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "graph may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "graph stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "graph stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "graph may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "graph may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "graph may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "graph may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "graph may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "graph may not reach a subject through xidwindowtest"}
         issues:
           list-mode: lax
           files:
@@ -794,7 +807,7 @@ linters:
             - "**/internal/dispatch/deliveryrank/**"
             - "**/internal/dispatch/issues/**"
             - "**/internal/dispatch/prioritystore/**"
-            - "!$test"
+            - "**/internal/dispatch/issuetree/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks$", desc: "issues stands below asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/", desc: "issues stands below asks"}
@@ -876,21 +889,17 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "issues may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "issues may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "issues may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "issues may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "issues may not reach a subject through issuerecords"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "issues may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "issues may not reach a subject through lanerepair"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "issues may not reach a subject through pmdoc/schemanodes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "issues may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "issues may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "issues may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "issues may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "issues stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "issues stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "issues may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "issues may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "issues may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "issues may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "issues may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "issues may not reach a subject through xidwindowtest"}
         asks:
           list-mode: lax
           files:
@@ -978,20 +987,17 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "asks may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "asks may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "asks may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "asks may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "asks may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "asks may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "asks may not reach a subject through lanerepair"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "asks may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "asks may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "asks may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "asks may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "asks stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "asks stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "asks may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "asks may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "asks may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "asks may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "asks may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "asks may not reach a subject through xidwindowtest"}
         asks-rows:
           list-mode: lax
           files:
@@ -1104,7 +1110,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "asks/rows may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "asks/rows may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "asks/rows may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "asks/rows may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "asks/rows may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "asks/rows may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "asks/rows may not reach a subject through lanerepair"}
@@ -1112,13 +1117,11 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "asks/rows may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "asks/rows may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "asks/rows may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "asks/rows may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "asks/rows stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "asks/rows stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "asks/rows may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "asks/rows may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "asks/rows may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "asks/rows may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "asks/rows may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "asks/rows may not reach a subject through xidwindowtest"}
         asks-routes:
           list-mode: lax
           files:
@@ -1151,7 +1154,9 @@ linters:
           files:
             - "**/internal/dispatch/outbox/**"
             - "**/internal/dispatch/sessionanswers/**"
-            - "!$test"
+            - "**/internal/dispatch/answerswindow/**_test.go"
+            - "**/internal/dispatch/deliveryaudit/**_test.go"
+            - "**/internal/dispatch/telemetry/telemetrytest/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/docs$", desc: "conversations stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/docs/", desc: "conversations stands below documents"}
@@ -1200,7 +1205,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "conversations stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "conversations stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "conversations may not reach a subject through accesslog"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "conversations may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "conversations may not reach a subject through api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "conversations may not reach a subject through api/access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "conversations may not reach a subject through api/allroutes"}
@@ -1225,11 +1229,9 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "conversations may not reach a subject through cichecks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "conversations may not reach a subject through dashboard"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/decisionread$", desc: "conversations may not reach a subject through decisionread"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$", desc: "conversations may not reach a subject through deliveryaudit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "conversations may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "conversations may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "conversations may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "conversations may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "conversations may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "conversations may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "conversations may not reach a subject through lanerepair"}
@@ -1237,19 +1239,17 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "conversations may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "conversations may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "conversations may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "conversations may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "conversations stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "conversations stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "conversations may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "conversations may not reach a subject through startup"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "conversations may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "conversations may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "conversations may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "conversations may not reach a subject through xidwindowtest"}
         documents:
           list-mode: lax
           files:
             - "**/internal/dispatch/docs/**"
             - "**/internal/dispatch/files/**"
-            - "!$test"
+            - "**/internal/dispatch/decisionread/**_test.go"
+            - "**/internal/dispatch/reviewer/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "documents stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "documents stands below legion"}
@@ -1321,27 +1321,106 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "documents may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "documents may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "documents may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "documents may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "documents may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "documents may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "documents may not reach a subject through lanerepair"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "documents may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "documents may not reach a subject through readiness"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "documents may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "documents may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "documents stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "documents stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "documents may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "documents may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "documents may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "documents may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "documents may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "documents may not reach a subject through xidwindowtest"}
+        legion:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/issuerecords/**_test.go"
+            - "**/internal/dispatch/legion/**_test.go"
+            - "**/internal/dispatch/legionfacts/**_test.go"
+            - "**/internal/dispatch/podview/**_test.go"
+            - "**/internal/dispatch/workflowstore/**_test.go"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply$", desc: "legion stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "legion stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "legion stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "legion stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "legion stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "legion stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow/", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot$", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "legion stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "legion stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "legion stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "legion stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "legion stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "legion stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "legion stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "legion stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "legion stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "legion stands below asks/routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes/", desc: "legion stands below asks/routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "legion stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "legion stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "legion may not reach a subject through answerswindow"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "legion may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "legion may not reach a subject through api/access"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/allroutes$", desc: "legion may not reach a subject through api/allroutes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "legion may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "legion may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "legion may not reach a subject through api/checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "legion may not reach a subject through api/conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "legion may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "legion may not reach a subject through api/delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "legion may not reach a subject through api/documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "legion may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "legion may not reach a subject through api/going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "legion may not reach a subject through api/graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "legion may not reach a subject through api/inbox"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "legion may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "legion may not reach a subject through api/legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "legion may not reach a subject through api/platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "legion may not reach a subject through api/search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "legion may not reach a subject through api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "legion may not reach a subject through apptest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "legion may not reach a subject through benchtime"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "legion may not reach a subject through cichecks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "legion may not reach a subject through dashboard"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$", desc: "legion may not reach a subject through deliveryaudit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "legion may not reach a subject through embed"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "legion may not reach a subject through hnswfreeze"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "legion may not reach a subject through hnswfreeze/freezetest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "legion may not reach a subject through issuetree"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "legion may not reach a subject through lanerepair"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "legion may not reach a subject through privateprojects"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "legion may not reach a subject through readiness"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "legion may not reach a subject through reviewer"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "legion stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "legion stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "legion may not reach a subject through specgraph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "legion may not reach a subject through telemetry/telemetrytest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "legion may not reach a subject through texttreefill"}
         checks:
           list-mode: lax
           files:
             - "**/internal/dispatch/checkapply/**"
             - "**/internal/dispatch/specresults/**"
             - "**/internal/dispatch/architecture/**"
-            - "!$test"
+            - "**/internal/dispatch/cichecks/**_test.go"
+            - "**/internal/dispatch/specgraph/**_test.go"
+            - "**/internal/dispatch/specreport/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "checks stands below delivery"}
@@ -1399,7 +1478,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "checks may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "checks may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "checks may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "checks may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "checks may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "checks may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "checks may not reach a subject through lanerepair"}
@@ -1407,12 +1485,10 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "checks may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "checks may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "checks may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "checks may not reach a subject through routes"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "checks may not reach a subject through startup"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "checks stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "checks stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "checks may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "checks may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "checks may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "checks may not reach a subject through xidwindowtest"}
         delivery:
           list-mode: lax
           files:
@@ -1424,7 +1500,7 @@ linters:
             - "**/internal/dispatch/prclose/**"
             - "**/internal/dispatch/redeliver/**"
             - "**/internal/dispatch/brokertokens/**"
-            - "!$test"
+            - "**/internal/dispatch/lanerepair/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "delivery stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "delivery stands below going"}
@@ -1466,26 +1542,22 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "delivery may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "delivery may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "delivery may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "delivery may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "delivery may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "delivery may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "delivery may not reach a subject through pmdoc/schemanodes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "delivery may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "delivery may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "delivery may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "delivery may not reach a subject through routes"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "delivery may not reach a subject through startup"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "delivery stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "delivery stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "delivery may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "delivery may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "delivery may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "delivery may not reach a subject through xidwindowtest"}
         going:
           list-mode: lax
           files:
             - "**/internal/dispatch/goingrun/**"
             - "**/internal/dispatch/goingplan/**"
             - "**/internal/dispatch/changeplan/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "going stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "going stands below usecases"}
@@ -1523,7 +1595,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "going may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "going may not reach a subject through hnswfreeze"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "going may not reach a subject through hnswfreeze/freezetest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "going may not reach a subject through horizontest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "going may not reach a subject through issuerecords"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "going may not reach a subject through issuetree"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "going may not reach a subject through lanerepair"}
@@ -1531,21 +1602,21 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "going may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "going may not reach a subject through readiness"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "going may not reach a subject through reviewer"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "going may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "going stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "going stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "going may not reach a subject through specgraph"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "going may not reach a subject through startup"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "going may not reach a subject through telemetry/telemetrytest"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "going may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "going may not reach a subject through texttreefill"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "going may not reach a subject through xidwindowtest"}
         usecases:
           list-mode: lax
           files:
             - "**/internal/dispatch/usecases/**"
-            - "!$test"
+            - "**/internal/dispatch/texttreefill/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "usecases stands below asks/routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes/", desc: "usecases stands below asks/routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "usecases stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "usecases stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "usecases stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "usecases stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "usecases stands below api"}
@@ -1567,11 +1638,17 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "usecases may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "usecases may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "usecases may not reach a subject through api/usecases"}
+        routes:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/routes/**"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "routes stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "routes stands below app"}
         api-platform:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/platform/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/platform stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "api/platform stands below api/access"}
@@ -1604,7 +1681,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/access/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/access stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "api/access stands below api/github"}
@@ -1635,7 +1711,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/github/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/github stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "api/github stands below api/search"}
@@ -1664,7 +1739,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/search/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/search stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "api/search stands below api/graph"}
@@ -1691,7 +1765,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/graph/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/graph stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/graph stands below api/inbox"}
@@ -1716,7 +1789,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/inbox/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/inbox stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/inbox stands below api/issues"}
@@ -1739,7 +1811,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/issues/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/issues stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "api/issues stands below api/conversations"}
@@ -1760,7 +1831,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/conversations/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/conversations stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "api/conversations stands below api/documents"}
@@ -1779,7 +1849,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/documents/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/documents stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/documents stands below api/legion"}
@@ -1796,7 +1865,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/legion/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/legion stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/legion stands below api/checks"}
@@ -1811,7 +1879,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/checks/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/checks stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/checks stands below api/delivery"}
@@ -1824,7 +1891,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/delivery/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/delivery stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/delivery stands below api/going"}
@@ -1835,7 +1901,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/going/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/going stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/going stands below api/usecases"}
@@ -1844,14 +1909,54 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/api/usecases/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/usecases stands below api"}
         shared:
           list-mode: lax
           files:
             - "**/internal/dispatch/**"
-            - "!$test"
+            - "!**/internal/dispatch/answerswindow/**_test.go"
+            - "!**/internal/dispatch/asof/**_test.go"
+            - "!**/internal/dispatch/cichecks/**_test.go"
+            - "!**/internal/dispatch/dashboard/**_test.go"
+            - "!**/internal/dispatch/decisionread/**_test.go"
+            - "!**/internal/dispatch/deliveryaudit/**_test.go"
+            - "!**/internal/dispatch/duty/**_test.go"
+            - "!**/internal/dispatch/embed/**_test.go"
+            - "!**/internal/dispatch/embedqueue/**_test.go"
+            - "!**/internal/dispatch/events/**_test.go"
+            - "!**/internal/dispatch/githubauthority/**_test.go"
+            - "!**/internal/dispatch/graphcensus/**_test.go"
+            - "!**/internal/dispatch/graphstore/**_test.go"
+            - "!**/internal/dispatch/hnswfreeze/*_test.go"
+            - "!**/internal/dispatch/inbox/**_test.go"
+            - "!**/internal/dispatch/issuerecords/**_test.go"
+            - "!**/internal/dispatch/issuetree/**_test.go"
+            - "!**/internal/dispatch/lanerepair/**_test.go"
+            - "!**/internal/dispatch/legion/**_test.go"
+            - "!**/internal/dispatch/legionfacts/**_test.go"
+            - "!**/internal/dispatch/pmdoc/schemanodes/**_test.go"
+            - "!**/internal/dispatch/podview/**_test.go"
+            - "!**/internal/dispatch/privateprojects/**_test.go"
+            - "!**/internal/dispatch/processes/**_test.go"
+            - "!**/internal/dispatch/push/**_test.go"
+            - "!**/internal/dispatch/readiness/**_test.go"
+            - "!**/internal/dispatch/refs/**_test.go"
+            - "!**/internal/dispatch/rerank/**_test.go"
+            - "!**/internal/dispatch/reviewer/**_test.go"
+            - "!**/internal/dispatch/specgraph/**_test.go"
+            - "!**/internal/dispatch/specreport/**_test.go"
+            - "!**/internal/dispatch/store/**_test.go"
+            - "!**/internal/dispatch/telemetry/telemetrytest/**_test.go"
+            - "!**/internal/dispatch/texttreefill/**_test.go"
+            - "!**/internal/dispatch/texttrees/**_test.go"
+            - "!**/internal/dispatch/textversions/**_test.go"
+            - "!**/internal/dispatch/workflowstore/**_test.go"
+            - "!**/internal/dispatch/api/tests/**_test.go"
+            - "!**/internal/dispatch/horizontest/**"
+            - "!**/internal/dispatch/startup/**"
+            - "!**/internal/dispatch/testlimits/**"
+            - "!**/internal/dispatch/xidwindowtest/**"
             - "!**/internal/dispatch/api/indexretirement/**"
             - "!**/internal/dispatch/store/cmd/classcorpus/**"
             - "!**/internal/dispatch/store/cmd/sqlfunctions/**"
@@ -1898,6 +2003,7 @@ linters:
             - "!**/internal/dispatch/goingplan/**"
             - "!**/internal/dispatch/changeplan/**"
             - "!**/internal/dispatch/usecases/**"
+            - "!**/internal/dispatch/routes/**"
             - "!**/internal/dispatch/app/**"
             - "!**/internal/dispatch/accesslog/*.go"
             - "!**/internal/dispatch/answerswindow/*.go"
@@ -1937,7 +2043,6 @@ linters:
             - "!**/internal/dispatch/graphstore/graphseedtest/*.go"
             - "!**/internal/dispatch/hnswfreeze/*.go"
             - "!**/internal/dispatch/hnswfreeze/freezetest/*.go"
-            - "!**/internal/dispatch/horizontest/*.go"
             - "!**/internal/dispatch/inbox/*.go"
             - "!**/internal/dispatch/inbox/inboxsql/*.go"
             - "!**/internal/dispatch/issuerecords/*.go"
@@ -1961,9 +2066,7 @@ linters:
             - "!**/internal/dispatch/refs/*.go"
             - "!**/internal/dispatch/refs/refstest/*.go"
             - "!**/internal/dispatch/reviewer/*.go"
-            - "!**/internal/dispatch/routes/*.go"
             - "!**/internal/dispatch/specgraph/*.go"
-            - "!**/internal/dispatch/startup/*.go"
             - "!**/internal/dispatch/store/*.go"
             - "!**/internal/dispatch/store/accessrule/*.go"
             - "!**/internal/dispatch/store/cmd/baseline/*.go"
@@ -1975,18 +2078,24 @@ linters:
             - "!**/internal/dispatch/store/storetest/hubtest/*.go"
             - "!**/internal/dispatch/store/storetest/lockstep/*.go"
             - "!**/internal/dispatch/telemetry/telemetrytest/*.go"
-            - "!**/internal/dispatch/testlimits/*.go"
             - "!**/internal/dispatch/texttreefill/*.go"
             - "!**/internal/dispatch/texttrees/*.go"
             - "!**/internal/dispatch/textversions/*.go"
             - "!**/internal/dispatch/textversions/filltest/*.go"
             - "!**/internal/dispatch/textversions/textversionstest/*.go"
             - "!**/internal/dispatch/workflowstore/*.go"
-            - "!**/internal/dispatch/xidwindowtest/*.go"
           # store/sqlstate stands in store's folder and imports nothing of Dispatch.
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/store/sqlstate$"
-          deny:
+          deny: &every-subject
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "a package of no subject stands below platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest/", desc: "a package of no subject stands below platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "a package of no subject stands below platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup/", desc: "a package of no subject stands below platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "a package of no subject stands below platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits/", desc: "a package of no subject stands below platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "a package of no subject stands below platform"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest/", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/events$", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/events/", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/push$", desc: "a package of no subject stands below platform"}
@@ -2093,8 +2202,23 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "a package of no subject stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "a package of no subject stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "a package of no subject stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "a package of no subject stands below routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "a package of no subject stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "a package of no subject stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "a package of no subject stands below app"}
+        shared-tests:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/accesslog/*_test.go"
+            - "**/internal/dispatch/api/*_test.go"
+            - "**/internal/dispatch/api/allroutes/*_test.go"
+            - "**/internal/dispatch/api/apitest/*_test.go"
+            - "**/internal/dispatch/api/apitest/testserver/*_test.go"
+            - "**/internal/dispatch/api/core/*_test.go"
+            - "**/internal/dispatch/apptest/*_test.go"
+            - "**/internal/dispatch/benchtime/*_test.go"
+            - "**/internal/dispatch/hnswfreeze/freezetest/*_test.go"
+          deny: *every-subject
         wire:
           list-mode: strict
           files:
@@ -2131,7 +2255,6 @@ linters:
             - "**/dispatchwire/events/projects.go"
             - "**/dispatchwire/search/**"
             - "**/dispatchwire/events/search.go"
-            - "!$test"
           allow:
             - "$gostd"
             - "github.com/sjawhar/envoy/dispatchwire$"
@@ -2183,7 +2306,6 @@ linters:
             - "!**/dispatchwire/events/projects.go"
             - "!**/dispatchwire/events/search.go"
             - "!**/internal/dispatch/pmdoc/schemanodes/**"
-            - "!$test"
           deny:
             - {pkg: "github.com/jackc/pgx/", desc: "lib imports no pgx"}
             - {pkg: "net/http$", desc: "lib imports no net/http"}
@@ -2227,6 +2349,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/retry$"
             - "github.com/sjawhar/envoy/internal/dispatch/roles$"
             - "github.com/sjawhar/envoy/internal/dispatch/subjectnames$"
+            - "github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest$"
             - "github.com/sjawhar/envoy/internal/dispatch/text$"
             - "github.com/sjawhar/envoy/internal/dispatch/text/fencecases$"
             - "github.com/sjawhar/envoy/internal/dispatch/text/mentions$"
@@ -2277,12 +2400,13 @@ linters:
             - "!**/dispatchwire/events/projects.go"
             - "!**/dispatchwire/events/search.go"
             - "!**/internal/dispatch/pmdoc/schemanodes/**"
-            - "!$test"
           allow:
             - "github.com/sjawhar/envoy/attributiontext$"
             - "github.com/sjawhar/envoy/clock$"
+            - "github.com/sjawhar/envoy/clock/clocktest$"
             - "github.com/sjawhar/envoy/dispatchbody/lineending$"
             - "github.com/sjawhar/envoy/dispatchwire/report$"
+            - "github.com/sjawhar/envoy/internal/alonetest$"
             - "github.com/sjawhar/envoy/internal/contracts$"
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
@@ -2305,22 +2429,27 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/retry$"
             - "github.com/sjawhar/envoy/internal/dispatch/roles$"
             - "github.com/sjawhar/envoy/internal/dispatch/subjectnames$"
+            - "github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest$"
             - "github.com/sjawhar/envoy/internal/dispatch/text$"
             - "github.com/sjawhar/envoy/internal/dispatch/text/fencecases$"
             - "github.com/sjawhar/envoy/internal/dispatch/text/mentions$"
             - "github.com/sjawhar/envoy/internal/dispatch/text/nuljson$"
             - "github.com/sjawhar/envoy/internal/dispatch/text/units16cases$"
             - "github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$"
+            - "github.com/sjawhar/envoy/internal/logtest$"
             - "github.com/sjawhar/envoy/internal/prtext$"
+            - "github.com/sjawhar/envoy/internal/stacktest$"
+            - "github.com/sjawhar/envoy/internal/testcleanup$"
+            - "github.com/sjawhar/envoy/internal/testwait$"
             - "github.com/sjawhar/envoy/internal/weborigin$"
             - "github.com/sjawhar/envoy/listenerwire/native$"
+            - "github.com/sjawhar/envoy/testcheckout$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/", desc: "lib imports from the Envoy module only its own packages and what lib's note depends on outside Dispatch"}
         independent-evaluation:
           list-mode: lax
           files:
             - "**/internal/dispatch/evals/independent/**"
-            - "!$test"
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/evals/independent$"
           deny:
@@ -2340,6 +2469,183 @@ linters:
             - '~/packages/envoy/(fixtureenv|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|wirecheck))/'
             - '~/packages/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed)/'
             - '~/packages/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)/'
+  exclusions:
+    generated: disable
+    rules:
+      - {linters: [depguard], path: "internal/dispatch/access/item_clauses_project_rule_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
+      - {linters: [depguard], path: "internal/dispatch/access/item_clauses_project_rule_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest' is"}
+      - {linters: [depguard], path: "internal/dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubapp' is"}
+      - {linters: [depguard], path: "internal/dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit' is"}
+      - {linters: [depguard], path: "internal/dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
+      - {linters: [depguard], path: "internal/dispatch/accesslog/shares_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/api/core/event_trees_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/texttrees' is"}
+      - {linters: [depguard], path: "internal/dispatch/api/core/legion_wait_copies_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/legion' is"}
+      - {linters: [depguard], path: "internal/dispatch/api/core/session_use_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "internal/dispatch/api/core/write_recipients_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "internal/dispatch/apirefusal/logfields_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubapp' is"}
+      - {linters: [depguard], path: "internal/dispatch/architecture/importer_content_failure_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/architecture/importer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/architecture/push_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/architecture/ticker_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/asof/shadows_seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
+      - {linters: [depguard], path: "internal/dispatch/asof/shadows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
+      - {linters: [depguard], path: "internal/dispatch/asof/shadows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
+      - {linters: [depguard], path: "internal/dispatch/auth/forwarded_address_context_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
+      - {linters: [depguard], path: "internal/dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/events' is"}
+      - {linters: [depguard], path: "internal/dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "internal/dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "internal/dispatch/dashboard/dashboard_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/routes' is"}
+      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/identity' is"}
+      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/routes' is"}
+      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
+      - {linters: [depguard], path: "internal/dispatch/deliveryaudit/deliveryaudit_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/deliveryaudit/deliveryaudit_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/deliveryrank/integration/writers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/deliveryrank/integration/writers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/duty/repair_waits_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/architecture' is"}
+      - {linters: [depguard], path: "internal/dispatch/duty/repair_waits_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/embedqueue/coverage_foreign_rows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/embedqueue/coverage_rows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/census_decisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/asks' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/census_roles_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/outbox' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/dangling_citations_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/asks' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/imported_ask_drives_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/imported_ask_drives_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs/docspeer' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/imported_ask_drives_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs/docstest' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/imported_ask_drives_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/imported_drives_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/issue_resolved_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_deploy_stops_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_lock_order_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/sizing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/outbox' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/store_drives_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/goingrun' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/writers_rig_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/writers_rig_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/graphcensus/writers_rig_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/outbox' is"}
+      - {linters: [depguard], path: "internal/dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/issuelist/issuelist_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "internal/dispatch/legion/intake_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legion/legionbench/change_lock_holds_farm_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legion/metrics/closing_property_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
+      - {linters: [depguard], path: "internal/dispatch/legion/metrics/compute_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
+      - {linters: [depguard], path: "internal/dispatch/legion/metrics/fixtures_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
+      - {linters: [depguard], path: "internal/dispatch/legion/metrics/folds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
+      - {linters: [depguard], path: "internal/dispatch/legion/metrics/golden_folds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
+      - {linters: [depguard], path: "internal/dispatch/legion/metrics/projection_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
+      - {linters: [depguard], path: "internal/dispatch/legion/whole_read_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/catch_up_prune_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/changes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/consumer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/kept_farm_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/later_page_loss_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/measurement_farm_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/measurement_farm_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/pass_reads_bound_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/pruned_cursor_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/roll_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/scope_plan_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/settled_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/legionfacts/touched_scope_farm_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/mergebot/bot_scope_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
+      - {linters: [depguard], path: "internal/dispatch/mergebot/bot_scope_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/mergebot/staging_gate_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
+      - {linters: [depguard], path: "internal/dispatch/mergebot/staging_gate_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/mergebot/tells_issue_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
+      - {linters: [depguard], path: "internal/dispatch/mergebot/tells_issue_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/mergewindow/running_holder_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
+      - {linters: [depguard], path: "internal/dispatch/mergewindow/running_holder_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/modelpace/modelpace_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/modeltest' is"}
+      - {linters: [depguard], path: "internal/dispatch/modelpace/modelpace_test.go$", text: "import 'net/http' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/answer_parties_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/answer_parties_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_copy_decision_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_expiry_boundary_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_rig_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_rig_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_side_by_side_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/release1_race_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/role_service_ends_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/role_undelivered_notes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/role_undelivered_notes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/step_recorded_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/step_recorded_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
+      - {linters: [depguard], path: "internal/dispatch/outbox/store_tuples_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes' is"}
+      - {linters: [depguard], path: "internal/dispatch/processes/processes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/platform' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs/docstest' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/identity' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/routes' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/platform' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
+      - {linters: [depguard], path: "internal/dispatch/readiness/readiness_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphcensus' is"}
+      - {linters: [depguard], path: "internal/dispatch/refs/excerpt_statement_plans_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/refs/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/sessionanswers/answers_by_destination_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/sessionanswers/changes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/sessionanswers/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "internal/dispatch/startup/delivery_rank_cutover_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
+      - {linters: [depguard], path: "internal/dispatch/startup/delivery_rank_cutover_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/issues' is"}
+      - {linters: [depguard], path: "internal/dispatch/startup/started_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/embeddings_pending_since_migration_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/embed' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/github_authority_events_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubauthority' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/github_connection_refresh_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/github_connection_refresh_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/github_link_flow_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/github_link_flow_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_owner_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubauthority' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubauthority' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/github_token_seal_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/access' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubreads' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/listener_triggers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/lock_waits_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/moved_helpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/pool_one_trip_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/qualified_need_reader_floor_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/question_map_revisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/question_map_revisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/request_time_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/search_items_file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/access' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
+      - {linters: [depguard], path: "internal/dispatch/subjectnames/subjectnames_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "internal/dispatch/upkeep/counts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/upkeep/counts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/architecture' is"}
+      - {linters: [depguard], path: "internal/dispatch/upkeep/coverage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/upkeep/legion_outage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/upkeep/legion_outage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/upkeep/mixed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/apitest' is"}
+      - {linters: [depguard], path: "internal/dispatch/upkeep/mixed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/upkeep/testhelpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/upkeep/testhelpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/versions/pass_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/versions/pass_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "internal/dispatch/versions/pass_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "internal/dispatch/versions/repack_check_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "internal/dispatch/versions/repack_check_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "internal/dispatch/versions/text_runs_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "internal/dispatch/versions/text_runs_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "internal/dispatch/versions/versions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "internal/dispatch/versions/versions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "internal/dispatch/workflowstore/review_checks_snapshot_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/cievents' is"}
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
