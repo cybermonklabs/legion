@@ -15,7 +15,7 @@ use incremental::plugin::{Event, Plugin, Program, ReadInRun};
 use incremental::store::{LOOKED_AT, Maker, Record, Store, Withdrawal};
 use incremental::world::{Known, Moment, ReadOnce, Since, Stamp, Stamps, World, digest};
 use serde_json::{Value, json};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs;
@@ -593,6 +593,58 @@ fn a_look_taken_while_a_unit_ran_is_no_word_for_a_unit_decided_after_it_ended() 
     while engine.event(None).unwrap().is_some() {}
     let r = engine.hold(&[needs("r", &["w"])]).unwrap();
     assert!(matches!(r[..], [Verdict::Run(_)]), "r read 1, and shared is from w now: {r:?}");
+}
+
+/// One request asks for `a` and `b` while `w` runs, and `w` writes the file once both are answered. The engine looks at that file for
+/// the first time after that. What is kept of an answer says what it rests on: it may not say what `w` wrote, since neither answer is
+/// of that. So both are asked about again, in this decision or in the next run, and run.
+#[test]
+fn what_a_unit_wrote_while_two_were_asked_about_is_in_the_kept_answer_of_neither() {
+    let scratch = Scratch::new();
+    [("src", "1"), ("name", "one"), ("one", "1"), ("two", "1")]
+        .iter()
+        .for_each(|(file, text)| scratch.write(file, text));
+    let (writes, given) = (Cell::new(false), RefCell::new(Vec::new()));
+    // The answer is what the file holds that `name` names.
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(kind, of) if kind == "named" => {
+            let name = scratch.read("name");
+            let text = scratch.read(&name);
+            given.borrow_mut().push((of.clone(), name.clone(), text.clone()));
+            if of == "b" && writes.replace(false) {
+                scratch.write(&name, "2");
+            }
+            layer(&text, &[file("name"), file(&name)])
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let text = || Answer::Found(scratch.read(&scratch.read("name")));
+        done(name, vec![if name == "w" { Asked::Alone(file("src")) } else { Asked::Got(own("named", name), text()) }])
+    };
+    let mut plugin = Closures::new(vec![unit("w"), unit("a"), unit("b")], answer, run);
+    scratch.drive(&mut plugin);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| matches!(end, End::Kept(_))), "{ends:?}");
+    scratch.write("src", "2");
+    scratch.write("name", "two");
+    later();
+    given.borrow_mut().clear();
+    writes.set(true);
+    {
+        let mut engine = scratch.engine(&mut plugin);
+        engine.share_looks();
+        assert!(matches!(engine.hold(&[unit("w")]).unwrap()[..], [Verdict::Run(_)]));
+        engine.start(vec![("w".to_owned(), Why::NoRecord)]).unwrap();
+        let both = engine.hold(&[unit("a"), unit("b")]).unwrap();
+        let of = |name: &str| (name.to_owned(), "two".to_owned(), "1".to_owned());
+        assert_eq!(given.borrow()[..2], [of("a"), of("b")], "UNKNOWN: they were not asked about before `w` wrote");
+        assert_eq!(scratch.read("two"), "2", "UNKNOWN: nothing changed while they were asked about");
+        assert!(matches!(both[..], [Verdict::Run(_), Verdict::Run(_)]), "`two` holds 2 now: {both:?}");
+        while engine.event(None).unwrap().is_some() {}
+    }
+    let ends = scratch.drive(&mut plugin);
+    assert!(["a", "b"].iter().all(|name| matches!(ends[*name], End::Ran(..))), "`two` holds 2 now: {ends:?}");
 }
 
 /// Contract draft 29, condition 1: an output that the engine puts back ends what was looked at before. `p`'s output is
