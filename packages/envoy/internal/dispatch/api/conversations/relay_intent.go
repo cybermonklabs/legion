@@ -799,7 +799,7 @@ func intentClaimHeldHere(intentParam string) string {
 func pendingIntentHoldsClaim(attemptTable, intentParam string) string {
 	return `exists (
 		select 1 from delivery_intents i
-		where i.id = ` + intentParam + ` and i.state = 'pending' and i.claimed_at = ` + attemptTable + `.claimed_at
+		where i.id = ` + intentParam + ` and i.state = 'pending' and ` + attemptTable + `.claimed_at is not distinct from ` + attemptTable + `.claimed_at
 	)`
 }
 

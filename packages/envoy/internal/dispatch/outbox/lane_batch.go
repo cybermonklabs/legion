@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -34,7 +36,7 @@ func (d Deps) laneWindow() int {
 // copy the stream has not committed yet, where a single publish answers that the message is still in
 // process.
 func (s *chainSend) batchable() bool {
-	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" &&
+	return s.dest.forward == nil && s.dest.intent == nil && (s.dest.postIntentComment == "" || s.intentDecided) &&
 		(s.after == nil || s.after.passed()) && !s.event.mayBeSent
 }
 
@@ -150,6 +152,7 @@ func (c *chain) stopRun() {
 		end++
 	}
 	c.alone = max(c.alone, end)
+	slices.SortStableFunc(c.sends[c.next:end], func(a, b *chainSend) int { return strings.Compare(a.dest.subject, b.dest.subject) })
 }
 
 func (d Deps) countWindow(outcome bus.BatchOutcome) {

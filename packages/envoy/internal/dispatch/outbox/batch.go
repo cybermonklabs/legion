@@ -485,13 +485,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 			return
 		}
-		if issued, outcome := issueRun(ctx, deps, sender, c, window); issued {
-			if outcome != nil {
-				outcomes = append(outcomes, outcome)
-			}
-			inflight = append(inflight, c)
-			return
-		}
 		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
 		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
@@ -514,6 +507,13 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				inflight = append(inflight, c)
 				return
 			}
+		}
+		if issued, outcome := issueRun(ctx, deps, sender, c, window); issued {
+			if outcome != nil {
+				outcomes = append(outcomes, outcome)
+			}
+			inflight = append(inflight, c)
+			return
 		}
 		routed := routedEnvelope(send)
 		switch forward := send.dest.forward; {

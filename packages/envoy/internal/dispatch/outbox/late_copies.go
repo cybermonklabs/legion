@@ -80,6 +80,9 @@ func (l *lateCopies) record(ctx context.Context) error {
 	}
 	settled, err := l.nameSessions(ctx, kept)
 	if err != nil {
+		l.mu.Lock()
+		clear(l.kept)
+		l.mu.Unlock()
 		return err
 	}
 	l.mu.Lock()
