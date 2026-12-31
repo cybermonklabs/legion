@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/sjawhar/legion/daemon/internal/codexbridge"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -208,7 +210,45 @@ while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
 }
 
 func TestCodexBridgeStartupRefusalReachesStderrWithoutItsCredentials(t *testing.T) {
-	// Not parallel: it changes the working directory and the environment of the whole process.
+	// Not parallel: refusedCodexStartup changes the working directory and the environment of the whole process.
+	const secret = "fixture-planted-secret"
+	got := refusedCodexStartup(t, "clone https://agent:"+secret+"@github.com/o/r.git failed")
+	want := `legion codex-bridge: Codex initialize refused with error code -32603: "clone https://` + redact.URLWithCredentials + `/o/r.git failed"` + "\n"
+	if !strings.Contains(got, want) || strings.Contains(got, secret) {
+		t.Fatalf("the bridge's error output holds %q, want the line %q and not the planted credential", got, want)
+	}
+}
+
+func TestCodexBridgeCutsALongStartupRefusalAndKeepsItRedacted(t *testing.T) {
+	// Not parallel: refusedCodexStartup changes the working directory and the environment of the whole process.
+	credential := strings.Repeat("planted-credential-", codexbridge.MaxRefusalMessageBytes/16)
+	head := "clone https://" + redact.URLWithCredentials + "/o/r.git failed, then"
+	tail := "and clone https://" + redact.URLWithCredentials + "/o/s.git failed at the end"
+	message := "clone https://agent:" + credential + "@github.com/o/r.git failed, then" +
+		strings.Repeat(" the retry failed,", codexbridge.MaxRefusalMessageBytes/8) +
+		" and clone https://agent:" + credential + "@github.com/o/s.git failed at the end"
+	got := refusedCodexStartup(t, message)
+	if strings.Contains(got, "planted") || strings.Contains(got, "agent:") {
+		t.Fatalf("the bridge's error output holds a part of a planted credential: %q", got)
+	}
+	const prefix = "legion codex-bridge: Codex initialize refused with error code -32603: "
+	var shown string
+	for line := range strings.Lines(got) {
+		if quoted, ok := strings.CutPrefix(line, prefix); ok {
+			var err error
+			if shown, err = strconv.Unquote(strings.TrimSuffix(quoted, "\n")); err != nil {
+				t.Fatalf("the refusal's message is not one quoted string: %q: %v", line, err)
+			}
+		}
+	}
+	if len(shown) > codexbridge.MaxRefusalMessageBytes || !strings.HasPrefix(shown, head) || !strings.HasSuffix(shown, tail) {
+		t.Fatalf("the refusal shows %d bytes of Codex's message, want at most %d that start %q and end %q: %q",
+			len(shown), codexbridge.MaxRefusalMessageBytes, head, tail, got)
+	}
+}
+
+func refusedCodexStartup(t *testing.T, message string) string {
+	t.Helper()
 	t.Chdir(t.TempDir())
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
@@ -216,7 +256,10 @@ func TestCodexBridgeStartupRefusalReachesStderrWithoutItsCredentials(t *testing.
 	for _, name := range []string{"LEGION_CODEX_RESUME_MARKER", "LEGION_CODEX_RESUME_THREAD_ID", "LEGION_CODEX_RESUME_TRANSCRIPT", "LEGION_CODEX_MARKETPLACE"} {
 		t.Setenv(name, "")
 	}
-	const secret = "fixture-planted-secret"
+	refusal, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const codex = `echo "$2" > said
 ticks=0
 while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
@@ -269,7 +312,7 @@ while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
 		}
 		methods <- request.Method
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"id":`+string(request.ID)+
-			`,"error":{"code":-32603,"message":"clone https://agent:`+secret+`@github.com/o/r.git failed"}}`))
+			`,"error":{"code":-32603,"message":`+string(refusal)+`}}`))
 		_, _, _ = conn.ReadMessage()
 	})}
 	t.Cleanup(func() { _ = refusing.Close() })
@@ -286,8 +329,5 @@ while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
 	default:
 		t.Fatalf("the bridge made no call to Codex: %s", &diagnostic)
 	}
-	want := `legion codex-bridge: Codex initialize refused with error code -32603: "clone https://` + redact.URLWithCredentials + `/o/r.git failed"` + "\n"
-	if got := diagnostic.String(); !strings.Contains(got, want) || strings.Contains(got, secret) {
-		t.Fatalf("the bridge's error output holds %q, want the line %q and not the planted credential", got, want)
-	}
+	return diagnostic.String()
 }

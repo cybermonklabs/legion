@@ -27,6 +27,9 @@ const (
 	claimFileEnv   = "LEGION_CODEX_CLAIM_FILE"
 )
 
+// MaxRefusalMessageBytes bounds the part of Codex's own message that a refused startup call shows.
+const MaxRefusalMessageBytes = 4 << 10
+
 // Config is a single launch's native command, private thread binding, and registration callback.
 type Config struct {
 	Argv             []string
