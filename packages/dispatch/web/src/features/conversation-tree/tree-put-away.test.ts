@@ -211,6 +211,7 @@ function openTab(server: Server) {
     created,
     leave,
     line,
+    page,
     read: (tree = server.tree()) => {
       const readAt = page.current.readAt + 1;
       page.current = { ...page.current, readAt, treeNow: { current: tree } };
@@ -283,6 +284,181 @@ async function onIssue(
 const RETRIES_MS = 60_000;
 
 for (const kind of KINDS) {
+  for (const row of ["new", "saved"] as const) {
+    test(`words that a second tab wrote in a ${row} ${kind} and left, while the save of the first tab was out, are saved once both saves are answered`, () =>
+      onIssue(
+        async (server, tab) => {
+          const [first, second] = [tab(), tab()];
+          const key = row === "new" ? beginNew(first, kind) : openSaved(first);
+          server.state.network = "hold";
+          first.write(key, "First.");
+          heard();
+          second.write(key, "First and second.");
+          heard();
+          server.state.network = "up";
+          for (const { land } of [...server.held]) {
+            land();
+            await tick(5);
+          }
+          for (const each of [first, second]) each.read();
+          await tick(RETRIES_MS);
+          expect([...server.rows.values()].map(({ text }) => text)).toEqual(["First and second."]);
+          for (const each of [first, second]) expect(each.line(key)?.failed).toBeUndefined();
+        },
+        row === "saved" ? kind : undefined
+      ));
+
+    for (const going of ["closed", "left for another page of Dispatch"] as const) {
+      test(`words that a second tab wrote in a ${row} ${kind}, and whose page was ${going} without leaving the row, are saved once the save of the first tab is answered`, () =>
+        onIssue(
+          async (server, tab) => {
+            const first = tab();
+            const key = row === "new" ? beginNew(first, kind) : openSaved(first);
+            const second = tab();
+            server.state.network = "hold";
+            first.write(key, "First.");
+            heard();
+            second.type(key, "First and second.");
+            heard();
+            if (going === "closed") window.dispatchEvent(new Event("pagehide"));
+            else second.close();
+            server.state.network = "up";
+            server.held[0]?.land();
+            await tick(5);
+            first.read();
+            await tick(RETRIES_MS);
+            expect([...server.rows.values()].map(({ text }) => text)).toEqual([
+              "First and second.",
+            ]);
+          },
+          row === "saved" ? kind : undefined
+        ));
+    }
+  }
+
+  test(`words that a second tab wrote in a saved ${kind} are saved two minutes after the last letter when that tab does nothing more`, () =>
+    onIssue(async (server, tab) => {
+      const [first, second] = [tab(), tab()];
+      const key = openSaved(first);
+      server.state.network = "hold";
+      first.write(key, "First.");
+      heard();
+      second.type(key, "First and second.");
+      heard();
+      server.state.network = "up";
+      server.held[0]?.land();
+      await tick(5);
+      first.read();
+      await tick(NEW_POST_PAUSE_MS - 2_000);
+      expect(server.rows.get(SAVED)?.text).toBe("First.");
+      await tick(4_000);
+      expect(server.rows.get(SAVED)?.text).toBe("First and second.");
+    }, kind));
+
+  for (const row of ["new", "saved"] as const) {
+    test(`a letter typed after an older and a newer read of a ${row} ${kind}, which a second tab saved unchanged, gets no note that somebody changed it`, () =>
+      onIssue(
+        async (server, tab) => {
+          const [first, second] = [tab(), tab()];
+          const key = row === "new" ? beginNew(first, kind) : openSaved(first);
+          first.type(key, "New words.");
+          const older = server.tree();
+          heard();
+          second.show(key);
+          second.leave(key);
+          await tick(5);
+          second.read();
+          heard();
+          first.read(older);
+          await tick(5);
+          first.read();
+          await tick(5);
+          first.write(key, "New words. More.");
+          await tick(RETRIES_MS);
+          first.read();
+          await tick(RETRIES_MS);
+          expect(first.line(key)?.failed).toBeUndefined();
+          expect([...server.rows.values()].map(({ text }) => text)).toEqual(["New words. More."]);
+        },
+        row === "saved" ? kind : undefined
+      ));
+  }
+
+  test(`words typed over the earlier ones of a saved ${kind} do not go over the newer ones of a second tab that types in another row meanwhile, and get a note`, () =>
+    onIssue(async (server, tab) => {
+      const [first, second] = [tab(), tab()];
+      const key = openSaved(first);
+      first.type(key, "Temporary");
+      heard();
+      second.type(key, "Newer.");
+      second.leave(key);
+      await tick(5);
+      first.type(key, "Temporary+");
+      heard();
+      second.store.open({ ...(beginOf(kind) as Line), key: "line:beside" });
+      second.type("line:beside", "B");
+      heard();
+      first.read();
+      first.leave(key);
+      await tick(RETRIES_MS);
+      first.read();
+      await tick(RETRIES_MS);
+      expect(server.rows.get(SAVED)?.text).toBe("Newer.");
+      expect(first.line(key)).toMatchObject({
+        failed: TREE_WORDS.notes.textChanged,
+        text: "Temporary+",
+      });
+    }, kind));
+
+  test(`words typed in a new ${kind} that a second tab saved go to that row without a note, also when the page is loaded again before it read the row`, () =>
+    onIssue(async (server, tab) => {
+      const [first, second] = [tab(), tab()];
+      const key = beginNew(first, kind);
+      first.type(key, "New words.");
+      heard();
+      second.show(key);
+      second.leave(key);
+      await tick(5);
+      heard();
+      const older = first.page.current.treeNow.current;
+      first.type(key, "New words. More.");
+      first.close();
+      const loaded = tab();
+      loaded.show(key);
+      loaded.read(older);
+      await tick(5);
+      loaded.leave(key);
+      loaded.read();
+      await tick(RETRIES_MS);
+      loaded.read();
+      await tick(RETRIES_MS);
+      expect([...server.rows.values()].map(({ text }) => text)).toEqual(["New words. More."]);
+      expect(loaded.line(key)?.failed).toBeUndefined();
+    }));
+
+  test(`a saved ${kind} opened again after a second tab saved its words, and its row ended here, takes the next words without a note`, () =>
+    onIssue(async (server, tab) => {
+      const [first, second] = [tab(), tab()];
+      const key = openSaved(first);
+      first.type(key, "New words.");
+      heard();
+      second.show(key);
+      second.leave(key);
+      await tick(5);
+      heard();
+      first.leave(key);
+      first.read();
+      first.store.drop([key]);
+      await tick(5);
+      first.store.open(first.savedLine());
+      first.write(key, "New words. More.");
+      await tick(RETRIES_MS);
+      first.read();
+      await tick(RETRIES_MS);
+      expect(server.rows.get(SAVED)?.text).toBe("New words. More.");
+      expect(first.line(key)?.failed).toBeUndefined();
+    }, kind));
+
   for (const ending of ["is answered", "is lost", "was lost before"] as const) {
     for (const asleep of [false, true]) {
       test(`a new ${kind} open in one tab, whose create ${ending} after a second tab stored the row, keeps its field and its place${asleep ? ", also when the first tab slept meanwhile" : ""}; the next letters go over the stored row, and no second row is made`, () =>
@@ -319,7 +495,7 @@ for (const kind of KINDS) {
           await tick(5);
           expect(order(), "the open field was closed or moved").toEqual([key, "line:beside"]);
           expect(first.line(key)).toMatchObject({
-            savedText: "Begun. M",
+            guess: { text: "Begun. M" },
             stored: { id: "n0", kind: STORED[kind] },
             text: "Begun. M",
           });
@@ -963,6 +1139,37 @@ for (const kind of KINDS) {
         expect([...server.rows.values()].map(({ text }) => text)).toEqual(["Begun.", "A reply."]);
       }));
   }
+}
+
+for (const hears of ["both changes", "the last change only"] as const) {
+  test(`a changed "Fails when" of a new check that a second tab saved with another one is saved or has a note, when the first tab emptied the main field and hears ${hears}`, () =>
+    onIssue(async (server, tab) => {
+      const [first, second] = [tab(), tab()];
+      const key = beginNew(first, "check");
+      first.type(key, "It holds.");
+      heard();
+      second.show(key);
+      second.store.setNegative(key, "N1");
+      if (hears === "both changes") heard();
+      second.leave(key);
+      await tick(5);
+      heard();
+      first.type(key, "");
+      first.store.setNegative(key, "N2");
+      first.leave(key);
+      await tick(5);
+      first.read();
+      await tick(RETRIES_MS);
+      first.read();
+      await tick(RETRIES_MS);
+      const isSaved = [...server.rows.values()][0]?.negative === "N2";
+      const isNoted = first.line(key)?.failed === TREE_WORDS.notes.textChanged;
+      expect({ isNoted, isSaved }).toEqual({
+        isNoted: hears === "the last change only",
+        isSaved: hears === "both changes",
+      });
+      if (isNoted) expect(first.line(key)?.negative).toBe("N2");
+    }));
 }
 
 test("the record of the rows made gives way to the words of a row when the storage of the browser is full", () =>

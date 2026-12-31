@@ -90,9 +90,11 @@ function isOnItsWay({ create, edit, failed, negative, stored, text }: Line): boo
   return trimmed(text) === trimmed(out.text) && trimmed(negative) === trimmed(out.negative);
 }
 
-function holdsUnsaved({ negative, savedNegative, savedText, text }: Line): boolean {
+function holdsUnsaved({ guess, negative, savedNegative, savedText, text }: Line): boolean {
   if (trimmed(text) === "" && trimmed(negative) === "") return false;
-  return trimmed(text) !== trimmed(savedText) || trimmed(negative) !== trimmed(savedNegative);
+  if (guess?.typedOver !== undefined) return true;
+  const saved = guess ?? { negative: savedNegative, text: savedText };
+  return trimmed(text) !== trimmed(saved.text) || trimmed(negative) !== trimmed(saved.negative);
 }
 
 function unsavedLines(login: string): { readonly entry: string; readonly line: Line }[] {
