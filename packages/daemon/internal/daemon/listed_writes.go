@@ -443,20 +443,8 @@ func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issu
 		}
 		read = true
 	}
-	if !intake.TaskIssueParked(listed.Status) || !record.InWorkflow(recorded) {
-		change, err := intake.NewestStatusChange(events, listed.Seq)
-		return change, events, read, err
-	}
-	park, err := intake.NewestParkUpTo(events, recorded.DispatchStatus, listed.Seq)
-	if err != nil || park != nil || !intake.TaskIssueParked(recorded.DispatchStatus) {
-		return park, events, read, err
-	}
-	log, err := w.listedEvents(ctx, recorded, 0)
-	if err != nil {
-		return nil, nil, false, err
-	}
-	park, err = intake.NewestParkUpTo(log, "", listed.Seq)
-	return park, events, read, err
+	change, err := intake.NewestStatusChange(events, listed.Seq)
+	return change, events, read, err
 }
 
 func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record.Issue, events []json.RawMessage, upTo int64) error {
