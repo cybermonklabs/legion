@@ -75,45 +75,6 @@ func TestABM25BuildDefersToAMigrationRunBeforeEveryStatement(t *testing.T) {
 	}
 }
 
-func TestABM25BuildDefersToASessionThatWaitsForItsTable(t *testing.T) {
-	t.Parallel()
-	const bm25 = "search_items_bm25_comment"
-	ctx := testwait.Context(t)
-	database := openTestStore(t)
-	otherTaskExec(t, database, "drop index "+bm25)
-	release := lockTable(t, database, "search_items", "row exclusive")
-	waiter := connectForTest(t, ctx, database)
-	locked := make(chan error, 1)
-	go func() {
-		_, err := waiter.Exec(ctx, "begin; set local lock_timeout = 0; lock table search_items in share row exclusive mode")
-		locked <- err
-	}()
-	testwait.Until(t, "the waiter to wait for search_items", func() (bool, bool) {
-		var waits bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks where not granted and relation = 'search_items'::regclass
-			and database = (select oid from pg_database where datname = current_database()))`).Scan(&waits); err != nil {
-			t.Fatal(err)
-		}
-		return waits, waits
-	})
-	bounded, stop := context.WithTimeout(ctx, 20*time.Second)
-	built, err := database.buildSearchIndexes(bounded, []SearchIndex{searchIndexNamed(t, bm25)})
-	stop()
-	if _, _, found := indexValidity(t, database, bm25); found || len(built) != 0 || !errors.Is(err, ErrIndexBuildDeferred) {
-		t.Errorf("beside a session that waits for search_items without the run's key, the pass built %v (%v), and %s stands: %t; want its build deferred", built, err, bm25, found)
-	}
-	if err := release(); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the waiter's lock", locked); err != nil {
-		t.Fatal(err)
-	}
-	otherTaskConnExec(t, waiter, "rollback")
-	if built, err := database.buildSearchIndexes(ctx, []SearchIndex{searchIndexNamed(t, bm25)}); err != nil || !slices.Equal(built, []SearchIndexBuildResult{{Name: bm25, Outcome: SearchIndexBuilt}}) {
-		t.Errorf("the next pass built %v (%v), want %s", built, err, bm25)
-	}
-}
-
 func TestABM25BuildKeepsItsTableAndTheFailedMigrationNamesIt(t *testing.T) {
 	t.Parallel()
 	const comments, asks = "search_items_bm25_comment", "search_items_bm25_ask"

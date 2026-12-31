@@ -363,20 +363,9 @@ type graphPass struct {
 	workers     int
 	owedFirst   time.Duration
 	built       atomic.Bool
-	gaveWay     atomic.Pointer[error]
-}
-
-func (p *graphPass) graphGaveWay() error {
-	if gaveWay := p.gaveWay.Load(); gaveWay != nil {
-		return *gaveWay
-	}
-	return nil
 }
 
 func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- graphReturn) (graphLaunch, error) {
-	if err := p.graphGaveWay(); err != nil {
-		return graphLaunch{}, err
-	}
 	var fillDone, paused, skip, recorded bool
 	var project string
 	if err := coordinatorStatement(ctx, p.coordinator, 0, func() error {
@@ -455,9 +444,6 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	if graph.overCap() {
 		slog.Warn(meaningGraphOverBudgetLine, "index", build.Index, "need", graph.need, "budget", graph.memory)
 	}
-	if err := p.graphGaveWay(); err != nil {
-		return graphLaunch{}, p.s.endGraphBuildSession(ctx, pooled, err)
-	}
 	backend := conn.PgConn().PID()
 	go func() {
 		started := time.Now()
@@ -466,15 +452,11 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		outlived, err := p.s.buildOutlivingContext(worker, pooled, build.Index, table, nil, func(sent, _ func()) error {
 			return p.locking.ExecIndexBuildOutlivingCancel(worker, conn, build, nil, sent)
 		})
-		if err = backgroundGiveWay(err); errors.Is(err, ErrIndexBuildGaveWay) {
-			gaveWay := fmt.Errorf("build meaning graph %s: %w", build.Index, err)
-			p.gaveWay.Store(&gaveWay)
-		}
 		if !outlived {
 			err = p.s.endGraphBuildSession(worker, pooled, err)
 		}
 		if err != nil {
-			err = fmt.Errorf("build meaning graph %s: %w", build.Index, err)
+			err = fmt.Errorf("build meaning graph %s: %w", build.Index, backgroundGiveWay(err))
 		} else {
 			p.built.Store(true)
 			slog.Info(meaningGraphBuiltLine, "index", build.Index, "took", time.Since(started).String())
