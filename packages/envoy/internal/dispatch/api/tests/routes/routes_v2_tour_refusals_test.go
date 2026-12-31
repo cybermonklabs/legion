@@ -416,7 +416,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 		}
 	}
 	inTourWalkGroups(t, func(t *testing.T, group int, steps []testserver.TourStep) {
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		tour := testserver.NewRouteTourServingWithGenericPlans(t, apptest.RegisterModules, nil).Walking(table)
 		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
