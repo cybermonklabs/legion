@@ -38,7 +38,7 @@ func (o Options) Check() error {
 func Flags(opts Options) []string {
 	var flags []string
 	if opts.Module != "" {
-		flags = append(flags, "--main="+opts.Module)
+		flags = append(flags, "--main="+strings.ToLower(opts.Module))
 	}
 	return append(flags, "--n-traces="+strconv.Itoa(opts.Traces), "--max-samples="+strconv.Itoa(opts.Samples),
 		"--max-steps="+strconv.Itoa(opts.Steps), "--seed="+opts.Seed,
