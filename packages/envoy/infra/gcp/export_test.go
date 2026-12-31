@@ -168,7 +168,8 @@ func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, 
 	}
 	values := clusteredHubChartValues(s)
 	edit(values)
-	return newClusteredHubChart(ctx, s, values, opts...)
+	_, err = newClusteredHubChart(ctx, s, values, opts...)
+	return err
 }
 
 const (

@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"time"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -189,7 +190,8 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.privateProjects {
 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
 	}
-	if err := newClusteredHubChart(ctx, s, clusteredHubChartValues(s), chartOpts...); err != nil {
+	chart, err := newClusteredHubChart(ctx, s, clusteredHubChartValues(s), chartOpts...)
+	if err != nil {
 		return err
 	}
 
@@ -212,29 +214,42 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.listener == nil {
 		return nil
 	}
-	return newClusteredHubListener(ctx, s, classRead, child...)
+	if s.bucketProvisioning == nil {
+		_, err := newClusteredHubListener(ctx, s, classRead, child...)
+		return err
+	}
+	jobWaits := append([]pulumi.Resource{chart, policy}, classRead...)
+	job, err := newClusteredHubBucketJob(ctx, s, append(child, pulumi.DependsOn(jobWaits))...)
+	if err != nil {
+		return err
+	}
+	listener, err := newClusteredHubListener(ctx, s, append(classRead, job), child...)
+	if err != nil {
+		return err
+	}
+	comp.ServiceUrl = listener.URN().ApplyT(func(pulumi.URN) string { return s.serviceURL }).(pulumi.StringOutput)
+	return nil
 }
 
-func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pulumi.Map, opts ...pulumi.ResourceOption) error {
+func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pulumi.Map, opts ...pulumi.ResourceOption) (*helmv4.Chart, error) {
 	plain, err := plainChartValues(values)
 	if err == nil {
 		err = core.ChartJetStreamDomainRefusal(plain)
 	}
 	if err != nil {
-		return fmt.Errorf("%s %s: the chart's values: %w", clusteredHubType, s.name, err)
+		return nil, fmt.Errorf("%s %s: the chart's values: %w", clusteredHubType, s.name, err)
 	}
 	archivePath, err := natschart.Path()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	opts = append(opts, pulumi.Transforms([]pulumi.ResourceTransform{clusteredHubChartTransform(s.name)}))
-	_, err = helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
+	return helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
 		Chart:     pulumi.String(archivePath),
 		Name:      pulumi.String(s.name),
 		Namespace: pulumi.String(s.namespace),
 		Values:    values,
 	}, opts...)
-	return err
 }
 
 func plainChartValues(values pulumi.Map) (map[string]any, error) {
@@ -293,6 +308,9 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	if s.listener != nil {
 		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubListenerSelector(s.name))}))
 	}
+	if s.bucketProvisioning != nil {
+		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubBucketSelector(s.name))}))
+	}
 	if s.websocket != nil {
 		ingress = append(ingress, ingressFrom(clusteredHubWebsocketPort, nil))
 	}
@@ -344,6 +362,8 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 	}
 	opts := args.Opts
 	opts.Protect = true
+	wait := core.NATSDeploymentWait.String()
+	opts.CustomTimeouts = &pulumi.CustomTimeouts{Create: wait, Update: wait}
 	return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
 }
 
@@ -484,7 +504,7 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"configMap":        pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
 		"container": pulumi.Map{
 			"startupProbe": pulumi.Map{
-				"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(540),
+				"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(int(core.NATSStoreStartup / (10 * time.Second))),
 			},
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),

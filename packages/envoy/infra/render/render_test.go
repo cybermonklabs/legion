@@ -88,8 +88,8 @@ const authorizationJSON = `{
     {
       "name": "example-fallback",
       "nkey": "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD",
-      "publish": {"allow": [">"]},
-      "subscribe": {"allow": [">"]}
+      "publish": {"allow": ["envoy.public.request"]},
+      "subscribe": {"allow": ["envoy.public.reply"]}
     },
     {"name": "example-pending", "hasSeed": true}
   ],
@@ -116,8 +116,8 @@ func exampleAuthorization() *envoyaws.AuthorizationArgs {
 			{
 				Name:      "example-fallback",
 				NKey:      "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD",
-				Publish:   &envoynats.RulesArgs{Allow: []string{">"}},
-				Subscribe: &envoynats.RulesArgs{Allow: []string{">"}},
+				Publish:   &envoynats.RulesArgs{Allow: []string{"envoy.public.request"}},
+				Subscribe: &envoynats.RulesArgs{Allow: []string{"envoy.public.reply"}},
 			},
 			{Name: "example-pending", HasSeed: true},
 		},

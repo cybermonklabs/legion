@@ -7,6 +7,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 go_library(
     name = "gcp",
     srcs = [
+        "bucket_provisioning.go",
         "cloudconfig.go",
         "clusteredhub.go",
         "clusteredhub_autopilot.go",
@@ -60,7 +61,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
@@ -104,6 +104,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "cloudconfig_test.go",
+        "clusteredhub_buckets_test.go",
         "clusteredhub_callout_live_test.go",
         "clusteredhub_closed_limit_live_test.go",
         "clusteredhub_config_test.go",

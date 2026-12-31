@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  A new Amazon or Google deployment can create the listener's copied NATS buckets during the Pulumi update using a dedicated bucket credential. The provisioning step creates missing buckets and leaves existing buckets in place. AWS NATS now requires authorization. Before upgrading an Amazon deployment, check whether its message server already enforces authorization. If it does not, configure NATS users and client credentials for the listener, Dispatch, and any other callers before applying the new requirement. On Amazon, give Dispatch its own NATS seed through `natsSeedSecretArn` and set `projectOwnerFallback` when a migrated project has no owner. AWS gives NATS more time to recover its message store and gives Dispatch more time to finish migrations before it considers either task unhealthy. Dispatch gets the server and NATS addresses from environment settings. Its container no longer writes a local `envoy.json` before it starts.
+time: 2026-12-31T00:41:24Z
+custom:
+  Issue: INFRA-7056

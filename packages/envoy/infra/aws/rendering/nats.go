@@ -2,6 +2,7 @@ package rendering
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,6 +30,16 @@ type NatsContainers struct {
 	EcsExec          bool
 }
 
+func natsHealthCheck(command string) core.Object {
+	return core.Object{
+		{Key: "command", Value: []string{"CMD-SHELL", command}},
+		{Key: "interval", Value: 30},
+		{Key: "timeout", Value: 5},
+		{Key: "retries", Value: 10},
+		{Key: "startPeriod", Value: 300},
+	}
+}
+
 func NatsContainerDefinitions(c NatsContainers) string {
 	nats := core.Object{
 		{Key: "name", Value: "nats"},
@@ -41,8 +52,8 @@ func NatsContainerDefinitions(c NatsContainers) string {
 			portMapping(NatsClientPort), portMapping(natsClusterPort), portMapping(natsMonitorPort),
 		}},
 		core.Field{Key: "mountPoints", Value: []core.Object{mountPoint("nats-data", "/data")}},
-		core.Field{Key: "healthCheck", Value: healthCheck(
-			fmt.Sprintf("wget -qO- http://%s:%d/healthz || exit 1", c.Launch.monitorHost(), natsMonitorPort), 30)},
+		core.Field{Key: "healthCheck", Value: natsHealthCheck(
+			fmt.Sprintf("wget -qO- http://%s:%d/healthz || exit 1", c.Launch.monitorHost(), natsMonitorPort))},
 		core.Field{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, "nats")},
 	)
 	nats = append(nats, EcsExecLabels(c.EcsExec)...)
@@ -93,11 +104,22 @@ func (l Launch) monitorHost() string {
 
 func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, configPath string) (Launch, error) {
 	if authorization == nil {
-		return Launch{fields: []core.Field{{Key: "command", Value: append([]string{"nats-server"}, serverArgs...)}}}, nil
+		return Launch{}, core.InputErrorf("authorization", "authorization is required for the NATS client port")
 	}
 	script, err := authorization.StartScript(header, serverArgs, configPath)
 	if err != nil {
 		return Launch{}, err
+	}
+	if authorization.NoAuthUser != "" {
+		for _, user := range authorization.Users {
+			if user.Name != authorization.NoAuthUser {
+				continue
+			}
+			if hasGlobalAllow(user.Publish) || hasGlobalAllow(user.Subscribe) {
+				return Launch{}, core.InputErrorf("authorization", "authorization.noAuthUser %q must scope its publish and subscribe allow rules to specific subjects", user.Name)
+			}
+			break
+		}
 	}
 	return Launch{
 		fields: []core.Field{
@@ -106,4 +128,11 @@ func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, 
 		},
 		monitorOnLoopback: authorization.PrivateProjects,
 	}, nil
+}
+
+func hasGlobalAllow(rules *core.Rules) bool {
+	return rules != nil && slices.ContainsFunc(rules.Allow, func(rule string) bool {
+		subject, _, _ := strings.Cut(rule, " ")
+		return subject == ">"
+	})
 }
