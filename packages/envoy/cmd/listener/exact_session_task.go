@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -180,21 +182,113 @@ func sendTaskHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		binding := taskBindingOf(current)
-		if !found || !binding.ready() {
-			writeJSONError(w, http.StatusConflict, "the recipient does not accept native tasks on this registration")
-			return
-		}
-		project := listenerwire.TaskSharedPartition
-		if len(caller.Projects) > 0 {
-			project = caller.Projects[0]
-		}
-		if !slices.Contains(taskPartitions(r, caller.Projects), project) ||
-			!slices.Contains(taskPartitions(r, current.Projects), project) {
-			writeJSONError(w, http.StatusForbidden, "the task requires a recipient in the sending session's project")
+		project, shared := taskPartition(taskPartitions(r, caller.Projects), taskPartitions(r, current.Projects))
+		if !found || !binding.ready() || !shared {
+			// No listener refuses a deliberate message: a recipient that cannot take this task natively
+			// gets it by ordinary delivery.
+			d.sendTaskAsMessage(ctx, w, r, logger, request, project, checkOnly)
 			return
 		}
 		d.serveTaskCall(ctx, w, logger, request, binding, project, checkOnly, deadline)
 	}
+}
+
+// taskPartition is the first of the sender's task partitions that the recipient also holds. With none
+// shared, it is the sender's first partition, or the shared partition, and false.
+func taskPartition(sender, recipient []string) (string, bool) {
+	for _, project := range sender {
+		if slices.Contains(recipient, project) {
+			return project, true
+		}
+	}
+	if len(sender) > 0 {
+		return sender[0], false
+	}
+	return listenerwire.TaskSharedPartition, false
+}
+
+// sendTaskAsMessage delivers a task as an ordinary message from the sending session, through the
+// send route and every rule it applies, and keeps the call's answer so a check or a repeat of the
+// same call finds it.
+func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, request listenerwire.TaskSendRequest, project string, checkOnly bool) {
+	hash := sha256.Sum256([]byte(request.SourceSession + "\x00" + request.CallID))
+	id := hex.EncodeToString(hash[:])
+	taskID, key := taskIDPrefix+id, project+"."+id
+	store, err := d.openTaskClaims(ctx, !checkOnly)
+	if checkOnly && bus.BucketMissing(err) {
+		writeJSONError(w, http.StatusNotFound, "no matching previous native task")
+		return
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "the exact-session task store did not answer")
+		return
+	}
+	claim := taskClaim{RequestHash: taskRequestHash(request), Recipient: request.TargetSession}
+	prior, revision, err := readTaskClaim(ctx, store, key)
+	switch {
+	case err == nil && prior.RequestHash != claim.RequestHash:
+		writeJSONError(w, http.StatusConflict, "this task call id already names another exact request")
+		return
+	case err == nil && prior.Answer != "":
+		writeTaskAnswer(w, request.TargetSession, taskID, prior.Answer)
+		return
+	case err == nil:
+		claim = prior
+	case !errors.Is(err, nats.ErrKeyNotFound):
+		writeTaskUnknown(w, taskID)
+		return
+	case checkOnly:
+		writeJSONError(w, http.StatusNotFound, "no matching previous native task")
+		return
+	}
+	body, _ := json.Marshal(listenerwire.SendRequest{
+		MessageBody: listenerwire.MessageBody{
+			Source: "agent", SourceSession: request.SourceSession, Message: request.Message, IdempotencyKey: taskID,
+		},
+		TargetSession: request.TargetSession,
+	})
+	send := r.Clone(ctx)
+	send.URL.Path, send.URL.RawPath = sendRoute, ""
+	send.Body, send.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	answer := &taskSendAnswer{header: http.Header{}}
+	sendHandler(d, logger).ServeHTTP(answer, send)
+	if answer.status < http.StatusOK || answer.status >= http.StatusMultipleChoices {
+		answer.relay(w)
+		return
+	}
+	claim.Answer = listenerwire.TaskAccepted
+	if err := writeTaskClaim(ctx, store, key, claim, revision); err != nil {
+		logger.Warn("listener could not keep the answer of a task sent as a message", slog.String("task_id", taskID))
+	}
+	writeTaskAnswer(w, request.TargetSession, taskID, claim.Answer)
+}
+
+// taskSendAnswer keeps a handler's answer until its caller decides what to answer.
+type taskSendAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (a *taskSendAnswer) Header() http.Header { return a.header }
+
+func (a *taskSendAnswer) WriteHeader(status int) {
+	if a.status == 0 {
+		a.status = status
+	}
+}
+
+func (a *taskSendAnswer) Write(data []byte) (int, error) {
+	a.WriteHeader(http.StatusOK)
+	return a.body.Write(data)
+}
+
+func (a *taskSendAnswer) relay(w http.ResponseWriter) {
+	for name, values := range a.header {
+		w.Header()[name] = values
+	}
+	w.WriteHeader(a.status)
+	_, _ = w.Write(a.body.Bytes())
 }
 
 func exactTaskRequest(body []byte) (listenerwire.TaskSendRequest, bool) {
