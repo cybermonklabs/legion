@@ -376,7 +376,6 @@ var rebuildFields = map[string]string{
 	"helloKey":              "kept: where the row records its process",
 	"podLoad":               "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
-	"bootRelaunchOwed":      "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"bootReleaseRefused":    "kept: whether the boot's release of the claim's unfinished launch met a refused write, so the boot, not the rebuild, launches the claim; the release that stands clears it",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
@@ -820,6 +819,38 @@ func TestAClaimWriteRefusedForGoodIsLogged(t *testing.T) {
 			got.Claim.Generation != generation || got.SQLState != want.SQLState || got.Constraint != want.Constraint || !errors.Is(got.Err, s.err) {
 			t.Fatalf("refusal %d was told as %+v, want %+v of claim %s", n, got, want, h.token)
 		}
+	}
+}
+
+func TestAnOwedRelaunchLogsItsWriteHoldBelowAnAdmissionFailure(t *testing.T) {
+	t.Parallel()
+	c := queuedClaim()
+	c.Generation, c.BootRelaunchOwed = 1, true
+	h := newHarnessOf(t, c)
+	launch := RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)}
+	refusal := checkRefusal()
+	h.store.fail("PutClaim", refusal)
+	if err := h.handle(launch); !errors.Is(err, refusal) {
+		t.Fatalf("the first admission returned %v, want the refusal that opens the write hold", err)
+	}
+
+	admission := brokenConnection()
+	h.store.fail("PutClaim", admission)
+	held := h.handle(launch)
+	if !errors.Is(held, ErrRetryOwedRelaunch) || !errors.Is(held, wait.ErrWaiting) || errors.Is(held, admission) {
+		t.Fatalf("the held admission returned %v, want a retryable wait before it can reach the store", held)
+	}
+	if level := DecisionErrorLevel(held); level >= slog.LevelError {
+		t.Errorf("the planned write hold logs at %s, want a level below Error", level)
+	}
+
+	h.advance(testProbe)
+	failed := h.handle(launch)
+	if !errors.Is(failed, ErrRetryOwedRelaunch) || !errors.Is(failed, admission) {
+		t.Fatalf("after the hold, the admission returned %v, want the retryable store failure", failed)
+	}
+	if level := DecisionErrorLevel(failed); level != slog.LevelError {
+		t.Errorf("the failed admission logs at %s, want Error", level)
 	}
 }
 

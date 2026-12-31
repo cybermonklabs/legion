@@ -1,25 +1,6 @@
 # Dispatch load test
 
-This package measures Dispatch and the Envoy listener under a known load on a stack of their own, and writes tables of what happened.
-It changes no Dispatch, listener or outbox code: a change is measured by running the same step on the build before it and on the build after it, and comparing the two rows.
-
 Never point a load-generating command at production or at a pod's live listener: a step writes comments and document versions at the rate it is given.
-
-| Part | What it does | Start with |
-| --- | --- | --- |
-| [Local stack](#local-stack) | Postgres 18, a latency proxy, NATS JetStream, the listener and Dispatch on one Linux machine, and the seed every step starts from. | `stack.sh` |
-| [A step](#run-a-step) | One measured window of writes, reads, sessions, dashboard streams and, on request, document editors. | `run-step.sh` |
-| [The series](#the-series) | Six steps from 0.25x to 10x, each from a fresh reset. | `run-series.sh` |
-| [The listener restart](#restarts) | A step whose listener is killed in the middle of its window. | `restart-step.sh` |
-| [The polls run](#the-polls-run) | Dispatch's two polls at ten times production's mean rates, at a base and a head commit. | `polls-limits.sh` |
-| [The read-limits run](#the-read-limits-run) | The ask, Inbox, comment-thread and references reads at one commit, each route judged on the read limits. | `read-limits.sh` |
-| [Replay](#replay) | A project's real write log, re-sent on a restored copy of that project. | `run-step.sh --replay` |
-| [Cluster copy](#cluster-copy) | The series, an hour, the replay and the open-documents drive on a full-size copy in a Kubernetes namespace. | `cluster/cluster.sh` |
-| [VM deployment](#vm-deployment) | The spec loop's load on virtual machines and a Cloud SQL instance of their own. | `vm/vm.sh` |
-| [Jobs](#steps-in-a-kubernetes-job) | The agents lists' read limits, the issue list's checks and the cost of the continued issue lists in a Kubernetes Job. | `job/` |
-
-This guide says what each part is for, how the parts fit together and how to read what they write.
-Each command and flag is described by its own help ([Command help](#command-help)).
 
 ## Requirements
 
@@ -78,120 +59,6 @@ A hash of the root's physical path picks its block of ports below the machine's 
 `start` refuses a port another process holds; `setup` records the ports in `$LOADTEST_ROOT/stack.json`, and `stack.sh status` prints them.
 Every stack process starts under `env -i`, so the caller's `DISPATCH_URL`, `ENVOY_URL`, `AWS_*` and `HOME` never reach it; its `HOME` is `$LOADTEST_ROOT/home`, which keeps Dispatch's signing key across steps.
 
-## Local stack
-
-The local stack runs these processes on one machine:
-
-- **Postgres 18** with `max_connections 800`, `shared_buffers 1GB`, durable commits, `log_min_duration_statement 50ms`, `log_lock_waits`, `track_commit_timestamp` (for the delivery latency from commit), `track_wal_io_timing`, and TCP only; logs in `$LOADTEST_ROOT/pg/log`.
-  Every start preloads `pg_textsearch` with `compress_segments` off, as production's Cloud SQL flag does, since `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)).
-
-- **The latency proxy** (`loadgen proxy`) between Dispatch and Postgres, which holds each chunk for half its round trip each way and counts the wire protocol; gVisor oversleeps short sleeps, so it adds more than its nominal round trip there.
-
-- **NATS** with JetStream, on a fresh store at each start, and **the listener**, with a random API token.
-
-- **Dispatch**, with a random agent token and header identity (`X-Dispatch-User`); with no cloud credentials it computes no embeddings, and search falls back to keywords.
-
-`stack.json` (mode 600) records the stack's name, tokens, ports, pids, Postgres installation and how Dispatch was started; `loadgen` reads every endpoint and token from it.
-A run goes `stack.sh setup`, `start`, `seed`, then `reset` and the load for each step, and `stop`.
-`run-step.sh` runs the first three itself (an incremental build, then a `start` and a `seed` that do nothing once done), so it is the one command from a fresh checkout.
-`stack.sh loadgen <command>` runs the built `loadgen` with the stack's environment from `$LOADTEST_ROOT`, so give it absolute paths.
-
-### The seed
-
-`stack.sh seed` makes the template `dispatch_seed` that every reset copies:
-
-1. `loadgen seed`: 1,000 issues in 4 projects (`LGA` to `LGD`), a spec per issue (every fifth 40 to 50 KB, the rest 4 to 12 KB, each with a `Revision token r0` line and requirement cells), 8 comments per issue (half anchored), and issue i routed to session `ses-lg-<i>`.
-
-2. `loadgen seed-refs`: 1,000 cited documents with 19,471 versions sized from [refs-sample-2026-10-27.json](refs-sample-2026-10-27.json), and 310 `references.md` documents citing them.
-
-3. `loadgen seed-finish`: waits for the outbox and Dispatch's block-index backfill, deletes every idempotency key (`request_keys`), runs `vacuum analyze` and installs [commit-trigger.sql](commit-trigger.sql), which records each marked event in `public.loadtest_event_commits`.
-
-4. Dispatch stops, `seed.meta.json` is written, and the database becomes the template.
-
-On a 2-vCPU machine, `loadgen seed` with its block-index wait takes 14 to 27 minutes, and `seed-refs` about 23 more.
-`seed.json` holds what a step draws from; `seed.meta.json` holds the seed's migrations, the build that made it, its counts and its corpus.
-A kept seed is reused after a check of its migration ledger; `--force` seeds again.
-Options add to it:
-
-- `--corpus dispatch-seed` first fills the database with `cmd/dispatch-seed` at ten times production's rows, from the Dispatch build's own tree, and adds the list seed (`loadgen seed-lists`) and the people's agent tokens in `tokens.json`; `LOADTEST_CORPUS_DUMP_OUT` and `_IN` keep that database and use it again (`stack.sh --help`).
-
-- `--corpus issue-lists` writes the issue list's corpus (`loadgen seed-issue-lists`) into `issue-list-corpus.json`, then the tokens (`loadgen seed-tokens`); reseed with `--force` when `LOADTEST_ISSUE_LIST_PROFILE` changes.
-
-- `--corpus issue-list-scale` writes that corpus scaled to `LOADTEST_ISSUE_LIST_ISSUES` issues (`loadgen seed-issue-lists -issues`), on a database with no other seed.
-  The continuation cost run seeds 178,440, ten times production's 17,844 issues of 2026-12-03: its largest list must hold exactly the corpus's issues, so that its last page lies in a known chunk.
-
-- `--polls` adds the polls run's fixtures (`loadgen seed-polls`).
-
-- `--asks-census FILE` adds the asks, threads and inbound references that a counts-only census such as [asks-census-2026-12-03.json](asks-census-2026-12-03.json) gives (`loadgen seed-asks`); another census needs `--force`.
-
-- `--min-events N` clones comment events until the event log holds N rows; a stale socket needs 12,601.
-
-`seed` asks the built `loadgen` for the commands a corpus needs before it drops anything, so the old seed stays when it cannot finish.
-
-### The spec loop's seed and the stub embedder
-
-The spec loop's seed is planned from [proposals-64796913-byid.tsv](proposals-64796913-byid.tsv): 891 proposals, each an issue whose requirement ids are comment threads on its part documents, with review pages.
-`loop-seed-plan` (no stack), `loop-seed-write`, `loop-seed-check` and `loop-seed-export` run in that order; the last writes the `loopseed.seed.json` a step reads.
-The plan keeps every record under Dispatch's caps, since a write past one is a refusal.
-`loop-seed-write` records each object in `public.loadtest_loop_ids` as it is made, so a second run writes only what is missing.
-The package's four tables live in `public`, and every statement names the schema: a schema named as the login stands before `public` in the default `search_path`, and Dispatch would build an empty copy of its schema there.
-
-A step that starts while the deployment still embeds its seed measures that work, so `loadgen seed-finish` given a Dispatch URL waits until nothing lacks a vector, and refuses where waiting cannot help.
-`loadgen stub-embed` stands in for the Azure embeddings endpoint: Dispatch's own client contract over https, each vector derived from its text alone; Dispatch's token budget sets the pace.
-These lines in the `LOADTEST_DISPATCH_ENV` file point the local Dispatch at it:
-
-```text
-DISPATCH_EMBEDDER=azure
-DISPATCH_AZURE_EMBED_ENDPOINT=https://127.0.0.1:8443
-DISPATCH_AZURE_EMBED_KEY=<the key in the stub's key file>
-DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000
-SSL_CERT_FILE=<the certificate the stub wrote>
-```
-
-### The reset
-
-`stack.sh reset` checks the template's migration ledger against the build, stops Dispatch and the listener, makes database `dispatch` again from the template, restarts NATS on a fresh store and the listener, and starts Dispatch.
-A build with `envoy-dispatch migrate` runs it first and is started with `DISPATCH_MIGRATE_STEP=on`; the reset waits for `/readyz`, then for `/healthz` to report `ok` and `nats`, and stops with the end of Dispatch's log when either fails.
-
-### Before and after across commits
-
-Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this checkout and name the other Dispatch in `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`.
-`stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
-
-Dispatch no longer runs ten one-time fills of earlier releases.
-A build that does not descend from `fd07553d` still runs them, so it needs a seed of its own; on the seed of a build that has dropped the fills' tables it cannot start, and on another newer seed it would run them inside the window.
-The stack, the cluster copy and the VM deployment refuse a seed that lacks a retired fill's creating migration that the build holds, and a build that lacks a migration the seed holds.
-Nothing checks that an older build's fills ended on its own seed: run the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` on `dispatch_seed` first; it must answer `0`.
-On another answer, run that Dispatch on the template itself: after `stack.sh reset`, run `stack.sh stop dispatch`, set `dispatch_db` to `dispatch_seed` in `stack.json`, and run `stack.sh start-dispatch`; once the query answers `0`, stop Dispatch again before the steps.
-
-One step's committed rate varies from run to run, and the CPU readings see only this machine.
-So interleave at least five runs of each build on one quiet machine in one session, and compare medians.
-
-### The guard
-
-`loadgen run`, `seed`, `seed-refs`, `refs-shape` and `refs-fetch` resolve endpoints and tokens from `stack.json` and refuse differing endpoint flags unless `-allow-foreign` is given; with it, endpoints and tokens come from their own flags.
-`refs-census` instead sends the token in `--token-file` to the explicit HTTP(S) `--dispatch` endpoint without comparing it with the stack.
-On another stack, a command using people's tokens needs `-tokens` or `-tokens-out`.
-Before writing, `run` and `seed` check both tokens; with `-allow-foreign`, set `-nats-server-name` to check NATS too.
-Use mode-600 credential files; modes are not checked.
-Avoid credentials in foreign NATS URLs: they reach process arguments.
-
-### Differences from production
-
-- The generator and the server share one small machine; production's Dispatch has 16 CPUs and a 16-vCPU database, so Dispatch fails here at a lower load, by the same mechanism.
-
-- Under gVisor each system call costs more, so Dispatch's CPU per operation is higher.
-
-- Postgres is local and behind the latency proxy.
-
-- People are a header identity and agents the stack's bearer, not cookies.
-
-- No embeddings, and 1,000 synthetic issues; a replay starts on a project's real sizes.
-
-- Only a step with editors opens document websockets, and the dashboard streams hold no query cache.
-
-- One Dispatch, one NATS server and one listener.
-
 ## Run a step
 
 ```bash
@@ -220,6 +87,20 @@ A step runs, under the root's run lock:
 8. The logs are copied in, and `loadgen tables` writes `TABLES.md`.
 
 A step of a series skips steps 1 to 3.
+
+### Before and after across commits
+
+Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this checkout and name the other Dispatch in `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`.
+`stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
+
+Dispatch no longer runs ten one-time fills of earlier releases.
+A build that does not descend from `fd07553d` still runs them, so it needs a seed of its own; on the seed of a build that has dropped the fills' tables it cannot start, and on another newer seed it would run them inside the window.
+The stack, the cluster copy and the VM deployment refuse a seed that lacks a retired fill's creating migration that the build holds, and a build that lacks a migration the seed holds.
+Nothing checks that an older build's fills ended on its own seed: run the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` on `dispatch_seed` first; it must answer `0`.
+On another answer, run that Dispatch on the template itself: after `stack.sh reset`, run `stack.sh stop dispatch`, set `dispatch_db` to `dispatch_seed` in `stack.json`, and run `stack.sh start-dispatch`; once the query answers `0`, stop Dispatch again before the steps.
+
+One step's committed rate varies from run to run, and the CPU readings see only this machine.
+So interleave at least five runs of each build on one quiet machine in one session, and compare medians.
 
 ### What a step sends
 
@@ -600,22 +481,3 @@ From `packages/envoy`:
 
 The CI webhook rig has [its own README](cievents/README.md).
 `interestload` and `natsmem` are separate programs that print their flags on standard error.
-
-## Tests
-
-From `packages/envoy`:
-
-```bash
-go test -tags testhooks ./loadtest/...
-bash loadtest/stack.test.sh
-bash loadtest/cluster/cluster.test.sh <part>
-bash loadtest/vm/vm.test.sh <part>
-bash loadtest/job/lists-run.test.sh
-```
-
-The shell tests fake their outside tools and need no cluster, machine or network; each part runs alone, and `--parts` lists them.
-Of `cluster.test.sh`'s parts, `render` uses the real `helm`, `module-archives` the real `git` and `go`, and `stored-order-overlays` those two and `python3`; `stack.test.sh`'s `nats-module` case uses the real `go`.
-Outside CI the Postgres tests skip without their server: `LEGION_TEST_PG_DSN` for the durable-probe and marker-trigger tests, `DISPATCH_TEST_DATABASE_URL` for the rest; Bazel's `loadtest_postgres_test` makes the durable-probe test fail instead.
-The copy-mode test of `job/continuation-run.sh` starts a PostgreSQL 18 of its own, and skips outside CI without that version's `initdb`, `pg_ctl` and `psql`.
-
-[testdata/continuation](testdata/continuation) holds the pages and access lines that `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` of `cmd/dispatch` writes under `ISSUE_CONTINUATION_CAPTURE_DIR`, and the PostgreSQL counters that [capture-counters.sql](testdata/continuation/capture-counters.sql) writes; its header gives the command.

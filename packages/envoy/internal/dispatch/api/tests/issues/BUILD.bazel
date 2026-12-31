@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "issues_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
         "ask_roster_read_test.go",
@@ -20,6 +21,8 @@ go_test(
         "duplicates_plan_test.go",
         "duplicates_test.go",
         "inbox_dismissed_scale_test.go",
+        "issue_admission_delivery_test.go",
+        "issue_answer_replay_test.go",
         "issue_as_of_candidates_test.go",
         "issue_as_of_hooks_test.go",
         "issue_as_of_test.go",
@@ -43,10 +46,12 @@ go_test(
         "issue_close_fold_receipt_test.go",
         "issue_close_inclusion_identity_probe_test.go",
         "issue_close_inclusion_test.go",
+        "issue_close_owed_copy_test.go",
         "issue_close_races_hooks_test.go",
         "issue_close_races_test.go",
         "issue_close_rename_ingestion_witness_test.go",
         "issue_close_repository_branches_test.go",
+        "issue_close_respelled_checks_test.go",
         "issue_close_rooms_test.go",
         "issue_close_test.go",
         "issue_close_unloadable_hooks_test.go",
@@ -91,6 +96,8 @@ go_test(
         "issue_list_equality_test.go",
         "issue_list_event_reset_test.go",
         "issue_list_include_steps_test.go",
+        "issue_list_native_steps_plans_test.go",
+        "issue_list_native_steps_test.go",
         "issue_list_order_index_test.go",
         "issue_list_plan_test.go",
         "issue_list_request_line_test.go",
@@ -214,11 +221,13 @@ go_test(
         "project_exclusion_roster_test.go",
         "project_gated_steps_test.go",
         "project_labels_test.go",
+        "project_list_visibility_test.go",
         "project_privacy_state_test.go",
         "project_proven_sessions_test.go",
         "project_rank_order_create_test.go",
         "project_repositories_reader_test.go",
         "project_repositories_test.go",
+        "project_scope_second_check_test.go",
         "project_scope_test.go",
         "project_settings_restricted_test.go",
         "projection_sql_guard_test.go",
@@ -286,9 +295,10 @@ go_test(
         "testdata/priority-list-main-ef59383e.sql",
     ],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 3,  # keep
+    shards = 7,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -298,10 +308,10 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going/agentwire",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/ciphertoken",
@@ -318,6 +328,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
@@ -359,6 +370,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
@@ -393,14 +405,12 @@ test_parts(
     capped_parts = [
         "alone_test",
         "cut_bounds_test",
-        "no_database_test",
     ],
     long_parts = [
         "alone_test",
         "cut_bounds_test",
         "dispatch_cli_test",
         "issue_list_stream_test",
-        "no_database_test",
         "norace_test",
     ],
 )

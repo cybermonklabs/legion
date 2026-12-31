@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -193,7 +193,7 @@ func listenerSettlerCIOf(t *testing.T, rig *testserver.CheckStatesRig, number in
 
 func rewriteAsBuildBefore(t *testing.T, rig *testserver.CheckStatesRig, number int, sha string) {
 	t.Helper()
-	key := cistore.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, strconv.Itoa(number), sha)
+	key := cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, strconv.Itoa(number), sha)
 	entry, err := rig.Listener.Bucket().Get(testnats.Context(t), key)
 	if err != nil {
 		t.Fatalf("read the record of #%d: %v", number, err)
