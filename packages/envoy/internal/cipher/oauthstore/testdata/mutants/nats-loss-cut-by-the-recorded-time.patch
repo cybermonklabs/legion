@@ -1,0 +1,14 @@
+# nats-loss-cut-by-the-recorded-time: a look goes by the time at which Dispatch recorded a loss, so it cuts no connection for a note that arrives hours late.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestALateNoteIsStillCut
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -228,7 +228,7 @@
+ // unwrittenEnds goes by the time at which the broker received the loss. No token lives for two hours, so
+ // an older row has no connection left to cut. A note can arrive hours after Dispatch recorded it, and
+ // still names tokens that were good until then.
+-const unwrittenEnds = `select id::text, tokens from access_losses where tokens <> '{}' and received_at > now() - interval '2 hours' order by id`
++const unwrittenEnds = `select id::text, tokens from access_losses where tokens <> '{}' and recorded_at > now() - interval '2 hours' order by id`
+ 
+ // UnwrittenEnds answers each loss whose tokens' connections no copy of the broker has asked yet to be
+ // cut (EndsWritten).

@@ -1,0 +1,14 @@
+# nats-loss-full-request-waits: after a full request the sender waits for its next look
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestAFullRequestIsFollowedAtOnce
+--- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
++++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
+@@ -119,7 +119,7 @@
+ 		return false, fmt.Errorf("delete the notes that the secrets broker said yes to: %w", err)
+ 	}
+ 	s.since.Store(&readAt)
+-	return len(losses) == cipherwire.MaxAccessLosses, nil
++	return false, nil
+ }
+ 
+ func (s *sender) read(ctx context.Context) ([]cipherwire.AccessLoss, error) {
