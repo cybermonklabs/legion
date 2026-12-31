@@ -30,6 +30,15 @@ func (s *modeStepStore) ExcludedHeads(context.Context, string, []mergebot.Member
 func (s *modeStepStore) StagingEvidenceNumbers(context.Context, string) ([]int, error) {
 	return nil, nil
 }
+func (s *modeStepStore) StagingMemberCooldowns(context.Context, string, []mergebot.Member) (map[int]mergebot.StagingCooldown, error) {
+	return nil, nil
+}
+func (s *modeStepStore) LastGroup(context.Context, string) (mergebot.Group, bool, error) {
+	if len(s.groups) == 0 {
+		return mergebot.Group{}, false, nil
+	}
+	return s.groups[len(s.groups)-1], true, nil
+}
 func (*modeStepStore) IsLegionPR(context.Context, string, string, int, string) (bool, error) {
 	return true, nil
 }

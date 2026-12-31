@@ -61,9 +61,14 @@ func TestALandingWithoutItsProofPausesItsGroup(t *testing.T) {
 			}
 			pause := func(s mergebot.Staging, minutes float64) {
 				t.Helper()
-				cooldown, err := r.s.StagingCooldown(t.Context(), stagingRepo, s.Members)
-				if err != nil || s.Verdict != mergebot.StagingStalled || !cooldown.Active || cooldown.Until.Sub(s.EndedAt).Minutes() != minutes {
-					t.Fatalf("staging ended %q, cooldown %+v, %v; want a stalled staging and a pause of %v minutes", s.Verdict, cooldown, err, minutes)
+				cooldowns, err := r.s.StagingMemberCooldowns(t.Context(), stagingRepo, s.Members)
+				if err != nil || s.Verdict != mergebot.StagingStalled || len(cooldowns) != len(s.Members) {
+					t.Fatalf("staging ended %q, cooldowns %+v, %v; want a stalled staging and a pause of each member", s.Verdict, cooldowns, err)
+				}
+				for number, cooldown := range cooldowns {
+					if !cooldown.Active || cooldown.Until.Sub(s.EndedAt).Minutes() != minutes {
+						t.Fatalf("#%d waits %+v; want a pause of %v minutes", number, cooldown, minutes)
+					}
 				}
 			}
 			if row.late {
