@@ -59,7 +59,7 @@ func copyInto(t *testing.T, dir, from string) {
 func fixtureModule(t *testing.T) string {
 	t.Helper()
 	module := t.TempDir()
-	hooks := filepath.Join(module, "hooks", "reusego", "rechook")
+	hooks := filepath.Join(module, "hooks", "incremental", "gotests", "reusego", "rechook")
 	copyInto(t, hooks, filepath.Join("..", "rechook"))
 	copyInto(t, filepath.Join(hooks, "rectest"), filepath.Join("..", "rechook", "rectest"))
 	write(t, filepath.Join(module, "hooks"), "go.mod", "module github.com/sjawhar/legion/tools\n\ngo 1.27\n")

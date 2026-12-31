@@ -39,6 +39,8 @@ go_library(
         "//tools/incremental/gotests/reusego",
         "//tools/incremental/gotests/testkeys/analysis",
         "//tools/incremental/gotests/uses",
+        "@org_golang_x_mod//module",
+        "@org_golang_x_mod//sumdb/dirhash",
     ],
 )
 
@@ -74,7 +76,10 @@ go_test(
         "unrecorded_test.go",
         "watched_test.go",
     ],
-    data = ["//tools/incremental/gotests/reusego/rewrite"] + glob(["testdata/**"]),  # keep
+    data = [
+        "README.md",
+        "//tools/incremental/gotests/reusego/rewrite",
+    ] + glob(["testdata/**"]),  # keep
     embed = [":gotests_lib"],
     env = {"GOTESTS_REWRITE": "$(rootpath //tools/incremental/gotests/reusego/rewrite)"},  # keep
     tools = ["go_sdk"],  # keep

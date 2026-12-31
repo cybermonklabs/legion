@@ -35,7 +35,7 @@ go_test(
     data = [
         "//tools/incremental/gotests/reusego/rechook:go_files",  # keep
         "//tools/incremental/gotests/reusego/rechook/rectest:go_files",  # keep
-    ],
+    ] + glob(["testdata/**"]),  # keep
     embed = [":rewrite_lib"],
     tools = ["go"],  # keep
 )
