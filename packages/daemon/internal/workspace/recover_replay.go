@@ -67,13 +67,8 @@ func (copy staleWorkspace) replayPatch(jj *os.File, pending pendingStaleUpdate, 
 	case !info.IsDir():
 		return false, fmt.Errorf("recovery of %s has an older replay record", kept)
 	}
-	manifest, err := root.Open(filepath.Join(replay, "replay.json"))
+	staged, err := readStagedReplay(root, replay)
 	if err != nil {
-		return false, err
-	}
-	defer manifest.Close()
-	var staged stagedReplay
-	if err := json.NewDecoder(io.LimitReader(manifest, recoveryPatchLimit)).Decode(&staged); err != nil {
 		return false, err
 	}
 	if len(staged.Files) == 0 {
@@ -105,6 +100,7 @@ func (copy staleWorkspace) replayPatch(jj *os.File, pending pendingStaleUpdate, 
 			children[parent] = append(children[parent], dir)
 		}
 	}
+	obstructed := false
 	for _, remove := range []bool{true, false} {
 		for index, file := range staged.Files {
 			if file.Remove != remove || len(allowed) != 0 && !allowed[string(file.Path)] {
@@ -114,11 +110,99 @@ func (copy staleWorkspace) replayPatch(jj *os.File, pending pendingStaleUpdate, 
 				return false, err
 			}
 			if err := copy.publishReplayFile(root, replay, index, file, children, operation == staged.Operation, staged.Atomic); err != nil {
-				return false, err
+				var ancestor *fs.PathError
+				if errors.Is(err, unix.ELOOP) && errors.As(err, &ancestor) {
+					if relative, relErr := filepath.Rel(copy.ws.Dir, ancestor.Path); relErr == nil && validReplayPath(relative) {
+						obstructed = true
+						continue
+					}
+				}
+				return false, incompleteReplayError{err}
 			}
 		}
 	}
-	return copy.replayApplied(body), copy.ctx.Err()
+	return !obstructed && copy.replayApplied(body), copy.ctx.Err()
+}
+
+func readStagedReplay(root *os.Root, replay string) (stagedReplay, error) {
+	var staged stagedReplay
+	path := filepath.Join(root.Name(), replay, "replay.json")
+	parent, name, err := rolefile.OpenParent(path, 0)
+	if err != nil {
+		return staged, err
+	}
+	defer rolefile.CloseWalked(parent)
+	manifest, err := rolefile.OpenRegular(parent, name, path, unix.O_RDONLY, 0)
+	if err != nil {
+		return staged, err
+	}
+	defer manifest.Close()
+	err = json.NewDecoder(io.LimitReader(manifest, recoveryPatchLimit)).Decode(&staged)
+	return staged, err
+}
+
+func replayArchiveNeedsRetention(root *os.Root, replay string) (bool, error) {
+	info, err := root.Lstat(replay)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	path := filepath.Join(replay, "removed")
+	dir, err := openReplayDirectory(filepath.Join(root.Name(), path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	entries, err := dir.ReadDir(-1)
+	if err := errors.Join(err, dir.Close()); err != nil {
+		return false, err
+	}
+	if len(entries) == 0 {
+		return false, nil
+	}
+	staged, err := readStagedReplay(root, replay)
+	if err != nil || !staged.Atomic {
+		return true, nil
+	}
+	for _, entry := range entries {
+		index, err := strconv.Atoi(entry.Name())
+		if err != nil || index < 0 || index >= len(staged.Files) || strconv.Itoa(index) != entry.Name() {
+			return true, nil
+		}
+		file := staged.Files[index]
+		archived := filepath.Join(path, entry.Name())
+		if entry.IsDir() && !file.Remove && replayIsDir(file.Preimage) {
+			child, err := openReplayDirectory(filepath.Join(root.Name(), archived))
+			if err != nil {
+				return false, err
+			}
+			names, err := child.Readdirnames(1)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return false, errors.Join(err, child.Close())
+			}
+			if err := child.Close(); err != nil {
+				return false, err
+			}
+			if len(names) == 0 {
+				continue
+			}
+		}
+		if entry.IsDir() || file.MovedPreimage == "" || entry.Type().IsRegular() && file.Digest == "" {
+			return true, nil
+		}
+		matches, err := replayMovedPreimageMatches(root, archived, file)
+		if err != nil || !matches {
+			return true, err
+		}
+	}
+	return false, nil
 }
 
 func (copy staleWorkspace) replayPaths(before, kept string, paths []string) ([]string, error) {
@@ -218,22 +302,36 @@ func (copy staleWorkspace) stageReplay(root *os.Root, jj *os.File, pending pendi
 	if err := os.WriteFile(filepath.Join(temp, "replay.json"), manifest, 0o600); err != nil {
 		return err
 	}
-	if err := filepath.WalkDir(temp, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.Type()&os.ModeSymlink != 0 {
-			return err
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		return errors.Join(file.Sync(), file.Close())
-	}); err != nil {
+	if err := syncReplayTree(temp); err != nil {
 		return err
 	}
 	if err := rolefile.RenameNoReplace(int(jj.Fd()), tempName, name); err != nil {
 		return err
 	}
 	return nil
+}
+
+func syncReplayTree(tree string) error {
+	return filepath.WalkDir(tree, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() && !entry.Type().IsRegular() {
+			return err
+		}
+		var file *os.File
+		if entry.IsDir() {
+			file, err = openReplayDirectory(path)
+		} else {
+			parent, name, openErr := rolefile.OpenParent(path, 0)
+			if openErr != nil {
+				return openErr
+			}
+			file, err = rolefile.OpenRegular(parent, name, path, unix.O_RDONLY, 0)
+			rolefile.CloseWalked(parent)
+		}
+		if err != nil {
+			return err
+		}
+		return errors.Join(file.Sync(), file.Close())
+	})
 }
 
 func (copy staleWorkspace) applyIndependentReplay(tree, before, kept string, files []stagedReplayFile, blocked map[string]bool) ([]stagedReplayFile, error) {
@@ -358,7 +456,9 @@ func (copy staleWorkspace) publishReplayFile(root *os.Root, replay string, index
 		}
 	} else if !atomic {
 		if _, err := root.Lstat(removed); err == nil {
-			return syncReplayDirs(root, removed, path)
+			return syncReplayDirs(root, removed)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 	}
 	if !atomic {
@@ -371,8 +471,14 @@ func (copy staleWorkspace) publishReplayFile(root *os.Root, replay string, index
 			return err
 		}
 		if current == "" {
-			if _, err := root.Lstat(removed); err != nil || !sameOperation {
+			if !sameOperation {
 				return nil
+			}
+			if _, err := root.Lstat(removed); err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
+				return err
 			}
 		} else {
 			if replayEntry(current) != replayEntry(file.Preimage) {
@@ -395,8 +501,10 @@ func (copy staleWorkspace) publishReplayFile(root *os.Root, replay string, index
 			return err
 		}
 	}
-	if err := root.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return incompleteReplayError{err}
+	if parent := filepath.Dir(path); parent != "." {
+		if err := mkdirReplayParents(filepath.Join(copy.ws.Dir, parent)); err != nil {
+			return err
+		}
 	}
 	if err := copy.renameReplayNoReplace(from, path); err != nil && !errors.Is(err, fs.ErrExist) {
 		return incompleteReplayError{err}
@@ -412,18 +520,15 @@ func (copy staleWorkspace) displaceReplayPreimage(root *os.Root, path, removed s
 	}
 	if movedNow {
 		current, err := replayPathIdentity(copy.ws.Dir, path)
-		if errors.Is(err, unix.ELOOP) {
-			return false, nil
-		}
 		if err != nil {
 			return false, err
 		}
 		if current != file.Preimage {
-			return false, syncReplayDirs(root, path, removed)
+			return false, syncReplayDirs(root, removed, path)
 		}
 		if err := copy.renameReplayNoReplace(path, removed); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				return false, syncReplayDirs(root, path, removed)
+				return false, syncReplayDirs(root, removed, path)
 			}
 			return false, incompleteReplayError{err}
 		}
@@ -431,7 +536,7 @@ func (copy staleWorkspace) displaceReplayPreimage(root *os.Root, path, removed s
 	if err := syncReplayDirs(root, removed, path); err != nil {
 		return false, err
 	}
-	matches, err := copy.replayMovedPreimageMatches(root, removed, file)
+	matches, err := replayMovedPreimageMatches(root, removed, file)
 	if err != nil {
 		return false, incompleteReplayError{err}
 	}
@@ -439,13 +544,16 @@ func (copy staleWorkspace) displaceReplayPreimage(root *os.Root, path, removed s
 		return movedNow || sameOperation, nil
 	}
 	if err := copy.renameReplayNoReplace(removed, path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return false, nil
+		}
 		return false, incompleteReplayError{fmt.Errorf("preserve a later write to %q in %s: %w", path, filepath.Join(copy.ws.Dir, removed), err)}
 	}
-	return false, syncReplayDirs(root, path, removed)
+	return false, syncReplayDirs(root, removed, path)
 }
 
-func (copy staleWorkspace) replayMovedPreimageMatches(root *os.Root, removed string, file stagedReplayFile) (bool, error) {
-	stat, err := replayPathStat(copy.ws.Dir, removed)
+func replayMovedPreimageMatches(root *os.Root, removed string, file stagedReplayFile) (bool, error) {
+	stat, err := replayPathStat(root.Name(), removed)
 	if err != nil || stat == nil || replayMovedIdentity(stat) != file.MovedPreimage {
 		return false, err
 	}
@@ -500,13 +608,44 @@ func (copy staleWorkspace) pruneReplayDirectory(path string, children map[string
 	}
 }
 
+func openReplayDirectory(path string) (*os.File, error) {
+	fd, _, err := rolefile.OpenParent(filepath.Join(path, "_"), 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+func mkdirReplayParents(path string) error {
+	parent, name, err := rolefile.OpenParent(path, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := mkdirReplayParents(filepath.Dir(path)); err != nil {
+			return err
+		}
+		parent, name, err = rolefile.OpenParent(path, 0)
+	}
+	if err != nil {
+		return err
+	}
+	defer rolefile.CloseWalked(parent)
+	if err := rolefile.Mkdirat(parent, name, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return &fs.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	return nil
+}
+
 func syncReplayDirs(root *os.Root, paths ...string) error {
 	seen := make(map[string]bool)
+	var obstruction error
 	for _, path := range paths {
 		for dir := filepath.Dir(path); !seen[dir]; dir = filepath.Dir(dir) {
 			seen[dir] = true
-			fd, err := root.OpenFile(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+			fd, err := openReplayDirectory(filepath.Join(root.Name(), dir))
 			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
+				continue
+			}
+			if errors.Is(err, unix.ELOOP) && validReplayPath(dir) {
+				obstruction = err
 				continue
 			}
 			if err == nil {
@@ -517,7 +656,7 @@ func syncReplayDirs(root *os.Root, paths ...string) error {
 			}
 		}
 	}
-	return nil
+	return obstruction
 }
 
 func replayEntry(identity string) string {

@@ -1477,3 +1477,237 @@ func rewriteWorkspaceParent(t *testing.T, writer string) {
 	writeFiles(t, writer, map[string]string{"parent.txt": "changed upstream\n"})
 	runSetup(t, writer, "jj", "describe", "-m", "rewritten parent")
 }
+
+func TestRestoreEditsPreservesOldJournalEditorSave(t *testing.T) {
+	t.Parallel()
+	copy, jj, issue := recoveryReplayFixture(t, map[string]string{"tracked.txt": "original tracked file\n"})
+	before := commitOf(t, copy.ws.Dir, "@")
+	kept := recoveryReplaySnapshot(t, copy.ws, before, func(dir string) {
+		if err := os.Remove(filepath.Join(dir, "tracked.txt")); err != nil {
+			t.Fatal(err)
+		}
+		writeFiles(t, dir, map[string]string{"added.txt": "published by the old writer\n"})
+	})
+	pending := pendingStaleUpdate{nonce: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+	replay := filepath.Join(jj.Name(), replayWorkspaceRecovery+pending.nonce+"-"+before+"-"+kept)
+	operation, err := copy.checkoutOperation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	preimage, err := replayPathIdentity(copy.ws.Dir, "tracked.txt")
+	if err != nil || preimage == "" {
+		t.Fatalf("read the pre-rename identity: %q (%v)", preimage, err)
+	}
+	manifest := fmt.Sprintf(`{"Operation":%q,"Files":[{"Path":"YWRkZWQudHh0","Preimage":"","Remove":false},{"Path":"dHJhY2tlZC50eHQ=","Preimage":%q,"Remove":true}]}`, operation, preimage)
+	writeFiles(t, replay, map[string]string{"replay.json": manifest, "tree/added.txt": "published by the old writer\n"})
+	if err := os.Mkdir(filepath.Join(replay, "removed"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(replay, "tree", "added.txt"), filepath.Join(copy.ws.Dir, "added.txt")); err != nil {
+		t.Fatal(err)
+	}
+	const later = "editor save after the old preimage check\n"
+	saveRecoveryEditorFile(t, copy.ws.Dir, "tracked.txt", later)
+	archived := filepath.Join(replay, "removed", "1")
+	if err := os.Rename(filepath.Join(copy.ws.Dir, "tracked.txt"), archived); err != nil {
+		t.Fatal(err)
+	}
+	if err := copy.restoreEdits(jj, pending, before, kept); err != nil {
+		t.Fatalf("reopen the old journal and continue the workspace: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(replay, "tree", "added.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ordinary old hard-link publication did not finish: %v", err)
+	}
+	if got, err := os.ReadFile(archived); err != nil || string(got) != later {
+		t.Fatalf("the old removal archive before cleanup has %q (%v)", got, err)
+	}
+	if err := clearPendingStaleUpdate(jj, pending); err != nil {
+		t.Fatalf("finish old journal cleanup: %v", err)
+	}
+	if got, err := os.ReadFile(archived); err != nil || string(got) != later {
+		t.Fatalf("cleanup deleted the only copy of the editor save in the old removal archive: %q (%v)", got, err)
+	}
+	notices, err := RecoveryNotices(copy.ws.Dir, issue)
+	if err != nil || !strings.Contains(strings.Join(notices, "\n"), replay) {
+		t.Errorf("the next role has no notice locating %s: %q (%v)", replay, notices, err)
+	}
+}
+
+func TestRetryDiffFailurePreservesDisplacedEditorSave(t *testing.T) {
+	t.Parallel()
+	copy, jj, issue := recoveryReplayFixture(t, map[string]string{"tracked.txt": "original tracked file\n"})
+	original, err := copy.checkoutOperation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSetup(t, copy.ws.Dir, "jj", "new")
+	before := commitOf(t, copy.ws.Dir, "@")
+	const nonce = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	saveRecoveryEditorFile(t, copy.ws.Dir, "tracked.txt", "saved retry snapshot\n")
+	runSetup(t, copy.ws.Dir, "jj", "--config=legion.recovery="+TOMLString(nonce+retrySnapshotSuffix), "status")
+	kept := commitOf(t, copy.ws.Dir, "@")
+	if before == kept {
+		t.Fatal("the retry snapshot did not record a different commit")
+	}
+	pending := pendingStaleUpdate{operation: original, before: kept, nonce: nonce}
+	if err := writeRecoveryFile(jj, pendingWorkspaceRecovery, original+"\n"+kept+"\n"+nonce+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	saveRecoveryEditorFile(t, copy.ws.Dir, "tracked.txt", "original tracked file\n")
+	replay := stageRecoveryTestPatch(t, copy, jj, pending, before, kept)
+	const first = "first editor save after staging\n"
+	const second = "second editor save after displacement\n"
+	saveRecoveryEditorFile(t, copy.ws.Dir, "tracked.txt", first)
+	archived := filepath.Join(replay, "removed", "0")
+	if err := copy.renameReplayNoReplace("tracked.txt", filepath.Join(".jj", filepath.Base(replay), "removed", "0")); err != nil {
+		t.Fatal(err)
+	}
+	saveRecoveryEditorFile(t, copy.ws.Dir, "tracked.txt", second)
+	failedDiff := false
+	run := answeringRunner{Runner: copy.run, answer: func(command Command) (Result, bool) {
+		baseIndex := slices.Index(command.Argv, before)
+		if command.Argv[0] != "git" || !slices.Contains(command.Argv, "--binary") || !slices.Contains(command.Argv, kept) || baseIndex < 0 {
+			return Result{}, false
+		}
+		command.Argv = slices.Clone(command.Argv)
+		command.Argv[baseIndex] = "refs/heads/nonexistent-retry-base"
+		result, err := copy.run.Run(t.Context(), command)
+		if err != nil || result.ExitCode == 0 || !strings.Contains(result.Stderr, "nonexistent-retry-base") {
+			t.Fatalf("the retry diff did not fail on a missing Git revision: %+v (%v)", result, err)
+		}
+		failedDiff = true
+		return result, true
+	}}
+	if err := updateRetainedWorkspace(t.Context(), run, copy.ws, StepsOf(nil)); err != nil {
+		t.Fatalf("continue the existing workspace after the retry diff fails: %v", err)
+	}
+	if !failedDiff {
+		t.Fatal("no Git diff failed on the retry")
+	}
+	if _, err := os.Lstat(filepath.Join(jj.Name(), pendingWorkspaceRecovery)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the completed retry still has a pending marker: %v", err)
+	}
+	if got := commitOf(t, copy.ws.Dir, "@"); got != kept {
+		t.Errorf("the retry moved the workspace from %s to %s", kept, got)
+	}
+	if got, err := os.ReadFile(filepath.Join(copy.ws.Dir, "tracked.txt")); err != nil || string(got) != second {
+		t.Errorf("the later live save changed: %q (%v)", got, err)
+	}
+	if got, err := os.ReadFile(archived); err != nil || string(got) != first {
+		t.Fatalf("retry cleanup deleted the first editor save after Git diff failed: %q (%v)", got, err)
+	}
+	notices, err := RecoveryNotices(copy.ws.Dir, issue)
+	if err != nil || !strings.Contains(strings.Join(notices, "\n"), replay) {
+		t.Errorf("the next role has no notice locating %s: %q (%v)", replay, notices, err)
+	}
+}
+
+func TestRestoreEditsPublishesBesideLateSymlinkAncestor(t *testing.T) {
+	t.Parallel()
+	copy, jj, issue := recoveryReplayFixture(t, map[string]string{"target/blocked.txt": "original target contents\n"})
+	before := commitOf(t, copy.ws.Dir, "@")
+	const blocked = "recovered blocked content\n"
+	const safe = "independent safe content\n"
+	kept := recoveryReplaySnapshot(t, copy.ws, before, func(dir string) {
+		writeFiles(t, dir, map[string]string{"a/blocked.txt": blocked, "a/new-parent/blocked.txt": blocked, "z-safe.txt": safe})
+	})
+	pending := pendingStaleUpdate{nonce: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+	replay := stageRecoveryTestPatch(t, copy, jj, pending, before, kept)
+	if got, err := os.ReadFile(filepath.Join(replay, "tree", "a", "blocked.txt")); err != nil || string(got) != blocked {
+		t.Fatalf("the blocked file was not staged before the symlink: %q (%v)", got, err)
+	}
+	if err := os.Symlink("target", filepath.Join(copy.ws.Dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	err := copy.restoreEdits(jj, pending, before, kept)
+	if got, readErr := os.ReadFile(filepath.Join(copy.ws.Dir, "z-safe.txt")); readErr != nil || string(got) != safe {
+		t.Fatalf("the late symlink stopped publication of independent z-safe.txt: %q (%v), replay: %v", got, readErr, err)
+	}
+	if err != nil {
+		t.Fatalf("the late symlink prevented workspace continuation: %v", err)
+	}
+	if link, err := os.Readlink(filepath.Join(copy.ws.Dir, "a")); err != nil || link != "target" {
+		t.Errorf("the late symlink changed: %q (%v)", link, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(copy.ws.Dir, "target", "blocked.txt")); err != nil || string(got) != "original target contents\n" {
+		t.Errorf("the symlink target changed: %q (%v)", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(copy.ws.Dir, "target", "new-parent")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("publication made a directory through the symlink: %v", err)
+	}
+	if err := clearPendingStaleUpdate(jj, pending); err != nil {
+		t.Fatalf("cleanup after the late symlink: %v", err)
+	}
+	notices, err := RecoveryNotices(copy.ws.Dir, issue)
+	if err != nil || !strings.Contains(strings.Join(notices, "\n"), kept) {
+		t.Errorf("the next role has no notice locating snapshot %s: %q (%v)", kept, notices, err)
+	}
+	ref := "refs/legion/workspace-recovery/" + kept
+	if got := runSetup(t, copy.ws.Clone, "git", "show", ref+":a/blocked.txt"); got != blocked {
+		t.Errorf("the recovery ref lost the blocked bytes: %q", got)
+	}
+}
+
+func recoveryReplayFixture(t *testing.T, files map[string]string) (staleWorkspace, *os.File, string) {
+	t.Helper()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", fixturegit.PinnedJJ(t))
+	ws, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, ws.Dir, files)
+	runSetup(t, ws.Dir, "jj", "commit", "-m", "record the replay preimages")
+	jj, err := openJJ(ws.Dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { jj.Close() })
+	return staleWorkspace{t.Context(), run, ws}, jj, req.Issue
+}
+
+func recoveryReplaySnapshot(t *testing.T, ws Workspace, before string, edit func(string)) string {
+	t.Helper()
+	snapshot := filepath.Join(t.TempDir(), "recovery-snapshot")
+	runSetup(t, ws.Dir, "jj", "workspace", "add", "--name", "recovery-snapshot", "-r", before, snapshot)
+	edit(snapshot)
+	runSetup(t, snapshot, "jj", "commit", "-m", "snapshot unpublished edits")
+	return commitOf(t, snapshot, "@-")
+}
+
+func stageRecoveryTestPatch(t *testing.T, copy staleWorkspace, jj *os.File, pending pendingStaleUpdate, before, kept string) string {
+	t.Helper()
+	name := replayWorkspaceRecovery + pending.nonce + "-" + before + "-" + kept
+	operation, err := copy.checkoutOperation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := copy.replayDiff(before, kept, nil)
+	if err != nil || body == "" {
+		t.Fatalf("read the recovery patch: %q (%v)", body, err)
+	}
+	root, err := os.OpenRoot(copy.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := copy.stageReplay(root, jj, pending, name, operation, before, kept, body, nil); err != nil {
+		t.Fatalf("stage the recovery journal: %v", err)
+	}
+	return filepath.Join(jj.Name(), name)
+}
+
+func saveRecoveryEditorFile(t *testing.T, dir, path, body string) {
+	t.Helper()
+	file, err := os.CreateTemp(dir, "editor-save-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.WriteString(body)
+	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(file.Name(), filepath.Join(dir, path)); err != nil {
+		t.Fatal(err)
+	}
+}

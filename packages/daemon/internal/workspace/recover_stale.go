@@ -23,6 +23,7 @@ const (
 	updatedWorkspaceRecovery = "legion-stale-updated-"
 	pendingWorkspaceRecovery = "legion-stale-pending"
 	replayWorkspaceRecovery  = "legion-stale-replay-"
+	workspaceArchivePrefix   = "legion-stale-archive-"
 	workspaceRecoveryPrefix  = "legion-stale-recovery-"
 	retrySnapshotSuffix      = "-retry"
 )
@@ -349,12 +350,11 @@ func (copy staleWorkspace) finishPending(jj *os.File, pending pendingStaleUpdate
 }
 
 func clearPendingStaleUpdate(jj *os.File, pending pendingStaleUpdate) error {
-	if err := rolefile.Unlinkat(int(jj.Fd()), pendingWorkspaceRecovery, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	root, err := os.OpenRoot(filepath.Dir(jj.Name()))
+	if err != nil {
 		return err
 	}
-	if err := rolefile.Unlinkat(int(jj.Fd()), updatedWorkspaceRecovery+pending.nonce, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
+	defer root.Close()
 	fd, err := rolefile.Openat(int(jj.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -365,12 +365,49 @@ func clearPendingStaleUpdate(jj *os.File, pending pendingStaleUpdate) error {
 	if err != nil {
 		return err
 	}
+	var disposable []string
 	prefix := replayWorkspaceRecovery + pending.nonce + "-"
 	for _, name := range names {
-		if strings.HasPrefix(name, prefix) {
-			if err := rolefile.RemoveTreeAt(int(jj.Fd()), jj.Name(), name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
+		suffix, matches := strings.CutPrefix(name, prefix)
+		if !matches {
+			continue
+		}
+		replay := filepath.Join(".jj", name)
+		retain, err := replayArchiveNeedsRetention(root, replay)
+		if err != nil {
+			return fmt.Errorf("check displaced files in %s: %w", filepath.Join(root.Name(), replay), err)
+		}
+		if !retain {
+			disposable = append(disposable, name)
+			continue
+		}
+		if err := syncReplayTree(filepath.Join(root.Name(), replay, "removed")); err != nil {
+			return err
+		}
+		if err := syncReplayDirs(root, filepath.Join(replay, "removed")); err != nil {
+			return err
+		}
+		marker := workspaceArchivePrefix + pending.nonce + "-" + suffix
+		if err := writeRecoveryFile(jj, marker, name+"\n"); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	if err := rolefile.Unlinkat(int(jj.Fd()), pendingWorkspaceRecovery, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := rolefile.Unlinkat(int(jj.Fd()), updatedWorkspaceRecovery+pending.nonce, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := jj.Sync(); err != nil {
+		return err
+	}
+	for _, name := range disposable {
+		if err := rolefile.RemoveTreeAt(int(jj.Fd()), jj.Name(), name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		marker := workspaceArchivePrefix + strings.TrimPrefix(name, replayWorkspaceRecovery)
+		if err := rolefile.Unlinkat(int(jj.Fd()), marker, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 	}
 	return jj.Sync()
@@ -736,15 +773,36 @@ func workspaceRecoveryNotice(dir, issue, commit string) string {
 	return fmt.Sprintf("%s: Jujutsu saved edits from working copy %s in commit %s. The edits are not on disk. Run `jj diff -r %s` in that copy to see them.", issue, dir, commit, commit)
 }
 
-// RecoveryNotices reads the retained recovery commits of this working copy for its next role.
+// RecoveryNotices reads the working copy's saved commits and displaced file archives for its next role.
 func RecoveryNotices(dir, issue string) ([]string, error) {
 	if dir == "" || issue == "" {
 		return nil, nil
 	}
-	commits, err := RecoveryCommits(dir)
+	jj, names, err := openRecoveryRecords(dir)
+	if err != nil || jj == nil {
+		return nil, err
+	}
+	defer jj.Close()
+	commits, err := readRecoveryCommits(jj, names)
 	var notices []string
 	for _, commit := range commits {
 		notices = append(notices, workspaceRecoveryNotice(dir, issue, commit))
+	}
+	for _, name := range names {
+		suffix, ok := strings.CutPrefix(name, workspaceArchivePrefix)
+		if !ok {
+			continue
+		}
+		replay := replayWorkspaceRecovery + suffix
+		body, readErr := readRecoveryFile(jj, name)
+		if readErr != nil {
+			return notices, errors.Join(err, readErr)
+		}
+		if body != replay+"\n" {
+			return notices, errors.Join(err, fmt.Errorf("the file archive record in %s disagrees with its journal name %s", dir, replay))
+		}
+		journal := filepath.Join(jj.Name(), replay)
+		notices = append(notices, fmt.Sprintf("%s: Workspace recovery kept displaced files in %q. See replay.json in that journal for the original paths.", issue, filepath.Join(journal, "removed")))
 	}
 	return notices, err
 }
@@ -754,19 +812,31 @@ func RecoveryCommits(dir string) ([]string, error) {
 	if dir == "" {
 		return nil, nil
 	}
-	jj, err := openJJ(dir, nil)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	jj, names, err := openRecoveryRecords(dir)
+	if err != nil || jj == nil {
 		return nil, err
 	}
 	defer jj.Close()
+	return readRecoveryCommits(jj, names)
+}
+
+func openRecoveryRecords(dir string) (*os.File, []string, error) {
+	jj, err := openJJ(dir, nil)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
 	names, err := jj.Readdirnames(-1)
 	if err != nil {
-		return nil, err
+		return nil, nil, errors.Join(err, jj.Close())
 	}
 	slices.Sort(names)
+	return jj, names, nil
+}
+
+func readRecoveryCommits(jj *os.File, names []string) ([]string, error) {
 	var commits []string
 	for _, name := range names {
 		commit, ok := strings.CutPrefix(name, workspaceRecoveryPrefix)
@@ -778,7 +848,7 @@ func RecoveryCommits(dir string) ([]string, error) {
 			return commits, err
 		}
 		if body != commit+"\n" {
-			return commits, fmt.Errorf("one stale-workspace record in %s disagrees with its commit name %s", dir, commit)
+			return commits, fmt.Errorf("one stale-workspace record in %s disagrees with its commit name %s", filepath.Dir(jj.Name()), commit)
 		}
 		commits = append(commits, commit)
 	}
