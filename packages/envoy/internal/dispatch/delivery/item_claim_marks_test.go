@@ -197,6 +197,9 @@ func TestAnIssueClaimsThePullRequestThatARemovedRowNamed(t *testing.T) {
 	}
 }
 
+// TestAStoredKeyCountsUntilThePullRequestWasReadWhole writes and deletes the rows of a pull request that names an issue of
+// HIDE, or cites a GitHub issue that one links. A reader without HIDE is refused until the pull request was read whole. One
+// that is linked and was never read is refused to a reader of HIDE too, because its words can name other projects.
 func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/removed", 932
@@ -229,7 +232,7 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 	const listedDelivery = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
 			attribution_branch_keys, attribution_commit_keys)
 		values ('acme/removed', 932, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', '{}', '{}', array['OWN-KEY'], array['HIDE-7'])`
-	const cited = "https://github.com/acme/removed/issues/9"
+	const cited = "https://github.com/acme/gadgets/issues/60"
 	const deliveryThatCites = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
 			attribution_branch_keys, attribution_commit_keys)
 		values ('acme/removed', 932, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', '{}', array['` + cited + `'], '{}', '{}')`
@@ -241,6 +244,7 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 		writes []string
 		linked bool
 		hidden bool
+		unread bool
 		closed bool
 	}{
 		{name: "a commit of a head, then a push", writes: []string{head, pushed}, hidden: true},
@@ -265,7 +269,7 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 		{name: "a push after a whole read, then a commit of an unread delivery", writes: []string{headWithoutCommits, read, pushed, listedDelivery}, hidden: true},
 		{name: "a push after a whole read, then a linked citation of an unread delivery", writes: []string{uncreditedHead, read, pushed, deliveryThatCites}, linked: true, hidden: true},
 		{name: "a linked citation of an unread delivery, then a whole read", writes: []string{uncreditedHead, deliveryThatCites, read}, linked: true},
-		{name: "a linked citation of a delivery beside a head, then its deletion", writes: []string{uncreditedHead, deliveryThatCites, deliveryDeleted}, linked: true, hidden: true},
+		{name: "a linked citation of a delivery beside a head, then its deletion", writes: []string{uncreditedHead, deliveryThatCites, deliveryDeleted}, linked: true, hidden: true, unread: true},
 		{name: "a linked citation of a delivery beside a head, then its deletion and a whole read", writes: []string{uncreditedHead, deliveryThatCites, deliveryDeleted, read}, linked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -289,9 +293,9 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 			if tc.linked {
 				rig.link(t, hiddenIssueKey, cited)
 			}
-			rig.requireSpelledAdmission(t, "with the issue made", repo, number, !tc.hidden && !tc.closed, !tc.closed)
+			rig.requireSpelledAdmission(t, "with the issue made", repo, number, !tc.hidden && !tc.closed, !tc.unread && !tc.closed)
 			rig.settle(t)
-			rig.requireSpelledAdmission(t, "with the issue's marks settled", repo, number, !tc.hidden && !tc.closed, !tc.closed)
+			rig.requireSpelledAdmission(t, "with the issue's marks settled", repo, number, !tc.hidden && !tc.closed, !tc.unread && !tc.closed)
 		})
 	}
 }
