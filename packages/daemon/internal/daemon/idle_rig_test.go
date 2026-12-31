@@ -64,6 +64,7 @@ type idleWakeRig struct {
 	natsURL      string
 	js           jetstream.JetStream
 	board        *liveDispatch
+	tasks        *idleRigTaskWork
 	kube         *issueSandboxAPI
 	second       *issueSandboxAPI
 	kubeconfigs  map[*issueSandboxAPI]string
@@ -108,7 +109,6 @@ type idleRigOptions struct {
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
 	releaseTiming            projectReleaseTiming
-	parallelStarts           bool
 	projectSecretsOnWrite    bool
 	seededLaunchersOnly      bool
 	unpacedKubeRequests      bool
@@ -127,11 +127,12 @@ type idleRigOptions struct {
 }
 
 type idleRigSeed struct {
-	name     string
-	roles    []claim.Role
-	pull     bool
-	plan     *idleRigPlan
-	heldBack bool
+	name        string
+	roles       []claim.Role
+	pull        bool
+	plan        *idleRigPlan
+	heldBack    bool
+	withoutTask bool
 }
 
 func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
@@ -167,11 +168,7 @@ func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]i
 		}
 	}
 	rig := newIdleRigWith(t, options, seeds...)
-	if options.parallelStarts {
-		rig.launchAtOnce()
-	} else {
-		rig.launchAll()
-	}
+	rig.launchAll()
 	return rig
 }
 
@@ -213,6 +210,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
 		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
 		streamSocket: streamSocket, apiSocket: apiSocket}
+	rig.tasks = newIdleRigTaskWork(rig)
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -265,6 +263,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		if child {
 			tree = rig.issue(parent).key
 		}
+		rig.pods.addIssueWorkspace(keys[i])
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	if options.controllerPlan != nil {
@@ -332,22 +331,6 @@ func (r *idleWakeRig) launchAll() {
 			continue
 		}
 		r.launch(issue)
-	}
-}
-
-func (r *idleWakeRig) launchAtOnce() {
-	r.t.Helper()
-	var starts []idleRigIssue
-	for _, issue := range r.issues {
-		if len(r.childrenOf(r.options.Parents, issue)) == 0 {
-			starts = append(starts, issue)
-		}
-	}
-	r.launchIssues(starts...)
-	for _, issue := range r.issues {
-		if children := r.childrenOf(r.options.Parents, issue); len(children) > 0 {
-			r.awaitChildrenWait(issue, children)
-		}
 	}
 }
 
@@ -431,7 +414,7 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			return ready(ctx)
 		}
 	}
-	r.pods.podReady(cluster.prefix, pod, uid, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
+	r.pods.podReady(cluster.prefix, pod, uid, key, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
 func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
@@ -449,6 +432,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		tree, above = parent, &parent
 	}
 	r.board.place(key, "in_progress", parent, root)
+	r.board.mu.Lock()
+	revision := r.board.lastSeq(key)
+	r.board.mu.Unlock()
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -459,7 +445,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
 			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			HandedOver: root, Rank: "U",
+			DispatchStatus: "in_progress", HandedOver: root, Rank: "U", LastDispatchSeq: revision,
 		}, phase.Implementing); err != nil {
 			return err
 		}
@@ -497,6 +483,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 			r.t.Fatalf("record the queued %s of %s: %v", role, key, err)
 		}
 		writePrompt(r.t, r.cfg, token)
+		if !seed.withoutTask {
+			r.tasks.give(ctx, st, key, role, revision)
+		}
 		if seed.plan != nil {
 			r.agents.setPlan(key, string(role), *seed.plan)
 		}
