@@ -139,9 +139,7 @@ const ReasonInputRefusedForTest = reasonInputRefused
 
 const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 
-type RequestPartForTest = requestPart
-
-var RouteFromPolicyForTest = routeFromPolicy
+type RequestPartForTest = core.RequestPart
 
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
 
@@ -160,7 +158,10 @@ var ServerCallerPrincipalForTest = func(apiMoveServer *server, arg0 *apiMoveHttp
 }
 
 func ServerCallerProjectFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
-	return v.CallerProject
+	return func(r *http.Request) (string, bool, error) {
+		tie, err := v.CallerProject(r)
+		return tie.Key(), tie.Tied(), err
+	}
 }
 
 func ServerCallerSessionFuncForTest(v *server) func(r *http.Request) (string, bool, error) {

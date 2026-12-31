@@ -438,7 +438,7 @@ func TestATieAndAPlacingUseOfOneSessionBothCommit(t *testing.T) {
 
 			args := func(statement string) []any {
 				if statement == recordSessionUse {
-					return []any{"shared", "carol", "ALPHA", []string{"ALPHA"}, true}
+					return []any{"shared", "carol", "ALPHA", []string{"ALPHA"}, true, false}
 				}
 				return nil
 			}

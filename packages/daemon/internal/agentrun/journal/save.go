@@ -44,6 +44,7 @@ type state struct {
 	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
 	Held         []Held            `json:"held,omitempty"`
+	Halted       bool              `json:"halted,omitempty"`
 }
 
 type entry struct {
@@ -58,6 +59,7 @@ type entry struct {
 	Dropped   bool               `json:"dropped,omitempty"`
 	Own       bool               `json:"own,omitempty"`
 	Inside    bool               `json:"inside,omitempty"`
+	Pointed   string             `json:"pointed,omitempty"`
 	Alone     bool               `json:"alone,omitempty"`
 	Lost      int                `json:"lost,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
@@ -73,7 +75,11 @@ func (m entry) went(now time.Time) time.Time {
 	return cmp.Or(m.Went, now)
 }
 
-func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
+func (m entry) into() bool { return m.Inside && m.Proof == "" && m.Words == "" }
+
+func (m entry) unread() bool { return m.Inside && m.Proof != "" }
+
+func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife && !m.unread() }
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
@@ -84,6 +90,10 @@ func (s *state) prove(message string, proof launcherwire.Proof, turn string, now
 func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 	well, died := reason == launcherwire.EndReasonCompleted, reason == launcherwire.EndReasonInterrupted
 	for id, m := range s.Messages {
+		if died && m.Pointed == open.ID {
+			m.Pointed = ""
+			s.Messages[id] = m
+		}
 		if m.Turn != open.ID || m.Proof != "" || m.Words == "" {
 			continue
 		}
