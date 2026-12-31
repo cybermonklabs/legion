@@ -17,7 +17,7 @@ def _postgres_snapshot_impl(ctx):
             ctx.executable.builder.path,
             tar.tarinfo.binary.path,
             output.path,
-        ] + [ctx.expand_location(arg, targets = ctx.attr.builder_inputs) for arg in ctx.attr.builder_args],
+        ] + [file.path for file in ctx.files.builder_inputs],
         # Nothing reads _host_libc. It keeps machines with different GNU libc versions apart in a
         # shared cache. It names the machine that runs Bazel, so for a remote executor the image in
         # the platform's properties does that (bazel/remote/README.md).
@@ -40,7 +40,6 @@ postgres_snapshot = rule(
     implementation = _postgres_snapshot_impl,
     attrs = {
         "builder": attr.label(cfg = "target", executable = True, mandatory = True),
-        "builder_args": attr.string_list(),
         "builder_inputs": attr.label_list(allow_files = True),
         "client": attr.bool(doc = "Build on the same client that restores the snapshot."),
         "_clock": attr.label(default = ":libfixed_clock.so", allow_single_file = True),

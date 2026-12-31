@@ -168,33 +168,24 @@ cc_binary(
     linkshared = True,
 )
 
+_DISPATCH_TEMPLATE_BUILDER = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate"
+
 postgres_snapshot(
     name = "dispatch_snapshot",
-    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    builder = _DISPATCH_TEMPLATE_BUILDER,
 )
 
 postgres_snapshot(
     name = "dispatch_snapshot_client",
-    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    builder = _DISPATCH_TEMPLATE_BUILDER,
     client = True,
 )
 
-sh_binary(
-    name = "build_cold_start_templates",
-    srcs = ["build-cold-start-templates.sh"],
-)
-
-_COLD_START_BUILDER_INPUTS = [
-    "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
-    ":bin_postgres",
-    "//packages/envoy/cmd/dispatch-seed",
-    "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
-]
+_COLD_START_BUILDER_INPUTS = ["//packages/envoy/cmd/dispatch-seed"]
 
 postgres_snapshot(
     name = "dispatch_cold_start_snapshot",
-    builder = ":build_cold_start_templates",
-    builder_args = ["$(location %s)" % file for file in _COLD_START_BUILDER_INPUTS],
+    builder = _DISPATCH_TEMPLATE_BUILDER,
     builder_inputs = _COLD_START_BUILDER_INPUTS,
 )
 
@@ -209,14 +200,11 @@ _SNAPSHOT_SCRIPT_INPUTS = [
 _SNAPSHOT_TAR = "@bsd_tar_toolchains//:resolved_target_toolchain"
 
 _DISPATCH_SNAPSHOT_INPUTS = _SNAPSHOT_SCRIPT_INPUTS + [
-    "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    _DISPATCH_TEMPLATE_BUILDER,
     _SNAPSHOT_TAR,
 ]
 
-_COLD_START_SNAPSHOT_INPUTS = _SNAPSHOT_SCRIPT_INPUTS + [
-    ":build_cold_start_templates",
-    _SNAPSHOT_TAR,
-] + _COLD_START_BUILDER_INPUTS
+_COLD_START_SNAPSHOT_INPUTS = _DISPATCH_SNAPSHOT_INPUTS + _COLD_START_BUILDER_INPUTS
 
 sh_test(
     name = "dispatch_snapshot_bytes_test",
