@@ -45,7 +45,7 @@ func TestSessionCacheLogsRenameFailure(t *testing.T) {
 
 			var logged bytes.Buffer
 			if custom {
-				cfg.Log = slog.New(slog.NewJSONHandler(&logged, nil))
+				cfg.Log = slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			}
 			stderr := sessionCacheStderr(t)
 			token := cacheAuditRequest(t, cfg)
