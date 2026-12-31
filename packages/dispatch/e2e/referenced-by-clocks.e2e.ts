@@ -1,20 +1,20 @@
 /** What the click on Referenced by waits for on the page's own clock, as today's header and the
  *  new page's Details draw the list, for a reader who may read every source and one who may not,
  *  at 1440 px and at 390 px. With the answer to the first page held, 200 ms bring the list's
- *  region and send the read; from the moment the page has read the answer, 200 ms bring the rows.
+ *  region and send the read. The answer goes as soon as both are there, and from that moment 200 ms
+ *  bring the rows, so a wait that the page starts at the click counts against the rows as well.
  *
  *  The clock stands still from before the click, and this file alone moves it. A wait for the
- *  browser or the server moves no clock and has no limit here, so a slow machine makes a row
- *  slower and never red. The rows therefore see a delay that the page's code sets, and not a
- *  drawing that costs more of the processor. What the click reads and draws is
- *  e2e/referenced-by-pages.e2e.ts's.
+ *  browser or the server moves no clock, and only the time limit of the whole test ends it, so a
+ *  slow machine makes a row slower long before it makes it red. The rows therefore see a delay that
+ *  the page's code sets, and not a drawing that costs more of the processor. What the click reads
+ *  and draws is e2e/referenced-by-pages.e2e.ts's.
  *
  *  @stack real The rows are drawn from the real server's answer to the first page's read. */
 
-import { LIVE_SOCKET_SILENT_MS } from "../web/src/api/live-socket";
-import { holdRequests } from "./held-press";
+import { holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { viewportAt } from "./issue-page";
-import { pauseClock } from "./page-clock";
+import { CLOCK_LEAD_MS, pauseClock } from "./page-clock";
 import {
   LIST_PANELS,
   type ListSurface,
@@ -31,8 +31,7 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
 const LIMIT_MS = 200;
-
-const CLOCK_LEAD_MS = LIVE_SOCKET_SILENT_MS / 2;
+const STEP_MS = 20;
 
 declare global {
   interface Window {
@@ -90,7 +89,11 @@ async function holdTheLimits(
     await pauseClock(page, CLOCK_LEAD_MS);
 
     await control.click();
-    await page.clock.runFor(LIMIT_MS);
+    for (let spent = 0; spent < LIMIT_MS; spent += STEP_MS) {
+      await untilRoutesSeeRequests(page);
+      if (answer.count() > 0 && (await panel.isVisible())) break;
+      await page.clock.runFor(STEP_MS);
+    }
     await expectWithoutMoreTime(
       page,
       `${what}: the click draws no region of the list within ${LIMIT_MS} ms`,
