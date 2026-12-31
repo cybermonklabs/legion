@@ -203,20 +203,37 @@ export function applyRenderableFrame(
   }
   if (frame.seq <= cleared) return state;
   const key = `m:${frame.message.id}`;
-  if ((state.applied[key] ?? 0) >= frame.seq) return state;
   const index = state.messages.findIndex((message) => message.id === frame.message.id);
   const before = index === -1 ? undefined : state.messages[index];
+  if ((state.applied[key] ?? 0) >= frame.seq) {
+    if (before === undefined) return state;
+    const told = withFailure(before, frame.message);
+    if (told === before) return state;
+    return {
+      ...state,
+      messages: state.messages.map((message) => (message === before ? told : message)),
+    };
+  }
   if (before !== undefined && !before.streaming && frame.message.streaming) {
     return withoutSuperseded({ ...state, applied: { ...state.applied, [key]: frame.seq } }, frame);
   }
   const messages = [...state.messages];
-  if (index === -1) messages.push(frame.message);
-  else messages[index] = frame.message;
+  const shown = withFailure(frame.message, before);
+  if (index === -1) messages.push(shown);
+  else messages[index] = shown;
   messages.sort(compareMessages);
   return withoutSuperseded(
     { ...state, applied: { ...state.applied, [key]: frame.seq }, messages },
     frame
   );
+}
+
+function withFailure(
+  reply: AgentStreamMessage,
+  again: AgentStreamMessage | undefined
+): AgentStreamMessage {
+  const failure = again?.failure;
+  return failure === undefined || reply.failure !== undefined ? reply : { ...reply, failure };
 }
 
 function supersededIds(frame: Extract<AgentStreamFrame, { kind: "message" }>): readonly string[] {
@@ -342,25 +359,22 @@ export function mergeReplay(
     const previous = byID.get(message.id);
     if (newer) {
       if (previous === undefined || previous.streaming || !message.streaming) {
-        byID.set(message.id, message);
+        byID.set(message.id, withFailure(message, previous));
         messagesChanged = true;
       }
       continue;
     }
     if (previous === undefined) continue;
+    const told = withFailure(previous, message);
     const seq = replay.applied[key];
-    if (seq === undefined || seq !== state.applied[key]) continue;
+    const repeats = seq !== undefined && seq === state.applied[key];
     const completes =
+      repeats &&
       seq > (state.applied.conversation ?? 0) &&
       isTypedBackgroundNotice(message) &&
       completesBackgroundNotice(previous, message);
-    const completed = completes ? { ...previous, parts: message.parts } : previous;
-    const { failure } = message;
-    const told =
-      completed.failure === undefined && failure !== undefined
-        ? { ...completed, failure }
-        : completed;
-    const next = withNewImages(told, message);
+    const completed = completes ? { ...told, parts: message.parts } : told;
+    const next = repeats ? withNewImages(completed, message) : completed;
     if (next !== previous) {
       byID.set(message.id, next);
       messagesChanged = true;
@@ -437,7 +451,7 @@ export function mergeHistory(
       const completed = completesBackgroundNotice(previous, frame.message)
         ? { ...previous, parts: frame.message.parts }
         : previous;
-      const next = withNewImages(completed, frame.message);
+      const next = withNewImages(withFailure(completed, frame.message), frame.message);
       if (next !== previous) {
         updated ??= new Map();
         updated.set(previous.id, next);

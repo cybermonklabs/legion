@@ -691,15 +691,33 @@ describe("a reply that failed", () => {
     ]);
   });
 
-  test("a failure that an earlier answer had no room for shows once a replay of the same reply brings it", () => {
+  test("a failure that one copy of a reply had no room for shows once, whichever way and in whichever order the copies come", () => {
     const parts = [{ text: "Reading.", type: "text" }];
-    const held = applyFrames(EMPTY_CONVERSATION, [failedReply(1, "a10", 10, parts)]);
-    const merged = mergeReplay(held, [failedReply(1, "a10", 10, parts, FAILURE)]);
-    expect(toThreadMessages(merged).map((row) => row.content)).toEqual([
-      [{ text: "Reading.", type: "text" }, FAILURE_NOTICE],
-    ]);
-    expect(mergeReplay(merged, [failedReply(1, "a10", 10, parts, FAILURE)])).toBe(merged);
-    expect(mergeReplay(merged, [failedReply(1, "a10", 10, parts)])).toBe(merged);
+    const ways = {
+      live: (state: AgentConversation, frame: AgentStreamFrame) => applyFrames(state, [frame]),
+      page: (state: AgentConversation, frame: AgentStreamFrame) => mergeHistory(state, [frame]),
+      replay: (state: AgentConversation, frame: AgentStreamFrame) => mergeReplay(state, [frame]),
+    };
+    const lost: string[] = [];
+    for (const [first, takeFirst] of Object.entries(ways)) {
+      for (const [second, takeSecond] of Object.entries(ways)) {
+        for (const seq of [4, 5, 6]) {
+          for (const told of [0, 1]) {
+            const copies = [
+              failedReply(5, "a10", 10, parts, ...(told === 0 ? [FAILURE] : [])),
+              failedReply(seq, "a10", 10, parts, ...(told === 1 ? [FAILURE] : [])),
+            ] as const;
+            const state = takeSecond(takeFirst(EMPTY_CONVERSATION, copies[0]), copies[1]);
+            const rows = toThreadMessages(state).map((row) => row.content);
+            if (JSON.stringify(rows) !== JSON.stringify([[parts[0], FAILURE_NOTICE]])) {
+              lost.push(`${first}, then ${second} at ${seq}, told by copy ${told}`);
+            }
+            expect(takeSecond(state, copies[1])).toBe(state);
+          }
+        }
+      }
+    }
+    expect(lost).toEqual([]);
   });
 
   test("a failure this build cannot read draws no notice, and the reply still draws", () => {
