@@ -150,8 +150,8 @@ func TestTheDaemonDoesNotSelectAPlanFromTheFormerPositionalFact(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 	fact := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
-	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", planID(root.Key, root.Generation, 1), fact, engine, admissionStub{}); err != nil {
-		t.Fatalf("receive the retired plan fact: %v", err)
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", planID(root.Key, root.Generation, 1), fact, engine, admissionStub{}); err == nil {
+		t.Fatal("the retired plan fact was taken, want the error of a fact type the workflow does not name")
 	}
 	after := planStandingOf(t, pool, engine, root.Key, root.Generation)
 	if !reflect.DeepEqual(after, before) {
