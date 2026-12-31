@@ -1,0 +1,14 @@
+# role-question-reads-the-copy: the answer follows a stale local claims copy instead of the leader.
+# package: ./cmd/listener/
+# must fail: TestARoleQuestionReadsTheClaimLeaderAndNotTheListenersCopy
+--- a/packages/envoy/cmd/listener/role_question.go
++++ b/packages/envoy/cmd/listener/role_question.go
+@@ -110,7 +110,7 @@
+ 	if caller.Kind == native.RoleCallerSession {
+ 		hold = d.privateProjects.holdNaming(caller.Scope.Projects)
+ 	}
+-	held, err := resolveRoleHolderFromLeaders(ctx, d, contracts.RoleClaimKey(question.Project, question.Role))
++	held, err := roles.ResolveHolder(ctx, d.registry, roleHolderSessions{d.sessions, d.clk()}, contracts.RoleClaimKey(question.Project, question.Role))
+ 	if err != nil {
+ 		return native.RoleLeaseRead{}, err
+ 	}
