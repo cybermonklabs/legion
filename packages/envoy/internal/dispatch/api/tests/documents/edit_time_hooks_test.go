@@ -211,13 +211,12 @@ func newRebuildingEditRig(t *testing.T) (rig *editRig, rebuilds func(t *testing.
 		options.DocumentTestHooks, options.RoomQueryDeadline = true, clock.DeadlineAt(testwait.GiveUpAt(t))
 	}
 	var broken *apitest.InvalidLoadOnceStore
-	rig = &editRig{editServer: newEditServer(t, database, tracer, hooks), tracer: tracer}
-	rig.second = newEditServer(t, database, nil, hooks, func(options *testserver.TestServerOptions) {
+	rig = newEditRigOn(newEditServer(t, database, tracer, hooks), newEditServer(t, database, nil, hooks, func(options *testserver.TestServerOptions) {
 		options.Persistence = func(database *store.Store) docs.VersionedStore {
 			broken = &apitest.InvalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), Invalid: make(map[string]bool)}
 			return broken
 		}
-	})
+	}), tracer)
 	return rig, func(t *testing.T, document editedDocument, markdown string) {
 		t.Helper()
 		broken.FailNextLoad(document.id)

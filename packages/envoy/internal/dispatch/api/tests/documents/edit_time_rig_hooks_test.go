@@ -478,12 +478,11 @@ type editRig struct {
 func newServerEditRig(t *testing.T, database *store.Store, customize ...func(*testserver.TestServerOptions)) *editRig {
 	t.Helper()
 	tracer := &editTracer{}
-	return &editRig{
-		editServer: newEditServer(t, database, tracer, customize...),
-		second:     newEditServer(t, database, nil, customize...),
-		tracer:     tracer,
-		edits:      make(map[*pgx.Conn]int),
-	}
+	return newEditRigOn(newEditServer(t, database, tracer, customize...), newEditServer(t, database, nil, customize...), tracer)
+}
+
+func newEditRigOn(server, second *editServer, tracer *editTracer) *editRig {
+	return &editRig{editServer: server, second: second, tracer: tracer, edits: make(map[*pgx.Conn]int)}
 }
 
 func newEditRig(t *testing.T, database *store.Store, customize ...func(*testserver.TestServerOptions)) *editRig {
@@ -576,10 +575,10 @@ func (r *editRig) try(t *testing.T, document editedDocument, edit editRequest) (
 	if !r.tracer.current.CompareAndSwap(nil, trace) {
 		return timedEdit{}, errors.New("the rig times one edit at a time, and one is running")
 	}
+	defer r.tracer.current.Store(nil)
 	start := time.Now()
 	err := r.send(t, context.WithValue(context.Background(), editRequestKey{}, trace), document, edit.ops, edit.guard)
 	took := time.Since(start)
-	r.tracer.current.Store(nil)
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
 	switch {
