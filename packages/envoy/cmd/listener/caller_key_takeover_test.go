@@ -101,6 +101,10 @@ func TestCallerKeyRefusesTheTakeoverForm(t *testing.T) {
 			}
 			frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "envoy.role.forward."+key)
 			frame.Source = source
+			if source == "dispatch" {
+				frame.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+				frame = frame.ForBroker()
+			}
 			callerKeyTakeover(t, rig.deps, role, frame, uint64(i+1))
 		}
 		callerKeyDrain(t, rig.deps, role, holder)
@@ -214,6 +218,8 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 		}
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key)
 		item.Source, item.SourceEventID = "dispatch", strings.TrimPrefix(key, "dispatch-")
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		item = item.ForBroker()
 		forward := item
 		forward.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
 		ack, err := client.PublishStoredAckKeptFor(testwait.Context(t), subject, forward, bus.ForwardMsgID(forward.DedupeKey, subject), bus.Keep{})
@@ -230,7 +236,8 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			key := bus.PublishDedupePrefix + uuid.NewString()
 			const seq = uint64(61)
 			frozen := listenerTestEnvelope(contracts.RoleTopicPrefix+role, spelledTakeoverKey(prefix, key, seq))
-			frozen.Source = "dispatch"
+			frozen.Source, frozen.ControllerDelivery = "dispatch", contracts.ControllerDeliveryDeliberate
+			frozen = frozen.ForBroker()
 			if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), frozen, takenFrameMsgID(key, role, seq)); err != nil {
 				t.Fatalf("store the frozen takeover copy: %v", err)
 			}
@@ -295,7 +302,8 @@ func TestCallerKeyTakeoverCopiesKeepTheirScope(t *testing.T) {
 		rig := callerKeyRig(t)
 		role, holder := callerKeyName(), callerKeyName()
 		frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, takeoverHostFrameKey)
-		frame.Source = "dispatch"
+		frame.Source, frame.ControllerDelivery = "dispatch", contracts.ControllerDeliveryDeliberate
+		frame = frame.ForBroker()
 		const seq = takeoverHostSeq
 		hexKey := strings.TrimPrefix(spelledTakeoverKey("publish.", frame.DedupeKey, seq), "publish.")
 		caller := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), hexKey), callerKeyCredential{}), http.StatusAccepted, false)
@@ -370,7 +378,8 @@ func TestCallerKeyTakeoverCopiesKeepTheirScope(t *testing.T) {
 		rig := callerKeyRig(t)
 		role, holder := callerKeyName(), callerKeyName()
 		frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, takeoverHostFrameKey)
-		frame.Source = "dispatch"
+		frame.Source, frame.ControllerDelivery = "dispatch", contracts.ControllerDeliveryDeliberate
+		frame = frame.ForBroker()
 		const seq = takeoverHostSeq
 		hexKey := strings.TrimPrefix(spelledTakeoverKey("publish.", frame.DedupeKey, seq), "publish.")
 		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
