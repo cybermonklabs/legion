@@ -79,7 +79,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Two terminals that resume one conversation after a kill share its record file, and look for an earlier start and save their own under one lock of it, so one of them runs a saved command.
   The one that finds the start of the other there reads the records again, and ends the command with its result where that is saved by then.
   The saved start names the process that runs the command: the plugin's server, which gets the result (`src/command-starters.ts`).
-  While that process lives, the other terminal gives each copy back to Envoy and tells nobody anything, so the person hears only the result.
+  While that process lives, the other terminal gives each copy back to Envoy, logs why once and tells nobody anything, so the person hears only the result.
   Once it has ended, the other terminal reads the records once more, since the result can have come just before the end, and answers a start that still has none as not known.
   A start is answered as not known at once where it names no process, the reader's own process, or one that cannot be read or that this machine does not have.
   Where the first terminal lives on and never saves a result, the person hears nothing from the other one until the first one ends.
@@ -107,6 +107,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
   Codex's rollout files then have the same limit once more to close, since that close waits behind a read or sync that may never return.
+  A change of the followed topics that still waits for an earlier save is handed over as the process leaves the session, and at a stop before the session counts as stopping (`leave` of the delivery ledger), since no save begins after that.
+  So `shutdown` waits for the last save of the running session and of each one that the process left (`replayWriters` in `src/envoy-channel-server.ts`): within that limit where they have host records, and with no limit where they have none.
+  Where the limit passes first, the tool's answer says that the change is not saved, the log names the session, and its next start follows the topics saved before.
+  A session that is opened again while such a save still runs goes on from what that save holds: without host records it keeps its writer, and with them its new writer waits behind the old one.
+  So no older save lands after a newer one.
   A shutdown waits for no conversation row, since nobody may write it any more: the next start finds a row that came later, and shows the message again where none came.
   A store that has read its records never makes their directory again, so a late look brings no removed directory back.
 
@@ -426,6 +431,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A session without records passes such a question over (`passOverLateBtw`).
 
 - Subscribe to the session's relay subject before registering its ID.
+  While nothing is subscribed to it, a registration sends nothing and fails, since the listener would accept it and the session would be told that it receives again.
+  Each heartbeat subscribes to it again while the connection is open, whatever left it without a subscription.
   In Claude Code, read the ID from the shared `SessionIdentity` at each use, since `/clear` opens a new session ID.
   Pass the original NATS `Msg` to the relay's consumer because an object spread drops its `data`, `headers` and `reply` getters.
 

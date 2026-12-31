@@ -172,11 +172,14 @@ test("messages that go back leave one line for each session and cause", () => {
   wentBack(SESSION, new StopUnreadError(signIn("two")));
   wentBack(SESSION, new TakeUnansweredError(signIn("three")));
   expect(lines).toHaveLength(1);
-  wentBack(SESSION, new TakeUnansweredError("the starter still works on it"));
-  expect(lines).toHaveLength(1);
+  const atWork = new RangeError("the starter still works on it");
+  wentBack(SESSION, atWork);
+  wentBack(SESSION, atWork);
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toContain(`since ${atWork.message}`);
   wentBack("ses_other", new StopUnreadError(signIn("four")));
   wentBack(SESSION, new StopUnreadError(new DispatchServiceError("UNAVAILABLE", 503, "later")));
-  expect(lines).toHaveLength(3);
+  expect(lines).toHaveLength(4);
 });
 
 test("a 404 of Dispatch's router is no refusal of the read, and a 404 for the message is one", async () => {

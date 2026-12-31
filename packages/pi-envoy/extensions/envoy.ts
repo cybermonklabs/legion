@@ -75,6 +75,7 @@ import {
   createDeliveryLedger,
   type DeliveryLedger,
   envoyNoticeText,
+  FOLLOW_NOT_SAVED,
   failureNoticeFields,
   ledgerIdentity,
   releasedOnResume,
@@ -189,6 +190,7 @@ import {
   RegistrationSessionChangedError,
   type RegistrationVisit,
   registrationLane,
+  settledWithin,
 } from "@legion/envoy-client/registration-lane";
 import {
   NoRelaySubjectError,
@@ -395,7 +397,7 @@ import {
   type SubagentTopicTarget,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
-import { FOLLOW_NOT_SAVED, FollowSaves } from "../src/follow-saves";
+import { FollowSaves } from "../src/follow-saves";
 import { cardIdentity, type HandledOutcome } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import { listenerRoleKey } from "../src/listener-role-name";
@@ -5463,11 +5465,10 @@ function installDelivery(
   const ledgerFollowedChanged = async (
     unfollowed?: readonly string[],
     exactShortKeys?: readonly string[]
-  ): Promise<void> => {
-    if (ledger === undefined || !ledgerOpen()) return;
+  ): Promise<boolean | undefined> => {
+    if (ledger === undefined || !ledgerOpen()) return undefined;
     if (subagentTargets.size === 0 && directSubagents.size === 0) {
-      await ledger.followedChanged(unfollowed, exactShortKeys);
-      return;
+      return await ledger.followedChanged(unfollowed, exactShortKeys);
     }
     const pending = new Set([...directSubagents.keys(), ...(unfollowed ?? [])]);
     for (const target of subagentTargets) {
@@ -5475,7 +5476,7 @@ function installDelivery(
         if (!followed.has(topic)) pending.add(topic);
       }
     }
-    await ledger.followedChanged([...pending], exactShortKeys);
+    return await ledger.followedChanged([...pending], exactShortKeys);
   };
   const saveFollows = async (
     saves: FollowSaves,
@@ -9892,8 +9893,18 @@ function installSessionLifecycle(
     if (from === "" || vars.sessionID === "") return;
     vars.announced = { from, reason };
   };
-  pi.on("session_before_switch", async (event, context) => announce(event.reason, context));
-  pi.on("session_before_branch", async (_event, context) => announce(undefined, context));
+  const lastFollowsSaved = (): Promise<void> =>
+    settledWithin(Promise.resolve(later.ledger?.leave()), SHUTDOWN_SETTLE_MS);
+  pi.on("session_before_switch", async (event, context) => {
+    const saved = lastFollowsSaved();
+    announce(event.reason, context);
+    await saved;
+  });
+  pi.on("session_before_branch", async (_event, context) => {
+    const saved = lastFollowsSaved();
+    announce(undefined, context);
+    await saved;
+  });
 
   const releaseRoleClaims = async (): Promise<void> => {
     if (active === undefined) return;
@@ -9919,6 +9930,7 @@ function installSessionLifecycle(
   };
 
   const shutDownSession = async (context: SessionContext): Promise<void> => {
+    const saved = lastFollowsSaved();
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
     stopAgentStreamWork();
@@ -9961,7 +9973,7 @@ function installSessionLifecycle(
         movedBtwReplies,
         returnedCommandReplies,
       });
-      await Promise.all([deregistered, Promise.race([replies, deadline.promise])]);
+      await Promise.all([deregistered, Promise.race([replies, deadline.promise]), saved]);
     } finally {
       clearTimeout(timer);
       vars.stoppedRelay?.records.close();

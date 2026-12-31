@@ -40,6 +40,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A host without records answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
+  A ledger save waits for the one before it and is dropped once the host has left the session or stops, so each host calls `leave` first: that hands over at once what no save holds yet, frames and followed topics alike.
+  `leave` and `followedChanged` answer whether the change was saved, and the agent is told `FOLLOW_NOT_SAVED` where it was not.
 
 - A frame that tells of a gap or a replaced stream moves the session's saved place at once only where the host answers that it stored the notice.
   A place saved before the notice would lose it at a kill, so a host that only holds the notice in memory, or cannot tell, answers nothing, and the place moves with the next message that it writes.

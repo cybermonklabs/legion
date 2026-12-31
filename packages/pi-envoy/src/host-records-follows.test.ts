@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -24,7 +25,6 @@ import {
 } from "../test/recorded-rows";
 import { followChangesIn, positionsIn } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
-import { FOLLOW_NOT_SAVED } from "./follow-saves";
 
 useRecordedRows();
 
@@ -533,6 +533,7 @@ test(
 
 describe("a change of what is followed while the records do not answer", () => {
   const TOPIC = "notifications.team.alpha";
+  const EARLIER = "notifications.team.earlier";
   const CHANGES = ["envoy_subscribe", "envoy_unsubscribe"] as const;
   const WHO = ["session", "task subagent"] as const;
   const NOT_SAVED = expect.objectContaining({
@@ -668,6 +669,63 @@ describe("a change of what is followed while the records do not answer", () => {
         await settle();
         expect(answers.slice(1)).toEqual([NOT_SAVED]);
         expect(host.listed(TOPIC)).toBe(true);
+      })()
+  );
+
+  test.each(
+    (["switch of the session", "end of the process"] as const).flatMap((end) =>
+      CHANGES.map((name) => ({ end, name }))
+    )
+  )(
+    "$name that waits behind a running save as the $end comes holds at the next start",
+    async ({ end, name }) =>
+      await inRow(async () => {
+        const isFollow = name === "envoy_subscribe";
+        const isSwitch = end === "switch of the session";
+        const label = `unsaved-left-${isSwitch}-${isFollow}`;
+        const { host, journal, change, untilHeld } = await duringAnOutage(label, {
+          followed: !isFollow,
+        });
+        void host.follow(EARLIER);
+        await untilHeld();
+        void change(name);
+        await until(
+          "the listener to hold the topic",
+          rowProbe(() => host.listed(TOPIC))
+        );
+        await settle();
+        const ended = isSwitch ? host.announceSwitch("new") : host.shutDown();
+        journal.release();
+        await ended;
+        if (isSwitch) await host.switchTo(new ConfirmedJournal([], "ses_after_new"), "new");
+        const kept = journal.reopened();
+        await host.kill();
+
+        const back = await bootRecordedHost(`${label}-back`, kept);
+        const topics = back.registrations.flatMap((registration) => registration.topics);
+        expect([EARLIER, TOPIC].filter((topic) => topics.includes(topic))).toEqual(
+          isFollow ? [EARLIER, TOPIC] : [EARLIER]
+        );
+      })()
+  );
+
+  test.each(CHANGES)(
+    "%s whose save the end of the process cuts off is told as not saved",
+    async (name) =>
+      await inRow(async () => {
+        const followed = name === "envoy_unsubscribe";
+        const label = `unsaved-end-${followed}`;
+        const { host, answers, change, untilHeld } = await duringAnOutage(label, { followed });
+        void change(name);
+        await untilHeld();
+        expect(answers).toEqual([]);
+
+        await host.shutDown();
+        await until(
+          "the answer to the change",
+          rowProbe(() => answers.length > 0)
+        );
+        expect(answers).toEqual([NOT_SAVED]);
       })()
   );
 

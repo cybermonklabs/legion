@@ -41,6 +41,7 @@ import {
   createDeliveryLedger,
   type DeliveryLedger,
   envoyNoticeText,
+  FOLLOW_NOT_SAVED,
   failureNoticeFields,
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
@@ -224,7 +225,7 @@ import {
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
 import { claudeTimelineRow } from "./claude-transcript-events"
 import { claudeTranscriptSources } from "./claude-transcript-sources"
-import { commandStarters } from "./command-starters"
+import { CommandAtWorkError, commandStarters } from "./command-starters"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import type { HostFileSteps } from "./host-file-records"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
@@ -1033,6 +1034,7 @@ export interface FollowResult {
 
 export interface UnfollowResult {
   readonly removed: readonly string[]
+  readonly warnings?: readonly string[]
   readonly registrationError?: string
 }
 
@@ -2415,6 +2417,7 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   registryWrites: Promise<unknown>
   ledgerBound: string | undefined
   stateWriter: ReplayStateWriter | undefined
+  readonly replayWriters: Map<string, ReplayStateWriter>
   removals: (Removals & { readonly end: () => void }) | undefined
   handoffDeliveryPending: boolean
   unopened: RestoredDelivery | undefined
@@ -2461,6 +2464,7 @@ function newChannelSessionState(
     registryWrites: Promise.resolve(),
     ledgerBound: undefined,
     stateWriter: undefined,
+    replayWriters: new Map(),
     removals: undefined,
     handoffDeliveryPending: false,
     unopened: undefined,
@@ -2685,6 +2689,7 @@ function installChannelSetup<Host extends object, Mod>(
   options.startSignal?.addEventListener(
     "abort",
     () => {
+      void ledger.leave()
       vars.shuttingDown = true
     },
     { once: true },
@@ -2840,7 +2845,7 @@ function installChannelSetup<Host extends object, Mod>(
         ]),
     },
   })
-  const refusalOf = (save: Promise<void>): Promise<string | undefined> =>
+  const refusalOf = (save: Promise<unknown>): Promise<string | undefined> =>
     Promise.race([save.then(() => undefined), vars.saveRefused.promise])
 
   return {
@@ -2959,6 +2964,13 @@ interface Relay {
   readonly state: ReplayStateWriter
   subscription: ChannelTopicSubscription | undefined
   stopped: { readonly error: unknown } | undefined
+}
+
+function unsubscribedReason(relay: Relay | undefined): string | undefined {
+  if (relay === undefined || relay.subscription !== undefined) return undefined
+  return relay.stopped === undefined
+    ? "nothing is subscribed to it on the current connection"
+    : natsFailureReason(relay.stopped.error)
 }
 
 interface TurnRoutingContext {
@@ -3184,6 +3196,7 @@ function installRelay(
           return
         }
         if (
+          error instanceof CommandAtWorkError ||
           error instanceof TakeUnansweredError ||
           (error instanceof StopUnreadError && !error.refused)
         ) {
@@ -3383,8 +3396,8 @@ function installRelay(
     }
     vars.relay = owner
     consumer.adoptFollows(topics)
-    subscribeRelay(owner)
     vars.removals?.start()
+    subscribeRelay(owner)
   }
 
   const subscribeRelay = (owner: Relay): void => {
@@ -3396,6 +3409,16 @@ function installRelay(
     owner.subscription = subscription
     owner.stopped = undefined
     void pumpRelay(owner, subscription)
+  }
+
+  const subscribeAgain = (owner: Relay): boolean => {
+    try {
+      subscribeRelay(owner)
+      return true
+    } catch (error) {
+      owner.stopped = { error }
+      return false
+    }
   }
 
   const pumpRelay = async (owner: Relay, subscription: ChannelTopicSubscription): Promise<void> => {
@@ -3419,15 +3442,11 @@ function installRelay(
 
   const resubscribeRelay = async (): Promise<void> => {
     const owner = vars.relay
-    const previous = owner?.stopped
-    if (owner === undefined || previous === undefined || owner.sessionID !== identity.id) return
+    if (owner === undefined || unsubscribedReason(owner) === undefined) return
+    if (owner.sessionID !== identity.id) return
     if (vars.connectionLost !== undefined || vars.connection.isClosed()) return
-    try {
-      subscribeRelay(owner)
-    } catch (error) {
-      owner.stopped = { error }
-      return
-    }
+    const previous = owner.stopped
+    if (!subscribeAgain(owner)) return
     const taken = owner.subscription
     const confirmed = await withTimeout(
       vars.connection.flush(),
@@ -3672,13 +3691,8 @@ function installRelay(
     stampSessionTitle(title)
     const sessionID = identity.id
     const lost = vars.connectionLost
-    const stopped = vars.relay?.stopped
     const relayMissing =
-      lost !== undefined
-        ? lostConnectionReason(lost)
-        : stopped === undefined
-          ? undefined
-          : natsFailureReason(stopped.error)
+      lost !== undefined ? lostConnectionReason(lost) : unsubscribedReason(vars.relay)
     const asking =
       relayMissing === undefined && vars.relay?.sessionID === sessionID ? vars.relay : undefined
     return registerWithRelay({
@@ -3737,7 +3751,7 @@ function installRelay(
   return {
     closingRelays,
     openRelay,
-    subscribeRelay,
+    subscribeAgain,
     resubscribeRelay,
     closeRelay,
     renewRelayEpoch,
@@ -3808,6 +3822,7 @@ function installRecordRestore(
     sessionId: string,
   ): Promise<ReplayStateFile | undefined> => {
     const binding = { sessionId, journalId: sessionId }
+    const left = vars.replayWriters.get(sessionId)
     if (openedFor !== sessionId) outages.get(sessionId)?.sessionChanged()
     openedFor = sessionId
     const outage = outageOf(sessionId, "open" in config ? config.removalLoses : undefined)
@@ -3861,7 +3876,7 @@ function installRecordRestore(
       starters: commandStarters,
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
       refused: (answer, askedAt) => {
-        const isOpen = vars.recorded === active
+        const isOpen = vars.recorded?.binding.sessionId === sessionId
         if (isOpen && vars.isForkUnsaved) outage.openRefused(answer, file, askedAt)
         else outage.refused(answer, file, askedAt)
         if (!isOpen) return
@@ -3926,8 +3941,9 @@ function installRecordRestore(
       ])
       if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
     }
-    const replay = claudeRecordReplay(opened.view)
-    const writer = claudeRecordStateWriter(active, replay)
+    const replay = left?.state() ?? claudeRecordReplay(opened.view)
+    const writer = claudeRecordStateWriter(active, replay, left?.idle())
+    vars.replayWriters.set(sessionId, writer)
     vars.stateWriter = writer
     const removalsEnd = new AbortController()
     const removals = createRemovals(
@@ -3978,6 +3994,11 @@ function installDeliveryOpening(
     restoreRecords,
   } = scope
   const restoreReplay = async (sessionId: string): Promise<ReplayStateFile> => {
+    const unsaved = vars.replayWriters.get(sessionId)
+    if (unsaved !== undefined) {
+      vars.stateWriter = unsaved
+      return unsaved.state()
+    }
     const file = replayStateFile(options.stateDirectory, sessionId)
     const replay = await readReplayState(file).catch((error: unknown): ReplayStateFile => {
       sessionStderr(
@@ -3985,7 +4006,9 @@ function installDeliveryOpening(
       )
       return { ledger: [] }
     })
-    vars.stateWriter = replayStateWriter(file, replay)
+    const writer = replayStateWriter(file, replay)
+    vars.replayWriters.set(sessionId, writer)
+    vars.stateWriter = writer
     return replay
   }
 
@@ -4065,13 +4088,13 @@ function installDeliveryOpening(
     if (vars.shuttingDown) return
     await vars.recordDelivery?.showOwed()
     if (vars.shuttingDown) return
+    vars.unopened = undefined
+    void vars.recorded?.displaysConfirmed().catch(() => undefined)
+    void vars.tellUntold?.()
     openRelay(
       delivery,
       followedTopics.topics().filter((topic) => topic !== vars.directSubject),
     )
-    vars.unopened = undefined
-    void vars.recorded?.displaysConfirmed().catch(() => undefined)
-    void vars.tellUntold?.()
   }
   later.openDelivery = openDelivery
 
@@ -4287,6 +4310,7 @@ function installSessionAdoption(
     closeRelay,
     followedTopics,
     inboundOutage,
+    ledger,
   } = scope
   const adoptHandoff = async (): Promise<string | undefined> => {
     if (handoffFile === undefined) return undefined
@@ -4322,6 +4346,7 @@ function installSessionAdoption(
     }
     const leaving = vars.recorded
     const leavingState = vars.stateWriter
+    void ledger.leave()
     if (!isFork) userTopics.clear()
     vars.isForkUnsaved = isFork
     followedTopics.unfollow([])
@@ -4330,11 +4355,11 @@ function installSessionAdoption(
     vars.ledgerBound = undefined
     vars.sessionLeft.resolve()
     vars.sessionLeft = Promise.withResolvers<void>()
+    vars.stateWriter = undefined
     if (options.hostRecords !== undefined) {
       vars.recorded = undefined
       vars.recordDelivery = undefined
       vars.tellUntold = undefined
-      vars.stateWriter = undefined
       vars.removals?.end()
       vars.removals = undefined
     }
@@ -4362,6 +4387,11 @@ function installSessionAdoption(
         .then(() => retireRecords(leaving))
         .catch(() => retireRecords(leaving))
     }
+    const left = vars.replayWriters.get(previous)
+    void left?.idle().then(() => {
+      if (vars.stateWriter === left || vars.replayWriters.get(previous) !== left) return
+      vars.replayWriters.delete(previous)
+    })
     if (!closingRelays.has(previous)) forgetBrokerSession(previous)
     vars.handoffDeliveryPending = true
     await restoreTurns()
@@ -4557,7 +4587,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     openDelivery,
     restoreTurns,
     closingRelays,
-    subscribeRelay,
+    subscribeAgain,
     resubscribeRelay,
     closeRelay,
     renewRelayEpoch,
@@ -4778,7 +4808,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     vars.connection = live
     vars.followSession = reopened.followSession
     reopened.reportOutagesTo?.(inboundOutage)
-    if (vars.relay !== undefined && !vars.handoffDeliveryPending) subscribeRelay(vars.relay)
+    if (vars.relay !== undefined) subscribeAgain(vars.relay)
     watchConnection(live)
     const reconnected = await serialized(async () => {
       await withTimeout(
@@ -4851,7 +4881,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       else if (vars.unopened?.sessionID === sessionID) {
         for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= Date.now()
       }
-      if (fresh.length > 0) await ledger.followedChanged()
+      let isSaved = fresh.length === 0 || (await ledger.followedChanged())
       const sameSession = (): void => {
         if (identity.id !== sessionID) {
           throw new Error("the session changed before the listener registered the follow")
@@ -4868,7 +4898,10 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       } catch (error) {
         registrationError = messageFor(error)
       }
-      if (fresh.length > 0 && identity.id === sessionID) await ledger.followedChanged()
+      if (fresh.length > 0 && identity.id === sessionID) {
+        isSaved = (await ledger.followedChanged()) || isSaved
+      }
+      if (!isSaved) warnings = [...warnings, FOLLOW_NOT_SAVED]
       return registrationError === undefined
         ? { added: fresh, warnings }
         : { added: fresh, warnings, registrationError }
@@ -4889,11 +4922,13 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         () => undefined,
         messageFor,
       )
-      await ledger.followedChanged(unregistered, exactShortKeys)
+      const isSaved = await ledger.followedChanged(unregistered, exactShortKeys)
+      const noted = isSaved ? {} : { warnings: [FOLLOW_NOT_SAVED] }
       const registrationError = await unsubscribing
-      if (registrationError !== undefined) return { removed, registrationError }
+      if (registrationError !== undefined) return { removed, registrationError, ...noted }
       return {
         removed: registryOnly === undefined ? removed : [...removed, ...registryOnly.keys()],
+        ...noted,
       }
     },
     onRoleRegained(hook) {
@@ -4938,6 +4973,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       if (shutdownStarted) return
       shutdownStarted = true
       turnStopLifetime?.abort()
+      void ledger.leave()
+      const writers = Array.from(vars.replayWriters)
       endTraffic()
       const answersBy = Date.now() + STOP_ANSWERS_WAIT_MS
       const settleBy = Date.now() + shutdownSettleMs
@@ -4945,7 +4982,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const recordsEnded =
         options.hostRecords === undefined
           ? undefined
-          : endRecords([...closing, vars.stateWriter?.idle()], settleBy, answersBy)
+          : endRecords(
+              [...closing, ...writers.map(([, writer]) => writer.idle())],
+              settleBy,
+              answersBy,
+            )
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
           const retain = await retainRegistration?.().catch((error: unknown) => {
@@ -4979,7 +5020,13 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         Promise.all(Array.from(routers, (router) => router.answersPosted?.())),
         Math.max(0, answersBy - Date.now()),
       )
-      await vars.stateWriter?.idle()
+      await Promise.all(writers.map(([, writer]) => writer.idle()))
+      for (const [sessionID, writer] of writers) {
+        if (writer.areFollowsSaved()) continue
+        process.stderr.write(
+          `envoy-channel: the last change of the topics that session ${sessionID} follows was not saved before the stop, so its next start follows the topics saved before that change\n`,
+        )
+      }
       for (const idle of dispatchIdles({ routers, landing })) await idle
     },
   }
@@ -5053,10 +5100,11 @@ export async function executeEnvoyTool(
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      const { removed, registrationError } = await runtime.session.unfollow(args.topics)
+      const { removed, registrationError, warnings } = await runtime.session.unfollow(args.topics)
       return {
         removed,
         kept: [],
+        ...(warnings === undefined ? {} : { warnings }),
         ...(registrationError === undefined ? {} : { registrationError }),
       }
     }
