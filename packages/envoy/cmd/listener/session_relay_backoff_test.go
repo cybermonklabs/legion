@@ -340,6 +340,13 @@ func TestARelayBacksOffAQuickSecondInjectedLoss(t *testing.T) {
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 		locks := &rig.deps.consumers.locks
 		locked := make(chan func(), 1)
+		t.Cleanup(func() {
+			select {
+			case unlock := <-locked:
+				unlock()
+			default:
+			}
+		})
 		var once sync.Once
 		rig.relays.beforeReconnectWait = func(id string) {
 			if id == sessionID {
