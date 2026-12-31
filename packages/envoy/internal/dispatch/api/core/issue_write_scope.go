@@ -21,9 +21,7 @@ type issueWriteScope interface {
 	lockOwners(ctx context.Context, tx pgx.Tx, key string, chain issueOwnerChain, named []string) ([]string, error)
 	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, callerProject string) error
 	prepareReopenAbove(ctx context.Context, tx pgx.Tx, above *reopenAbove) error
-	lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error)
-	// tryRankOrders is lockRankOrders for a write that holds a board rank key (Server.tryRankOrders).
-	tryRankOrders(ctx context.Context, tx pgx.Tx, seeds []string) (rankOrders, error)
+	lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor, holdsRankKey bool) (rankOrders, error)
 	eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string) ([]model.Event, error)
 	lockEventOwners(ctx context.Context, tx pgx.Tx, owners []model.Event) error
 	refuseUnlockedStop(key string, recipients []string) error
@@ -101,12 +99,11 @@ func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, pl
 
 func (*loneIssueWrite) prepareReopenAbove(context.Context, pgx.Tx, *reopenAbove) error { return nil }
 
-func (lone *loneIssueWrite) lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error) {
+func (lone *loneIssueWrite) lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor, holdsRankKey bool) (rankOrders, error) {
+	if holdsRankKey {
+		return lone.server.tryRankOrders(ctx, tx, seeds)
+	}
 	return lone.server.LockRankOrders(ctx, tx, seeds, actor)
-}
-
-func (lone *loneIssueWrite) tryRankOrders(ctx context.Context, tx pgx.Tx, seeds []string) (rankOrders, error) {
-	return lone.server.tryRankOrders(ctx, tx, seeds)
 }
 
 func (*loneIssueWrite) eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string) ([]model.Event, error) {
@@ -181,15 +178,9 @@ func (joined *IssueWriteTransaction) prepareReopenAbove(ctx context.Context, tx 
 	return joined.Server.prepareReopenAboveComments(ctx, tx, above)
 }
 
-func (joined *IssueWriteTransaction) lockRankOrders(_ context.Context, _ pgx.Tx, seeds []string, _ model.Actor) (rankOrders, error) {
+func (joined *IssueWriteTransaction) lockRankOrders(_ context.Context, _ pgx.Tx, seeds []string, _ model.Actor, _ bool) (rankOrders, error) {
 	joined.RankSeeds = append(joined.RankSeeds, seeds...)
 	return rankOrders{}, nil
-}
-
-// tryRankOrders hands the seeds to the transaction as lockRankOrders does: a joined write carries no
-// rank, so it holds no board rank key.
-func (joined *IssueWriteTransaction) tryRankOrders(ctx context.Context, tx pgx.Tx, seeds []string) (rankOrders, error) {
-	return joined.lockRankOrders(ctx, tx, seeds, model.Actor{})
 }
 
 func (joined *IssueWriteTransaction) eligibilityNotices(_ context.Context, _ pgx.Tx, blockers []string) ([]model.Event, error) {

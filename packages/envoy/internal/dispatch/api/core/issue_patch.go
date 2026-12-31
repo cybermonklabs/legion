@@ -1056,12 +1056,7 @@ func (s *Server) PrepareIssueWrite(
 		for _, descendant := range inheriting {
 			seeds = append(seeds, descendant.Key)
 		}
-		if holdsRankKey {
-			rankOrdersBefore, err = scope.tryRankOrders(ctx, tx, seeds)
-		} else {
-			rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor)
-		}
-		if err != nil {
+		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor, holdsRankKey); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
