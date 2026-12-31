@@ -92,6 +92,13 @@ func HeldByOIDCAccount(principal string) bool {
 	return strings.HasPrefix(principal, "account:oidc:")
 }
 
+// OIDCWorkloadAccount reports whether account, the verified account of a registration
+// (PodEvidence.Account), is a workload's of an OIDC issuer BROKER_OIDC_ISSUERS lists
+// (oidc:<issuer name>:<account>), not a Kubernetes service account's.
+func OIDCWorkloadAccount(account string) bool {
+	return strings.HasPrefix(account, "oidc:")
+}
+
 func SignInOfPerson(holder, principal string) bool {
 	held, of := KindOf(holder)
 	claimant, person := KindOf(principal)

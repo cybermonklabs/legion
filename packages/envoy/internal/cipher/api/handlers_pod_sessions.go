@@ -79,8 +79,9 @@ type podSessionResponse struct {
 //
 // The refusals come in this order: the body; the pod token; the list (403
 // POD_REGISTRAR_NOT_LISTED); the caller's own pod (403 POD_CALLER_IS_THE_POD); the thumbprint
-// (400 THUMBPRINT_INVALID); the generation (400 GENERATION_INVALID); the policy's; and then the
-// store's (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR).
+// (400 THUMBPRINT_INVALID, then 400 THUMBPRINT_REQUIRED for an OIDC workload's token); the
+// generation (400 GENERATION_INVALID); the policy's; and then the store's (409
+// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR).
 //
 // The body's token is verified at two audiences (podSessionToken): the broker's own, with the
 // verifier an enrolling pod's token is verified with (Deps.Enroll.Pod), which the serviceAuth
@@ -163,7 +164,12 @@ type podSessionResponse struct {
 // is verified at that issuer's own audience, its account is oidc:<issuer name>:<account claim
 // value> and its instance stands for the pod uid in every check above, the registration rule
 // being its provider's (oauth.Provider.RegisterPodSession), and its evidence names the URL its
-// exact iss gave.
+// exact iss gave. Such a registration must name the thumbprint of the key the session proves, or
+// it is 400 THUMBPRINT_REQUIRED: the token names the workload and no session, so the key is the
+// one thing that tells two sessions of one instance apart. Its applied write also releases the
+// session's registrations for every other instance, and the tokens they were issued
+// (oauthstore.Store.RegisterPodSession), so the instance the session moved away from is refused
+// before the new one can trade.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
 	var body podSessionBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
@@ -202,6 +208,11 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	if body.Thumbprint != "" && !thumbprintShape.MatchString(body.Thumbprint) {
 		writeError(w, http.StatusBadRequest, "THUMBPRINT_INVALID",
 			"the thumbprint must be a key's RFC 7638 SHA-256 thumbprint: 43 base64url characters, unpadded")
+		return
+	}
+	if issuerURL != "" && body.Thumbprint == "" {
+		writeError(w, http.StatusBadRequest, "THUMBPRINT_REQUIRED",
+			fmt.Sprintf("%s is a workload of an OIDC issuer BROKER_OIDC_ISSUERS lists, and its registration must name the thumbprint of the key its session proves", claims.Subject))
 		return
 	}
 	if body.Generation < 0 {

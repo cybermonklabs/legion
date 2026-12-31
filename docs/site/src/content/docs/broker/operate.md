@@ -2383,15 +2383,22 @@ registrar registers it at `POST /v1/oauth/exchange/pod-sessions` with the worklo
 `pod_token`, and the route holds the registration to the rules of a pod's: the
 `BROKER_POD_REGISTRARS` pair, an account an entry lists (`403 POD_ACCOUNT_NOT_LISTED`), an entry
 that fixes no session (`409 SESSION_FIXED`), and a session name a pod may be registered for
-(`400 SESSION_INVALID` for a `legion-daemon:` or `pod/` name). The exchange of an entry that fixes
-no session mints a token only for a session a registration names for that instance, and refuses
-every other `invalid_grant` with `pod_session_not_registered:`. Every instance of one account is
-one holder of a session name, so the registration is what keeps each instance to its own
-sessions. Introspection of such a token names `instance`, and Dispatch holds the token to the
-session's current move as it holds a person's pod's token, with the instance in place of the
-Sandbox uid. An entry that fixes a session needs no registration and its tokens name no instance.
-A workload's account and instance come from its verified token alone; the broker asks Google
-Workspace nothing about them.
+(`400 SESSION_INVALID` for a `legion-daemon:` or `pod/` name). Unlike a pod's, the registration
+must name `thumbprint`, the key the session proves, else `400 THUMBPRINT_REQUIRED`: the workload's
+token names no session, so only that key tells two sessions of one instance apart. The exchange of
+an entry that fixes no session mints a token only for a session a registration names for that
+instance, and refuses every other `invalid_grant` with `pod_session_not_registered:`. Every
+instance of one account is one holder of a session name, so the registration is what keeps each
+instance to its own sessions. A registration of a session for a new instance, as on a move,
+releases in the same transaction the session's registrations for every other instance whose
+`generation` is not above its own, and revokes the access tokens issued to those instances for
+that session. So the instance the session left is refused before the new one can trade. A pod's
+registration releases nothing. Introspection of such a token names `instance`, and Dispatch holds
+the token to the session's current move as it holds a person's pod's token, with the instance in
+place of the Sandbox uid. Dispatch also refuses an instance's token while no move assigns its
+session (`401 BROKER_TOKEN_NOT_A_SESSION`). An entry that fixes a session needs no registration
+and its tokens name no instance. A workload's account and instance come from its verified token
+alone; the broker asks Google Workspace nothing about them.
 
 ## Registered-session delegation
 

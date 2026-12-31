@@ -130,6 +130,82 @@ func TestAnOIDCWorkloadsExchangeGetsOnlyTheSessionRegisteredForItsInstance(t *te
 	}
 }
 
+// The workload's token names the workload and no session, so only the key the session proves
+// tells two sessions of one instance apart: a registration naming no key is refused, while a
+// Kubernetes pod's registration still may name none (TestTheRegistrationRouteRegistersAnOIDCWorkloadsInstanceForItsListedRegistrar).
+func TestAnOIDCWorkloadsRegistrationMustNameItsSessionsKey(t *testing.T) {
+	t.Parallel()
+	r := ciphertest.NewRig(t, ciphertest.WithOIDCIssuer())
+	status, body := r.Req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions",
+		map[string]string{"Authorization": "Bearer " + r.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)},
+		map[string]any{"pod_token": r.MintOIDCToken(t, ciphertest.OIDCSpace, uuid.NewString()), "session": "workload-k", "generation": 1})
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "THUMBPRINT_REQUIRED" {
+		t.Fatalf("an OIDC workload's registration with no thumbprint = %d %s, want 400 THUMBPRINT_REQUIRED", status, body)
+	}
+	if rows := oidcColumn(t, r, `select pod_uid from oauth_pod_sessions where session = 'workload-k'`); len(rows) != 0 {
+		t.Fatalf("the refused registration wrote %v", rows)
+	}
+}
+
+// A move registers the session for the new instance; the registration releases the old
+// instance's row and revokes the token it was issued in the same transaction, so the old instance
+// is refused before the new one trades.
+func TestAnOIDCWorkloadsMoveRefusesTheInstanceItLeft(t *testing.T) {
+	t.Parallel()
+	r := ciphertest.NewRig(t, ciphertest.WithOIDCIssuer())
+	old, moved := uuid.NewString(), uuid.NewString()
+	oldKey, movedKey := ciphertest.NewSigningKey(t), ciphertest.NewSigningKey(t)
+	oldToken, movedToken := r.MintOIDCToken(t, ciphertest.OIDCSpace, old), r.MintOIDCToken(t, ciphertest.OIDCSpace, moved)
+	if status, body := r.RegisterOIDCInstance(t, ciphertest.DaemonAccount, oldToken, "workload-m", oldKey); status != http.StatusOK {
+		t.Fatalf("registering the old instance for workload-m = %d %s, want 200", status, body)
+	}
+	before := ciphertest.TokenForm(t, r.URL, oldKey, ciphertest.OIDCExchangeForm(oldToken, "workload-m"))
+	if before.Status != http.StatusOK || before.AccessToken == "" {
+		t.Fatalf("the old instance's exchange before the move = %d %s, want 200 and a token", before.Status, before.Body)
+	}
+	if status, body := r.RegisterOIDCInstance(t, ciphertest.DaemonAccount, movedToken, "workload-m", movedKey); status != http.StatusOK {
+		t.Fatalf("registering the new instance for workload-m = %d %s, want 200", status, body)
+	}
+	if introspected := decode[map[string]any](t, r.RawIntrospect(t, before.AccessToken)); introspected["active"] != false {
+		t.Fatalf("the old instance's token after the move introspects as %v, want inactive", introspected)
+	}
+	after := ciphertest.TokenForm(t, r.URL, oldKey, ciphertest.OIDCExchangeForm(oldToken, "workload-m"))
+	if refusal := decode[map[string]any](t, after.Body); after.Status != http.StatusBadRequest || refusal["error"] != "invalid_grant" {
+		t.Fatalf("the old instance's exchange after the move = %d %s, want 400 invalid_grant", after.Status, after.Body)
+	}
+	answer := ciphertest.TokenForm(t, r.URL, movedKey, ciphertest.OIDCExchangeForm(movedToken, "workload-m"))
+	if answer.Status != http.StatusOK || answer.AccessToken == "" {
+		t.Fatalf("the new instance's exchange after the move = %d %s, want 200 and a token", answer.Status, answer.Body)
+	}
+	if introspected := decode[map[string]any](t, r.RawIntrospect(t, answer.AccessToken)); introspected["active"] != true || introspected["instance"] != moved {
+		t.Fatalf("the new instance's token introspects as %v, want active with instance %s", introspected, moved)
+	}
+	if live := oidcColumn(t, r, `select pod_uid from oauth_pod_sessions where session = 'workload-m' and released_at is null`); !slices.Equal(live, []string{moved}) {
+		t.Fatalf("workload-m's live registrations are %v, want the new instance %s alone", live, moved)
+	}
+}
+
+// A Kubernetes pod's registration keeps today's rule: a second pod registered for a session, as a
+// relaunch is, leaves the first pod's registration in place.
+func TestAPodsRegistrationReleasesNoOtherPod(t *testing.T) {
+	t.Parallel()
+	r := ciphertest.NewRig(t, ciphertest.WithOIDCIssuer())
+	first, second := uuid.NewString(), uuid.NewString()
+	for _, pod := range []string{first, second} {
+		if status, body := r.Req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions",
+			map[string]string{"Authorization": "Bearer " + r.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)},
+			map[string]any{"pod_token": r.MintAccountPodToken(t, ciphertest.ExchangeRolesAccount, pod, time.Hour), "session": "roles-m"}); status != http.StatusOK {
+			t.Fatalf("registering pod %s for roles-m = %d %s, want 200", pod, status, body)
+		}
+	}
+	live := oidcColumn(t, r, `select pod_uid from oauth_pod_sessions where session = 'roles-m' and released_at is null order by pod_uid`)
+	want := []string{first, second}
+	slices.Sort(want)
+	if !slices.Equal(live, want) {
+		t.Fatalf("roles-m's live registrations are %v, want both pods %v", live, want)
+	}
+}
+
 func stringsOf(value any) []string {
 	list, _ := value.([]any)
 	out := make([]string, 0, len(list))

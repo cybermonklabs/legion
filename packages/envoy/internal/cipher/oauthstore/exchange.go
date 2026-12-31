@@ -281,6 +281,9 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 		_, err = s.db(txCtx).Exec(txCtx, `update pod_session_registrars set verified_account = $3, verified_issuer = $4
 			where session_name = $1 and registrar = $2`, session, registrar, account, issuer)
 	}
+	if err == nil && stored.Applied && OIDCWorkloadAccount(verified.Account) {
+		err = s.fenceOtherInstances(txCtx, podUID, session, generation)
+	}
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -303,6 +306,32 @@ func (s *Store) bindPodSessionName(ctx context.Context, registrar, session strin
 		return fmt.Errorf("read the registrar the session name is bound to: %w", err)
 	}
 	return &PodSessionHeldError{Session: session, Holder: holder}
+}
+
+// fenceOtherInstances moves session to the OIDC workload instance podUID, in the registration's
+// transaction: it releases the session's live registrations for every other instance whose
+// generation is not above this write's, and it revokes the access tokens, plain and narrowed, that
+// name the session and one of those instances. A released row refuses its instance's next exchange
+// (PodSessionRegistered), and a revoked token introspects inactive, so the instance the session
+// moved away from is refused before the new one can trade. A token that names no instance, a pod's
+// or any other caller's, is not touched, and the registration of a Kubernetes pod never comes here,
+// so a pod's registration releases nothing.
+func (s *Store) fenceOtherInstances(ctx context.Context, podUID, session string, generation int64) error {
+	_, err := s.db(ctx).Exec(ctx, `with released as (
+			update oauth_pod_sessions set released_at = now()
+			where session = $1 and pod_uid <> $2 and released_at is null and generation <= $3
+			returning pod_uid),
+		plain as (
+			update oauth_access_tokens set active = false
+			where request #>> '{session,extra,session}' = $1 and active
+				and request #>> '{session,extra,instance}' in (select pod_uid from released))
+		update oauth_narrowed_access_tokens set active = false
+		where request #>> '{session,extra,session}' = $1 and active
+			and request #>> '{session,extra,instance}' in (select pod_uid from released)`, session, podUID, generation)
+	if err != nil {
+		return fmt.Errorf("release the session's other instances and revoke their tokens: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) writePodSession(ctx context.Context, registrar, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
