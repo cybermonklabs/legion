@@ -69,14 +69,14 @@ func (sb *spanBuilder) add(s string, at int) {
 
 func (sb *spanBuilder) span() span { return span{s: sb.b.String(), pos: sb.pos} }
 
-type call struct {
+type envoyCall struct {
 	at, end int
 	words   []word
 	place   place
 	retired bool
 }
 
-type reader struct{ calls []call }
+type reader struct{ calls []envoyCall }
 
 func (r *reader) add(head word, rest []word, p place) {
 	rest = slices.Clone(rest)
@@ -93,12 +93,12 @@ func (r *reader) add(head word, rest []word, p place) {
 			break
 		}
 	}
-	r.calls = append(r.calls, call{at: head.at, end: head.end, words: rest, place: p, retired: retiredWord(head.text)})
+	r.calls = append(r.calls, envoyCall{at: head.at, end: head.end, words: rest, place: p, retired: retiredWord(head.text)})
 }
 
-func (r *reader) result() []call {
+func (r *reader) result() []envoyCall {
 	sort.SliceStable(r.calls, func(i, j int) bool { return r.calls[i].at < r.calls[j].at })
-	var kept []call
+	var kept []envoyCall
 	for _, c := range r.calls {
 		if n := len(kept); n > 0 && kept[n-1].at == c.at {
 			if len(c.words) > len(kept[n-1].words) {
@@ -1160,7 +1160,7 @@ func (r *reader) file(kind string, t span) {
 	}
 }
 
-func readCalls(p, src string) []call {
+func readCalls(p, src string) []envoyCall {
 	r := &reader{}
 	r.file(readerKind(p, src), plainSpan(src, 0))
 	return r.result()
