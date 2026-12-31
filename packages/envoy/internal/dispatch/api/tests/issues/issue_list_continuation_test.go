@@ -2453,7 +2453,7 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 	}
 	first := "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=10&continuation=true"
 	person, other := issuelistseed.Login(1), issuelistseed.Login(2)
-	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "continuation reader"}, person)
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "continuation reader"}, person)
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint %s's personal token: status=%d body=%s", person, minted.Code, minted.Body.String())
 	}
@@ -2533,7 +2533,7 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 	}
 	first := "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=10&continuation=true"
 	person := issuelistseed.Login(1)
-	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "continuation reader"}, person)
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "continuation reader"}, person)
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint %s's personal token: status=%d body=%s", person, minted.Code, minted.Body.String())
 	}
@@ -2541,7 +2541,7 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 	reader := testserver.NewBrokerCaller(t)
 	const readerToken = "a-reader-token-reading-a-continued-list-asynchronously"
 	rig.Broker.Says(readerToken, apitest.ReadOnlyToken(reader.Jkt))
-	if known := rig.Serve(reader.Presenting(t, http.MethodGet, "/api/v1/whoami", readerToken, nil)); known.Code != http.StatusOK {
+	if known := rig.Serve(reader.Presenting(t, http.MethodGet, "/api/v2/me", readerToken, nil)); known.Code != http.StatusOK {
 		t.Fatalf("record the session's first use, a transaction of its own: status=%d body=%s", known.Code, known.Body.String())
 	}
 	texts := apitest.BuiltV2IssueListTexts(rig.Served)

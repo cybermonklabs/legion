@@ -96,7 +96,7 @@ func TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken(t *testing.T)
 func TestDesignGatePublicationStoresNoOpenFromAnotherProjectsDaemon(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", apitest.LegionOtherProject, created.Code, created.Body.String())
 	}
 	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.LegionOtherProject, "title": rig.Title(), "force": true})

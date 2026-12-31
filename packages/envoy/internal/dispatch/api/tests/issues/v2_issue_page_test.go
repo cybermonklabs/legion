@@ -894,7 +894,7 @@ func v2PageBrowser(login string) v2PageRequest {
 
 func v2PageToken(t *testing.T, handler http.Handler, login string) v2PageRequest {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "v2-page-" + login}, login)
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "v2-page-" + login}, login)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("mint a personal token for %s: status=%d body=%s", login, response.Code, response.Body.String())
 	}

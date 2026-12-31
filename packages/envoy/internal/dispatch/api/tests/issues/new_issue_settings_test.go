@@ -25,12 +25,12 @@ import (
 func TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured(t *testing.T) {
 	t.Parallel()
 	bare := testserver.NewTestHandler(t)
-	if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, bare, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")); read.Label != "" || read.Session != "" {
+	if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, bare, http.MethodGet, "/api/v2/settings/new-issue", nil, "alice")); read.Label != "" || read.Session != "" {
 		t.Fatalf("a deployment that configured neither = %+v, want both empty", read)
 	}
 
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NewIssueLabel: "from-the-bar", NewIssueSession: "sess-1"})
-	read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice"))
+	read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/new-issue", nil, "alice"))
 	if read.Label != "from-the-bar" || read.Session != "sess-1" {
 		t.Fatalf("configured settings read = %+v, want the label and the session", read)
 	}
@@ -66,7 +66,7 @@ func TestNewIssueSettingsRefuseUnavailableDatabase(t *testing.T) {
 		{"write", http.MethodPut, `{"label":"intake","session":""}`, api.ServerPutNewIssueSettingsFuncForTest(s)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request := httptest.NewRequest(tc.method, "/api/v1/settings/new-issue", strings.NewReader(tc.body))
+			request := httptest.NewRequest(tc.method, "/api/v2/settings/new-issue", strings.NewReader(tc.body))
 			request.Header.Set("Content-Type", "application/json")
 			request = request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})))
 			if tc.method == http.MethodPut {
@@ -116,69 +116,67 @@ func TestNewIssueSettingsWritesAreSharedAndValidateInput(t *testing.T) {
 	t.Parallel()
 	first, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NewIssueLabel: "environment", NewIssueSession: "env-session"})
 	second, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, NewIssueLabel: "environment", NewIssueSession: "env-session"})
-	for _, version := range []string{"v1", "v2"} {
-		path := "/api/" + version + "/settings/new-issue"
-		if got := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, second, http.MethodGet, path, nil, "alice")); got.Label != "environment" || got.Session != "env-session" {
-			t.Fatalf("%s fallback: %+v", version, got)
+	const path = "/api/v2/settings/new-issue"
+	if got := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, second, http.MethodGet, path, nil, "alice")); got.Label != "environment" || got.Session != "env-session" {
+		t.Fatalf("fallback: %+v", got)
+	}
+	response := apitest.DispatchRequest(t, first, http.MethodPut, path,
+		map[string]any{"label": "written", "session": "session-2"}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("write: %d %s", response.Code, response.Body.String())
+	}
+	got := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, second, http.MethodGet, path, nil, "alice"))
+	if got.Label != "written" || got.Session != "session-2" {
+		t.Fatalf("second server read: %+v", got)
+	}
+	restarted, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, NewIssueLabel: "different-environment", NewIssueSession: "other-session"})
+	if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, restarted, http.MethodGet, path, nil, "alice")); read != got {
+		t.Fatalf("restarted server did not use stored values: %+v", read)
+	}
+	for _, bad := range []map[string]any{
+		{"label": "x", "session": "not a session"},
+		{"label": strings.Repeat("x", contracts.IssueLabelMax+1), "session": ""},
+		{"label": "missing-session"},
+		{"session": "session-2"},
+		{"label": nil, "session": ""},
+		{"label": "", "session": nil},
+		{"Label": "x", "session": ""},
+		{"label": "x", "Session": ""},
+	} {
+		refused := apitest.DispatchRequest(t, first, http.MethodPut, path, bad, "alice")
+		if refused.Code != http.StatusBadRequest {
+			t.Fatalf("invalid write: %d %s", refused.Code, refused.Body.String())
 		}
-		response := apitest.DispatchRequest(t, first, http.MethodPut, path,
-			map[string]any{"label": "written-" + version, "session": "session-2"}, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s write: %d %s", version, response.Code, response.Body.String())
+		if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, second, http.MethodGet, path, nil, "alice")); read != got {
+			t.Fatalf("refused write changed value: %+v", read)
 		}
-		got := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, second, http.MethodGet, path, nil, "alice"))
-		if got.Label != "written-"+version || got.Session != "session-2" {
-			t.Fatalf("%s second server read: %+v", version, got)
-		}
-		restarted, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, NewIssueLabel: "different-environment", NewIssueSession: "other-session"})
-		if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, restarted, http.MethodGet, path, nil, "alice")); read != got {
-			t.Fatalf("%s restarted server did not use stored values: %+v", version, read)
-		}
-		for _, bad := range []map[string]any{
-			{"label": "x", "session": "not a session"},
-			{"label": strings.Repeat("x", contracts.IssueLabelMax+1), "session": ""},
-			{"label": "missing-session"},
-			{"session": "session-2"},
-			{"label": nil, "session": ""},
-			{"label": "", "session": nil},
-			{"Label": "x", "session": ""},
-			{"label": "x", "Session": ""},
-		} {
-			refused := apitest.DispatchRequest(t, first, http.MethodPut, path, bad, "alice")
-			if refused.Code != http.StatusBadRequest {
-				t.Fatalf("%s invalid write: %d %s", version, refused.Code, refused.Body.String())
-			}
-			if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, second, http.MethodGet, path, nil, "alice")); read != got {
-				t.Fatalf("%s refused write changed value: %+v", version, read)
-			}
-		}
-		cleared := apitest.DispatchRequest(t, first, http.MethodPut, path, map[string]any{"label": "", "session": ""}, "alice")
-		if cleared.Code != http.StatusOK {
-			t.Fatalf("%s clear: %d %s", version, cleared.Code, cleared.Body.String())
-		}
-		if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, second, http.MethodGet, path, nil, "alice")); read.Label != "" || read.Session != "" {
-			t.Fatalf("%s clear restored environment: %+v", version, read)
-		}
-		reset := apitest.DispatchRequest(t, first, http.MethodDelete, path, nil, "alice")
-		if reset.Code != http.StatusNoContent {
-			t.Fatalf("%s reset: %d %s", version, reset.Code, reset.Body.String())
-		}
-		if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, second, http.MethodGet, path, nil, "alice")); read.Label != "environment" || read.Session != "env-session" {
-			t.Fatalf("%s reset did not restore environment: %+v", version, read)
-		}
-		if again := apitest.DispatchRequest(t, first, http.MethodDelete, path, nil, "alice"); again.Code != http.StatusNoContent {
-			t.Fatalf("%s reset absent row: %d %s", version, again.Code, again.Body.String())
-		}
+	}
+	cleared := apitest.DispatchRequest(t, first, http.MethodPut, path, map[string]any{"label": "", "session": ""}, "alice")
+	if cleared.Code != http.StatusOK {
+		t.Fatalf("clear: %d %s", cleared.Code, cleared.Body.String())
+	}
+	if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, second, http.MethodGet, path, nil, "alice")); read.Label != "" || read.Session != "" {
+		t.Fatalf("clear restored environment: %+v", read)
+	}
+	reset := apitest.DispatchRequest(t, first, http.MethodDelete, path, nil, "alice")
+	if reset.Code != http.StatusNoContent {
+		t.Fatalf("reset: %d %s", reset.Code, reset.Body.String())
+	}
+	if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, second, http.MethodGet, path, nil, "alice")); read.Label != "environment" || read.Session != "env-session" {
+		t.Fatalf("reset did not restore environment: %+v", read)
+	}
+	if again := apitest.DispatchRequest(t, first, http.MethodDelete, path, nil, "alice"); again.Code != http.StatusNoContent {
+		t.Fatalf("reset absent row: %d %s", again.Code, again.Body.String())
+	}
 
-		writer := testserver.PersonalTokenHolding(t, database, model.ScopeSettings)
-		withoutActor := apitest.AgentRequest(t, first, http.MethodDelete, path, nil, writer)
-		if code, _ := testserver.RefusalOf(t, withoutActor); withoutActor.Code != http.StatusBadRequest || code != "ACTOR_KIND" {
-			t.Fatalf("%s reset without actor: %d %s", version, withoutActor.Code, withoutActor.Body.String())
-		}
-		withActor := apitest.AgentRequest(t, first, http.MethodDelete, path, map[string]any{"actor": map[string]string{"kind": "session", "id": "session-2"}}, writer)
-		if withActor.Code != http.StatusNoContent {
-			t.Fatalf("%s reset with actor: %d %s", version, withActor.Code, withActor.Body.String())
-		}
+	writer := testserver.PersonalTokenHolding(t, database, model.ScopeSettings)
+	withoutActor := apitest.AgentRequest(t, first, http.MethodDelete, path, nil, writer)
+	if code, _ := testserver.RefusalOf(t, withoutActor); withoutActor.Code != http.StatusBadRequest || code != "ACTOR_KIND" {
+		t.Fatalf("reset without actor: %d %s", withoutActor.Code, withoutActor.Body.String())
+	}
+	withActor := apitest.AgentRequest(t, first, http.MethodDelete, path, map[string]any{"actor": map[string]string{"kind": "session", "id": "session-2"}}, writer)
+	if withActor.Code != http.StatusNoContent {
+		t.Fatalf("reset with actor: %d %s", withActor.Code, withActor.Body.String())
 	}
 }
 
@@ -188,21 +186,19 @@ func TestNewIssueSettingsWritesAreSharedAndValidateInput(t *testing.T) {
 func TestNewIssueSettingsRefuseProjectScopedCredentials(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	for _, version := range []string{"v1", "v2"} {
-		path := "/api/" + version + "/settings/new-issue"
-		before := apitest.DecodeBody[core.NewIssueSettingsForTest](t, rig.AsPerson(t, http.MethodGet, path, nil))
-		response := rig.Send(t, apitest.ScopedToken, http.MethodPut, path, map[string]any{"label": "x", "session": ""})
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() ||
-			response.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
-			t.Fatalf("%s scoped write: %d %s", version, response.Code, response.Body.String())
-		}
-		deleted := rig.Send(t, apitest.ScopedToken, http.MethodDelete, path, nil)
-		if code, _ := testserver.RefusalOf(t, deleted); deleted.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() {
-			t.Fatalf("%s scoped delete: %d %s", version, deleted.Code, deleted.Body.String())
-		}
-		if after := apitest.DecodeBody[core.NewIssueSettingsForTest](t, rig.AsPerson(t, http.MethodGet, path, nil)); after != before {
-			t.Fatalf("%s scoped writes changed the defaults from %+v to %+v", version, before, after)
-		}
+	const path = "/api/v2/settings/new-issue"
+	before := apitest.DecodeBody[core.NewIssueSettingsForTest](t, rig.AsPerson(t, http.MethodGet, path, nil))
+	response := rig.Send(t, apitest.ScopedToken, http.MethodPut, path, map[string]any{"label": "x", "session": ""})
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() ||
+		response.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
+		t.Fatalf("scoped write: %d %s", response.Code, response.Body.String())
+	}
+	deleted := rig.Send(t, apitest.ScopedToken, http.MethodDelete, path, nil)
+	if code, _ := testserver.RefusalOf(t, deleted); deleted.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() {
+		t.Fatalf("scoped delete: %d %s", deleted.Code, deleted.Body.String())
+	}
+	if after := apitest.DecodeBody[core.NewIssueSettingsForTest](t, rig.AsPerson(t, http.MethodGet, path, nil)); after != before {
+		t.Fatalf("scoped writes changed the defaults from %+v to %+v", before, after)
 	}
 }
 
@@ -254,21 +250,21 @@ func TestNewIssueSettingsWritesLogTheActor(t *testing.T) {
 	writer := testserver.PersonalTokenHolding(t, database, model.ScopeSettings)
 	logged := apitest.CaptureLog(t)
 	for _, tc := range []struct {
-		version, method, actorKind, actorID string
-		bearer                              bool
+		method, actorKind, actorID string
+		bearer                     bool
 	}{
-		{"v1", http.MethodPut, "user", "alice", false},
-		{"v1", http.MethodDelete, "user", "alice", false},
-		{"v2", http.MethodPut, "session", "session-2", true},
-		{"v2", http.MethodDelete, "session", "session-2", true},
+		{http.MethodPut, "user", "alice", false},
+		{http.MethodDelete, "user", "alice", false},
+		{http.MethodPut, "session", "session-2", true},
+		{http.MethodDelete, "session", "session-2", true},
 	} {
-		t.Run(tc.version+"/"+tc.method, func(t *testing.T) {
+		t.Run(tc.actorKind+"/"+tc.method, func(t *testing.T) {
 			body := map[string]any{"actor": map[string]string{"kind": "session", "id": "session-2"}}
 			if tc.method == http.MethodPut {
 				body["label"], body["session"] = "private-label", ""
 			}
 			before := len(apitest.AccessLines(t, logged))
-			path := "/api/" + tc.version + "/settings/new-issue"
+			const path = "/api/v2/settings/new-issue"
 			var response *httptest.ResponseRecorder
 			if tc.bearer {
 				response = apitest.AgentRequest(t, handler, tc.method, path, body, writer)
@@ -290,54 +286,50 @@ func TestNewIssueSettingsWritesLogTheActor(t *testing.T) {
 func TestNewIssueSettingsIgnoreCaseVariantMembers(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	for _, version := range []string{"v1", "v2"} {
-		for _, body := range []string{
-			`{"label":"canonical","session":"","Label":"overridden","Session":"session-other"}`,
-			`{"label":"canonical","session":"","Label":123,"Session":false}`,
-		} {
-			t.Run(version+"/"+body, func(t *testing.T) {
-				path := "/api/" + version + "/settings/new-issue"
-				request := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set("X-Dispatch-User", "alice")
-				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, request)
-				if response.Code != http.StatusOK {
-					t.Fatalf("write: %d %s", response.Code, response.Body.String())
-				}
-				got := apitest.DecodeBody[core.NewIssueSettingsForTest](t, response)
-				if got.Label != "canonical" || got.Session != "" {
-					t.Fatalf("case-variant members changed canonical values: %+v", got)
-				}
-				read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
-				if read != got {
-					t.Fatalf("stored value = %+v, want %+v", read, got)
-				}
-			})
-		}
+	for _, body := range []string{
+		`{"label":"canonical","session":"","Label":"overridden","Session":"session-other"}`,
+		`{"label":"canonical","session":"","Label":123,"Session":false}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			const path = "/api/v2/settings/new-issue"
+			request := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Dispatch-User", "alice")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("write: %d %s", response.Code, response.Body.String())
+			}
+			got := apitest.DecodeBody[core.NewIssueSettingsForTest](t, response)
+			if got.Label != "canonical" || got.Session != "" {
+				t.Fatalf("case-variant members changed canonical values: %+v", got)
+			}
+			read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+			if read != got {
+				t.Fatalf("stored value = %+v, want %+v", read, got)
+			}
+		})
 	}
 }
 
 func TestNewIssueSettingsTypeErrorsNameTheMember(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	for _, version := range []string{"v1", "v2"} {
-		for _, tc := range []struct {
-			member string
-			body   map[string]any
-		}{
-			{"label", map[string]any{"label": 123, "session": ""}},
-			{"session", map[string]any{"label": "x", "session": 123}},
-			{"actor", map[string]any{"label": "x", "session": "", "actor": 123}},
-		} {
-			t.Run(version+"/"+tc.member, func(t *testing.T) {
-				path := "/api/" + version + "/settings/new-issue"
-				response := apitest.DispatchRequest(t, handler, http.MethodPut, path, tc.body, "alice")
-				code, message := testserver.RefusalOf(t, response)
-				if response.Code != http.StatusBadRequest || code != "INVALID_JSON" || !strings.Contains(message, tc.member+":") {
-					t.Fatalf("response %d %s, want INVALID_JSON naming %s", response.Code, response.Body.String(), tc.member)
-				}
-			})
-		}
+	for _, tc := range []struct {
+		member string
+		body   map[string]any
+	}{
+		{"label", map[string]any{"label": 123, "session": ""}},
+		{"session", map[string]any{"label": "x", "session": 123}},
+		{"actor", map[string]any{"label": "x", "session": "", "actor": 123}},
+	} {
+		t.Run(tc.member, func(t *testing.T) {
+			const path = "/api/v2/settings/new-issue"
+			response := apitest.DispatchRequest(t, handler, http.MethodPut, path, tc.body, "alice")
+			code, message := testserver.RefusalOf(t, response)
+			if response.Code != http.StatusBadRequest || code != "INVALID_JSON" || !strings.Contains(message, tc.member+":") {
+				t.Fatalf("response %d %s, want INVALID_JSON naming %s", response.Code, response.Body.String(), tc.member)
+			}
+		})
 	}
 }
