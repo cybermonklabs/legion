@@ -730,6 +730,19 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			sent:   []int64{1, 2},
 		},
 		{
+			name: "a relay launched ahead that sent, held behind one that failed its settle",
+			chains: func(p *stoppedPass) []*chain {
+				return []*chain{p.relayChain("T-1", "first", "second")}
+			},
+			before: func(_ *testing.T, p *stoppedPass) {
+				p.relays["first"] <- errors.New("settle the intent: the database refused the write")
+				close(p.relays["second"])
+			},
+			want:    [][]sendState{{failed, held}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{1, 2},
+		},
+		{
 			name: "a relay that failed its first read before its turn, with no loss before it",
 			chains: func(p *stoppedPass) []*chain {
 				p.failsBeforeTurn = map[string]error{"first": failedRead}
@@ -750,7 +763,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			check: leftToLaterPending,
 		},
 		{
-			name: "a relay left to a later release after its send, with no loss before it",
+			name: "a relay whose rows could not be read after its send and whose next try finds a later release's attempt, with no loss before it",
 			chains: func(p *stoppedPass) []*chain {
 				p.afterTurn = map[string]model.IntentOutcome{"first": {LeftToLaterRelease: true}}
 				return []*chain{p.relayChain("T-1", "first")}
@@ -859,9 +872,10 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				p := &stoppedPass{
-					sender: &laneStateSender{batches: make(chan laneStateBatch, 2), itemRefusals: row.itemRefusals, refusal: row.refusal},
+					sender: newLaneStateSender(t, 2),
 					relays: map[string]chan error{},
 				}
+				p.sender.itemRefusals, p.sender.refusal = row.itemRefusals, row.refusal
 				deps, registry := countingRefusals(Deps{LaneWindow: 200, Intents: p.relay})
 				if row.pausesForward {
 					p.handOn = make(chan struct{})
