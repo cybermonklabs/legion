@@ -17,7 +17,7 @@ type unrecordedFailure struct {
 }
 
 func (f unrecordedFailure) isOf(row pendingRow) bool {
-	return f.hash == row.contentHash && f.attempts == row.attempts && f.pendingSince.Equal(row.pendingSince)
+	return f.hash == row.contentHash && f.attempts == row.attempts
 }
 
 type unrecordedFailures struct {
