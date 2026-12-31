@@ -620,6 +620,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		ended    roundEnd
 		asked    bool
 		cacheErr error
+		unsent   string
 	)
 	due := rc.due(issue, round, recorded.Operation, at, &ended)
 	check := func(ctx context.Context) error {
@@ -631,6 +632,9 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if cacheErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, cacheErr)
 		}
+		if unsent = s.unsentReports(issue, pod); unsent != "" {
+			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
+		}
 		return due(ctx)
 	}
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
@@ -638,6 +642,8 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
 			if cacheErr != nil {
 				s.tellLateRound(ctx, issue, live, round, pod, reasons, cacheHeldReason(cacheErr), clock)
+			} else if unsent != "" {
+				s.tellLateRound(ctx, issue, live, round, pod, reasons, fixedReason(boundPastReason+"The pod waits for the answer to its reports: "+unsent+"."), clock)
 			} else if errors.Is(err, supervise.ErrMachineBusy) && clock.pastBoundBy(live, round, s.plan.orphanSweep) {
 				s.tellLateRound(ctx, issue, live, round, pod, reasons, busyMemberReason(err), clock)
 			}
@@ -664,6 +670,14 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		return
 	}
 	s.roundReplaced(ctx, replace, ended, told, recorded, !asked)
+}
+
+func (s *supervision) unsentReports(issue, pod string) string {
+	reader, ok := s.runtime.(runtime.UnsentReportReader)
+	if !ok {
+		return ""
+	}
+	return reader.UnsentReports(issue, pod).Keeps(pod)
 }
 
 func cacheHeldReason(err error) stallReason {
@@ -1100,6 +1114,9 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	clock := s.roundClockNow()
 	if ends, held := launchRoundPodEnds(group, launching, round, clock); !ends {
 		return s.keepAtLaunch(issue, round, token, held)
+	}
+	if unsent := s.unsentReports(issue, podUID); unsent != "" {
+		return s.keepAtLaunch(issue, round, token, unsent)
 	}
 	reasons := s.roundTerms(group, round)
 	caches, _ := s.runtime.(runtime.RepositoryCacheGate)
