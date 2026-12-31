@@ -47,13 +47,11 @@ func ReadHistoricalDispatchMail(subject string, data []byte, header nats.Header)
 	if !direct {
 		return mail, false, nil
 	}
-	var source struct {
-		Name string `json:"source"`
-	}
-	if err := json.Unmarshal(data, &source); err != nil {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
 		return mail, false, err
 	}
-	if source.Name != "dispatch" {
+	if source, _, err := roleframe.JSONString(data, "source"); err != nil || source != "dispatch" {
 		return mail, false, nil
 	}
 	item, envelopeErr := listenerwire.DecodeDeliveryEnvelope(data)

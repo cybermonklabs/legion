@@ -251,6 +251,7 @@ go_test(
         "handle_move_wait_test.go",
         "handshake_refusal_test.go",
         "held_test.go",
+        "historical_dispatch_mail_test.go",
         "historical_mail_inventory_test.go",
         "holds_within_test.go",
         "hook_run_superseded_test.go",
