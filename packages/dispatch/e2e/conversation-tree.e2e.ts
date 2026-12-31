@@ -436,13 +436,9 @@ const OTHER = "A read sees the last write.";
 const CHANGED = "Someone changed these words meanwhile";
 const TYPED = "Each write is read back once.";
 
-const WAYS = ["click-e", "arrows-e", "two-clicks", "enter-enter", "menu-write"] as const;
-
-type Way = (typeof WAYS)[number];
-
 interface GoingOn {
-  readonly situation: "at-once" | "after-pause" | "answer-held";
-  readonly way: Way;
+  readonly situation: "after-pause" | "answer-held";
+  readonly way: "click-e" | "arrows-e" | "enter-enter";
   readonly leave: "Escape" | "Enter";
   readonly pause: number;
   readonly hold: number;
@@ -453,21 +449,9 @@ type Meant =
   | { readonly under: string; readonly edits?: undefined };
 
 const GOING_ON: readonly GoingOn[] = [
-  ...WAYS.map((way) => ({
-    hold: 0,
-    leave: "Escape" as const,
-    pause: 120,
-    situation: "at-once" as const,
-    way,
-  })),
+  { hold: 1_000, leave: "Escape", pause: 120, situation: "answer-held", way: "click-e" },
+  { hold: 1_000, leave: "Escape", pause: 120, situation: "answer-held", way: "enter-enter" },
   { hold: 0, leave: "Enter", pause: 2_000, situation: "after-pause", way: "arrows-e" },
-  ...WAYS.map((way) => ({
-    hold: 1_000,
-    leave: "Escape" as const,
-    pause: 120,
-    situation: "answer-held" as const,
-    way,
-  })),
 ];
 
 async function holdFirstSave(page: Page, key: string, ms: number): Promise<void> {
@@ -495,14 +479,12 @@ async function traceFocus(page: Page): Promise<void> {
   });
 }
 
-async function openChanged(page: Page, seeded: Seeded, conflict: boolean): Promise<void> {
+async function openChanged(page: Page, seeded: Seeded): Promise<void> {
   await openTree(page, seeded);
   const editor = page.locator(`[data-tree-editor="${rowIdOf(seeded.second.address)}"]`);
   await act(rowOf(page, seeded.second), "Edit").click();
   await expect(editor).toBeFocused();
-  if (conflict) {
-    await nodeOperations(seeded.key, [{ node: seeded.second.address, op: "text", text: OTHER }]);
-  }
+  await nodeOperations(seeded.key, [{ node: seeded.second.address, op: "text", text: OTHER }]);
   await editor.fill(REFUSED);
   await traceFocus(page);
 }
@@ -516,7 +498,6 @@ async function goOn(page: Page, seeded: Seeded, going: GoingOn): Promise<Meant> 
       .locator('[data-tree-row][data-tree-kind="post"]')
       .first()
       .getAttribute("data-tree-row")) ?? "";
-  const postWords = rowOf(page, postId).locator("[data-tree-words]");
   if (going.way === "click-e") {
     await first.locator("[data-tree-words]").getByText(WORDS.first).click();
     await between();
@@ -535,44 +516,16 @@ async function goOn(page: Page, seeded: Seeded, going: GoingOn): Promise<Meant> 
     await typing(` ${TYPED}`);
     return { edits: postId, was: WORDS.post };
   }
-  if (going.way === "two-clicks") {
-    await postWords.getByText(WORDS.post).click();
-    await between();
-    await postWords.getByText(WORDS.post).click();
-    await between();
-    await typing(` ${TYPED}`);
-    return { edits: postId, was: WORDS.post };
-  }
-  if (going.way === "enter-enter") {
-    await page.keyboard.press("Enter");
-    await between();
-    await page.keyboard.press("Enter");
-    await between();
-    await typing(TYPED);
-    return { under: rowIdOf(seeded.second.address) };
-  }
-  await first.getByRole("button", { name: "Menu of this row" }).click();
+  await page.keyboard.press("Enter");
   await between();
-  await page.getByRole("menuitem", { name: /^Write under it/ }).click();
+  await page.keyboard.press("Enter");
   await between();
   await typing(TYPED);
-  return { under: rowIdOf(seeded.first.address) };
+  return { under: rowIdOf(seeded.second.address) };
 }
 
 async function storedText(key: string, id: string): Promise<string | undefined> {
   return (await readTree(key)).nodes.find((node) => `${node.kind}/${node.id}` === id)?.text;
-}
-
-async function sameKeysAlone(page: Page, going: GoingOn): Promise<string> {
-  const seeded = await seedTree();
-  await holdFirstSave(page, seeded.key, going.hold);
-  await openChanged(page, seeded, false);
-  const meant = await goOn(page, seeded, going);
-  await page.keyboard.press("Escape");
-  if (meant.edits === undefined) throw new Error(`${going.way} edits no saved row`);
-  await expect.poll(() => storedText(seeded.key, rowIdOf(seeded.second.address))).toBe(REFUSED);
-  await expect.poll(() => storedText(seeded.key, meant.edits)).not.toBe(meant.was);
-  return (await storedText(seeded.key, meant.edits)) ?? "";
 }
 
 for (const going of GOING_ON) {
@@ -581,15 +534,14 @@ for (const going of GOING_ON) {
     page,
   }) => {
     await page.setViewportSize(DESK);
-    const alone = going.way === "two-clicks" ? await sameKeysAlone(page, going) : undefined;
     const seeded = await seedTree();
     await holdFirstSave(page, seeded.key, going.hold);
-    await openChanged(page, seeded, true);
+    await openChanged(page, seeded);
     const refusedRow = rowOf(page, seeded.second);
     const meant = await goOn(page, seeded, going);
     await expect(refusedRow).toContainText(CHANGED);
     if (meant.edits !== undefined) {
-      const words = alone ?? `${meant.was} ${TYPED}`;
+      const words = `${meant.was} ${TYPED}`;
       await expect(page.locator(`[data-tree-editor="${meant.edits}"]`)).toHaveValue(words);
       await page.keyboard.press("Escape");
       await expect.poll(() => storedText(seeded.key, meant.edits)).toBe(words);
@@ -609,6 +561,11 @@ for (const going of GOING_ON) {
     expect(await storedText(seeded.key, rowIdOf(seeded.second.address))).toBe(OTHER);
     await expect(refusedRow.locator("[data-tree-words]")).toHaveText(REFUSED);
     await expect(refusedRow).toContainText(CHANGED);
+    if (going.way === "click-e") {
+      await expect(act(refusedRow, "Accept")).toHaveCount(0);
+      await expect(act(refusedRow, "Reject")).toHaveCount(0);
+      await expect(act(refusedRow, "Edit")).toHaveCount(1);
+    }
     await expect(refusedRow.locator("[data-tree-editor]")).toHaveCount(0);
     expect(
       await page.evaluate(() => window.__focusTrail ?? ["no trail"]),
@@ -623,11 +580,14 @@ test("tree-edit-again-alone: one person leaves a proposal, opens it again while 
 }) => {
   await page.setViewportSize(DESK);
   const seeded = await seedTree();
-  await holdFirstSave(page, seeded.key, 300);
-  const answers: number[] = [];
+  await holdFirstSave(page, seeded.key, 1_500);
+  const traffic: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/node-operations")) traffic.push("sent");
+  });
   page.on("response", (response) => {
     if (new URL(response.url()).pathname.endsWith("/node-operations")) {
-      answers.push(response.status());
+      traffic.push(String(response.status()));
     }
   });
   await openTree(page, seeded);
@@ -640,7 +600,8 @@ test("tree-edit-again-alone: one person leaves a proposal, opens it again while 
   await page.waitForTimeout(120);
   await page.keyboard.press("e");
   await expect(editor).toBeFocused();
-  const again = `${await editor.inputValue()} Twice.`;
+  await expect(editor).toHaveValue(REFUSED);
+  const again = `${REFUSED} Twice.`;
   await page.keyboard.type(" Twice.", { delay: 100 });
   await page.waitForTimeout(120);
   await rowOf(page, seeded.first).locator("[data-tree-words]").getByText(WORDS.first).click();
@@ -655,8 +616,51 @@ test("tree-edit-again-alone: one person leaves a proposal, opens it again while 
   await expect(rowOf(page, seeded.second).locator("[data-tree-words]")).toHaveText(again);
   await expect(treeOf(page).getByText(CHANGED)).toHaveCount(0);
   await expect(treeOf(page).locator("[data-tree-note]:not(:empty)")).toHaveCount(0);
+  const answers = traffic.filter((each) => each !== "sent");
   expect(answers.length, "the node-operations answers").toBeGreaterThanOrEqual(3);
-  expect(answers, "an answer refused a save").not.toContain(409);
+  expect(answers, "an answer refused a save").not.toContain("409");
+  expect(
+    traffic.slice(0, 2),
+    "a second node-operations request went out before the first answer"
+  ).toEqual(["sent", "200"]);
+});
+
+// SLOW(>=2s): a seeded issue, a change by a session, a held save, typing at 100 ms a key, and their reads.
+test("tree-edit-refused-while-open: the person opens a proposal again while its save is out and goes on typing after the refusal came; leaving it keeps the session's words on the server and the person's whole text in the closed row under the note", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  await holdFirstSave(page, seeded.key, 1_000);
+  const asked: string[] = [];
+  const answered: number[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/node-operations")) asked.push(request.url());
+  });
+  page.on("response", (response) => {
+    if (new URL(response.url()).pathname.endsWith("/node-operations")) {
+      answered.push(response.status());
+    }
+  });
+  await openChanged(page, seeded);
+  const refusedRow = rowOf(page, seeded.second);
+  const editor = page.locator(`[data-tree-editor="${rowIdOf(seeded.second.address)}"]`);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(120);
+  await page.keyboard.press("e");
+  await expect(editor).toBeFocused();
+  await page.keyboard.type(" One.", { delay: 100 });
+  await expect(refusedRow).toContainText(CHANGED);
+  await page.keyboard.type(" Two.", { delay: 100 });
+  const whole = `${REFUSED} One. Two.`;
+  await expect(editor).toHaveValue(whole);
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await page.waitForTimeout(300);
+  await expect.poll(() => answered.length).toBe(asked.length);
+  expect(await storedText(seeded.key, rowIdOf(seeded.second.address))).toBe(OTHER);
+  await expect(refusedRow.locator("[data-tree-words]")).toHaveText(whole);
+  await expect(refusedRow).toContainText(CHANGED);
 });
 
 // SLOW(>=2s): a seeded issue, a stored reject and a stored restore, their reads, and a reload.

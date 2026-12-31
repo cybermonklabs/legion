@@ -1,5 +1,5 @@
 import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useCallback, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
@@ -61,9 +61,14 @@ export interface EditSession {
   revision: string | undefined;
   saved: boolean;
   sent: string;
-  refused: string | undefined;
   out: boolean;
   next: string | undefined;
+  refusedWhileOpen: boolean;
+}
+
+export interface UnsavedWords {
+  readonly note: string;
+  readonly text: string;
 }
 
 interface Press {
@@ -80,6 +85,7 @@ type PressAnswer = { readonly nodes: NodeOperationsAnswer } | { readonly made: u
 
 export interface NodeActs {
   readonly notes: ReadonlyMap<string, string>;
+  readonly unsaved: ReadonlyMap<string, UnsavedWords>;
   readonly pending: ReadonlySet<string>;
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
@@ -87,6 +93,7 @@ export interface NodeActs {
   move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
+  letGo(row: string): void;
   say(row: string, words: string | undefined): void;
   save(session: EditSession, text: string): void;
   remember(step: UndoStep): void;
@@ -188,20 +195,22 @@ export function useNodeActs({
   issueKey,
   treeNow,
   forget,
-  onTextRefused,
+  isOpen,
   onUndone,
 }: {
   readonly issueKey: string;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
-  readonly onTextRefused?: (session: EditSession, text: string) => void;
+  readonly isOpen: (row: string) => boolean;
   readonly onUndone?: (row: string) => void;
 }): NodeActs {
   const client = useQueryClient();
   const [notes, setNotes] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const [undoSteps, setUndoSteps] = useState<readonly UndoStep[]>([]);
+  const [unsaved, setUnsaved] = useState<ReadonlyMap<string, UnsavedWords>>(() => new Map());
   const saveNow = useRef<NodeActs["save"]>(() => undefined);
+  const saving = useRef(new Set<EditSession>());
 
   const note = useCallback((rows: readonly string[], words: string | undefined) => {
     setNotes((before) => {
@@ -211,6 +220,20 @@ export function useNodeActs({
         else after.set(row, words);
       }
       return after;
+    });
+  }, []);
+  const letGo = useCallback((row: string) => {
+    setUnsaved((before) => {
+      if (!before.has(row)) return before;
+      const after = new Map(before);
+      after.delete(row);
+      return after;
+    });
+  }, []);
+  const reword = useCallback((row: string, text: string) => {
+    setUnsaved((before) => {
+      const held = before.get(row);
+      return held === undefined ? before : new Map(before).set(row, { ...held, text });
     });
   }, []);
   const hold = useCallback((rows: readonly string[], held: boolean) => {
@@ -246,7 +269,6 @@ export function useNodeActs({
         if (press.session !== undefined) {
           const result = byAddress.get(press.session.address);
           if (result !== undefined) press.session.revision = result.revision;
-          press.session.refused = undefined;
         }
       }
       note(press.rows, undefined);
@@ -256,12 +278,23 @@ export function useNodeActs({
       }
       const session = press.session;
       if (session !== undefined) {
-        const { next } = session;
+        const { next, stored } = session;
+        if (stored !== undefined) {
+          const text = session.sent;
+          patchRead(
+            client,
+            issueKey,
+            new Map([[nodeAddress(stored), (node) => ({ ...node, text, text_tree: undefined })]])
+          );
+        }
+        letGo(session.row);
+        saving.current.delete(session);
         session.saved = true;
         session.out = false;
         session.next = undefined;
         if (next !== undefined) saveNow.current(session, next);
       }
+      if (press.act === "reject") for (const row of press.rows) letGo(row);
       const undone = press.undone;
       if (undone !== undefined) {
         const remade =
@@ -277,27 +310,30 @@ export function useNodeActs({
       hold(press.rows, false);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
+      const changed = nodeChangedOf(error);
       const session = press.session;
       if (session !== undefined) {
-        session.sent = session.next ?? session.sent;
+        const text = session.next ?? session.sent;
+        saving.current.delete(session);
+        session.sent = text;
         session.out = false;
         session.next = undefined;
-        onTextRefused?.(session, session.sent);
-      }
-      const changed = nodeChangedOf(error);
-      if (changed !== undefined) {
-        if (session !== undefined) {
+        if (changed !== undefined) {
           session.revision = changed.current_revision;
-          session.refused = session.sent;
+          session.refusedWhileOpen = isOpen(session.row);
         }
-        note(
-          acted,
-          press.act === "undo"
-            ? TREE_WORDS.notes.undoChanged
-            : press.act === "text"
-              ? TREE_WORDS.notes.textChanged
-              : TREE_WORDS.notes.changed
-        );
+        const said =
+          changed !== undefined
+            ? TREE_WORDS.notes.textChanged
+            : TREE_WORDS.notes.textUnsaved(
+                endedWithoutVerdict(error)
+                  ? TREE_WORDS.notes.noAnswer
+                  : refusalWords(error, TREE_WORDS.notes.refused)
+              );
+        setUnsaved((before) => new Map(before).set(session.row, { note: said, text }));
+        note(acted, undefined);
+      } else if (changed !== undefined) {
+        note(acted, press.act === "undo" ? TREE_WORDS.notes.undoChanged : TREE_WORDS.notes.changed);
       } else if (hasChecksOf(error) !== undefined) {
         note(acted, TREE_WORDS.notes.hasChecks);
       } else if (press.act === "move" && code === NODE_OPERATION_INPUT) {
@@ -446,19 +482,42 @@ export function useNodeActs({
 
   const save = useCallback(
     (session: EditSession, text: string) => {
+      const isEmpty = text.trim() === "";
       if (session.out) {
-        session.next = text === session.sent ? undefined : text;
+        session.next = isEmpty || text === session.sent ? undefined : text;
         return;
       }
-      const press = textPress(session, text);
-      if (press === undefined) return;
+      const waits = session.refusedWhileOpen;
+      session.refusedWhileOpen = false;
+      if (isEmpty) {
+        letGo(session.row);
+        return;
+      }
+      if (!waits && text === session.sent) return;
+      const press = waits ? undefined : textPress(session, text);
       session.sent = text;
+      reword(session.row, text);
+      if (press === undefined) return;
       session.out = true;
+      saving.current.add(session);
       send(press);
     },
-    [send]
+    [letGo, reword, send]
   );
   saveNow.current = save;
+  useEffect(() => {
+    const going = () => {
+      for (const session of saving.current) {
+        const press = session.next === undefined ? undefined : textPress(session, session.next);
+        if (press === undefined) continue;
+        session.sent = session.next ?? session.sent;
+        session.next = undefined;
+        send(press);
+      }
+    };
+    window.addEventListener("pagehide", going);
+    return () => window.removeEventListener("pagehide", going);
+  }, [send]);
 
   const remember = useCallback((step: UndoStep) => {
     setUndoSteps((before) => [step, ...before]);
@@ -532,11 +591,18 @@ export function useNodeActs({
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 
+  const said = useMemo(() => {
+    const words = new Map(notes);
+    for (const [row, held] of unsaved) words.set(row, held.note);
+    return words;
+  }, [notes, unsaved]);
+
   return {
     accept,
     drop,
+    letGo,
     move,
-    notes,
+    notes: said,
     pending,
     reject,
     remember,
@@ -545,5 +611,6 @@ export function useNodeActs({
     say,
     undo,
     undoSteps,
+    unsaved,
   };
 }
