@@ -2347,14 +2347,14 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 			accesslog.TimingOf(ctx).AddAccessCheck(time.Since(started))
 		}
 		if err != nil {
-			rollbackBounded(ctx, tx)
+			RollbackDetached(ctx, tx)
 			return nil, fmt.Errorf("store: resolve the transaction viewer: %w", err)
 		}
 		request.viewerContext = viewerContext
 	}
 	if settings != nil {
 		if err := observeRequestViewer(ctx, tx, beginSQL(options)); err != nil {
-			rollbackBounded(ctx, tx)
+			RollbackDetached(ctx, tx)
 			return nil, err
 		}
 	}
