@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -494,6 +494,34 @@ function bobs<T extends Comment | Message>(
   return [reply("reply-2", "Agreed.", NEWEST), reply("reply-3", LATER_WORDS, LATER)];
 }
 
+const REPLY_WORDS: Readonly<Record<string, string>> = {
+  "reply-2": "Agreed.",
+  "reply-3": LATER_WORDS,
+};
+
+async function footLine(pane: HTMLElement): Promise<HTMLElement> {
+  return await waitFor(() => {
+    const line = pane.querySelector<HTMLElement>("[data-foot-line]");
+    if (line === null) throw new Error("the conversation's line is not drawn");
+    return line;
+  });
+}
+
+async function openFoot(pane: HTMLElement): Promise<void> {
+  const line = await footLine(pane);
+  if (line.getAttribute("aria-expanded") !== "true") await act(async () => line.click());
+  await waitFor(() => expect(line).toHaveAttribute("aria-expanded", "true"));
+}
+
+function askReply(pane: HTMLElement, id: string): Element {
+  const words = REPLY_WORDS[id] ?? id;
+  const reply = [...pane.querySelectorAll("[data-reply]")].find((one) =>
+    one.textContent?.includes(words)
+  );
+  if (reply === undefined) throw new Error(`${id} is not drawn`);
+  return reply;
+}
+
 function threadReads(kind: "comment" | "message" | "ask") {
   if (kind === "comment") {
     const [seen, later] = bobs<Comment>(comment, { reply_to: "thread-1" });
@@ -548,7 +576,7 @@ function threadReads(kind: "comment" | "message" | "ask") {
 }
 
 test.each(["comment", "message", "ask"] as const)(
-  "a %s thread whose read fails marks only the reply on screen, and the new reply once it dwells",
+  "a %s thread whose read fails marks only the reply on screen once its conversation is open, and the new reply once it dwells",
   async (kind) => {
     const narrow = widenToReadingPane();
     const viewport = installIntersectionObserver();
@@ -588,14 +616,12 @@ test.each(["comment", "message", "ask"] as const)(
     restores.push(unreadSet);
     const client = seeded([row(reads.seen, 1)]);
     renderInbox(client);
-    const watched = (id: string) =>
-      kind === "ask"
-        ? (document.querySelector('[data-inbox-thread="thread-1"]') as Element)
-        : newestTurn(id);
     const marks = () => mark.mock.calls.map((call) => call.slice(0, 2));
     try {
       const pane = await screen.findByTestId("inbox-pane");
+      const watched = (id: string) => (kind === "ask" ? askReply(pane, id) : newestTurn(id));
       await waitFor(() => expect(pane).toHaveTextContent("Agreed."));
+      await openFoot(pane);
       reads.read.mockRejectedValue(new Error("503 from the thread read"));
       await act(async () => {
         client.setQueryData(inboxThreadsQuery().queryKey, threadsRead([newer]));
@@ -626,6 +652,63 @@ test.each(["comment", "message", "ask"] as const)(
         ["thread-1", { read_through: NEWEST }],
         ["thread-1", { read_through: LATER }],
       ]);
+    } finally {
+      viewport.restore();
+      cleanup();
+      narrow();
+    }
+  }
+);
+
+test.each(["comment", "message", "ask"] as const)(
+  "a %s thread folded to its line at the pane's foot marks nothing read, however long its line is on screen",
+  async (kind) => {
+    const narrow = widenToReadingPane();
+    const viewport = installIntersectionObserver();
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getCredentialPending", { pending: [] });
+    spy("getIssueSubscribers", []);
+    const reads = threadReads(kind);
+    restores.push(reads.read);
+    reads.read.mockResolvedValue(reads.first as never);
+    const mark = answerThreadReads().mockResolvedValue(undefined);
+    const client = seeded([
+      replyRow("thread-1", {
+        issue: { key: "CORE-1", title: "Fix the thing" },
+        kind,
+        read_through: READ_BEFORE,
+        ref:
+          kind === "comment"
+            ? "/issues/CORE-1/comments/thread-1"
+            : `/issues/CORE-1?${kind}=thread-1`,
+        reply: {
+          author: reads.seen.author,
+          created_at: reads.seen.created_at,
+          first_line: reads.seen.body,
+          id: reads.seen.id,
+          kind: "reply",
+        },
+        subject: kind === "ask" ? "Which release path?" : "The retry budget",
+        unread_count: 1,
+      }),
+    ]);
+    renderInbox(client);
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const line = await footLine(pane);
+      await waitFor(() => expect(line).toHaveTextContent("Agreed."));
+      expect(line).toHaveAttribute("aria-expanded", "false");
+      expect(pane.querySelector("[data-foot-replies]"), "no reply drawn").toBeNull();
+
+      await onFakeClock(async () => {
+        act(() => {
+          for (const shown of viewport.observed()) viewport.show(shown);
+        });
+        await jump(1_500);
+      });
+
+      expect(line).toHaveAttribute("aria-expanded", "false");
+      expect(mark).not.toHaveBeenCalled();
     } finally {
       viewport.restore();
       cleanup();
