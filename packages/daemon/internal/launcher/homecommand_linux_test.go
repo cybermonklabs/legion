@@ -210,21 +210,27 @@ func (r *homeRig) processesOf(who string) (pids []int) {
 		r.Fatal(err)
 	}
 	for _, pid := range all {
-		line, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
-		if slices.Contains(strings.Split(string(line), "\x00"), r.id+"-"+who) {
+		if hasArgument(pid, r.id+"-"+who) {
 			pids = append(pids, pid)
 		}
 	}
 	return pids
 }
 
+func hasArgument(pid int, argument string) bool {
+	line, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+	return slices.Contains(strings.Split(string(line), "\x00"), argument)
+}
+
 func (r *homeRig) parentOfTheCommand() int {
 	r.Helper()
-	_, parent, _, _, ok, err := readStat("/proc", r.processesOf("command")[0])
-	if !ok || err != nil {
-		r.Fatalf("the command has no parent to be read: %v", err)
+	for _, pid := range r.processesOf("command") {
+		if _, parent, _, _, ok, _ := readStat("/proc", pid); ok && hasArgument(parent, HomeCommandSubcommand) {
+			return parent
+		}
 	}
-	return parent
+	r.Fatal("no process of the command has the parent that ends it")
+	return 0
 }
 
 type homeRun struct {

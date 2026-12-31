@@ -185,6 +185,7 @@ func (p *homeParent) endRest(program int) error {
 	}
 	return endEvery(func() ([]descendant, error) {
 		pids, err := procPIDs("/proc")
+		slices.Sort(pids)
 		var left []descendant
 		for _, pid := range slices.Backward(pids) {
 			process, in, _ := inUserNamespaces(pid, []unix.Stat_t{space})
