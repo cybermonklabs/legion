@@ -340,8 +340,8 @@ func readPreviousRelease(ctx context.Context, tx pg.Tx, catalog replayCatalog) (
 	return release, nil
 }
 
-// sqlFunction reads a SQL function: the statements of a BEGIN ATOMIC body, and those of each
-// string body.
+// sqlFunction reads a SQL function: the statements of its BEGIN ATOMIC body or its string body,
+// which statement reads.
 func (reader *sqlReader) sqlFunction(definition, at string) {
 	parsed, err := pgquery.Parse(definition)
 	if err != nil {
@@ -355,21 +355,6 @@ func (reader *sqlReader) sqlFunction(definition, at string) {
 			continue
 		}
 		reader.statement(create.ProtoReflect(), at)
-		for _, option := range create.GetOptions() {
-			if option.GetDefElem().GetDefname() != "as" {
-				continue
-			}
-			for _, item := range option.GetDefElem().GetArg().GetList().GetItems() {
-				body, err := pgquery.Parse(item.GetString_().GetSval())
-				if err != nil {
-					reader.unknown("a SQL function body the check cannot parse", at)
-					continue
-				}
-				for _, inner := range body.GetStmts() {
-					reader.statement(inner.GetStmt().ProtoReflect(), at)
-				}
-			}
-		}
 	}
 }
 
@@ -387,8 +372,13 @@ func (release previousRelease) unknown() []previousWrite {
 // read says what the replay read of the previous release, for its acceptance lines.
 func (release previousRelease) read() string {
 	shipped := release.shipped
-	scope := fmt.Sprintf("the %d Go files and %d embedded files of the %d packages that its %d main packages (%s) import",
-		shipped.Files, shipped.Embedded, shipped.Packages, len(shipped.Mains), strings.Join(shipped.Mains, ", "))
+	mains, since := fmt.Sprintf("the %d main packages its images build (%s)", len(shipped.Mains), strings.Join(shipped.Mains, ", ")), ""
+	if shipped.Images != "" {
+		mains = fmt.Sprintf("all %d main packages of its module (%s)", len(shipped.Mains), strings.Join(shipped.Mains, ", "))
+		since = ", since " + shipped.Images
+	}
+	scope := fmt.Sprintf("the %d Go files and %d embedded files of the %d packages that %s import%s",
+		shipped.Files, shipped.Embedded, shipped.Packages, mains, since)
 	if shipped.Unknown != "" {
 		scope = fmt.Sprintf("the %d Go files and %d embedded files of every package of its module, since %s matches no package",
 			shipped.Files, shipped.Embedded, shipped.Unknown)
