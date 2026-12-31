@@ -35,8 +35,8 @@ func TestAPlanSelectionAnInstallOvertakesReadsItsBlocksAgain(t *testing.T) {
 	document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md",
 		":::plan_task{#check role=\"reviewer\"}\nCheck the pull request.\n:::\n")
 	quietTour(t, rig.RouteTour)
-	checks := apitest.InstallAtDirectCommit(t, apitest.SchemaWithAttribute(t, "plan_task", "workspace", func(attribute *pmdoc.BlockAttribute) {
-		attribute.Default, attribute.CreatableSince = "worktree", attribute.Since
+	checks := apitest.InstallAtDirectCommit(t, apitest.SchemaWithAttribute(t, "plan_task", "skills", func(attribute *pmdoc.BlockAttribute) {
+		attribute.Default = []string{"using-dispatch"}
 	}))
 	response := rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
 		"source": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
@@ -52,8 +52,8 @@ func TestAPlanSelectionAnInstallOvertakesReadsItsBlocksAgain(t *testing.T) {
 		t.Fatalf("the stored plan is %+v, want the selected plan %s", stored, selected.ID)
 	}
 	for _, plan := range []*model.PlanRecord{&selected, stored} {
-		if len(plan.Tasks) != 1 || plan.Tasks[0].Workspace == nil || *plan.Tasks[0].Workspace != "worktree" {
-			t.Fatalf("the plan's tasks are %+v, want the workspace that the installed schema gives the block", plan.Tasks)
+		if len(plan.Tasks) != 1 || plan.Tasks[0].Guidance.Skills != "using-dispatch" {
+			t.Fatalf("the plan's tasks are %+v, want the skills that the installed schema gives the block", plan.Tasks)
 		}
 	}
 	if reads := pulls.Load(); reads != 1 {
