@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016 # the sed patterns hold the scripts' own variables
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-root=$(cd -- "$here/../.." && pwd)
+root=$(cd -- "$here/.." && pwd)
 # shellcheck source=bazel/sh/test-lib.sh
 . "$root/bazel/sh/test-lib.sh"
 # shellcheck source=bazel/sh/sign-in-watch.sh
@@ -12,7 +12,7 @@ trap 'rm -rf -- "$test_dir"' EXIT
 
 lines() {
   local text
-  text=$(sed -n "/$2/,/$3/p" "$here/$1")
+  text=$(sed -n "/$2/,/$3/p" "$here/e2e/$1")
   [ -n "$text" ] || {
     echo "FAIL: $1 holds no lines from /$2/ to /$3/" >&2
     exit 1
@@ -37,7 +37,7 @@ note() { :; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 refuse() { fail "$@"; }
 key_file=$watch/given/token model_key_file=$watch/given/token codex_key_file=$watch/given/token
-agent_key_file=$watch/given/agent-token codex_key=$(<"$key_file") codex_private_dir=''
+agent_key_file=$watch/given/agent-token codex_key=$(<"$key_file") codex_private_dir='' cleanup_running=false
 model_base_url=http://model.example.test codex_base_url=http://model.example.test codex_model=model
 model_id=anthropic/model claude_model=model private_logs=$watch/kept/work/logs
 model_route=key-file hosts=real needs_model=1 gateway_audience=model gateway_keep_seconds=60
@@ -47,7 +47,7 @@ jwt_exp() { echo 4102444800; }
 refresh_gateway_token() { :; }
 pass() { [ "$(model_get "$model_base_url" "$key_file" /dev/null)" = 200 ] || fail "the gateway refuses the token"; }
 PREAMBLE
-    [ "$script" = none ] || sed -n '/^secrets=.*mktemp/p' "$here/$script"
+    [ "$script" = none ] || sed -n '/^secrets=.*mktemp/p' "$here/e2e/$script"
     for name in $cleaners; do lines "$from" "^$name() {\$" '^}$'; done
     printf "trap '%s \"\$?\"' EXIT\n" "${cleaners##* }"
     while (($#)); do
@@ -108,14 +108,14 @@ multi_repo_acceptance() {
     LEGION_E2E_REPO_O=two/other LEGION_E2E_PIN_FILE=pin LEGION_E2E_DAEMON_URL=http://daemon.example.test \
     LEGION_E2E_DAEMON_TOKEN_FILE=$watch/given/token DISPATCH_URL=http://dispatch.example.test \
     DISPATCH_TOKEN_FILE=$watch/given/token MULTIREPO_EVIDENCE_DIR=$watch/kept/work \
-    bash "$here/multi-repo-acceptance.sh" done CORE-1
+    bash "$here/e2e/multi-repo-acceptance.sh" done CORE-1
 }
 operator_dispatch() {
   bash -euc '. "$1"; fail() { echo "FAIL: $*" >&2; exit 1; }; operator_dispatch; [ -n "$operator_dispatch_token" ]' - \
-    "$here/lib/operator-dispatch.sh"
+    "$here/e2e/lib/operator-dispatch.sh"
 }
 forward_count() {
-  bash "$here/forward-count.sh" --from 2026-01-01 --out "$watch/kept/work"
+  bash "$here/e2e/forward-count.sh" --from 2026-01-01 --out "$watch/kept/work"
 }
 
 stand_in_bun() {
@@ -168,16 +168,19 @@ ANSWER
       ;;
   esac
   "$run" >"$watch/output" 2>&1 || status=$?
+  FAIL=0
   check "$what: it ended as the answer says" "$(is "$((status != 0))" "$want")"
   want_no_sign_in_kept "$what" folder
   [ "$FAIL" -eq 0 ] || sed 's/^/    /' "$watch/output"
   exit "$FAIL"
 )
 
+count() { if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi; }
+
 for run in claude_backend_tmux workflow_production multi_task_release single_node_acceptance clean_session_stop_tmux \
   envoy_session_states nats_callout_sessions envoy_session_delivery approved_version_news operator_dispatch forward_count; do
-  for code in 200 401; do run_one "$run" "$code" || FAIL=$((FAIL + $?)); done
+  for code in 200 401; do count run_one "$run" "$code"; done
 done
-run_one multi_repo_state 200 || FAIL=$((FAIL + $?))
-run_one multi_repo_acceptance 401 || FAIL=$((FAIL + $?))
+count run_one multi_repo_state 200
+count run_one multi_repo_acceptance 401
 summary "no end-to-end run keeps a sign-in in a saved folder"

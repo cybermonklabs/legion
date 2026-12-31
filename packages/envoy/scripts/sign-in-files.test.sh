@@ -48,7 +48,7 @@ tool() {
   for answer in 200 503; do
     watch_sign_in "$test_dir/$name-$answer"
     stand_in_curl
-    stand_in az <<<'grep -qF -- "$sign_in" -r "$(dirname -- "$AZURE_CONFIG_DIR")" && echo signed >>"$watch/calls"; [[ $(<"$watch/given/status") == 200 ]]'
+    stand_in az <<<'grep -rqF -- "$sign_in" "$(dirname -- "$AZURE_CONFIG_DIR")" && echo signed >>"$watch/calls"; [[ $(<"$watch/given/status") == 200 ]]'
     stand_in gcloud <<<'grep -qF -- "$sign_in" "$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE" && echo signed >>"$watch/calls"; [[ $(<"$watch/given/status") == 200 ]]'
     stand_in pulumi <<<'exit 1'
     stand_in agent-secrets <<<'exit 1'

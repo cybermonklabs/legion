@@ -15,7 +15,7 @@ prepare() {
   stand_in_curl
   local program
   for program in gh gcloud psql; do stand_in "$program" <<<'exit 1'; done
-  stand_in bun <<<'echo "{\"key\": \"CORE-1\"}"'
+  stand_in bun <<<'echo "{\"key\": \"CORE-1\", \"said\": \"Created CORE-1: a title\"}"'
   export DISPATCH_TOKEN_FILE=$watch/given/token DISPATCH_URL=http://dispatch.example.test
   echo '{"priorities": [{"id": 1, "work": {"by_status": {"todo": 1}}}]}' >"$watch/given/answer"
 }
@@ -105,14 +105,16 @@ tool() (
   exit "$FAIL"
 )
 
+count() { if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi; }
+
 for driver in block-coverage block-graph create-document file-views lens-invocation lens-trigger node-author \
   node-state-values node-visibility page-reads-replay premortem-conversion premortem-risks replace-blocks verification; do
-  refused_driver "$driver" bash "$here/$driver.sh" || FAIL=$((FAIL + $?))
+  count refused_driver "$driver" bash "$here/$driver.sh"
 done
 for code in 200 503; do
   for name in graph_sizing outside_agent_tailnet outside_agent_public; do
-    tool "$name" "$code" folder || FAIL=$((FAIL + $?))
+    count tool "$name" "$code" folder
   done
-  tool shared_calls "$code" none || FAIL=$((FAIL + $?))
+  count tool shared_calls "$code" none
 done
 summary "no acceptance driver keeps a sign-in in a saved folder"
