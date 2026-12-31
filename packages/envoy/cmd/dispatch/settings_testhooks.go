@@ -57,6 +57,9 @@ type bootTestSettings struct {
 	ListenerRosterUncached    bool
 	IndexBuildJobOff          bool
 	OpenAPIOnFirstRequest     bool
+	LargeTableBytes           int64
+	ExtraMigrations           string
+	RetiredIndexes            []string
 }
 
 var testSettingRows = []setting{
