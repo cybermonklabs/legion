@@ -478,7 +478,7 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 }
 
 func TestPreparedPlacementRefusalNamesThePullAndCause(t *testing.T) {
-	for _, cause := range []string{"repository proof", "head changed", "pull identity"} {
+	for _, cause := range []string{"repository proof", "head changed", "pull identity differs", "pull identity is incomplete"} {
 		t.Run(cause, func(t *testing.T) {
 			f := newPreparedPlacementFixture(t)
 			f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = "implementer"
@@ -496,10 +496,15 @@ func TestPreparedPlacementRefusalNamesThePullAndCause(t *testing.T) {
 				repository = "acme/fork"
 			case "head changed":
 				head = preparedMovedHead
-			case "pull identity":
+			case "pull identity differs":
 				pullID++
 			}
 			f.observePullWithIDs(t, repository, head, "open", &f.Issue.Key, true, repoID, pullID)
+			if cause == "pull identity is incomplete" {
+				apitest.SeedExec(t, f.Database, "remove the observed original IDs while retaining the current head", `
+					update pull_request_heads set pull_repository_id = null, pull_request_id = null
+					where repo = $1 and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber)
+			}
 			refused := f.Call(t, http.MethodPut, path, f.Daemon, binding)
 			apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
 			_, reason := testserver.RefusalOf(t, refused)

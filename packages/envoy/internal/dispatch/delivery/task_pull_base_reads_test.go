@@ -517,4 +517,30 @@ func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *t
 			}
 		}
 	})
+	t.Run("reserve a delayed identity retry beside due proofs", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, `
+			update pull_request_heads set state = 'open', attribution_rule = $3,
+				read_inputs_digest = '', facts_at = event_at, base_sha_head = head_sha,
+				base_sha_unordered = false, pull_repository_id = null, pull_request_id = null
+			where repo = $1 and number = $2`, deliveryRepo, ordinary, AttributionRuleVersion); err != nil {
+			t.Fatal(err)
+		}
+		offers, err := listStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now, now.Add(-ReconcileInterval/2))
+		if err != nil || len(offers) != PullRequestHeadBatch {
+			t.Fatalf("offered %d pulls, %v, want %d", len(offers), err, PullRequestHeadBatch)
+		}
+		for i, offer := range offers[:198] {
+			if offer.Repo != deliveryRepo || offer.Number != 3001+i || offer.PullRequestID != 0 {
+				t.Fatalf("unread offer %d = %+v", i, offer)
+			}
+		}
+		want := map[int]int64{ordinary: 0, firstRecovery: 100000 + firstRecovery}
+		for _, offer := range offers[198:] {
+			id, expected := want[offer.Number]
+			if !expected || offer.Repo != deliveryRepo || offer.PullRequestID != id || offer.taskBaseDue {
+				t.Fatalf("checked offers %+v must include delayed retry #%d and proof for #%d", offers[198:], ordinary, firstRecovery)
+			}
+			delete(want, offer.Number)
+		}
+	})
 }

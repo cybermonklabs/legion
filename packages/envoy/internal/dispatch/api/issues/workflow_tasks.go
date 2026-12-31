@@ -700,10 +700,11 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 			return nil, preparedPullRefusal(placement.PullRequest, "the pull is no longer open")
 		case current.Head != placement.Revision:
 			return nil, preparedPullRefusal(placement.PullRequest, "the pull head changed after the placement was prepared")
-		case !(report.ResultPullRequest{RepositoryID: prepared.RepositoryID, PullID: prepared.PullID}).MatchesIdentity(current.RepositoryID, current.PullRequestID),
-			current.RepositoryID != 0 && placement.RepositoryID != 0 && placement.RepositoryID != current.RepositoryID,
+		case current.RepositoryID != 0 && placement.RepositoryID != 0 && placement.RepositoryID != current.RepositoryID,
 			current.PullRequestID != 0 && placement.PullID != 0 && placement.PullID != current.PullRequestID:
 			return nil, preparedPullRefusal(placement.PullRequest, "the recorded pull identity differs from the prepared placement")
+		case !(report.ResultPullRequest{RepositoryID: prepared.RepositoryID, PullID: prepared.PullID}).MatchesIdentity(current.RepositoryID, current.PullRequestID):
+			return nil, preparedPullRefusal(placement.PullRequest, "the observed pull identity is incomplete")
 		case !proved && !replaysUnread:
 			return nil, preparedPullRefusal(placement.PullRequest, "Dispatch lacks current own-repository proof")
 		}

@@ -5,6 +5,7 @@ package legion_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -198,6 +199,13 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 			if due, err := delivery.ListStalePullRequestHeads(ctx, rig.Database.Pool, 50); err != nil || len(due) != 0 {
 				t.Fatalf("a settled, definitively refused, or unrelated known-base pull is still due: %v, %v", due, err)
 			}
+			if name == "replacement_answer" {
+				terminal := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+					where repo = $1 and number = $2 and task_repository_refresh_after = 'infinity'::timestamptz`, repo, number)
+				if terminal != 1 {
+					t.Fatalf("replacement response left no terminal refusal for %s#%d", repo, number)
+				}
+			}
 			switch name {
 			case "not_found", "replacement_answer":
 				if current.InRepository != nil || current.RepositoryID != repositoryID || current.PullRequestID != pullID {
@@ -320,7 +328,11 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 	payload["updated_at"] = at.Format(time.RFC3339Nano)
 	older := apitest.AfterMergePull(rig.Issue.Key, number, revision, head.HeadRef, head.BaseRef, merge, at.Format(time.RFC3339Nano))
 	older["updated_at"] = at.Add(-time.Second).Format(time.RFC3339Nano)
-	rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+	rig.Github.Mu.Lock()
+	backgroundGitHub := &apitest.TourGitHub{Answers: maps.Clone(rig.Github.Answers)}
+	rig.Github.Mu.Unlock()
+	rig.Github.RejectRequests(t)
+	backgroundGitHub.Answer(http.MethodGet, "/repos/"+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
 		installations[stage.Load()].Add(1)
 		if !restored.Load() && failure == "installation not found" {
 			w.WriteHeader(http.StatusNotFound)
@@ -329,8 +341,8 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 		core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TourInstallation, "app_slug": "dispatch-tour",
 			"permissions": map[string]string{"pull_requests": "read"}})
 	})
-	provider := githubtest.Server(t, githubtest.Spec{Handle: rig.Github.Serve})
-	rig.Github.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, _ *http.Request) {
+	provider := githubtest.Server(t, githubtest.Spec{Handle: backgroundGitHub.Serve})
+	backgroundGitHub.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, _ *http.Request) {
 		reads[stage.Load()].Add(1)
 		if !restored.Load() {
 			switch failure {

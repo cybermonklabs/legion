@@ -31,6 +31,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		number     = 7
 		wake       = "workflow.task.github_readiness.changed"
 	)
+	repositoryID, pullID := testRepositoryID(repository), testPullRequestID(repository, number)
 	oldHead, currentHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	setHead := func(head string) {
 		t.Helper()
@@ -38,9 +39,10 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 			set head_sha = $1, issue_key = $2, attribution_complete = true,
 			    event_at = now(), verified_repository_head_sha = $1,
 			    verified_head_repository = repo, verified_repository_event_at = now(),
-			    verified_repository_pull_repository_id = pull_repository_id,
-			    verified_repository_pull_request_id = pull_request_id
-			where repo = $3 and number = $4`, head, issue, repository, number); err != nil {
+			    pull_repository_id = $5, pull_request_id = $6,
+			    verified_repository_pull_repository_id = $5,
+			    verified_repository_pull_request_id = $6
+			where repo = $3 and number = $4`, head, issue, repository, number, repositoryID, pullID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set head_sha = $1 where repo = $2 and number = $3`,
@@ -69,8 +71,9 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 	if err := workflowstore.SyncTaskPlan(ctx, tx, issue, nil, &plan, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-		values ($1, $2, $3, 'default/work')`, repository, number, issue); err != nil {
+	if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests
+		(repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
+		values ($1, $2, $3, 'default/work', $4, $5)`, repository, number, issue, repositoryID, pullID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `update issues set last_seq = 9 where key = $1`, issue); err != nil {
@@ -103,6 +106,15 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		}
 		return pull
 	}
+	t.Run("proof supplied by another pull ID leaves the bound head unavailable", func(t *testing.T) {
+		defer setHead(oldHead)
+		if _, err := r.pool.Exec(ctx, `update pull_request_heads
+			set verified_repository_pull_request_id = $3
+			where repo = $1 and number = $2`, repository, number, pullID+1); err != nil {
+			t.Fatal(err)
+		}
+		read(t, "")
+	})
 	if first := read(t, oldHead).GitHubReadiness; first == nil || first.State != "UNKNOWN" {
 		t.Fatalf("configured repository before its first observation: %+v, want UNKNOWN", first)
 	}

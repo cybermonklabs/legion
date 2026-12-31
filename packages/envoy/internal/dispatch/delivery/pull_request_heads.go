@@ -2126,7 +2126,7 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 		select least($2::bigint, $4::bigint, greatest(
 			$2::bigint - (select count(*) from unread),
 			2 * (select count(*) from reserved))) as capacity
-	), due as (
+	), ordinary_due as not materialized (
 		select repo, number, false as task_base_due, state <> 'open' as merged, checked_at as due_at,
 		       (` + refusedOpenPullWithoutIdentity + `) is true as retry_identity,
 		       0::bigint as proof_repository_id, 0::bigint as proof_pull_id
@@ -2141,12 +2141,19 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 		from pull_request_heads where read_via is null and attribution_rule >= $1
 		  and (task_base_refresh_after is null or task_base_refresh_after <= $3)
 		  and ` + taskPullBaseOwed + `
+	), checked_companion as (
+		select repo, number from ordinary_due
+		order by retry_identity, task_base_due, merged, due_at, repo, number
+		limit (select count(*) from reserved)
+	), due as (
+		select * from ordinary_due
 		union all
 		select proof.* from proof_due proof
 		where not exists (select from reserved where repo = proof.repo and number = proof.number)
 	), rejudged as (
 		(select * from due
-		 order by retry_identity, proof_repository_id > 0, task_base_due, merged, due_at, repo, number
+		 order by ((repo, number) in (select repo, number from checked_companion)) desc,
+		          retry_identity, proof_repository_id > 0, task_base_due, merged, due_at, repo, number
 		 limit (select capacity - (select count(*) from reserved) from budget))
 		union all
 		select * from reserved
