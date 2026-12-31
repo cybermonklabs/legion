@@ -69,9 +69,10 @@ The four share one module, which pins their dependency versions, and one image; 
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - `internal/fanout` holds the pure recipient route, ordered log reader, conditional mailbox writer and checkpoint store.
-  Copies of one session stay ordered while unrelated sessions proceed independently; refusal floors apply only within the same stay and complete log identity.
-  A valid no-number gap preserves the newest qualifying copy floor beneath it and proves no source number of its own.
-  Its test harness replays eight slices without ownership or a service shell; the full-day pace proof runs separately under measured CPU and memory limits.
+  Copies of one session stay ordered while unrelated sessions proceed independently.
+  A copy that stands in a mailbox proves that each message up to its number was handled, within its own stay and log alone; a gap proves this up to its last lost number.
+  A `project_removed` word at the same number is proved by its own id alone, since one list entry can owe a word for each of several projects.
+  Its test harness replays eight slices, each under its own owner claim, without a service shell; the full-day pace proof runs separately under measured CPU and memory limits.
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
   The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
