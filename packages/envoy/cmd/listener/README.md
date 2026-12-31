@@ -734,6 +734,8 @@ go test $(scripts/nats-server-stamp.sh) -tags multiprocess -count=1 -timeout 20m
 
 `TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage` skips if `ENVOY_LISTENER_OLD_BINARY` is unset or empty.
 To run it, set that variable to the path of a listener built from the commit behind production's dispatch-listener image.
+The test judges the old build by whether its active pod holds the delivery lease.
+With a build that does, it also rolls back, and it waits for unread mail to reach its end, so it takes about 30 minutes: give `go test` a `-timeout` of 60 minutes.
 CI's run does not set the variable and skips the row.
 Check `c-oldbinary` in the change's Verification records the run with the released build.
 
