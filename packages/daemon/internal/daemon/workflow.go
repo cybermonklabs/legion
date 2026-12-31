@@ -81,6 +81,9 @@ type workflowRuntime struct {
 	grants                                                  *credential.Grants
 	projectID                                               string
 	dispatchProject                                         string
+	agentRuns                                               *taskwayRuns
+	agentProgramRole                                        func(claim.Role) bool
+	custodyRefusals                                         taskCustodyRefusals
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
@@ -110,6 +113,7 @@ type workflowRuntime struct {
 	controllerWake                                          time.Duration
 	controllerFirstWake                                     time.Duration
 	controllerTicks                                         <-chan time.Time
+	logCapabilities                                         func()
 	workerTicks                                             <-chan time.Time
 	owedWorkerEvents                                        func(context.Context)
 	idleStore                                               *store.Store

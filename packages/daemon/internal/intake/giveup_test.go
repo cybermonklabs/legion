@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -243,11 +244,8 @@ func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Cl
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	return consumerRun{spec: spec, pool: testpg.ForProject(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
-		remade: &remadeFailures{}}
+	return consumerRun{spec: spec, pool: testpg.ForProject(pool), names: &issueNames{}, remade: &remadeFailures{}}
 }
-
-const notificationStreamMaxAge = 72 * time.Hour
 
 func TestTheNakDelayDoublesFromNakDelayToItsCap(t *testing.T) {
 	t.Parallel()
@@ -422,7 +420,7 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 	}{
 		{name: "a give-up at the bound", reason: record.GiveUpBound},
 		{name: "a give-up before the handler, after a delivery that did not end", stopFirst: true, reason: record.GiveUpDidNotEnd},
-		{name: "a give-up before the stream deletes the message", production: true, storedAgo: notificationStreamMaxAge - 30*time.Second,
+		{name: "a give-up before the stream deletes the message", production: true, storedAgo: subjectforms.NotificationRetention - 30*time.Second,
 			reason: record.GiveUpRetention},
 		{name: "a message that does not decode", data: []byte(`{`), reason: record.GiveUpUndecodable},
 	} {
@@ -639,8 +637,8 @@ func TestTheProductionScheduleGivesUpBeforeTheStreamDeletesTheMessage(t *testing
 	if delays < spec.GiveUpAfter {
 		t.Fatalf("delivery %d comes %s after the first, before the hour: the count and the hour do not meet there", spec.GiveUpDeliveries, delays)
 	}
-	if longest := time.Duration(spec.GiveUpDeliveries)*HandlerLimitCeiling + delays + spec.GiveUpAfter; longest >= notificationStreamMaxAge-spec.RetentionMargin {
-		t.Fatalf("the longest a failing message waits for its give-up is %s, want under the stream's %s less %s", longest, notificationStreamMaxAge, spec.RetentionMargin)
+	if longest := time.Duration(spec.GiveUpDeliveries)*HandlerLimitCeiling + delays + spec.GiveUpAfter; longest >= subjectforms.NotificationRetention-spec.RetentionMargin {
+		t.Fatalf("the longest a failing message waits for its give-up is %s, want under the stream's %s less %s", longest, subjectforms.NotificationRetention, spec.RetentionMargin)
 	}
 }
 

@@ -16,20 +16,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Beside is what a read carries of asks beside their rows. A nil map or slice was not read.
+// Beside is what a read carries of asks beside their rows. What is nil was not read.
 type Beside struct {
 	// Opened is the event that opened each ask, and Mentions how many things that the reader may see
 	// refer to it.
 	Opened   map[string]int64
 	Mentions map[string]int
-	// Parts are the ids of the parts of each ask, in the order of the asks.
-	Parts    []refs.AskIDs
+	// Parts gives the ids of the parts of an ask.
+	Parts    func(model.Ask) refs.AskIDs
 	Reworded map[string]model.TextRewrite
 }
 
 // Give gives each ask what was read of it. An ask that no event opened is an error.
 func (b *Beside) Give(asks []*Ask) error {
-	for index, ask := range asks {
+	for _, ask := range asks {
 		event, ok := b.Opened[ask.ID]
 		if !ok {
 			return missingOpening(ask.ID)
@@ -40,7 +40,7 @@ func (b *Beside) Give(asks []*Ask) error {
 			ask.ReferencedByCount = &count
 		}
 		if b.Parts != nil {
-			nameParts(ask, b.Parts[index])
+			nameParts(ask, b.Parts(ask.Wire()))
 		}
 		if rewording, held := b.Reworded[ask.ID]; held {
 			ask.Rewrite = &rewording
@@ -86,13 +86,12 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 		store.QueueLocalSetting(b, "plan_cache_mode", "force_generic_plan")
 	}
 	var refused error
-	var parts func([]*Ask, []refs.AskIDs)
 	if hangs >= mentioned {
 		beside.Mentions = make(map[string]int, len(ids))
 		refused = refs.QueueAskBacklinkCounts(ctx, b, who, ids, beside.Mentions)
 	}
 	if hangs >= parted {
-		parts = refs.QueueAskPartRows(b, ids)
+		beside.Parts = refs.QueueAskPartRows(b, ids)
 	}
 	if planned {
 		store.QueueLocalSetting(b, "plan_cache_mode", "auto")
@@ -100,10 +99,6 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 	return func(asks []*Ask) error {
 		if refused != nil {
 			return refused
-		}
-		if parts != nil {
-			beside.Parts = make([]refs.AskIDs, len(asks))
-			parts(asks, beside.Parts)
 		}
 		return beside.Give(asks)
 	}

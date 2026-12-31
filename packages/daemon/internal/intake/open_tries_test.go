@@ -17,7 +17,7 @@ import (
 )
 
 type silentStream struct {
-	jetstream.Stream
+	jetstream.JetStream
 	asked, moved              chan struct{}
 	stored                    *jetstream.ConsumerInfo
 	answeredGets              int
@@ -27,7 +27,7 @@ type silentStream struct {
 	gets, updates             int
 }
 
-func (s *silentStream) Consumer(ctx context.Context, name string) (jetstream.Consumer, error) {
+func (s *silentStream) Consumer(ctx context.Context, _, name string) (jetstream.Consumer, error) {
 	s.gets++
 	if s.gets > s.answeredGets && s.gets <= s.answeredGets+s.silentGets {
 		return nil, s.noAnswer(ctx)
@@ -41,7 +41,7 @@ func (s *silentStream) Consumer(ctx context.Context, name string) (jetstream.Con
 	return infoConsumer{info: s.stored}, nil
 }
 
-func (s *silentStream) UpdateConsumer(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func (s *silentStream) UpdateConsumer(ctx context.Context, _ string, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	s.updates++
 	if s.updates <= s.silentUpdates {
 		if s.updateLands {
@@ -70,7 +70,7 @@ type opened struct {
 func openThroughSilence(t *testing.T, ctx context.Context, clk *clocktest.Fake, stream *silentStream, config jetstream.ConsumerConfig, unanswered int) opened {
 	t.Helper()
 	return throughSilence(t, clk, stream, unanswered, func() opened {
-		consumer, err := openConsumer(ctx, nil, stream, nil, ConsumerSpec{Clock: clk}, nil, config)
+		consumer, err := openConsumer(ctx, stream, nil, ConsumerSpec{Clock: clk}, nil, config)
 		return opened{consumer, err}
 	})
 }
@@ -162,7 +162,7 @@ func TestAScopedLanesSeedAsksAgainAfterAReadThatGetsNoAnswer(t *testing.T) {
 			stream := &silentStream{answeredGets: row.answeredGets, silentGets: 1, stored: &jetstream.ConsumerInfo{
 				Config: jetstream.ConsumerConfig{Durable: before.Name}, AckFloor: jetstream.SequenceInfo{Stream: 41}}}
 			spec := ConsumerSpec{Clock: clk, Names: consumernames.ModeFixed}
-			consumers := &Consumers{spec: spec, names: &fixedNaming{stream: stream, spec: spec}}
+			consumers := &Consumers{spec: spec, names: &fixedNaming{js: stream, spec: spec}}
 			config := jetstream.ConsumerConfig{Durable: consumernames.DaemonConsumerName("P", consumernames.DaemonPrivateWake)}
 			step, cancel := clock.WithShownTimeout(clk, context.Background(), 30*time.Second)
 			defer cancel()

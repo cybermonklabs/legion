@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -41,11 +40,7 @@ func TestBrokerHeartbeatKeepsItsProofWithoutKnownSessionWrites(t *testing.T) {
 func TestOrdinaryDispatchRegistryLookupReadsNoMoveEvidence(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	registerWithKey(t, rig, rig.caller, "registry-read-count-token")
-	dispatch, tokenFile := dispatchsListener(t, rig.deps, rig.routes)
-	token, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dispatch, token := listenerForDispatch(t, rig.deps, rig.routes)
 	conn := rig.deps.client.Connection()
 	wire := watchCauseWire(t, conn.ConnectedUrl(), "$JS.API.STREAM.MSG.GET.>")
 	wire.follows = []causeWireConn{{"listener registry connection", conn.PublishMsg}}
@@ -53,7 +48,7 @@ func TestOrdinaryDispatchRegistryLookupReadsNoMoveEvidence(t *testing.T) {
 		t.Helper()
 		from := wire.sync(t)
 		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession+query, nil)
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+		req.Header.Set("Authorization", "Bearer "+token)
 		answer := httptest.NewRecorder()
 		dispatch.ServeHTTP(answer, req)
 		wire.sync(t)

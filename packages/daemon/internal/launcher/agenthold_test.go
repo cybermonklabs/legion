@@ -63,7 +63,7 @@ func TestAgentHoldHelper(t *testing.T) {
 		return os.Open(os.DevNull)
 	}
 	active := &child{generation: 3, unproven: make(chan struct{}), done: make(chan struct{}),
-		agentStarted: make(chan struct{}), agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
+		agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 	host := &agentHost{m: m, generation: 3, active: active}
 	ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 	defer cancel()

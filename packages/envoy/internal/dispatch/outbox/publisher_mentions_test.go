@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -324,8 +325,8 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 	const (
 		issueTopic  = "notifications.dispatch.issue.T-1.comment.created"
 		holderTopic = "notifications.agent." + roleHolder
-		routeTopic  = "notifications.role.reviewer"
 	)
+	routeTopic := subjectnamestest.RoleTopic("reviewer")
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
@@ -379,8 +380,8 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 	t.Parallel()
 	const (
 		issueTopic = "notifications.dispatch.issue.T-1.comment.created"
-		routeTopic = "notifications.role.reviewer"
 	)
+	routeTopic := subjectnamestest.RoleTopic("reviewer")
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)

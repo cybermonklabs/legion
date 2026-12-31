@@ -68,6 +68,9 @@ func (m *Membership) confirm(ctx, beforeStart context.Context, email string, may
 	if err != nil {
 		return 0, err
 	}
+	if !found || membership.RefreshToken == "" {
+		return 0, ErrNoIdentity
+	}
 	flight := m.flight(ctx, email)
 	var result singleflight.Result
 	if !cancelWait {

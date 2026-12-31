@@ -15,13 +15,18 @@ go_test(
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
+        "native_role_mail_test.go",
         "private_project_repair_test.go",
     ],
     args = [
         "-test.skip",
         "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
     ],  # keep
-    data = [":environment_read_sources"],  # keep
+    data = [
+        ":environment_read_sources",  # keep
+        "//packages/envoy/cmd/envoy-probe/probe:go_files",  # keep
+        "//packages/envoy/nativeclient:BUILD.bazel",  # keep
+    ],
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/testgo",

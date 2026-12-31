@@ -719,6 +719,49 @@ describe("a person's shell command runs at most once", () => {
     }
   );
 
+  test.each(
+    (["message", "post"] as const).flatMap((kind) => [
+      { kind, records: "hold its take", runs: 1 },
+      { kind, records: "were put back to before it", runs: 0 },
+    ])
+  )(
+    "a command in a $kind that Dispatch gave to a killed process runs $runs times where the records $records",
+    async ({ kind, runs }) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const label = `command-given-${kind}-${runs}`;
+        const isPost = kind === "post";
+        const raw = personMail({ post: isPost, body: RUNLINE });
+        const first = dispatchReaching(isPost ? "state" : "accept", "stored");
+        const journal = new ConfirmedJournal();
+        const killed = await bootRecordedHost(label, journal, { cwd, dispatch: first.dispatch });
+        const before = journal.reopened();
+        killed.relay(1, raw);
+        await first.asked;
+        const kept = runs === 1 ? journal.reopened() : before;
+        const dispatch = new RecordedDispatch(first.dispatch);
+        journal.leave();
+
+        const back = await bootRecordedHost(`${label}-back`, kept, { cwd, dispatch });
+        for (const delivered of [2, 3]) {
+          const inbox = back.relay(1, raw, { delivered });
+          await settlement(back, inbox);
+          expect(back.settled(inbox)).toEqual(["done"]);
+        }
+        expect(runsIn(cwd)).toBe("run\n".repeat(runs));
+        expect(back.typed).toEqual([]);
+        const shown = back.shown(RUNLINE).map(({ content }) => content);
+        const report = "A person ran this shell command";
+        expect(shown).toEqual([
+          runs === 1 ? expect.stringContaining(report) : expect.not.stringContaining(report),
+        ]);
+        expect(dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(
+          runs === 1 ? ["ran"] : []
+        );
+        expect(dispatch.accepts).toEqual(runs === 1 ? [] : [`${RECORDED_MESSAGE}#1`]);
+      })()
+  );
+
   test(
     "a slash command killed after its start was saved does not run again, and its result is told as not known",
     inRow(async () => {

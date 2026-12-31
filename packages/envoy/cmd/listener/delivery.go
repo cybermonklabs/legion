@@ -64,6 +64,7 @@ type listenerDeliveryHandlerConfig struct {
 	originsDropped             *metrics.FixedCounter
 	mailList                   *mailList
 	edge                       *edgeGrant
+	private                    *privateProjects
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder

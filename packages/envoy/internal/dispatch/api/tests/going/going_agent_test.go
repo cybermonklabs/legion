@@ -721,7 +721,7 @@ func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 	}
 	expire := func() {
 		t.Helper()
-		if _, err := db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, run); err != nil {
+		if _, err := db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second', kills = 0 where id = $1`, run); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -65,6 +65,8 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
 }
 
+func slowWriteLayerCodes() []apicode.Code { return []apicode.Code{apicode.SlowWriteCutOff} }
+
 func (s *server) slowed(handler http.HandlerFunc) http.HandlerFunc {
 	if !s.Deps.TestHooks.Enabled {
 		return handler

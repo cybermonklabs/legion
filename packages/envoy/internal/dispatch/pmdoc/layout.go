@@ -90,26 +90,37 @@ func markerClass(block *Node) blockFlags {
 	return 0
 }
 
-func creditedBlock(typeName string) bool {
-	return typeName == "decision" || typeName == readingType || TypeWaitsOnPerson(typeName)
-}
-
 func holdsBlocks(child *Node) bool {
 	return child.Type != "text"
 }
 
 func WalkCreditedBlocks(node *Node, visit func(id string)) {
-	if node == nil {
-		return
+	for _, block := range CreditedBlocks(node) {
+		visit(block.ID())
 	}
-	if creditedBlock(node.Type) {
-		visit(node.ID())
-	}
-	for _, child := range node.Children {
-		if holdsBlocks(child) {
-			WalkCreditedBlocks(child, visit)
+}
+
+// CreditedBlocks returns the blocks under node whose author a document keeps, in document order.
+// One installed schema names all of them.
+func CreditedBlocks(node *Node) []*Node {
+	waiting := active.Load().waitingTypes
+	var blocks []*Node
+	var walk func(node *Node)
+	walk = func(node *Node) {
+		if node == nil {
+			return
+		}
+		if node.Type == "decision" || node.Type == readingType || waiting[node.Type] {
+			blocks = append(blocks, node)
+		}
+		for _, child := range node.Children {
+			if holdsBlocks(child) {
+				walk(child)
+			}
 		}
 	}
+	walk(node)
+	return blocks
 }
 
 func WalkAskBlocks(node *Node, visit func(id string)) {

@@ -513,11 +513,12 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 
 	notice := expiredKeptNotice()
 	waiting := publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
-	position, err := consumers.DispatchPosition(ctx, int64(waiting.Sequence))
+	barrier := barrierNow(t, consumers, waiting.Sequence)
+	position, err := consumers.DispatchPosition(ctx, barrier)
 	if err != nil {
 		t.Fatalf("DispatchPosition: %v", err)
 	}
-	if !position.Reached(int64(waiting.Sequence)) {
+	if !position.Reached(barrier) {
 		t.Fatalf("DispatchPosition = %+v, want coverage through the retained notice at %d", position, waiting.Sequence)
 	}
 	current := currentName(t, pool, kept)

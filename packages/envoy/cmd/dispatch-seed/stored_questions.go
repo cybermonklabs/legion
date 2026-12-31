@@ -23,10 +23,13 @@ type storedQuestion struct {
 // StoreQuestions stores each question r names, one storedQuestion a line, as an ask written before
 // Dispatch capped a create's question holds it: in the ask's row, its ask.opened event, the keyword
 // version of that event (textversions.RewriteAskOpenedVersion) and revision 1 of its parts, the
-// revision the create indexed, with its windows written, so a reference pinned to that revision and
-// a search at a cut read the whole question, and nothing of the ask is owed. Production still
-// serves such questions. Each ask is one transaction under the ask's owner lock, as every writer of
-// an ask takes it, and it answers how many it stored.
+// revision the create indexed, so a reference pinned to that revision and a search at a cut read
+// the whole question. Production still serves such questions. Each ask is one transaction under the
+// ask's owner lock, as every writer of an ask takes it, and it answers how many it stored.
+//
+// It leaves each ask owed its windows (windows_owed_at), as a create does, and the Dispatch that
+// serves the database writes them. That Dispatch can be older than this command, and its database
+// then lacks functions that this command's own write of a window calls.
 //
 // It refuses a question whose cut or whole text writes a mention (refs.WritesMention): revision 1 is
 // written as a first index, which deletes no block mention the cut text left and gives a new one no
@@ -106,12 +109,8 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if !read {
 		return errors.New("its index did not read the question's references, so their reconciliation has nothing to plan against")
 	}
-	windowed, err := writeAskParts(ctx, tx, ask, refs.NeverIndexed(), held, ask.CreatedAt)
-	if err != nil {
+	if err := writeAskParts(ctx, tx, ask, refs.NeverIndexed(), held, ask.CreatedAt); err != nil {
 		return err
-	}
-	if !windowed {
-		return errors.New("its parts do not split into the blocks its index holds, so no window was written")
 	}
 	if err := textversions.RewriteAskOpenedVersion(ctx, tx, ask.ID); err != nil {
 		return err

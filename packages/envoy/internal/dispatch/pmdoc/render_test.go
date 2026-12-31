@@ -95,6 +95,118 @@ func TestRenderHardBreakUsesBackslash(t *testing.T) {
 	}
 }
 
+func TestALineBreakThatEndsItsTextblockIsLeftOut(t *testing.T) {
+	t.Parallel()
+	hello, inside := typedText("hello"), []*Node{typedText("a"), typedLineBreak, typedText("b")}
+	italic := []*Node{typedText("hello "), typedText("there", typedItalic)}
+	storesAndReadsBack(t, []typedRow{
+		{"a paragraph", "x\n", []*Node{hello, typedLineBreak}, "hello\n", []*Node{hello}},
+		{"a quote", "> x\n", []*Node{hello, typedLineBreak}, "> hello\n", []*Node{hello}},
+		{"a list item", "- x\n- next\n", []*Node{hello, typedLineBreak}, "- hello\n- next\n", []*Node{hello}},
+		{"a table cell", "| h |\n| --- |\n| x |\n", []*Node{hello, typedLineBreak}, "| h |\n| --- |\n| hello |\n", []*Node{hello}},
+		{"two breaks", "x\n", []*Node{hello, typedLineBreak, typedLineBreak}, "hello\n", []*Node{hello}},
+		{"last words in italic", "x\n", append(slices.Clone(italic), typedLineBreak), "hello *there*\n", italic},
+		{"a break inside too", "x\n", append(slices.Clone(inside), typedLineBreak), "a\\\nb\n", inside},
+		{"a level-one heading", "# x\n", []*Node{hello, typedLineBreak}, "# hello\n", []*Node{hello}},
+		{"a level-one heading with a break inside too", "# x\n", append(slices.Clone(inside), typedLineBreak), "a\\\nb\n===\n", inside},
+		{"a level-two heading", "## x\n", []*Node{hello, typedLineBreak}, "## hello\n", []*Node{hello}},
+		{"a level-three heading", "### x\n", []*Node{hello, typedLineBreak}, "### hello\n", []*Node{hello}},
+		{"a level-six heading", "###### x\n", []*Node{hello, typedLineBreak}, "###### hello\n", []*Node{hello}},
+		{"nothing else in a document", "x\n", []*Node{typedLineBreak}, "", nil},
+		{"nothing else in a list item", "- x\n- next\n", []*Node{typedLineBreak, typedLineBreak}, "- \n- next\n", nil},
+		{"nothing else in a heading", "# x\n", []*Node{typedLineBreak}, "# \n", nil},
+	})
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
+	tag := html("<br>")
+	for _, row := range []typedRow{
+		{"a tag, which alone on its line is block HTML", "x\n", []*Node{tag, typedLineBreak}, "<br>\\\n\n", nil},
+		{"a tag alone in a list item, and two breaks", "- x\n- next\n", []*Node{tag, typedLineBreak, typedLineBreak}, "- <br>\\\n  \\\n  \n- next\n", nil},
+		{"a tag alone in a heading", "# x\n", []*Node{tag, typedLineBreak}, "# <br>\n", nil},
+		{"a tag of two lines in a heading, which no heading of one line holds", "# x\n", []*Node{hello, html("<b\nc>"), typedLineBreak}, "hello<b\nc>\\\n\n===\n", nil},
+		{"a tag and a word", "x\n", []*Node{tag, hello, typedLineBreak}, "<br>hello\n", nil},
+	} {
+		row.stores(t)
+	}
+}
+
+var (
+	typedLineBreak = &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+	typedBold      = Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	typedStruck    = Mark{Type: "strike_through"}
+	typedItalic    = Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+)
+
+type typedRow struct {
+	name, place string
+	typed       []*Node
+	stored      string
+	reads       []*Node
+}
+
+func typedText(value string, marks ...Mark) *Node {
+	return &Node{Type: "text", Text: value, Marks: marks}
+}
+
+func (row typedRow) holding(t *testing.T, inline []*Node) *Node {
+	t.Helper()
+	doc, err := Parse(row.place)
+	if err != nil {
+		t.Fatalf("%s: Parse(%q): %v", row.name, row.place, err)
+	}
+	Walk(doc, func(node *Node) bool {
+		if len(node.Children) == 1 && node.Children[0].Text == "x" {
+			node.Children = inline
+			return false
+		}
+		return true
+	})
+	return doc
+}
+
+func (row typedRow) stores(t *testing.T) string {
+	t.Helper()
+	stored := mustRender(t, row.holding(t, row.typed))
+	if stored != row.stored {
+		t.Errorf("%s is stored as %q, want %q", row.name, stored, row.stored)
+	}
+	return stored
+}
+
+func storesAndReadsBack(t *testing.T, rows []typedRow) {
+	t.Helper()
+	stored := make([]string, len(rows))
+	for index, row := range rows {
+		stored[index] = row.stores(t)
+	}
+	readings := engineReadings(t, stored)
+	for index, row := range rows {
+		want := row.holding(t, row.reads)
+		document, documentErr := Parse(stored[index])
+		upload, uploadErr := ParseForWrite(stored[index], nil)
+		for _, reading := range []struct {
+			by   string
+			tree *Node
+			err  error
+		}{{"the document reader", document, documentErr}, {"the upload's reader", upload, uploadErr}, {"the browser editor", readings[index], nil}} {
+			if reading.tree == nil {
+				t.Errorf("%s: %s does not read %q (%v)", row.name, reading.by, stored[index], reading.err)
+			} else if err := autolinkReadsBack(want, reading.tree); err != nil {
+				t.Errorf("%s: %s reads %q otherwise than it was typed: %v", row.name, reading.by, stored[index], err)
+			}
+		}
+		if document != nil {
+			again := mustRender(t, document)
+			if back, err := Parse(again); err != nil {
+				t.Errorf("%s: what the document reader reads in %q is written as %q, which it does not read: %v", row.name, stored[index], again, err)
+			} else if err := autolinkReadsBack(document, back); err != nil {
+				t.Errorf("%s: what the document reader reads in %q is written as %q, which reads otherwise: %v", row.name, stored[index], again, err)
+			}
+		}
+	}
+}
+
 func TestRenderTableCellEscapesPipes(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{

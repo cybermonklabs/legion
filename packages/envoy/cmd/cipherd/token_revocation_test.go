@@ -312,8 +312,8 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, answer, _ := live.scalarAnswer(t, held, apiToken)
-			if status != http.StatusOK || !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 8 {
-				t.Fatalf("scalar introspection = %d %+v, want an active answer with valid_for 8", status, answer)
+			if status != http.StatusOK || !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 6 {
+				t.Fatalf("scalar introspection = %d %+v, want an active answer with valid_for 6", status, answer)
 			}
 			beforeHold[name] = answer
 		})
@@ -369,8 +369,8 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	for name, held := range map[string]string{"session": token, "machine": machine} {
 		t.Run("held "+name, func(t *testing.T) {
 			status, answer, _ := live.scalarAnswer(t, held, apiToken)
-			if status != http.StatusOK || !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 8 {
-				t.Fatalf("the held %s token = %d %+v, want active and held with valid_for 8", name, status, answer)
+			if status != http.StatusOK || !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 6 {
+				t.Fatalf("the held %s token = %d %+v, want active and held with valid_for 6", name, status, answer)
 			}
 			want := beforeHold[name]
 			want.Held, want.ValidFor = true, answer.ValidFor

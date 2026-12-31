@@ -148,6 +148,7 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		if deltas := deltaVersions(t, database); len(deltas) != 0 {
 			t.Errorf("with the pass off the database holds delta rows of versions %v, want none", deltas)
 		}
+		process.awaitLinesQueuedSoFar(t)
 		if lines := process.logLines(versionPassDeferral); len(lines) != 1 {
 			t.Errorf("the process logged the deferral %d times, want once:\n%s", len(lines), process.Output.String())
 		}
@@ -186,6 +187,7 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 			t.Errorf("while a process of an earlier build is live the database holds delta rows of versions %v, want none:\n%s",
 				deltas, process.Output.String())
 		}
+		process.awaitLinesQueuedSoFar(t)
 		if lines := process.logLines(versionPassWaiting); len(lines) != 1 || !strings.Contains(lines[0], "commit c0") {
 			t.Errorf("the process logged %d lines that it waits, want one naming the earlier build's commit c0:\n%s",
 				len(lines), process.Output.String())

@@ -866,3 +866,11 @@ func (b *inbox) close() {
 	b.mu.Unlock()
 	b.signal()
 }
+
+func (s *supervisor) claimView(token claim.Token) (supervise.Claim, bool) {
+	m, held := s.supervisedMachine(token)
+	if !held {
+		return supervise.Claim{}, false
+	}
+	return m.View().Claim, true
+}

@@ -60,23 +60,25 @@ type ExpiryAccessFacts struct {
 	EdgeRules        []ExpiryAccessRule `json:"edge_rules,omitempty"`
 	Referenced       []string           `json:"referenced,omitempty"`
 	ReferencesUnread string             `json:"references_unread,omitempty"`
+	PrivateRecord    bool               `json:"private_record,omitempty"`
 	Asks             *ExpiryAsks        `json:"asks,omitempty"`
 }
 
 // ExpiryAsks is what a Dispatch event asks of its reader beside the projects it is of and refers to. Unplaced says that
-// it names another session, or an item whose project it does not tell. Results are the projects that its results were
+// it names another session, or an item whose project it does not tell, and Quote that such an item is a quote. Results are the projects that its results were
 // recorded in, and Undelivered those of the event that reached no session. Neither names the event's own project, and
 // "" stands for one that the event does not tell. ResultsUnread is why the event cannot be shown without one of its
 // results, so that only a reader from whom one is hidden does not get it.
 type ExpiryAsks struct {
 	Unplaced      bool     `json:"unplaced,omitempty"`
+	Quote         bool     `json:"quote,omitempty"`
 	Results       []string `json:"results,omitempty"`
 	ResultsUnread string   `json:"results_unread,omitempty"`
 	Undelivered   []string `json:"undelivered,omitempty"`
 }
 
 func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
-	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread &&
+	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread && f.PrivateRecord == other.PrivateRecord &&
 		slices.Equal(f.EdgeRules, other.EdgeRules) &&
 		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread &&
 		f.Asks.equal(other.Asks)
@@ -86,7 +88,7 @@ func (a *ExpiryAsks) equal(other *ExpiryAsks) bool {
 	if a == nil || other == nil {
 		return a == other
 	}
-	return a.Unplaced == other.Unplaced && slices.Equal(a.Results, other.Results) && a.ResultsUnread == other.ResultsUnread &&
+	return a.Unplaced == other.Unplaced && a.Quote == other.Quote && slices.Equal(a.Results, other.Results) && a.ResultsUnread == other.ResultsUnread &&
 		slices.Equal(a.Undelivered, other.Undelivered)
 }
 

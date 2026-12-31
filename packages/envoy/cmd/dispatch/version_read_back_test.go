@@ -483,18 +483,24 @@ func (m versionManifest) differences(reading versionManifest, builds readingBuil
 	return lines, additions
 }
 
-// v42.2.0 predates the repo field on results checks. Compare its historical
-// answers without the marker for that field, not without the entire header.
-func (m versionManifest) withCompatibleResultsAbsentMarker(previous string, reading versionManifest) versionManifest {
-	const release = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+const (
+	releaseV42_2_0 = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+	releaseV62_0_0 = "bd7c74d2f5d903d15724b4b3ef4bf93701e88f6f"
+)
+
+// Each release predates the member its marker names. Compare its historical
+// answers without that marker, not without the entire header.
+var absentMarkersNewSince = map[string]struct{ release, marker string }{
+	"GET /api/v1/issues/{key}":         {releaseV62_0_0, "/conversation_nodes"},
+	"GET /api/v1/issues/{key}/results": {releaseV42_2_0, "/checks/*/repo"},
+}
+
+func (m versionManifest) withCompatibleAbsentMarker(previous string, reading versionManifest) versionManifest {
 	const header = "Dispatch-As-Of-Absent"
-	const marker = "/checks/*/repo"
-	if previous != release {
-		return reading
-	}
 	cloned := false
 	for _, read := range m.reads {
-		if read.route != "GET /api/v1/issues/{key}/results" {
+		added, listed := absentMarkersNewSince[read.route]
+		if !listed || added.release != previous {
 			continue
 		}
 		target, err := url.ParseRequestURI(read.target)
@@ -511,8 +517,8 @@ func (m versionManifest) withCompatibleResultsAbsentMarker(previous string, read
 			continue
 		}
 		known, observed := strings.Split(want[0], ","), strings.Split(got[0], ",")
-		at := slices.Index(observed, marker)
-		if at < 0 || slices.Contains(known, marker) || !slices.Equal(slices.Delete(observed, at, at+1), known) {
+		at := slices.Index(observed, added.marker)
+		if at < 0 || slices.Contains(known, added.marker) || !slices.Equal(slices.Delete(observed, at, at+1), known) {
 			continue
 		}
 		if !cloned {
@@ -526,12 +532,15 @@ func (m versionManifest) withCompatibleResultsAbsentMarker(previous string, read
 	return reading
 }
 
-func TestPreviousResultsComparisonAllowsOnlyTheNewRepoAbsentMarker(t *testing.T) {
-	const previous = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+func TestPreviousComparisonAllowsOnlyTheNewAbsentMarkerOfItsRoute(t *testing.T) {
+	const previous = releaseV42_2_0
+	const previousOfIssue = releaseV62_0_0
 	const header = "Dispatch-As-Of-Absent"
 	const known = "/checks/*/pass_stands,/checks/*/sha256"
 	const added = "/checks/*/pass_stands,/checks/*/repo,/checks/*/sha256"
 	const body = `{"checks":[{"name":"go"}]}`
+	const knownOfIssue = "/design_gates,/referenced_by_count"
+	const addedOfIssue = "/conversation_nodes,/design_gates,/referenced_by_count"
 	for _, row := range []struct {
 		name, commit, route, query, old, current, currentBody string
 		equal                                                 bool
@@ -544,6 +553,15 @@ func TestPreviousResultsComparisonAllowsOnlyTheNewRepoAbsentMarker(t *testing.T)
 		{"no historical cut", previous, "/results", "", known, added, body, false},
 		{"different build", strings.Repeat("f", 40), "/results", "?as_of=2026-12-01", known, added, body, false},
 		{"different route", previous, "/checks", "?as_of=2026-12-01", known, added, body, false},
+		{"issue: new marker", previousOfIssue, "", "?as_of=2026-12-01", knownOfIssue, addedOfIssue, body, true},
+		{"issue: unrelated marker added", previousOfIssue, "", "?as_of=2026-12-01", knownOfIssue, addedOfIssue + ",/unrelated", body, false},
+		{"issue: known marker removed", previousOfIssue, "", "?as_of=2026-12-01", knownOfIssue, "/conversation_nodes,/design_gates", body, false},
+		{"issue: no historical cut", previousOfIssue, "", "", knownOfIssue, addedOfIssue, body, false},
+		{"issue: different build", strings.Repeat("f", 40), "", "?as_of=2026-12-01", knownOfIssue, addedOfIssue, body, false},
+		{"issue: release of the results", previous, "", "?as_of=2026-12-01", knownOfIssue, addedOfIssue, body, false},
+		{"results: release of the issue", previousOfIssue, "/results", "?as_of=2026-12-01", known, added, body, false},
+		{"issue: marker of the results", previousOfIssue, "", "?as_of=2026-12-01", known, added, body, false},
+		{"results: marker of the issue", previous, "/results", "?as_of=2026-12-01", knownOfIssue, addedOfIssue, body, false},
 		{"changed old body", previous, "/results", "?as_of=2026-12-01", known, added, `{"checks":[{"name":"changed"}]}`, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -556,7 +574,7 @@ func TestPreviousResultsComparisonAllowsOnlyTheNewRepoAbsentMarker(t *testing.T)
 			}
 			old := readEvery([]versionRead{read}, func(versionRead) versionAnswer { return answer(row.old, body) })
 			current := readEvery([]versionRead{read}, func(versionRead) versionAnswer { return answer(row.current, row.currentBody) })
-			comparable := old.withCompatibleResultsAbsentMarker(row.commit, current)
+			comparable := old.withCompatibleAbsentMarker(row.commit, current)
 			if line, _ := old.difference(read, comparable, acrossBuilds); (line == "") != row.equal {
 				t.Errorf("comparison = %q, want equal %t", line, row.equal)
 			}

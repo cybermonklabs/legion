@@ -29,11 +29,12 @@ var ApprovalOptions = []model.AskOption{
 type ApprovalRequest struct {
 	Summary string
 	// Hold takes the lock of the owner of the document that leads the request, and reads which
-	// documents the request names.
+	// documents the request names. It is a Server.BeginInTurn's hold.
 	Hold func(ctx context.Context, tx store.Tx) (Requested, error)
 	// Judge refuses a request for documents that a person may not be asked to approve. open is
 	// the open request that the new one renews, or nil. For an open one Judge returns whom it
-	// waits on: "human" or "agent".
+	// waits on: "human" or "agent". ctx is the write's own, for a judgment that depends on the
+	// block schema (docs.UnderWriteSchema).
 	Judge func(ctx context.Context, tx store.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error)
 	// Changed hears, before the write commits, which documents the open request named, none where no
 	// request was open, and which it names now. An error of it undoes the request.
@@ -69,11 +70,11 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	var ask asks.Ask
 	var appended []*model.Event
 	var opened bool
-	err := a.withDocuments(ctx, a.readingBack(read, &ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		requested, err := request.Hold(ctx, tx)
-		if err != nil {
-			return err
-		}
+	var requested Requested
+	err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		requested, err = request.Hold(ctx, tx)
+		return err
+	}, a.readingBack(read, &ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		if requested.Approved {
 			return errApprovedAlready
 		}
@@ -82,7 +83,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 			return err
 		}
 		documents := RequestedOver(open, requested.Documents)
-		waitsOn, err := request.Judge(ctx, tx, open, documents)
+		waitsOn, err := request.Judge(joined, tx, open, documents)
 		if err != nil {
 			return err
 		}

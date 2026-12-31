@@ -28,6 +28,11 @@ export interface Task {
   readonly blockedBy: readonly string[]
 }
 
+export interface PlanUpdate {
+  readonly before: readonly AgentStreamPlanEntry[]
+  readonly after: readonly AgentStreamPlanEntry[]
+}
+
 interface Call {
   readonly name: string
   readonly input: Fields | undefined
@@ -167,6 +172,7 @@ export class ClaudeWork {
   readonly #notices = new Set<string>()
   readonly #launches = new Map<string, Omit<SubagentStart, "at">>()
   readonly #halted = new Set<string>()
+  readonly #planUpdates = new Map<string, PlanUpdate>()
   #stoppedAt: number | undefined
   #tasks = new Map<string, Task>()
   #todos: readonly AgentStreamPlanEntry[] = []
@@ -289,12 +295,17 @@ export class ClaudeWork {
     this.#halted.clear()
     this.#stoppedAt = undefined
     this.#launches.clear()
+    this.#planUpdates.clear()
     this.#tasks = new Map()
     this.#todos = []
     this.#family = "tasks"
     this.#subagents.clear(startedAt)
     this.#changed = false
     this.publish()
+  }
+
+  planUpdate(toolUseId: string): PlanUpdate | undefined {
+    return this.#planUpdates.get(toolUseId)
   }
 
   #plan(): readonly AgentStreamPlanEntry[] {
@@ -385,11 +396,14 @@ export class ClaudeWork {
     if (failed) return
     switch (call.name) {
       case "TaskCreate":
-        this.#created(outcome)
+      case "TaskUpdate": {
+        const before = taskPlan(this.#tasks)
+        if (call.name === "TaskCreate") this.#created(outcome)
+        else this.#updated(call.input, outcome)
+        const update = { after: taskPlan(this.#tasks), before }
+        rememberBoundedEntry(this.#planUpdates, id, update, WORK_ROWS_MAX)
         break
-      case "TaskUpdate":
-        this.#updated(call.input, outcome)
-        break
+      }
       case "TaskList":
         this.#listed(outcome)
         break

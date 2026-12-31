@@ -47,19 +47,16 @@
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
-//	go run ./cmd/dispatch-seed --plan [--profile expert-press] [--scale <f>]
 //	go run ./cmd/dispatch-seed --database-url-file <file> --stored-questions < asks.jsonl
 //
-// --plan prints the counts of searchable items as JSON without reading or writing a database.
 // --stored-questions reads asks from stdin and writes each one's question, with its event, the
-// event's keyword version, its parts and their windows, and nothing else (StoreQuestions), for
-// loadgen seed-asks, which seeds through Dispatch's routes questions the create's cap would refuse.
+// event's keyword version and its parts, and nothing else (StoreQuestions), for loadgen seed-asks,
+// which seeds through Dispatch's routes questions the create's cap would refuse.
 // --database-url-file names a file that holds the database's URL, in place of --database-url.
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -94,11 +91,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	databaseURLFile := flags.String("database-url-file", "", "a file holding the --database-url value, so no password reaches the command line")
-	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version, its parts and their windows, as an ask written before the cap holds it; nothing else is written")
+	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version and its parts, as an ask written before the cap holds it; nothing else is written, and the Dispatch that serves the database writes the search windows of the parts")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
-	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
 	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -128,45 +124,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *storedQuestions {
 		return runStoredQuestions(ctx, flags, urlFlag, *databaseURL, stdout, stderr)
 	}
-	if *plan {
-		forbidden := false
-		flags.Visit(func(f *flag.Flag) {
-			if f.Name == "database-url" || f.Name == "database-url-file" || f.Name == "no-migrate" {
-				fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --plan\n", f.Name)
-				forbidden = true
-			}
-		})
-		if forbidden {
-			return 2
-		}
-	} else if err := pgdsnflag.CheckFlag(urlFlag, *databaseURL); err != nil {
+	if err := pgdsnflag.CheckFlag(urlFlag, *databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
-	if !(*scale >= minScale) || *scale > maxScale {
-		fmt.Fprintf(stderr, "dispatch-seed: --scale must be at least %g and at most %g, not %v\n", minScale, maxScale, *scale)
+	sizes, err := flagSizes(*profile, *scale, *inboxReader)
+	if err != nil {
+		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
-	}
-	if !validProfile(*profile) {
-		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
-		return 2
-	}
-	login := strings.TrimSpace(*inboxReader)
-	if login != "" && (*profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
-		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
-		return 2
-	}
-	sizes := seedSizes(*profile, *scale, login)
-	if *plan {
-		counts, err := planSearch(ctx, sizes)
-		if err == nil {
-			err = json.NewEncoder(stdout).Encode(counts)
-		}
-		if err != nil {
-			fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
-			return 1
-		}
-		return 0
 	}
 	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Sizes: sizes, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
@@ -290,6 +255,20 @@ func withBlockTextViews(ctx context.Context, database *store.Store, fill func() 
 		made = append(made, view.name)
 	}
 	return fill()
+}
+
+func flagSizes(profile string, scale float64, inboxReader string) (sizes, error) {
+	if !(scale >= minScale) || scale > maxScale {
+		return sizes{}, fmt.Errorf("--scale must be at least %g and at most %g, not %v", minScale, maxScale, scale)
+	}
+	if !validProfile(profile) {
+		return sizes{}, errors.New("--profile must be omitted or set to expert-press")
+	}
+	login := strings.TrimSpace(inboxReader)
+	if login != "" && (profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
+		return sizes{}, errors.New("--inbox-reader takes a login such as reader@example.com, with --profile expert-press")
+	}
+	return seedSizes(profile, scale, login), nil
 }
 
 func seedSizes(profile string, scale float64, inboxReader string) sizes {

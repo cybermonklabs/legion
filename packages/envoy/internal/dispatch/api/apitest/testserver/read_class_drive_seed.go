@@ -41,6 +41,7 @@ import (
 
 type DriveWorld struct {
 	Rig                                                *BrokerTokenRig
+	Rows                                               *http.ServeMux
 	Raw                                                *store.Store
 	Tracer                                             *apitest.PoolStatements
 	Github                                             *DriveGitHub
@@ -69,14 +70,19 @@ func (w *DriveWorld) Fill(t *testing.T, target string) string {
 
 func NewDriveRig(t *testing.T) *DriveWorld {
 	t.Helper()
+	return NewDriveRigServing(t, nil)
+}
+
+func NewDriveRigServing(t *testing.T, register RegisterServer) *DriveWorld {
+	t.Helper()
 	raw := storetest.Open(t)
-	world := NewDriveRigOn(t, raw, apitest.NewDriveKeys(t), 1, true)
+	world := NewDriveRigOn(t, raw, apitest.NewDriveKeys(t), 1, true, register)
 	apitest.SeedPeople(t, raw, apitest.DrivePerson)
 	world.MintTokens(t)
 	return world
 }
 
-func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, samples int, trace bool) *DriveWorld {
+func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, samples int, trace bool, register RegisterServer) *DriveWorld {
 	t.Helper()
 	world := &DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &DriveGitHub{}, Values: map[string]string{}, Entries: clocktest.New(time.Now())}
 	key, err := x509.ParseECPrivateKey(keys.Caller)
@@ -103,6 +109,7 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 	}
 	githubBase := world.Github.Serve(t)
 	world.Rig = NewBrokerTokenRigOn(t, TestServerOptions{
+		Register:              register,
 		Store:                 raw,
 		Tracer:                tracer,
 		TestHooks:             true,
@@ -118,6 +125,7 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		DashboardAssets:       HoldingSourceMap(apitest.DriveSourceMap),
 		CiStamps:              StampedCIStamps{},
 	})
+	world.Rows = GetRowsOf(ServedRoutes(world.Rig.Served))
 	(*api.ServerReadWorkersForTest(world.Rig.Served)) = &duty.Work{}
 	world.Tracer.WaitWork = world.WaitReadWork
 	return world
@@ -225,21 +233,8 @@ func (w *DriveWorld) startPersonalPair(t *testing.T) {
 
 func (w *DriveWorld) expireLinkedAccount(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	connections := store.NewGitHubConnections(w.Raw.Pool, apitest.TestSigningKey)
-	nonce := uuid.NewString()
-	if err := connections.StartLink(ctx, nonce, apitest.DrivePerson, apitest.DrivePrincipal, time.Hour); err != nil {
-		t.Fatalf("start the link of %s's GitHub account: %v", apitest.DrivePerson, err)
-	}
-	claim, err := connections.ClaimLink(ctx, nonce, apitest.DrivePerson, apitest.DrivePrincipal, time.Hour)
-	if err != nil {
-		t.Fatalf("claim the link of %s's GitHub account: %v", apitest.DrivePerson, err)
-	}
-	tokens := githuboauth.Tokens{AccessToken: "replaced-access-token-not-a-secret", RefreshToken: apitest.DriveRefreshToken, AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun}
-	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: 7001, Login: "ada-on-github"}, tokens, nil); err != nil {
-		t.Fatalf("complete the link of %s's GitHub account: %v", apitest.DrivePerson, err)
-	}
-	expired, err := w.Raw.Pool.Exec(ctx, `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
+	apitest.LinkGitHubAccount(t, w.Raw, apitest.DrivePerson, apitest.DrivePrincipal, "replaced-access-token-not-a-secret", apitest.DriveRefreshToken)
+	expired, err := w.Raw.Pool.Exec(context.Background(), `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
 		where issuer = $1 and subject = $2`, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
 	if err != nil || expired.RowsAffected() != 1 {
 		t.Fatalf("expire the access token of %s's linked GitHub account: %d rows (%v)", apitest.DrivePerson, expired.RowsAffected(), err)

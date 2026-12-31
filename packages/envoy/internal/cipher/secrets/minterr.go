@@ -18,12 +18,6 @@ type MintRequest struct {
 	Person       string
 
 	Check bool
-
-	// Listed is the installations listing this release's GitHubApp.Metadata read from GitHub
-	// (Metadata.Listed), which the github-app minter mints from in place of listing the App's
-	// installations again, so a release whose check must mint lists them once; nil, and a listing
-	// of another App, has it list them for itself. Every other minter ignores it.
-	Listed *InstallationListing
 }
 
 func (r MintRequest) named() string {

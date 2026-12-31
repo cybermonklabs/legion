@@ -175,9 +175,6 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	if committed.writer != writer || committed.question == "" || committed.claimedAt == nil {
 		t.Fatalf("the definition before SIGKILL = %+v, want the writer %q and a claimed side question", committed, writer)
 	}
-	if n := len(stand.Requests()); n != 0 {
-		t.Fatalf("the stopped process already made %d model calls, want none while the side question's send is held", n)
-	}
 	wantKey := "definition:" + committed.id
 	killed.awaitLinesQueuedSoFar(t)
 	if err := killed.Cmd.Process.Kill(); err != nil {

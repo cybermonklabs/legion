@@ -1,0 +1,14 @@
+# nats-hub-file-failed-second-read-passed-over: a second read of the StatefulSet that fails counts as one that shows no change.
+# package: ./infra/hubfile/
+# must fail: TestAHubThatCannotBeReadAgainIsNotPassedOver
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -119,7 +119,7 @@
+ 	}
+ 	after, err := statefulSetOf(ctx, client, namespace, statefulSet)
+ 	if err != nil {
+-		return nil, err
++		after = hub
+ 	}
+ 	switch found := len(files); {
+ 	case after.ResourceVersion != hub.ResourceVersion:

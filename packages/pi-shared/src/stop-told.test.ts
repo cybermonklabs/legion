@@ -19,6 +19,7 @@ import {
   acceptUnlessStopped,
   CLAUDE_STOP_NOT_KNOWN,
   OMP_STOP_NOT_KNOWN,
+  readAttempt,
   readStopOutcome,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
@@ -113,6 +114,24 @@ test("reads nothing of a Stop in another failure, another attempt or another ses
   expect(await kindOf({ state: "failed", error: "the listener did not answer" })).toBeUndefined();
   expect(await kindOf({ attempt: 2, withdrawn_at: AT })).toBeUndefined();
   expect(await kindOf({ session_id: "ses_other", withdrawn_at: AT })).toBeUndefined();
+});
+
+test("an attempt was accepted where Dispatch shows when, on a message and on a direct post", async () => {
+  const accepted = async (read: () => unknown, post: Parameters<typeof readAttempt>[2] = attempt) =>
+    (await readAttempt(service(read).dispatch, SESSION, post))?.accepted;
+  expect(await accepted(() => thread({ accepted_at: AT }))).toEqual([1]);
+  expect(await accepted(() => thread({}))).toEqual([]);
+  const post = (sent: object) => () => ({
+    comment: {
+      id: MESSAGE,
+      body: "Ship it?",
+      deliveries: [{ attempt: 1, session_id: SESSION, state: "sent", error: null, ...sent }],
+    },
+    replies: null,
+  });
+  const asComment = { ...attempt, resource: "comment" } as const;
+  expect(await accepted(post({ accepted_at: AT }), asComment)).toEqual([1]);
+  expect(await accepted(post({}), asComment)).toEqual([]);
 });
 
 test("a read that Dispatch refuses or does not answer is an error, which says which of the two it was", async () => {
@@ -314,6 +333,46 @@ const NO_ANSWERS = [
 const throwing = (error: Error) => () => {
   throw error;
 };
+
+const PRESSED = 1_000_000;
+
+test("a correction of an attempt that the session took is read only where a Stop came after it, and the read decides", async () => {
+  const correction = async (issuedAt: number, shown: ShownDelivery, stoppedAt?: number) => {
+    const { asked, dispatch } = service(() => postThread(shown), refusing("ACCEPT_STALE"));
+    const refusals: UserTurnRefusal["reason"][] = [];
+    const { envelope } = renderedPost;
+    const accepted = await acceptUnlessStopped({
+      ...acceptOptions(
+        { ...renderedPost, envelope: envelope && { ...envelope, issued_at: issuedAt } },
+        false,
+        stoppedAt
+      ),
+      handled: () => true,
+      dispatch,
+      warn: ({ reason }) => refusals.push(reason),
+    });
+    return { accepted, asked, refusals };
+  };
+  const read = `read comment ${MESSAGE} as ${SESSION}`;
+
+  expect(await correction(PRESSED - 1_000, { withdrawn_at: AT }, PRESSED)).toMatchObject({
+    accepted: { stopped: { kind: "withdrawn" } },
+    asked: [read],
+    refusals: [],
+  });
+  expect(await correction(PRESSED - 1_000, { accepted_at: AT }, PRESSED)).toEqual({
+    accepted: undefined,
+    asked: [read],
+    refusals: ["handled"],
+  });
+  for (const stoppedAt of [PRESSED, undefined]) {
+    expect(await correction(PRESSED + 60_000, { withdrawn_at: AT }, stoppedAt)).toEqual({
+      accepted: undefined,
+      asked: [],
+      refusals: ["handled"],
+    });
+  }
+});
 
 test.each(NO_ANSWERS)(
   "a message that comes back and whose accept gets %s is read, and the read decides",

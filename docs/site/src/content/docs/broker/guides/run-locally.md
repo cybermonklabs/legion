@@ -530,12 +530,12 @@ form, sent the same way, or `POST /v1/oauth/introspect/batch` with a JSON body `
 naming up to 50,000 tokens, each answered at its position as the scalar route answers it. Here the
 `listener` token, which may use those two routes and nothing else. The answer below is an
 illustrative example, not a captured one. An active answer carries `valid_for`: the whole seconds
-a reader may act on it, counted from its own send of the introspection, at most 8, and fewer when
+a reader may act on it, counted from its own send of the introspection, at most 6, and fewer when
 the token's `exp` or the person's `not_held_until` comes sooner:
 
 ```console
 $ printf 'token=%s' "<access token>" | curl -s -H @<(printf 'Authorization: Bearer %s' "$(cat "$DEV_BROKER_DIR/listener-token")") --data @- "$AGENT_SECRETS_URL/v1/oauth/introspect"
-{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
+{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"valid_for":6,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
 ```
 
 `POST /v1/oauth/revoke` (RFC 7009) ends one before its expiry, and is the only thing that can: an
@@ -611,12 +611,12 @@ ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's read token]: 403 RE
 ok   GET /ws/live [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   GET /api/v1/issues/EXAMPLE-1/comments [alice]: 0 comment(s) with this run's body (want 0)
 ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's token]: 201 - (want 2xx)
-ok   POST /v1/oauth/introspect [machine login's read token] validity: valid_for=8 (want 8 to 8 whole seconds)
+ok   POST /v1/oauth/introspect [machine login's read token] validity: valid_for=6 (want 6 to 6 whole seconds)
 ok   POST /v1/oauth/introspect [machine login's read token] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
 ok   POST /v1/oauth/introspect [machine login's read token]: the answer machine-login (want machine-login)
 ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token]: 200 - (want 200)
 ok   GET /ws/live [machine login's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
-ok   POST /v1/oauth/introspect [machine login's read token with a cut] validity: valid_for=8 (want 8 to 8 whole seconds)
+ok   POST /v1/oauth/introspect [machine login's read token with a cut] validity: valid_for=6 (want 6 to 6 whole seconds)
 ok   POST /v1/oauth/introspect [machine login's read token with a cut] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
 ok   POST /v1/oauth/introspect [machine login's read token with a cut]: the answer machine-login-with-a-cut (want machine-login-with-a-cut)
 ok   GET /api/v1/whoami [machine login's read token with a cut]: 200 cut 2026-11-18T09:30:00.123456Z (want 200 cut 2026-11-18T09:30:00.123456Z)
@@ -633,7 +633,7 @@ this stack, and trades that machine login's token with `scope=read`, then with `
 the cut the golden answers name. It checks each answer of the broker's introspection against
 `packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json`, with the run's own expiry,
 key, session and machine-login credential time put in. It holds the answer's `valid_for` apart:
-whole seconds, at most eight, no later than a second before the expiry or than a not-held
+whole seconds, at most six, no later than a second before the expiry or than a not-held
 deadline, and rounded down, on the script's clock. It sends the first token a read
 and a `GET /ws/live`, and sends the cut token its `GET /api/v1/whoami`, the issue read, a read of
 the issue's references and a `GET /ws/live`. The issue read answers `404`, because the script

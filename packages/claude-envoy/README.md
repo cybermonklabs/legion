@@ -104,6 +104,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   The pane writes a take after the bridge reports that Claude Code took the step.
   The card of each Dispatch delivery, a comment that mentions the session included, counts after
   the mod confirms its row or taken prompt, or the pane confirms its step.
+  In Codex, takes come from the session's host-record file,
+  `PLUGIN_DATA/codex-host-records/<session>.jsonl`, and from the markers of an earlier release.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.
   A command counts after its final reply is posted, never at a still-running notice.
   An item's explicit `ran`, `refused` or `not_sent` outcome also counts under either release;
@@ -121,8 +123,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   why.
   The hook reads legacy terminal rows on every invocation; handled attempts and Codex inbox
   renames prove no take.
-  Missing files mean no takes; an unset directory or malformed or unreadable state is logged,
-  and only targeted items without an explicit final command outcome are excluded.
+  Missing files mean no takes, and so does a damaged one, which is logged. An unset directory or
+  state that cannot be read is logged too, and then only targeted items without an explicit final
+  command outcome are excluded.
   The stale-session sweep removes takes with the session's turns state only after 30 days
   untouched, using file write/read activity under its turns JSON, marker and queue-attribution
   directories, replay state, role and title records, and Dispatch's per-session state directory.
@@ -182,7 +185,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   data directory, so a resume delivers nothing again (up
   to 20,000 messages in 72 hours); a crash between handing a message over and recording it
   can deliver it twice, never lose it. A message that fails three times is replaced by one notice
-  naming it. In Codex, a message that arrives while the server still reads the session's
+  naming it. A person's message that waits for Dispatch has not failed: it comes again until
+  Dispatch answers. Codex keeps all of this in its host-record file instead, for the life of the
+  conversation (`codex/README.md`). In Codex, a message that arrives while the server still reads the session's
   transcript is no failure: it comes again until the read has ended.
   A registration the listener can give no consumer is refused by name, and the server
   says once, on stderr and as a notice to the session, that Envoy inbound is unavailable, and asks
@@ -285,6 +290,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   The listener merges registered topics into the entry and never removes one, so the old subject
   goes before the registration, and the server sends its registry writes one at a time, each
   registration reading the id and topics when it runs.
+  The topics that the old session followed stay behind with it: the new session follows its own
+  direct messages and its role's topics, until it follows a topic itself. A session forked in the
+  same process goes on with them. For it the hook also writes `forked-from` beside `session-id`: the
+  fork's id, then the sessions it came from. The server saves the topics as the fork's own before it
+  registers it. A fork opened in a new process starts without them.
   Asks authored before `/clear` carry the old Dispatch actor id and drop out of the open-asks
   summary (the same shape as OMP on fork). `ENVOY_SESSION_ID` (QA override) disables the handoff.
 - `envoy_inbox` is local recovery state: the most recent 50 event summaries, with no envelope
@@ -453,7 +463,8 @@ Envoy supports Codex sessions in the shared app server, including plain `codex` 
 `codex agents`, and sessions in their own process, including `codex --no-daemon` and
 `codex exec`. Each shared thread has its own registration, inbox and live conversation.
 A fork (`/side`, `/btw`) or an ephemeral session (`codex exec --ephemeral`) keeps no transcript
-and does not register.
+and does not register. The server starts no session from a session file that names no rollout, and
+its log names the file.
 
 - `codex/.codex-plugin/plugin.json` names the skills and one MCP server,
   `bun ./dist/envoy-channel.js --host codex`, run in the plugin's own directory (`"cwd": "./"`;
@@ -546,6 +557,14 @@ and does not register.
 - In a process of its own, `/new` switches to the new thread's transcript and inbox at its first prompt.
   Outside a registered pod it also moves the Envoy registration to the new thread's id.
   The new thread can receive messages while its MCP server waits for ownership; its Envoy tools become available when its MCP server takes over.
+  `/fork` does the same, and the fork goes on with the followed topics where its rollout names the session that Envoy served as its source, directly or through forks that had no prompt.
+  A fork of another session that only stood on the screen follows none of them.
+  Codex runs no `SessionStart` hook when `/resume` goes back to a thread that it still holds, which it does for `thread_unload_delay_secs` after the thread was left.
+  There the `UserPromptSubmit` hook (`hooks/codex-prompt-hook.ts`) moves the transcript, the inbox and the registration back at the person's first prompt, and that session goes on with its own followed topics.
+  Only a turn whose start names `user` as its trigger in the rollout does so, since a message that `codex queue` still held can start a turn in a thread that nobody looks at.
+  Codex can write that start just after the hook runs, so the hook looks for it for up to two seconds; without it, the hook says so on its stderr and moves nothing.
+  Where a hook was killed in the middle of such a move, the next prompt of that thread ends the move, whatever started its turn.
+  Codex 0.160.0 and older name no trigger, so there the registration goes back only once Codex has unloaded the thread and loads it again.
   In a pod, a Codex process other than the one `CODEX_ENVOY_POD_REGISTRATION_PID` names does not register with Envoy, and neither does a standby for it.
   Its Envoy tools answer `Envoy is off in this Codex`, with the process that variable names; its `dispatch` tool still acts as the recorded session.
 - The `dispatch` tool requires `_meta.threadId` to identify the calling thread; a call that names none is refused.
@@ -570,10 +589,33 @@ and does not register.
   (`rollout-<time>-<thread>[_<rollout>].jsonl`, optionally `.zst`), is the `session_id`. Any
   other thread, and a call with no transcript path or one Codex would not parse, takes nothing,
   so the message waits for the root's next tool call or for the turn-end queue.
+  Envoy settles a message that a hook took only when it finds the message in the rollout.
+  Before it gives a message to Codex, it looks for each copy that can stand somewhere already
+  (`src/codex/codex-whereabouts.ts`). While it cannot read one of those places, or a hook, Codex's
+  queue or a turn can still bring the message, it waits. Otherwise it gives the message to the same
+  thread again (`src/codex/codex-take-rule.ts`). A `codex queue` run that ended without an answer
+  counts as one that Codex may have stored, so the message is looked for before it is given again.
+  A message that waits lets later ones pass after about ten seconds. After `/new` or `/resume`, the session that goes on
+  gets a message that the session before it was not shown only in a registered pod or while the
+  session holds a role. Without either, the message stays with its own session. Outside a pod, a
+  message that waits in Codex's queue for the session before stays there too: Codex shows it in that
+  session, at the latest once a person goes back to it, and the new session does not get it. Envoy
+  asks this of each session that it left in the last 72 hours, and only about what that session had
+  when it was left. It asks only about mail that came by the move, with the role or from the other
+  session's inbox: a post on a topic that both sessions follow shows in each. A session that cannot be
+  read holds the message for a minute at most. Any other message of that session goes through the
+  records of the session that gets it, under that session's name
+  (`src/codex/codex-moved-message.ts`). The listener hands over its own copy with the role, and the
+  records know both copies by the message's event ID, so the session shows the message once.
+  A stopped process can leave a message in a session's inbox, and Envoy sends that message again.
+  The copy that arrives then takes the place of the old file, so the message shows once.
+  A file of a release that saved no identity waits for its copy. Envoy knows it by the event ID and
+  source in it, and mail from another session also by its sender and words.
   The notice that Dispatch did not store an answer comes the same way, so it starts a turn in an idle
   Codex session. While the session's transcript is unread it is tried again each second.
-  A status line (an Envoy inbound outage, or its end) is never queued: it waits in the inbox for
-  the hook's next tool call, idle or not, so it starts no turn.
+  A status line (an Envoy inbound outage, or its end) is never queued: it goes into the inbox at
+  once, before messages that still wait to be placed, for the hook's next tool call, idle or not,
+  so it starts no turn.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
   Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
@@ -604,6 +646,14 @@ and does not register.
   live frame of the call. The live view keeps these facts for the newest 16,384 calls, and the
   hunks and plan changes for the newest 256 patches and plan updates. A subagent's pages read
   these records from that subagent's own rollout only.
+  A call that a code-mode `exec` script runs has no row of its own in the rollout, only its
+  `item_completed` record. The live view draws a call row and a result row where that record
+  stands, with the name and arguments of the direct call of the same kind (`exec_command`,
+  `apply_patch`, an MCP or dynamic tool) and the record's times, exit code and output, also in the
+  live frames. An `apply_patch` row's patch is written from the changes Codex recorded, so its
+  paths and hunk headers can differ from the patch in the script. A record of a call that has its
+  own row, a collaboration or subagent record, and a command the person ran in Codex's own shell
+  draw no row.
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the
@@ -695,9 +745,10 @@ LEGION_TEST_CODEX=/path/to/codex bun test --parallel=2 --timeout=150000 --preloa
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
+In CI, `bun_test_codex_shared_<case>` runs four of them, `delivered`, `isolated`, `listed` and `stopped`, on the version in `.codex-pin`. The script alone runs the others.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
 The check creates and drops its own database through the shared Dispatch fixture.
-Before the first case it builds natsd, fixturebuckets, the listener and the Dispatch server from this checkout, and the plugin from the plugin source, and hands their directories to each case's `bun test` as `LEGION_ENVOY_STACK_BIN` and `LEGION_TEST_CODEX_SHARED_PLUGIN`, so no case's 480 s setup bound counts a build.
+Before the first case it builds natsd, fixturebuckets, the listener and the Dispatch server from this checkout, and the plugin from the plugin source, and hands their directories to each case's `bun test` as `LEGION_ENVOY_STACK_BIN` and `LEGION_TEST_CODEX_SHARED_PLUGIN`, so no case's 60 s setup bound counts a build.
 With `LEGION_ENVOY_STACK_BIN` already set, it uses that directory and builds no stack.
 A case run without `LEGION_TEST_CODEX_SHARED_PLUGIN` builds the plugin itself.
 The check exits 1 if the plugin build or any version fails, even if another version is unknown.
@@ -932,8 +983,10 @@ under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code").
 role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
 
-- registers the session with the daemon once its transcript exists, claims the issue's Envoy role
-  and reports ready (`src/legion-claim.ts`, over the claim boot `@sjawhar/pi-legion` shares);
+- registers the session with the daemon once its transcript exists, reports ready and claims the
+  issue's Envoy role at the first turn or its configured bound (`src/legion-claim.ts`, over the
+  claim boot `@sjawhar/pi-legion` shares); with `ENVOY_LAUNCHER_SOCKET`, registers without a
+  transcript path and reports ready before the first message, while keeping the role claim's wait;
 - serves the `legion` tool: `read_record`, `handoff_complete` and `request_backward_move`, the
   phase ops `@sjawhar/pi-legion`'s tool serves, on the same schema and executor
   (`src/legion-tool.ts`);

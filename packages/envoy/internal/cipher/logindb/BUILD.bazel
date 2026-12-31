@@ -6,6 +6,7 @@ go_library(
         "dead_linux.go",
         "dead_other.go",
         "logindb.go",
+        "rows.go",
         "tx.go",
     ],
     embedsrcs = glob(["migrations/**"]),  # keep

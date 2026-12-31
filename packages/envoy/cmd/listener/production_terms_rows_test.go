@@ -180,7 +180,7 @@ func runTermWeight(t *testing.T, path string) {
 			t.Fatal(err)
 		}
 		hold := &edgeTopicHold{
-			sessionID: id, projects: []string{"WGT"}, logger: logging.NewWithWriter("test", io.Discard),
+			sessionID: id, tokenProjects: []string{"WGT"}, logger: logging.NewWithWriter("test", io.Discard),
 			checkCounters: r.counters,
 		}
 		relays := &sessionRelays{

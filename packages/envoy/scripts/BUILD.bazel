@@ -30,24 +30,6 @@ harness_test(
 )
 
 tool_harness_test(
-    name = "corpus_copy_test",
-    size = "small",
-    src = "corpus-copy.test.sh",
-    data = [
-        "corpus-copy.sh",
-        "corpus-copy-tables.txt",
-        "testdata/corpus-copy/versions.sql",
-        "//bazel/sh:load-function.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    services = ["postgres_dispatch"],
-    tools = [
-        "jq",
-        "postgresql",
-    ],
-)
-
-tool_harness_test(
     name = "daemon_release_gate_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -207,10 +189,7 @@ filegroup(
 
 filegroup(
     name = "reads_scripts_search_measure",
-    srcs = [
-        "corpus-copy-tables.txt",
-        "fixtures/pg-url.json",
-    ],
+    srcs = ["fixtures/pg-url.json"],
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
@@ -352,7 +331,10 @@ with_tools_test(
     name = "legacy_subjects_gate_reader_test",
     size = "small",
     args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
-    data = ["lib/legacy-subjects-gate-publishers.jq"] + _GATE_READER_GOLDENS,
+    data = [
+        "lib/hub-file.sh",
+        "lib/legacy-subjects-gate-publishers.jq",
+    ] + _GATE_READER_GOLDENS,
     test = ":legacy-subjects-gate-reader.test.sh",
     tools = ["jq"],
 )
@@ -1004,6 +986,7 @@ sh_binary(
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
         "//packages/envoy/internal/dispatch/issues:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )

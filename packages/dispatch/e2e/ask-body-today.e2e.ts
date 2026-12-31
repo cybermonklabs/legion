@@ -1215,8 +1215,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
             .slice(before)
             .filter(({ method, path }) => method === "GET" && !cold.has(path))
             .map(({ path }) => path),
-          "reaching the margin reads every ask once and nothing else new"
-        ).toEqual([allAsks]);
+          "opening Comments keeps the existing scoped reads"
+        ).toEqual([]);
       }
       const reads = getPaths(traffic);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
@@ -1246,6 +1246,17 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
         traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
         `${where}: sending Change sends no all-asks GETs`
       ).toHaveLength(0);
+      if (where === "spec") {
+        const pinned = scope.getByRole("tab", { exact: true, name: "Pinned" });
+        await pinned.click();
+        await expectNothingLater(page, traffic, () =>
+          expect(pinned).toHaveAttribute("aria-selected", "true")
+        );
+        expect(
+          traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
+          "opening Pinned reads the issue's asks once"
+        ).toHaveLength(1);
+      }
     } finally {
       await page.close();
     }

@@ -19,7 +19,7 @@ import (
 )
 
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, func(error) {}, false, false)
+	return p.introspectAs(ctx, token, reader, func(error) {}, noPath, false)
 }
 
 // IntrospectReading is IntrospectAs that says how the read of the token's record ended: read is
@@ -27,26 +27,30 @@ func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identi
 // not read that is ErrStoredClaimMalformed, also where the answer is another error or not live. It is
 // not called for a token that no record can match.
 func (p *Provider) IntrospectReading(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, read, false, false)
+	return p.introspectAs(ctx, token, reader, read, noPath, false)
 }
 
 func (p *Provider) IntrospectForNATS(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, read, false, true)
+	return p.introspectAs(ctx, token, reader, read, noPath, true)
 }
 
-func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), storedPath, limitPendingHold bool) (oauthwire.Introspection, error) {
+func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), asks pathAsked, limitPendingHold bool) (oauthwire.Introspection, error) {
+	asked := p.validityNow()
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		read(err)
 		return oauthwire.Introspection{}, err
 	}
-	answer, err := p.introspect(ctx, token, reader, read, limitPendingHold)
+	answer, authorizedAt, err := p.introspect(ctx, token, reader, read, limitPendingHold)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
-	if storedPath {
-		answer = p.withStoredPath(ctx, answer)
+	if asks != noPath {
+		answer = p.withStoredPath(ctx, answer, asks, asked)
 	}
+	answers := []IntrospectionResult{{Answer: answer, authorizedAt: authorizedAt}}
+	p.mailProjects(ctx, answers)
+	answer = answers[0].Answer
 	return withValidity(answer, p.validityNow()), nil
 }
 
@@ -63,7 +67,7 @@ func (p *Provider) validityNow() time.Time {
 // unchanged where it is not. now is a reading of the provider's clock (validityNow) taken after
 // every check of the token and of its person's hold: IntrospectAs takes one for its one answer, and
 // IntrospectBatch one for every position of its call. A reading taken after the checks keeps the
-// answer within MaxValidFor, the token's expiry less ValidForSkew and the not-held deadline from
+// answer within oauthwire.MaxValidFor, the token's expiry less ValidForSkew and the not-held deadline from
 // that reading, and the holder counts it from its own send, which came before any of them.
 func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Introspection {
 	if !answer.Active {
@@ -87,15 +91,15 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error), limitPendingHold bool) (oauthwire.Introspection, error) {
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error), limitPendingHold bool) (oauthwire.Introspection, time.Time, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
-		return oauthwire.Introspection{}, nil
+		return oauthwire.Introspection{}, time.Time{}, nil
 	}
 	kind, request, err := p.oauth.IntrospectToken(ctx, token, oauth2.AccessToken, oauthstore.NewExchangeSession())
 	if err != nil {
 		if notLive(err) {
 			read(nil)
-			return oauthwire.Introspection{}, nil
+			return oauthwire.Introspection{}, time.Time{}, nil
 		}
 		err = brokerFailure(err)
 		if errors.Is(err, oauthstore.ErrStoredRequestMalformed) {
@@ -103,11 +107,11 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		} else {
 			read(err)
 		}
-		return oauthwire.Introspection{}, err
+		return oauthwire.Introspection{}, time.Time{}, err
 	}
 	if kind != oauth2.AccessToken {
 		read(nil)
-		return oauthwire.Introspection{}, nil
+		return oauthwire.Introspection{}, time.Time{}, nil
 	}
 	answer, person, elsewhere, err := introspectionAnswer(request, reader)
 	unread := err
@@ -119,12 +123,14 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	}
 	read(unread)
 	if err != nil || !answer.Active {
-		return answer, err
+		return answer, time.Time{}, err
 	}
 	if limitPendingHold && person != "" {
-		return NATSHoldAnswer(answer, p.exchange.Hold.DecideForNATS(ctx, person))
+		answer, err = NATSHoldAnswer(answer, p.exchange.Hold.DecideForNATS(ctx, person))
+	} else {
+		answer, err = p.withHold(ctx, answer, person)
 	}
-	return p.withHold(ctx, answer, person)
+	return answer, request.GetRequestedAt(), err
 }
 
 // boundElsewhere is a token introspectionAnswer answered not live to reader, because its entry

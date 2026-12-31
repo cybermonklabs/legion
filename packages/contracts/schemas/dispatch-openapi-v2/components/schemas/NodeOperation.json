@@ -1,5 +1,8 @@
 {
   "properties": {
+    "after": {
+      "type": "string"
+    },
     "fields": {
       "additionalProperties": false,
       "properties": {
@@ -56,6 +59,12 @@
         }
       },
       "type": "object"
+    },
+    "informed_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "kind": {
       "enum": [

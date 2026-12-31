@@ -84,7 +84,8 @@ type Config struct {
 	CAFile string
 	// IAMCredentialsURL is where Account's identity token is minted: Google's own when empty.
 	IAMCredentialsURL string
-	// HTTP is the client the broker and IAM calls go out on; nil is http.DefaultClient.
+	// HTTP is the client the broker and IAM calls go out on, kept to HTTP/1.1, whose dropped
+	// connections Unanswered can tell; nil is http.DefaultClient.
 	HTTP *http.Client
 	// Log reports registration, failed renewal, and stale-policy retries. Nil is slog.Default().
 	Log *slog.Logger
@@ -128,7 +129,7 @@ func New(cfg Config) (*Client, error) {
 	broker := cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL)))
 	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
 		Broker: broker, Account: Account, Session: SessionName, Reason: requestReason,
-		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: cfg.HTTP, Log: cfg.Log,
+		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: overHTTP1(cfg.HTTP), Log: cfg.Log,
 	})
 	if err != nil {
 		return nil, err

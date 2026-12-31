@@ -61,7 +61,7 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.free() && len(r.journal.Unconfirmed()) == 0 {
-		r.dropWaits()
+		r.dropSaved()
 	}
 	return all
 }
@@ -69,7 +69,7 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 func (r *runner) sendSaved(ctx context.Context) (left bool) {
 	call, done := context.WithTimeout(ctx, launcherwire.DaemonTimeout)
 	defer done()
-	reports := r.sendReports(call)
-	waits := r.sendWaits(call)
+	reports := r.forwardSaved(call, false)
+	waits := r.forwardSaved(call, true)
 	return reports || waits
 }

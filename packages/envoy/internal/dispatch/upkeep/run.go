@@ -66,7 +66,7 @@ type runner struct {
 	reconcileBatchSize   int
 	markBatchSize        int
 	markAfter            int64
-	metHeldOwner         func()
+	metHeldPage          func()
 	activity             string
 }
 

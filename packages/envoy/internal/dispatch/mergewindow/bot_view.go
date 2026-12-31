@@ -27,13 +27,14 @@ type BotFacts struct {
 	Takes     map[int]BotTake `json:"-"`
 }
 
-// BotTake is BotView.WouldTake's answer: whether the bot would take the pull request, and in
-// Unread the fact it could not read. ResultsUnread marks an Unread that is a failed read of the
-// issue's results. No input of the window moves once that read works again, so the pass sets a
-// retry for it (Evaluator.end). Any other unread fact sets none: a fact of the snapshot's moves the
-// input when its read works, and the pull request's own ci waits for another input to move.
+// BotTake reports whether the bot would take the pull request or let it hold while its CI runs.
+// Unread names a fact it could not read. ResultsUnread marks a failed read of the issue's
+// results. The evaluator schedules a retry because recovery does not change a window input.
+// Other unread facts wait for a window input to change.
 type BotTake struct {
-	Take          bool
+	Take, Running bool
+	Checks        []string
+	OwnCI         RunningCheck
 	Unread        string
 	ResultsUnread bool
 }

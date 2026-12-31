@@ -16,8 +16,8 @@ import (
 
 type RoleRouteListener struct {
 	Mu         sync.Mutex
-	holders    map[string]string
-	lapsed     map[string]bool
+	Holders    map[string]string
+	Lapsed     map[string]bool
 	successors map[string][]string
 	principals map[string]string
 	Silent     bool
@@ -27,7 +27,7 @@ type RoleRouteListener struct {
 
 func NewRoleRouteListener(t *testing.T) *RoleRouteListener {
 	t.Helper()
-	listener := &RoleRouteListener{holders: map[string]string{}, lapsed: map[string]bool{}, successors: map[string][]string{}, principals: map[string]string{}}
+	listener := &RoleRouteListener{Holders: map[string]string{}, Lapsed: map[string]bool{}, successors: map[string][]string{}, principals: map[string]string{}}
 	listener.Server = httptest.NewServer(http.HandlerFunc(listener.Serve))
 	testcleanup.Add(t, listener.Server.Close)
 	return listener
@@ -36,8 +36,8 @@ func NewRoleRouteListener(t *testing.T) *RoleRouteListener {
 func (l *RoleRouteListener) Claim(role, session string, live bool) {
 	l.Mu.Lock()
 	defer l.Mu.Unlock()
-	l.holders[role] = session
-	l.lapsed[session] = !live
+	l.Holders[role] = session
+	l.Lapsed[session] = !live
 }
 
 func (l *RoleRouteListener) Replace(previous, successor string) {
@@ -74,7 +74,7 @@ func (l *RoleRouteListener) Serve(w http.ResponseWriter, r *http.Request) {
 	defer l.Mu.Unlock()
 	record := func(session string) map[string]any {
 		state := "live"
-		if l.lapsed[session] {
+		if l.Lapsed[session] {
 			state = "unresponsive"
 		}
 		return map[string]any{"session_id": session, "title": session, "capabilities": []string{"btw", "steer", "aside"}, "state": state}
@@ -92,12 +92,12 @@ func (l *RoleRouteListener) Serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": successorsOf, "principal": l.principals[successorsOf], "successors": successors})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
 		role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
-		holder, claimed := l.holders[role]
+		holder, claimed := l.Holders[role]
 		switch {
 		case !claimed:
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "no holder for role " + role, "reason": "unclaimed"})
-		case l.lapsed[holder]:
+		case l.Lapsed[holder]:
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"error": "role " + role + " holder " + holder + " is unresponsive", "reason": "holder_lapsed",
@@ -112,7 +112,7 @@ func (l *RoleRouteListener) Serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(record(strings.TrimPrefix(r.URL.Path, "/v1/registry/")))
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 		rows := []map[string]any{}
-		for session := range l.lapsed {
+		for session := range l.Lapsed {
 			rows = append(rows, record(session))
 		}
 		_ = json.NewEncoder(w).Encode(rows)

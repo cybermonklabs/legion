@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -63,6 +65,12 @@ func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing
 			live := newLiveBroker(broker.Addr, key)
 			live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, firstPodUID), heldSession, accountToken(t, cluster, clusterKey, registrarAccount))
 			token := live.exchanged(t, exchangeForm(mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, firstPodUID), heldSession))
+
+			word := url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}, oauthwire.FormServes: {oauthwire.FormServesLegacy}}
+			status, answer := live.post(t, live.plain, "/v1/oauth/introspect", word, accountToken(t, cluster, clusterKey, listenerAccount))
+			if status != http.StatusOK || answer["envoy_stored_path"] != "legacy" || answer["envoy_path_problem"] != nil {
+				t.Fatalf("the listener that the binding names and that would serve the session is told %d %v, want the path legacy, whether the hub takes the token or not", status, answer)
+			}
 
 			sign := func(nonce []byte) ([]byte, error) {
 				proof, err := cipherclient.ConnectionProof(key, token, string(nonce))

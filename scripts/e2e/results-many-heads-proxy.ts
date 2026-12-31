@@ -46,8 +46,10 @@ const server = Bun.serve({
     server.timeout(request, 0);
     const n = ++seq;
     const url = new URL(request.url);
+    const logicalRead = request.headers.get("x-results-logical-read");
     const record: Record<string, unknown> = {
       method: request.method,
+      logical_read: logicalRead,
       n,
       path: `${url.pathname}${url.search}`,
       request_headers: recordedHeaders(request.headers),
@@ -63,6 +65,9 @@ const server = Bun.serve({
     write();
     const headers = new Headers(request.headers);
     headers.delete("host");
+    headers.delete("x-results-logical-read");
+    headers.set("user-agent", `${headers.get("user-agent") ?? ""} results-exchange/${n}`.trim());
+    record.upstream_headers = recordedHeaders(headers);
     let answer: Response;
     try {
       answer = await fetch(new URL(String(record.path), upstream), {
@@ -87,6 +92,9 @@ const server = Bun.serve({
     record.status = answer.status;
     record.response_headers = recordedHeaders(answer.headers);
     const out = new Headers(answer.headers);
+    if (/^\/api\/v[12]\/issues\/[^/]+\/(results|checks)(\?|$)/.test(String(record.path))) {
+      out.set("x-results-exchange", String(n));
+    }
     out.delete("content-encoding");
     out.delete("content-length");
     const reader = answer.body?.getReader();

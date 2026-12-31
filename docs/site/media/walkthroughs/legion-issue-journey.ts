@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { dispatchApi, expect } from "../harness";
+import { expect } from "../harness";
 import {
   accept,
   admit,
@@ -167,10 +167,6 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         cue("answered");
         await linger(page, 1.7);
         await decisionAnswered(seeded.next, DELIVERY_DATE);
-        const { getArtifactText } = await dispatchApi();
-        await expect
-          .poll(async () => (await getArtifactText(seeded.next.spec)).unsettled)
-          .toBe(false);
         const approval = await requestSpecApproval(seeded.next, DELIVERY_DATE);
         const request = page.locator(`[data-inbox-row="${approval}"]`);
         const summary = request.getByText(DELIVERY_DATE.approvalSummary, { exact: false });

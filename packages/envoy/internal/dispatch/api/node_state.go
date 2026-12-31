@@ -121,7 +121,9 @@ func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key,
 		return model.GraphNode{}, core.StoredEnd{}, viewerErr
 	}
 	var gone bool
+	stop := core.AuthTimeOf(ctx).Span()
 	readErr := q.QueryRow(ctx, goneNodeUnderIssueQuery, stored.Kind, stored.Id, key, refs.VisibilityArg(who), viewer).Scan(&gone)
+	stop()
 	if errors.Is(readErr, pgx.ErrNoRows) {
 		return model.GraphNode{}, core.StoredEnd{}, err
 	}
@@ -219,6 +221,10 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 	if conversation {
 		err = conversationnodes.StoreRefusal(err)
 	}
+	var changed []model.Event
+	if err == nil && conversation {
+		changed, err = s.queueNodeStateChanged(ctx, tx, writer, key, target.end.Kind, target.end.Id, previous)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -227,6 +233,7 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Publish(ctx, changed...)
 	core.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
 }
 
@@ -412,7 +419,11 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wantsTrees := texttrees.Wanted(r)
-	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	footnotes, err := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
 	texttrees.ShapeBuilt(wantsTrees, func(trees *texttrees.Reader) {
 		for _, target := range targets {
@@ -429,9 +440,9 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) map[refs.Target]core.BlockTreeSource {
+func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) (map[refs.Target]core.BlockTreeSource, error) {
 	if !trees {
-		return nil
+		return nil, nil
 	}
 	var keys []refs.Target
 	var texts map[refs.Target]core.DrawnText
@@ -440,7 +451,7 @@ func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, r
 		if !found || node.Excerpt == nil || !strings.Contains(node.Excerpt.Text, "[^") {
 			continue
 		}
-		cutFrom, ofDocument := core.GraphDocumentBlock(node.Node, node.Excerpt.BlockID)
+		cutFrom, ofDocument := refs.GraphDocumentBlock(node.Node, node.Excerpt.BlockID)
 		if !ofDocument {
 			continue
 		}
@@ -451,10 +462,10 @@ func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, r
 		texts[target] = core.DrawnText{Block: cutFrom, Text: node.Excerpt.Text}
 	}
 	if len(keys) == 0 {
-		return nil
+		return nil, nil
 	}
 	var documents core.FootnoteDocuments
-	called, _ := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &documents)
+	called, _, err := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &documents)
 	documents.WarnUnread("GET /api/v1/issues/{key}/proposed")
-	return called
+	return called, err
 }

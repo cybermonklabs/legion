@@ -690,11 +690,18 @@ func servingOf(file policy.Profiles, name string, tags *storeTags) serving {
 	}
 	if p := file.Lookup(name); p != nil {
 		if b := cmp.Or(file.LegacyProxy(name), p.Proxy); b != nil {
-			words := "its proxy block"
+			scope := serving{state: behindProxy, how: "behind its proxy block", allow: b.Allow, allowKnown: true, hosts: b.Hosts, hostsKnown: true}
 			if b.Kind == policy.ProxyBlockKindDPoP {
-				words = "its dpop block"
+				scope.how = "behind its dpop block"
+				return scope
 			}
-			return serving{state: behindProxy, how: "behind " + words, allow: b.Allow, allowKnown: true, hosts: b.Hosts, hostsKnown: true}
+			if p.Allow != nil {
+				scope.allow = p.Allow
+				if hosts, narrowed := proxyrules.AllowHosts(p.Allow); narrowed {
+					scope.hosts = hosts
+				}
+			}
+			return scope
 		}
 		s := serving{allow: p.Allow, allowKnown: p.Allow != nil}
 		s.hosts, s.hostsKnown = proxyrules.AllowHosts(p.Allow)

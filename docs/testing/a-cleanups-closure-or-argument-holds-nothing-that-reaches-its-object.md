@@ -38,7 +38,7 @@ The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_history_words_test`, `docs_history_paragraphs_test` and `docs_history_pages_test` check stored-history size and page edits across fifty rewrites.
 
-- `docs_edit_rebuild_test` checks edit rebuilds past the decode cap, and `docs_edit_rebuild_refusal_test` their refusals.
+- `docs_edit_rebuild_test` checks edit rebuilds and near-cap decisions, and `docs_edit_rebuild_refusal_test` checks refusals of a rebuild while a room may be open.
 
 - `docs_alone_test` checks the transaction ID window and runs alone when Bazel executes it locally (`exclusive-if-local`).
 
