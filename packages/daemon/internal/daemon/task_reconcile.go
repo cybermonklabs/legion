@@ -1189,14 +1189,14 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	var resumedSources []string
 	var existing provenHold
 	if stop && change.Parked {
-		closed, err := store.ReadOnly(ctx, q.work.pool, "read whether a parked issue was closed here", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		kept, err := store.ReadOnly(ctx, q.work.pool, "read whether a parked issue was closed or parked here", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			issue, err := q.work.records.Issue(ctx, tx, hint.Issue)
-			return issue != nil && workflow.ClosedHere(*issue), err
+			return issue != nil && (workflow.ClosedHere(*issue) || workflow.ParkCarried(*issue, fact)), err
 		})
 		if err != nil {
 			return false, err
 		}
-		stop = !closed
+		stop = !kept
 	}
 	if stop {
 		targets, walked, joined, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, hint.Event)
