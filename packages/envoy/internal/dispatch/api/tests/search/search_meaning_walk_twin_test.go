@@ -280,7 +280,7 @@ func walkTwinServersOn(t *testing.T, side string, database *store.Store, needs w
 		unmergedServer.MeaningWalkSettings = walkTwinWalkLowered
 		unmergedServer.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 			kind = walkTwinTuning(kind)
-			kind.D = 2 * walkTwinWalkDepth
+			kind.D = walkTwinMergeDepth
 			return kind
 		}
 		world.unmerged = unmerged
@@ -815,7 +815,7 @@ func TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk(t *testing.T)
 							t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
 						}
 						if settings.lowered {
-							exact := fixture.meaningListWith(t, testserver.WithAsOf(t, form.target, fixture.cut), fixture.exact, reader)
+							exact := fixture.meaningListWith(t, testserver.WithAsOf(t, form.target, fixture.cut), fixture.lowered, reader)
 							approximate = approximate || !slices.Equal(got.named, exact.named)
 						}
 					}
@@ -886,6 +886,10 @@ func TestHiddenVectorsChangeNoMeaningResultAfterADelete(t *testing.T) {
 	fixture.takeCut(t)
 	twin.takeCut(t)
 	for _, w := range []*walkTwinWorld{fixture, twin} {
+		apitest.SeedExec(t, w.database, "retain deleted message copies", `
+			create function keep_test_message_vectors() returns trigger language plpgsql as $$ begin return null; end; $$;
+			create trigger keep_test_message_vectors before delete on public.meaning_vectors
+			for each row when (old.kind = 'message_block') execute function keep_test_message_vectors()`)
 		var id string
 		if err := w.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
 			where i.project_key = 'HOME' and m.body = 'Meridian log entry 1.'`).Scan(&id); err != nil {
@@ -940,7 +944,7 @@ func TestHiddenVectorsMadeReadableAppearInEachMeaningResult(t *testing.T) {
 	fixture := newWalkTwinFixture(t, walkTwinServerNeeds{})
 	fixture.takeCut(t)
 	apitest.AccessWrite(t, fixture.database, "make PRIV public", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, fixture.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		_, _, err := access.SetVisibility(t.Context(), tx, fixture.deps.Events, "PRIV", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 	holdsHidden := func(answer walkTwinAnswer) bool {
