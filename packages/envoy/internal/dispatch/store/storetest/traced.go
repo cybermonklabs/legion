@@ -253,6 +253,28 @@ func (c *CommitBetweenReads) Fired() bool {
 	return c.fired
 }
 
+// AfterCommit is a query tracer that runs a step once, right after PostgreSQL answers the first COMMIT
+// that stores something after Arm.
+type AfterCommit struct{ step atomic.Pointer[func()] }
+
+// Arm sets the step that the next stored COMMIT runs.
+func (c *AfterCommit) Arm(step func()) { c.step.Store(&step) }
+
+// TraceQueryStart leaves ctx as it is.
+func (c *AfterCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+// TraceQueryEnd runs the step at the end of a COMMIT that stored something.
+func (c *AfterCommit) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if !store.AnsweredCommit(data.CommandTag) {
+		return
+	}
+	if step := c.step.Swap(nil); step != nil {
+		(*step)()
+	}
+}
+
 type StatementGate struct {
 	mu          sync.Mutex
 	match       func(pgx.TraceQueryStartData) bool
