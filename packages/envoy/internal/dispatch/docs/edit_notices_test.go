@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,8 +52,8 @@ func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t
 	}
 }
 
-func TestAnEditNoticeWaitsForItsTurnWithoutAConnection(t *testing.T) {
-	t.Parallel()
+func newServiceWithEditNoticeInAnHour(t *testing.T) (*Service, string) {
+	t.Helper()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	service.editNoticeQuiet = time.Hour
@@ -60,6 +62,49 @@ func TestAnEditNoticeWaitsForItsTurnWithoutAConnection(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
 	settleCurrentGeneration(t, service, artifactID)
+	return service, artifactID
+}
+
+func TestAnEditNoticeThatFallsDueWhileItsStepWaitsIsSent(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newServiceWithEditNoticeInAnHour(t)
+	ctx := context.Background()
+	holder, err := service.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner("DOC-1"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	type outcome struct {
+		sent bool
+		err  error
+	}
+	ended := make(chan outcome, 1)
+	go func() {
+		sent, err := service.sendEditNotice(ctx, artifactID)
+		ended <- outcome{sent, err}
+	}()
+	if got, early := storetest.AwaitWriterInMemory(t, service.store, "the notice's step", ended); early {
+		t.Fatalf("the step ended with %+v while a write held the issue", got)
+	}
+	if tag, err := service.store.Pool.Exec(ctx, `update document_edit_notices set due_at = now() where artifact_id = $1`, artifactID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("let the notice fall due while its step waits: %v (rows %d)", err, tag.RowsAffected())
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the step to end once the issue is free", ended); got.err != nil || !got.sent {
+		t.Errorf("the step ended with %+v, want the notice sent", got)
+	}
+	if edits := humanEdits(t, service.store, artifactID); len(edits) != 1 {
+		t.Errorf("the document has the notices %+v, want 1", edits)
+	}
+}
+
+func TestAnEditNoticeWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newServiceWithEditNoticeInAnHour(t)
 	makeEditNoticeDue(t, service.store, artifactID)
 	published, unsubscribe := service.events.Subscribe()
 	defer unsubscribe()
