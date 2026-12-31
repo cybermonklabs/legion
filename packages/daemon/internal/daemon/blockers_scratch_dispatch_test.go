@@ -416,6 +416,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("%s's implementer started with attempts %+v; want its current attempt granted on the verified close %s of %s",
 			free, view.Attempts, closeEvent, pending)
 	}
+	granted := view.Revision
 
 	plannerStarted := func(issue string, s api.State) bool {
 		recorded := s.Issues[issue]
@@ -424,13 +425,19 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 
 	child := createBlockersIssue(t, baseURL, cfg.Project, "The held child", free, []string{blocked})
-	setDispatchStatus(t, baseURL, child, "todo")
+	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, nil, asSession)
 	_, body = settled(t, d, "record the child's wait on "+blocked, func(s api.State) bool {
 		waits, held := blockedOn(s, child)
 		issue := s.Issues[child]
 		return held && slices.Equal(waits, []string{blocked}) && issue.Phase == phase.Admitted && issue.Slot == nil && issue.Tree == free
 	})
 	t.Logf("the child is recorded and held at %s:\n%s", phase.Admitted, body)
+	settled(t, d, "keep Dispatch's answer that "+free+" waits on nothing once "+pending+" closed", func(api.State) bool {
+		kept := keptBlockers(t, pool, cfg.Project)[free]
+		return kept.Revision >= granted && len(kept.Keys) == 0
+	})
+	state, body = settled(t, d, "answer its state once admission read that "+pending+" closed", func(api.State) bool { return true })
+	keepsCommittedSlot("once admission read that "+pending+" closed", state, body)
 
 	stalled := createBlockersIssue(t, baseURL, cfg.Project, "Parked schema cleanup", free, []string{blocked})
 	ready := createBlockersIssue(t, baseURL, cfg.Project, "Queued logging refactor", free, nil)
@@ -473,12 +480,6 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("%s started and the state lists it blocked by %v\nstate %s", ready, waits, body)
 	}
 	releasedRun := map[string]uint64{stalled: state.Issues[stalled].Generation, ready: state.Issues[ready].Generation}
-	settled(t, d, "keep Dispatch's answer that "+free+" waits on nothing once "+pending+" closed", func(api.State) bool {
-		kept := keptBlockers(t, pool, cfg.Project)[free]
-		return kept.Revision > shown.Revision && len(kept.Keys) == 0
-	})
-	state, body = settled(t, d, "answer its state once admission read that "+pending+" closed", func(api.State) bool { return true })
-	keepsCommittedSlot("once admission read that "+pending+" closed", state, body)
 
 	noPlannerYet := func(when string, issues ...string) {
 		t.Helper()
