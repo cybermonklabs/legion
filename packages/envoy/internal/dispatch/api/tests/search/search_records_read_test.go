@@ -334,13 +334,14 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 // opens the two issues. Dan, a full member whom HIDDEN's access list names, so sees every project,
 // reads the record with alice's words, caller and client, the two issues with their kind, id,
 // address, owner and title, in the results and as opened hits, and each of the two comments by its
-// rank alone, with no kind, id, address or owner. Alice's agent token that lists SEEN reads her
-// record, as a person's agent reads that person's records, with the issue of SEEN and her comment,
-// and the issue of HIDDEN by its rank alone. Alice, who owns HIDDEN and wrote the private comment,
-// reads those three with all four, and the deleted comment by its rank alone, as everyone does: it
-// is gone. Bob, a full member who does not see HIDDEN, and carol, a restricted member whom SEEN's
-// access list names, do not read the record at all, since it names no project, and the page's
-// total does not count it.
+// rank alone, with no kind, id, address or owner. Alice, who owns HIDDEN and wrote the private
+// comment, reads those three with all four, and the deleted comment by its rank alone, as everyone
+// does: it is gone. Bob, a full member who does not see HIDDEN, carol, a restricted member whom
+// SEEN's access list names, and alice's agent token that lists SEEN, which made none of her
+// searches, do not read the record at all, since it names no project, and the page's total does not
+// count it. Once HIDDEN is dan's, alice no longer sees every project and still reads the record,
+// since she made it: the issue of SEEN and her comment in full, and the issue of HIDDEN by its rank
+// alone.
 func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -430,15 +431,12 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	shown := []string{"id", "kind", "owner", "rank", "ref", "title"}
 	openedShown := append([]string{"opened_at"}, shown...)
 	slices.Sort(openedShown)
-	for _, reader := range []struct {
+	type recordReader struct {
 		name    string
 		request func(string) *http.Request
 		sees    []string
-	}{
-		{dan, as(dan), []string{seenHit, hiddenHit}},
-		{"alice's token that lists SEEN", asToken, []string{seenHit, privateHit}},
-		{"alice", as("alice"), []string{seenHit, hiddenHit, privateHit}},
-	} {
+	}
+	requireRecord := func(reader recordReader) {
 		t.Run(reader.name, func(t *testing.T) {
 			var record *searchRecordAnswer
 			answer := read(t, reader.request)
@@ -480,15 +478,25 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			}
 		})
 	}
+	requireRecord(recordReader{dan, as(dan), []string{seenHit, hiddenHit}})
+	requireRecord(recordReader{"alice", as("alice"), []string{seenHit, hiddenHit, privateHit}})
 
-	for _, login := range []string{"bob", carol} {
-		t.Run(login, func(t *testing.T) {
-			if answer := read(t, as(login)); len(answer.Items) != 0 || answer.Total == nil || *answer.Total != 0 {
+	for name, request := range map[string]func(string) *http.Request{
+		"bob": as("bob"), carol: as(carol), "alice's token that lists SEEN": asToken,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if answer := read(t, request); len(answer.Items) != 0 || answer.Total == nil || *answer.Total != 0 {
 				t.Errorf("%s reads %v and total %s, want no record and a total of 0: alice's search names no project",
-					login, searchRecordIDs(answer), searchRecordsTotal(answer))
+					name, searchRecordIDs(answer), searchRecordsTotal(answer))
 			}
 		})
 	}
+
+	apitest.AccessWrite(t, database, "give HIDDEN to dan", func(tx pgx.Tx) error {
+		_, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", dan, by)
+		return err
+	})
+	requireRecord(recordReader{"alice, once HIDDEN is dan's", as("alice"), []string{seenHit, privateHit}})
 }
 
 // A record is listed, and counted, only to a reader who may see it as it may see every other
@@ -570,13 +578,16 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 // project of a number and no project filter, since each runs over every project. Alice owns VAULT,
 // a private project. Her search of every project and her search from OPEN's page are listed to her
 // and to dan, a full member whom VAULT's access list names, and not to bob, a full member who does
-// not see VAULT: no item, total or word of them reaches him, at either path. Bob reads alice's
-// search that names OPEN and his own search of every project. Once VAULT is public, bob reads all
-// four.
+// not see VAULT; nor is her search of OPEN made from VAULT's page, nor any other caller's search of
+// every project: alice's through her token and a broker's, a session's in OPEN, the shared token's,
+// an anonymous one and a service's. No item, total or word of them reaches him, at either path,
+// and an after at the newest of them is refused to him. Bob reads alice's search that names OPEN
+// and his own searches of every project, made at his browser, through his personal token and
+// through a broker's token acting for him. Once VAULT is public, bob reads all of them.
 func TestASearchOfEveryProjectIsListedOnlyToItsMakerAndToWhoeverSeesEveryProject(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	const dan, overEvery, fromAPage = "dan@example.com", "brindlemarsh", "copperfrond"
+	const dan, overEvery, fromAPage, fromVaultsPage = "dan@example.com", "brindlemarsh", "copperfrond", "fernhollow"
 	apitest.CreateTestProject(t, handler, "OPEN", "VAULT")
 	apitest.SeedExec(t, database, "alice, bob and dan, full members",
 		`insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full'), ($1, 'full')
@@ -596,13 +607,28 @@ func TestASearchOfEveryProjectIsListedOnlyToItsMakerAndToWhoeverSeesEveryProject
 		return err
 	})
 	visibility("make VAULT private", model.ProjectPrivate)
-	ids := apitest.SeedSearchRecords(t, database,
+	apitest.SeedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, database, "a session that acted in OPEN",
+		`insert into session_projects (session_id, project_key) values ('session-in-open', 'OPEN')`)
+	now := time.Now().UTC()
+	hidden := apitest.SeedSearchRecords(t, database,
 		apitest.SeededSearchRecord{CallerID: "alice", Words: overEvery},
 		apitest.SeededSearchRecord{CallerID: "alice", Words: fromAPage, Filters: `{"number_project": "OPEN"}`},
+		apitest.SeededSearchRecord{CallerID: "alice", Words: fromVaultsPage, Filters: `{"projects": ["OPEN"], "project_count": 1, "number_project": "VAULT"}`},
+		apitest.SeededSearchRecord{CallerKind: "token", CallerID: "alice", Words: "alice's search through a token"},
+		apitest.SeededSearchRecord{CallerKind: "broker-token", CallerID: "alice", Words: "alice's search through a broker's token"},
+		apitest.SeededSearchRecord{CallerKind: "session", CallerID: "session-in-open", Words: "a session's search"},
+		apitest.SeededSearchRecord{CallerKind: "shared-token", Words: "the shared token's search"},
+		apitest.SeededSearchRecord{CallerKind: "anonymous", Words: "an anonymous search"},
+		apitest.SeededSearchRecord{At: now.Add(30 * time.Minute), CallerKind: "service", CallerID: core.ServiceLoginPrefixForTest + "fleet", Words: "a service's search"},
+	)
+	ofBob := apitest.SeedSearchRecords(t, database,
 		apitest.SeededSearchRecord{CallerID: "alice", Words: "a search of OPEN", Filters: `{"projects": ["OPEN"], "project_count": 1}`},
 		apitest.SeededSearchRecord{CallerID: "bob", Words: "a search of every project"},
+		apitest.SeededSearchRecord{CallerKind: "token", CallerID: "bob", Words: "a search of every project through a token"},
+		apitest.SeededSearchRecord{CallerKind: "broker-token", CallerID: "bob", Words: "a search of every project through a broker's token"},
 	)
-	now := time.Now().UTC()
+	all := append(slices.Clone(hidden), ofBob...)
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	requireRead := func(t *testing.T, path, login string, want []string) {
 		t.Helper()
@@ -617,24 +643,244 @@ func TestASearchOfEveryProjectIsListedOnlyToItsMakerAndToWhoeverSeesEveryProject
 		if !slices.Equal(got, sorted) || answer.Total == nil || *answer.Total != len(want) {
 			t.Errorf("%s reads %v and a total of %s, want %v and %d", login, got, searchRecordsTotal(answer), sorted, len(want))
 		}
-		for index, words := range []string{overEvery, fromAPage} {
-			if !slices.Contains(want, ids[index]) && strings.Contains(body, words) {
-				t.Errorf("%s's read holds the words %q of alice's search %s, which it does not list", login, words, ids[index])
+		for index, words := range []string{overEvery, fromAPage, fromVaultsPage} {
+			if !slices.Contains(want, hidden[index]) && strings.Contains(body, words) {
+				t.Errorf("%s's read holds the words %q of alice's search %s, which it must not list", login, words, hidden[index])
 			}
 		}
 	}
+	newest := oneSearchRecord(t, database, "id = $1::uuid", hidden[len(hidden)-1])
+	afterNewest := url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + hidden[len(hidden)-1]}}.Encode()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		t.Run(version, func(t *testing.T) {
 			path := version + "/search-records?" + window
-			requireRead(t, path, "alice", ids)
-			requireRead(t, path, dan, ids)
-			requireRead(t, path, "bob", ids[2:])
+			requireRead(t, path, "alice", all)
+			requireRead(t, path, dan, all)
+			requireRead(t, path, "bob", ofBob)
+			readSearchRecords(t, handler, path+"&"+afterNewest, "alice")
+			code := apicode.PositionInvalid
+			if version == "/api/v1" {
+				code = apicode.InvalidQuery
+			}
+			requireOpenedHitRefused(t, "bob's read after the service's search, which he may not read",
+				apitest.DispatchRequest(t, handler, http.MethodGet, path+"&"+afterNewest, nil, "bob"), code)
 		})
 	}
 	visibility("make VAULT public", model.ProjectPublic)
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		requireRead(t, version+"/search-records?"+window, "bob", ids)
+		requireRead(t, version+"/search-records?"+window, "bob", all)
 	}
+}
+
+// A credential that lists projects is the maker only of what its own session searched, not of what
+// another agent of the same person searched. Alice owns VAULT, a private project. One agent of hers
+// holds a broker's token that lists OPEN and VAULT, and another one that lists OPEN alone. Each
+// search is stored under alice with the session that made it. The agent that lists OPEN reads its
+// own search of every project and the other's search that names OPEN, and nothing of the other's
+// search of every project: no item, total or word, and an after at it is refused. The agent that
+// lists both, and alice at her sign-in, read all three. No answer to any of them holds a session,
+// nor does the answer to an opened hit. Once VAULT is public, both agents read all three.
+func TestAnAgentReadsNoSearchOfEveryProjectThatAnotherAgentOfItsPersonMade(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "OPEN", "Brindlemarsh roster", "Notes on the roster.")
+	apitest.CreateTestProject(t, rig.Handler, "VAULT")
+	apitest.SeedExec(t, rig.Database, "alice, a full member",
+		`insert into people (email, member_kind) values ('alice', 'full') on conflict (email) do update set member_kind = excluded.member_kind`)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
+	const vaultSession, openSession = "ses_a1a1a1a1a1a1", "ses_b2b2b2b2b2b2"
+	machine := testserver.NewBrokerCaller(t)
+	ofVault := listingAgent(t, rig, machine, vaultSession, "OPEN", "VAULT")
+	ofOpen := listingAgent(t, rig, machine, openSession, "OPEN")
+
+	const overEvery = "brindlemarsh"
+	own, _ := searchPageAs(t, rig, ofOpen, "/api/v1/search?q=copperfrond")
+	naming, _ := searchPageAs(t, rig, ofVault, "/api/v1/search?q=fernhollow&project=OPEN")
+	others, hits := searchPageAs(t, rig, ofVault, "/api/v1/search?q="+overEvery)
+	for id, session := range map[string]string{own: openSession, naming: vaultSession, others: vaultSession} {
+		record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
+		if record.CallerKind != accesslog.KindBrokerToken || record.CallerID != "alice" || record.ActingSession != session {
+			t.Fatalf("the search %s is stored under %s %q with the session %q, want broker-token alice and %s",
+				record.Words, record.CallerKind, record.CallerID, record.ActingSession, session)
+		}
+	}
+	atSignIn := func(method, target string, body any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, method, target, body, "alice")
+	}
+	requireNoSession := func(t *testing.T, what, body string) {
+		t.Helper()
+		for _, held := range []string{vaultSession, openSession, "acting_session"} {
+			if strings.Contains(body, held) {
+				t.Errorf("%s holds %q, want no record's session in it: %s", what, held, body)
+			}
+		}
+	}
+	now := time.Now().UTC()
+	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	newest := oneSearchRecord(t, rig.Database, "id = $1::uuid", others)
+	afterNewest := "&" + url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + others}}.Encode()
+	all := []string{own, naming, others}
+	for version, code := range map[string]apicode.Code{"/api/v1": apicode.InvalidQuery, "/api/v2": apicode.PositionInvalid} {
+		t.Run(version, func(t *testing.T) {
+			path := version + window
+			for name, reader := range map[string]struct {
+				send sendAs
+				want []string
+			}{
+				"the agent that lists OPEN":           {ofOpen, []string{own, naming}},
+				"the agent that lists OPEN and VAULT": {ofVault, all},
+				"alice at her sign-in":                {atSignIn, all},
+			} {
+				body := requireListedRecords(t, name, reader.send, path, reader.want)
+				requireNoSession(t, name+"'s list", body)
+				if !slices.Contains(reader.want, others) && (strings.Contains(body, overEvery) || strings.Contains(body, others)) {
+					t.Errorf("%s's list holds the words or the id of the other agent's search %s, which it must not list: %s", name, others, body)
+				}
+			}
+			requireOpenedHitRefused(t, "the read of the agent that lists OPEN after the other's search", ofOpen(http.MethodGet, path+afterNewest, nil), code)
+			readSearchRecords(t, rig.Handler, path+afterNewest, "alice")
+			opened := ofVault(http.MethodPost, version+"/search-records/"+others+"/opened-hits",
+				map[string]any{"kind": "issue", "id": issue.Key, "rank": rankOnPage(t, hits, "issue", issue.Key)})
+			if opened.Code != http.StatusCreated {
+				t.Fatalf("the agent's opened hit of its own search answered %d %s, want 201", opened.Code, opened.Body.String())
+			}
+			requireNoSession(t, "the answer to an opened hit", opened.Body.String())
+		})
+	}
+	apitest.AccessWrite(t, rig.Database, "make VAULT public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(context.Background(), tx, rig.Deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		requireListedRecords(t, "the agent that lists OPEN, once VAULT is public", ofOpen, version+window, all)
+		requireListedRecords(t, "the agent that lists OPEN and VAULT, once VAULT is public", ofVault, version+window, all)
+	}
+}
+
+// The session of a search of every project is the one its record names, or its caller where the
+// caller is a session, and a record that names none, as each record from before the column does, is
+// no listing credential's own. While alice sees every project she reads each of these records at
+// her sign-in, and so does her agent that lists every project. Her agent that lists OPEN reads only
+// what its own session searched, whatever credential of hers that session sent. Her personal token
+// that lists OPEN has no session, so it reads none. A service's token reads what its own session
+// searched, and nothing another session of the same service did. Once dan has a private project of
+// his own, neither alice nor the first agent sees every project: alice still reads each search made
+// under her name, with or without a session, and the agent only its own session's.
+func TestASearchOfEveryProjectIsAListingCredentialsOwnOnlyByItsSession(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	const dan = "dan@example.com"
+	apitest.CreateTestProject(t, rig.Handler, "OPEN", "VAULT", "DANS")
+	apitest.SeedExec(t, rig.Database, "alice and dan, full members",
+		`insert into people (email, member_kind) values ('alice', 'full'), ($1, 'full') on conflict (email) do update set member_kind = excluded.member_kind`, dan)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
+	const vaultSession, openSession, serviceSession, otherOfService = "ses_a1a1a1a1a1a1", "ses_b2b2b2b2b2b2", "ses_c3c3c3c3c3c3", "ses_d4d4d4d4d4d4"
+	apitest.SeedExec(t, rig.Database, "the sessions' projects filled", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, rig.Database, "both agents' sessions acted in OPEN",
+		`insert into session_projects (session_id, project_key) values ($1, 'OPEN'), ($2, 'OPEN')`, vaultSession, openSession)
+	service := core.ServiceLoginPrefixForTest + apitest.BrokerTestService
+	records := []struct {
+		what   string
+		record apitest.SeededSearchRecord
+	}{
+		{"alice's at a browser", apitest.SeededSearchRecord{CallerID: "alice"}},
+		{"a personal token's, no session stored", apitest.SeededSearchRecord{CallerKind: "token", CallerID: "alice"}},
+		{"a broker token's, no session stored", apitest.SeededSearchRecord{CallerKind: "broker-token", CallerID: "alice"}},
+		{"the first agent's session's", apitest.SeededSearchRecord{CallerKind: "session", CallerID: vaultSession}},
+		{"the first agent's broker token's", apitest.SeededSearchRecord{CallerKind: "broker-token", CallerID: "alice", ActingSession: vaultSession}},
+		{"the second agent's session's", apitest.SeededSearchRecord{CallerKind: "session", CallerID: openSession}},
+		{"the second agent's broker token's", apitest.SeededSearchRecord{CallerKind: "broker-token", CallerID: "alice", ActingSession: openSession}},
+		{"the second agent's personal token's", apitest.SeededSearchRecord{CallerKind: "token", CallerID: "alice", ActingSession: openSession}},
+		{"the service's", apitest.SeededSearchRecord{CallerKind: "broker-token", CallerID: service, ActingSession: serviceSession}},
+		{"another session of the service's", apitest.SeededSearchRecord{CallerKind: "broker-token", CallerID: service, ActingSession: otherOfService}},
+	}
+	seeded := make([]apitest.SeededSearchRecord, len(records))
+	for index, row := range records {
+		seeded[index] = row.record
+		seeded[index].Words = row.what
+	}
+	ids := apitest.SeedSearchRecords(t, rig.Database, seeded...)
+	idsOf := func(places ...int) []string {
+		want := make([]string, len(places))
+		for index, place := range places {
+			want[index] = ids[place]
+		}
+		return want
+	}
+
+	machine := testserver.NewBrokerCaller(t)
+	ofVault := listingAgent(t, rig, machine, vaultSession, "OPEN", "VAULT")
+	ofOpen := listingAgent(t, rig, machine, openSession, "OPEN")
+	ofService := apitest.ServiceOnlyToken(machine.Jkt)
+	ofService.Session, ofService.Projects = serviceSession, []string{"OPEN"}
+	rig.Broker.Says("a-token-of-the-service", ofService)
+	personal := apitest.MintListingToken(t, rig.Handler, "alice", "lists OPEN", []string{"OPEN"})
+	throughPersonal := func(method, target string, _ any) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, target, nil)
+		request.Header.Set("Authorization", "Bearer "+personal)
+		return apitest.ServeSearch(rig.Handler, request)
+	}
+	atSignIn := func(method, target string, body any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, method, target, body, "alice")
+	}
+	now := time.Now().UTC()
+	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	requireEach := func(when string, ofAlice, ofFirst []string) {
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			t.Run(version+", "+when, func(t *testing.T) {
+				requireListedRecords(t, "alice at her sign-in", atSignIn, version+window, ofAlice)
+				requireListedRecords(t, "her agent that lists OPEN and VAULT", ofVault, version+window, ofFirst)
+				requireListedRecords(t, "her agent that lists OPEN", ofOpen, version+window, idsOf(5, 6, 7))
+				requireListedRecords(t, "her personal token that lists OPEN", throughPersonal, version+window, nil)
+				requireListedRecords(t, "the service's token that lists OPEN", holderOf(t, rig, machine, "a-token-of-the-service"), version+window, idsOf(8))
+			})
+		}
+	}
+	requireEach("while alice sees every project", ids, ids)
+	apitest.AccessWrite(t, rig.Database, "give DANS to dan and make it private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: dan}
+		if _, _, err := access.SetOwner(context.Background(), tx, rig.Deps.Events, "DANS", dan, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(context.Background(), tx, rig.Deps.Events, "DANS", model.ProjectPrivate, by)
+		return err
+	})
+	requireEach("while dan's project is hidden from alice", idsOf(0, 1, 2, 4, 6, 7), idsOf(3, 4))
+}
+
+func listingAgent(t *testing.T, rig *testserver.BrokerTokenRig, machine *testserver.BrokerCaller, session string, projects ...string) sendAs {
+	t.Helper()
+	answer := apitest.PersonScopedTokenAnswer(machine.Jkt)
+	answer.Session, answer.Projects = session, projects
+	rig.Broker.Says("a-token-of-"+session, answer)
+	return holderOf(t, rig, machine, "a-token-of-"+session)
+}
+
+func requireListedRecords(t *testing.T, what string, send sendAs, path string, want []string) string {
+	t.Helper()
+	response := send(http.MethodGet, path, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: GET %s answered %d %s, want 200", what, path, response.Code, response.Body.String())
+	}
+	body := response.Body.String()
+	answer := apitest.DecodeBody[searchRecordsAnswer](t, response)
+	wordsOf := map[string]string{}
+	for _, item := range answer.Items {
+		wordsOf[item.ID] = item.Words
+	}
+	for _, id := range want {
+		if _, listed := wordsOf[id]; !listed {
+			t.Errorf("%s: the list leaves out the record %s, want it listed", what, id)
+		}
+		delete(wordsOf, id)
+	}
+	for id, words := range wordsOf {
+		t.Errorf("%s: the list holds the record %s of the search %q, want it left out", what, id, words)
+	}
+	if answer.Total == nil || *answer.Total != len(want) {
+		t.Errorf("%s: the list's total is %s, want %d", what, searchRecordsTotal(answer), len(want))
+	}
+	return body
 }
 
 // A direct key read is recorded with the projects its key can name counted beside those the search
@@ -782,10 +1028,10 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 		apitest.DispatchRequest(t, handler, http.MethodGet, afterNewest, nil, erin), apicode.PositionInvalid)
 }
 
-// A person's session and personal token read that person's records, and either can see fewer
-// projects than the person: alice searches OPEN21 at a browser and finds OPEN2-1, an issue of her
-// private project, so the record is listed to her and to her session that lists OPEN2, and to no
-// credential of hers that does not list it.
+// A person's session and personal token can see fewer projects than the person: alice searches
+// OPEN21 at a browser and finds OPEN2-1, an issue of her private project, so the record is listed
+// to her, and to her session and her token that list OPEN2, which see every project, and to no
+// credential of hers that does not list it. Neither the session nor the token made the search.
 func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProjects(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)

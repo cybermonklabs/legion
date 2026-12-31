@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Search records leave out what another agent of the same person searched over all projects while a
+  project is private. For a credential that lists projects, `GET /api/v1/search-records` and
+  `GET /api/v2/search-records` list a search that names no project filter as its own only where its
+  own session made it. Before, an agent whose credential lists one project read such a search of
+  another agent of its person, with its words, though it ran over private projects that the first
+  agent's credential does not list. Each new record holds the session that searched; a record from
+  before this release holds none, so no such credential reads it as its own. A person at their own
+  sign-in still reads what they and their agents searched, a credential that sees every project
+  still reads every record, and while every project is public, nothing changes.
+time: 2026-12-31T03:46:17Z
+custom:
+  Issue: INFRA-7181
