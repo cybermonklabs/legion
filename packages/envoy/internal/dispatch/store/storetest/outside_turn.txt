@@ -2,16 +2,6 @@ cmd/dispatch-seed.(*seedRun).inTransaction
 cmd/dispatch-seed.storeQuestion
 cmd/dispatch.giveProject
 going/eval.WriteSeed
-internal/dispatch/api.(*server).appendTestEvent
-internal/dispatch/api.(*server).dismissInboxThreads
-internal/dispatch/api.(*server).joinExistingOutage
-internal/dispatch/api.(*server).markInboxReadThreads
-internal/dispatch/api.(*server).putThreadRead
-internal/dispatch/api.(*server).reportUnsubscribeRequest
-internal/dispatch/api.(*server).writeMarksIn
-internal/dispatch/api.(*server).writeProjectAccess
-internal/dispatch/api/core.(*Server).UnsubscribeSession
-internal/dispatch/api/core.(*Server).recordUnsubscribeRequest
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
