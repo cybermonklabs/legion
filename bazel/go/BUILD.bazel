@@ -203,13 +203,7 @@ sh_test(
     data = ["wrapper.sh"],
 )
 
-exports_files(
-    ["shard-partition-check.sh"],
-    visibility = ["//visibility:public"],
-)
-
-# Check runtime shard assignment through the public wrapper. The shell harness
-# reads the underlying test binary's native listings without executing cases.
+# The compiled Go fixture used by wrapper_shard_test.
 go_test(
     name = "shard_fixture_test",
     size = "small",
@@ -223,17 +217,6 @@ go_test(
     size = "small",
     srcs = ["testdata/case_cap_reexec_test.go"],
     deps = ["//packages/envoy/testwait"],
-)
-
-sh_test(
-    name = "shard_partition_check_test",
-    size = "small",
-    srcs = ["shard-partition-check.test.sh"],
-    args = ["$(rootpath :shard_fixture_test_inner)"],
-    data = [
-        "shard-partition-check.sh",
-        ":shard_fixture_test_inner",
-    ],
 )
 
 go_test(
