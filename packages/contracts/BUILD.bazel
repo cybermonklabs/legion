@@ -79,6 +79,7 @@ bun_test(
         "scripts/openapi-files.ts",
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
+        "//packages/envoy/internal/contracts:reads_contracts",
         "//packages/envoy/internal/dispatch/model:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",

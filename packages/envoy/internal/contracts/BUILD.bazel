@@ -134,6 +134,7 @@ filegroup(
     name = "reads_contracts",
     srcs = [
         "dispatch_frame_generated.go",
+        "dispatch_issue_status.go",
         "generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
