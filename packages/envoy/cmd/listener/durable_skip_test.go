@@ -1,17 +1,15 @@
 package main
 
 import (
-	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestSubjectIndexAcksADurableMessageNoSessionNeedsBeforeDecodingIt(t *testing.T) {
@@ -74,42 +72,49 @@ func TestSubjectIndexAcksADurableMessageNoSessionNeedsBeforeDecodingIt(t *testin
 func TestTheDurableAcknowledgesARecordOnEveryLaneOfTheListenersOwnUndecoded(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
-	const sessionID, wildcard = "ses_every_envoy_lane", "notifications.envoy.>"
-	row, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: harness.config.machineID, Topics: []string{wildcard}, UpdatedAt: time.Now().UnixMilli()})
-	if err != nil {
-		t.Fatalf("encode the row: %v", err)
-	}
-	interests, err := harness.client.JS().KeyValue(bus.InterestBucket)
-	if err != nil {
-		t.Fatalf("open the interest bucket: %v", err)
-	}
-	if _, err := interests.Put(sessionID, row); err != nil {
-		t.Fatalf("store the row following %s: %v", wildcard, err)
-	}
-	waitFor(t, "the registry's copy to hold the stored row", func() bool {
-		cached, ok := harness.registry.Cached(sessionID)
-		return ok && slices.Contains(cached.Topics, wildcard)
-	})
-	decoded := func() int { return strings.Count(harness.logs.String(), "listener decode failed") }
-	undecodable := []byte("not an envelope")
+	const sessionID = "ses_every_envoy_lane"
+	putWakeFollower(t, harness, sessionID, "notifications.envoy.>", false)
 	lanes := bus.ListenerOwnLanes()
 	if len(lanes) == 0 {
 		t.Fatal("the listener owns no lane of the stream; this row has nothing to acknowledge")
 	}
-
+	subjects := []string{contracts.GithubRateSubject(contracts.GithubRateScopeNone, "legion-daemon", "")}
 	for _, lane := range lanes {
-		harness.handler(&natsgo.Msg{Subject: lane + sessionID, Data: undecodable})
+		subjects = append(subjects, lane+sessionID)
 	}
-	rate := contracts.GithubRateSubject(contracts.GithubRateScopeNone, "legion-daemon", "")
-	harness.handler(&natsgo.Msg{Subject: rate, Data: undecodable})
-	if got := decoded(); got != 0 {
-		t.Fatalf("%d records on non-session lanes were decoded:\n%s", got, harness.logs.String())
+	requireAcknowledgedUndecoded(t, harness, subjects...)
+	harness.handler(&natsgo.Msg{Subject: "notifications.envoy.another", Data: []byte("not an envelope")})
+	if got := decodeFailures(harness); got != 1 {
+		t.Fatalf("a subject the row matches was decoded %d times, want once: the row never reached the decode path", got)
+	}
+}
+
+func decodeFailures(harness listenerDeliveryHarness) int {
+	return strings.Count(harness.logs.String(), "listener decode failed")
+}
+
+func requireAcknowledgedUndecoded(t *testing.T, harness listenerDeliveryHarness, subjects ...string) {
+	t.Helper()
+	const consumer = "listener-undecoded-records"
+	acks := watchHarnessAcks(t)
+	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler, nil)
+	if err != nil {
+		t.Fatalf("start the durable: %v", err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	for _, subject := range subjects {
+		stored, err := harness.client.JS().Publish(subject, []byte("not an envelope"), natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("store a record on %s: %v", subject, err)
+		}
+		if answer := acks.answer(t, consumer, stored.Sequence, 1); !answer.acknowledged() {
+			t.Errorf("the durable answered %s to the record on %s, want an acknowledgement", answer, subject)
+		}
+	}
+	if got := decodeFailures(harness); got != 0 {
+		t.Errorf("%d records that no session takes were decoded:\n%s", got, harness.logs.String())
 	}
 	if got := counterValue(t, metricsBody(t, harness), deliveredSeries("skipped")); got > 0 {
-		t.Fatalf("%d records on non-session lanes were counted as skipped deliveries, want none", got)
-	}
-	harness.handler(&natsgo.Msg{Subject: "notifications.envoy.another", Data: undecodable})
-	if got := decoded(); got != 1 {
-		t.Fatalf("a subject the row matches was decoded %d times, want once: the row never reached the decode path", got)
+		t.Errorf("%d records that no session takes were counted as skipped deliveries, want none", got)
 	}
 }

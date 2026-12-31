@@ -620,7 +620,7 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no filter
 // built from the stream's subjects does (StreamSubjects), and the listener's durable, whose filter
 // takes every subject the stream stores, acknowledges a record under it undelivered
-// (cmd/listener's durableNeedsDelivery). A reader of one of its notice families reads that family
+// (cmd/listener's jetStreamDeliveryHandler). A reader of one of its notice families reads that family
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
