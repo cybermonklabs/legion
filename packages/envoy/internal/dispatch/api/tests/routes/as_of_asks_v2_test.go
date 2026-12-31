@@ -529,7 +529,8 @@ func TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2(t *testing.T) {
 }
 
 // TestAPrivateProjectsAsksStayHiddenAtACutOnV2: a person whom a private project does not list sees
-// none of its asks at a past time when they could read them.
+// none of its asks at a past time when they could read them, and no count of a list holds one. The
+// present read hides them too.
 func TestAPrivateProjectsAsksStayHiddenAtACutOnV2(t *testing.T) {
 	t.Parallel()
 	w := newPastAsks(t, "ASVP")
@@ -542,13 +543,23 @@ func TestAPrivateProjectsAsksStayHiddenAtACutOnV2(t *testing.T) {
 		"/api/v2/asks?sort=created_at&author_session=" + apitest.SessionActor()["id"].(string): http.StatusOK,
 	} {
 		for login, sees := range map[string]bool{"alice": true, "bob": false} {
-			answer := apitest.DispatchRequest(t, w.Handler, http.MethodGet, testserver.WithAsOf(t, target, w.cut), nil, login)
 			want := http.StatusOK
 			if !sees {
 				want = hidden
 			}
-			if shows := strings.Contains(answer.Body.String(), w.edited); answer.Code != want || shows != sees && !(login == "bob" && want == http.StatusNotFound) {
-				t.Errorf("GET %s at the cut as %s answers %d %s, want %d and the ask shown: %t", target, login, answer.Code, answer.Body.String(), want, sees)
+			for when, read := range map[string]string{"at the cut": testserver.WithAsOf(t, target, w.cut), "at the present": target} {
+				answer := apitest.DispatchRequest(t, w.Handler, http.MethodGet, read, nil, login)
+				if shows := strings.Contains(answer.Body.String(), w.edited); answer.Code != want || shows != sees && !(login == "bob" && want == http.StatusNotFound) {
+					t.Errorf("GET %s %s as %s answers %d %s, want %d and the ask shown: %t", target, when, login, answer.Code, answer.Body.String(), want, sees)
+				}
+				if sees || answer.Code != http.StatusOK {
+					continue
+				}
+				page := apitest.DecodeBody[askroutes.AskListV2](t, answer)
+				if len(page.Items) != 0 || page.Total != 0 || page.Count != 0 || page.WaitingOnHuman != 0 || page.WaitingOnAgent != 0 {
+					t.Errorf("GET %s %s as %s holds %d asks, total %d, count %d, waiting_on_human %d, waiting_on_agent %d, want none and 0 of each",
+						target, when, login, len(page.Items), page.Total, page.Count, page.WaitingOnHuman, page.WaitingOnAgent)
+				}
 			}
 		}
 	}
