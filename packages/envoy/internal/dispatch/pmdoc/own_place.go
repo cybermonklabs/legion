@@ -202,7 +202,7 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.B
 // the first of all.
 // Where no marked text contains the quote, the runs of marked text that the named block holds or shares are the place
 // together, or all marked text of the document where that block holds none. The row has no place then where the named block
-// holds the quote without the mark.
+// holds the quote without the mark, or the words of a place in several textblocks, which the row keeps its block for.
 // Marked text outside a place that is not Undecided is a copy where it is the quote, letter by letter. All the other is Beside
 // the place.
 // Where two blocks have the named id and both hold marked text, the row names none.
@@ -353,14 +353,24 @@ func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart,
 		}
 	}
 	if len(quoted) == 0 {
+		place, err := f.together(runs, parts)
+		if err != nil {
+			return OwnPlace{}, false, err
+		}
 		if len(marked) == 0 {
+			reads := []string{row.Quote}
+			if parts[0].block != parts[len(parts)-1].block {
+				reads = append(reads, place.Quote)
+			}
 			for _, block := range blocks {
-				if left, err := f.text.EachPlainIn(row.Quote, block.Content); err != nil || len(left) > 0 {
-					return OwnPlace{}, false, err
+				for _, quote := range reads {
+					if left, err := f.text.EachPlainIn(quote, block.Content); err != nil || len(left) > 0 {
+						return OwnPlace{}, false, err
+					}
 				}
 			}
 		}
-		return together(parts)
+		return place, true, nil
 	}
 	first := quoted[max(slices.IndexFunc(quoted, func(place quotedPlace) bool { return place.exact }), 0)]
 	place := OwnPlace{Range: first.Range, Quote: row.Quote, Attrs: first.attrs}
@@ -792,6 +802,12 @@ var (
 	openingSigns = []*unicode.RangeTable{unicode.Ps, unicode.Quotation_Mark}
 	closingSigns = []*unicode.RangeTable{unicode.Pe, unicode.Quotation_Mark, unicode.Terminal_Punctuation, {R16: []unicode.Range16{{Lo: '…', Hi: '…', Stride: 1}}}}
 )
+
+// EndsBetweenWordsAs reports whether at, in this document, begins and ends between two words wherever like does in the document
+// of other. Both finders have searched their document.
+func (f *QuoteFinder) EndsBetweenWordsAs(at Range, other *QuoteFinder, like Range) bool {
+	return (f.wordEnds(at.From, -1) || !other.wordEnds(like.From, -1)) && (f.wordEnds(at.To, 1) || !other.wordEnds(like.To, 1))
+}
 
 func (f *QuoteFinder) wordEnds(position, step int) bool {
 	units, signs := f.text.units16(), openingSigns

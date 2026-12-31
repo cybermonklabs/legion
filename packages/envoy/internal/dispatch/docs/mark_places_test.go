@@ -45,6 +45,7 @@ var (
 	placesOpenComment = placesKind{name: "an open comment", row: "comment", mark: MarkComment}
 	placesOpenAsk     = placesKind{name: "an open ask", row: "ask", mark: MarkAsk}
 	placesSuggestion  = placesKind{name: "an open suggestion", row: "suggestion", mark: MarkSuggestion}
+	placesInsertion   = placesKind{name: "an open insertion", row: "suggestion", mark: MarkSuggestion}
 	placesResolved    = placesKind{name: "a resolved comment", row: "comment", mark: MarkComment,
 		close: `update comments set resolved = true, resolved_by = '{"kind":"user","id":"alice"}', resolved_at = now() where id = $1`}
 	placesAnswered = placesKind{name: "an answered ask", row: "ask", mark: MarkAsk,

@@ -3,6 +3,7 @@ package docs
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +223,102 @@ func TestAnUploadThatChangesAWordTypedAgainKeepsAnAnchorOnItsOtherWord(t *testin
 	}
 }
 
+func TestAnUploadLeavesNoSuggestionOnAPartOfALongerWord(t *testing.T) {
+	t.Parallel()
+	for _, kind := range append(slices.Clone(placesOpen), placesInsertion) {
+		for _, row := range []struct{ name, live, upload, marked, suggested string }{
+			{"letters behind the word", "you [can] go", "you cannot go", "you [can]not go", ""},
+			{"letters before the word", "it is [able] to", "it is unable to", "it is un[able] to", ""},
+			{"letters behind the last of two words", "a [blue sky] now", "a blue skyline now", "a [blue sky]line now", ""},
+			{"a sign behind the word", "you [can] go", "you can, go", "you [can], go", "you [can], go"},
+			{"signs around the word", "you [can] go", "you (can) go", "you ([can]) go", "you ([can]) go"},
+			{"a mark inside a word", "the b[lo]w now", "the b[lo]wn now", "the b[lo]wn now", "the b[lo]wn now"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				want := row.marked
+				if kind.mark == MarkSuggestion {
+					want = row.suggested
+				}
+				requireUploadMarks(t, kind, row.live, row.live, row.upload, want)
+			})
+		}
+	}
+}
+
+func TestAnUploadLeavesNoSuggestionOnItsOldWordsBesideTheAddedOnes(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, live, upload, marked, suggested string }{
+			{"the added word moved before them", "a [blue sky now]", "now a blue sky", "now a [blue sky]", ""},
+			{"the added word gone", "a [blue sky now]", "that blue sky", "that [blue sky]", "that [blue sky]"},
+			{"the added word stood there before", "now a [blue sky now]", "now that blue sky", "now that [blue sky]", "now that [blue sky]"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				want := row.marked
+				if kind.mark == MarkSuggestion {
+					want = row.suggested
+				}
+				requireUploadMarks(t, kind, strings.Replace(row.live, "sky now]", "sky]", 1), row.live, row.upload, want)
+			})
+		}
+	}
+}
+
+func TestAnUploadLeavesPastedWordsOfOneBlockUnmarked(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			requireUploadMarks(t, kind, "the [green sky]|own:[green big sky today]", "the [green] big [sky]|own:[green big sky today]",
+				"the green big sky|green big sky today", "the [green] big [sky]|[green big sky today]")
+		})
+	}
+}
+
+func TestAnAnchorInPiecesWhoseBlockReadsThemIsAnOrphanAtTheFirstSettlement(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			document := newPlacesDocument(t, kind, true)
+			document.settles("own:a [redfox] and red fox|tail:tail")
+			document.peerWrites("own:a and red fox|red:[red]|separator:[fox]|tail:tail")
+			for settlement := 1; settlement <= 2; settlement++ {
+				settleCurrentGeneration(t, document.service, document.artifactID)
+				if got := document.reads(); got.marked != "a and red fox|red|fox|tail" || !got.orphaned || got.quote != "redfox" {
+					t.Errorf("settlement %d leaves %q, orphaned %t, with the quote %q; want no mark, an orphan and %q", settlement, got.marked, got.orphaned, got.quote, "redfox")
+				}
+			}
+		})
+	}
+}
+
+func requireUploadMarks(t *testing.T, kind placesKind, settled, live, upload, want string) {
+	t.Helper()
+	document := newPlacesDocument(t, kind, true)
+	if kind.name == placesInsertion.name {
+		document.mark.Attrs = testInsertMarkAttrs(placesMarkID, "user:alice")
+	}
+	first := "own:"
+	if strings.Contains(settled, "|own:") {
+		first = "red:"
+	}
+	document.settles(first + settled + "|tail:tail")
+	if live != settled {
+		document.peerWrites(first + live + "|tail:tail")
+	}
+	document.uploads(strings.NewReplacer("[", "", "]", "").Replace(upload) + "|tail")
+	orphaned := want == ""
+	if orphaned {
+		want = upload
+	}
+	if got := document.reads(); got.marked != want+"|tail" || got.orphaned != orphaned {
+		t.Errorf("after the upload the text reads %q, orphaned %t; want %q, %t", got.marked, got.orphaned, want+"|tail", orphaned)
+	}
+}
+
 func withoutLinks(tree *pmdoc.Node) *pmdoc.Node {
 	for _, block := range tree.Children {
 		block.Children = []*pmdoc.Node{{Type: "text", Text: blockTextOf(block)}}
@@ -281,10 +378,10 @@ func TestAnOldBlockWithItsOwnUploadedBlockRefusesFromThreeQuartersOfTheWords(t *
 		return "Start.\n\n" + own + "\n\nBeside it.\n\nKept.\n\n" + rival + "\n\nEnd.\n"
 	}
 	next := func(rival string) string {
-		return "Start.\n\n" + uploadedOwn + "\n\nAnother text.\n\nKept.\n\n" + rival + "End.\n"
+		return "Start.\n\n" + uploadedOwn + "\n\nAnother text.\n\nA new one.\n\nKept.\n\n" + rival + "End.\n"
 	}
 	want := func(place, rival string) string {
-		return "Start. | " + place + " | Another text. | Kept. | " + rival + "End."
+		return "Start. | " + place + " | Another text. | A new one. | Kept. | " + rival + "End."
 	}
 	for _, row := range []struct{ name, live, uploaded, want string }{
 		{"8 of 12 words shared, changed in its own place", live(eight), next(eightNow + "\n\n"), want(drawnOwn, eightNow+" | ")},

@@ -38,9 +38,10 @@ type uploadPlace struct {
 
 type uploadPart struct {
 	pmdoc.PlacePart
-	kind   uploadPartKind
-	whole  int
-	needed bool
+	kind     uploadPartKind
+	whole    int
+	suggests bool
+	needed   bool
 }
 
 type uploadPartKind uint8
@@ -62,21 +63,30 @@ func uploadPartsOf(place pmdoc.OwnPlace, quote string) []uploadPart {
 	next := 0
 	for _, whole := range wholes {
 		at := len(parts)
-		parts = append(parts, uploadPart{PlacePart: whole, kind: placePart, needed: suggests && whole.Range.From < place.First.To})
+		parts = append(parts, uploadPart{PlacePart: whole, kind: placePart, suggests: suggests, needed: suggests && whole.Range.From < place.First.To})
 		for ; next < len(place.Pieces) && place.Pieces[next].Range.From < whole.Range.To; next++ {
 			if piece := place.Pieces[next]; piece.Range != whole.Range && liesIn(piece.Range, whole.Range) && (!suggests || len(place.Pieces) > 1) {
-				parts = append(parts, uploadPart{PlacePart: piece, kind: placePiece, whole: at, needed: suggests && liesIn(piece.Range, place.First)})
+				parts = append(parts, uploadPart{PlacePart: piece, kind: placePiece, whole: at, suggests: suggests, needed: suggests && liesIn(piece.Range, place.First)})
 				parts[at].needed = false
-				if !strings.Contains(quote, whole.Quote) {
-					parts[at].Marked = append(parts[at].Marked, piece.Range)
-				}
+				parts[at].Marked = append(parts[at].Marked, piece.Range)
 			}
+		}
+		if strings.Contains(quote, whole.Quote) && (quote != place.Quote || !leavesOutWords(whole.Quote, parts[at+1:])) {
+			parts[at].Marked = nil
 		}
 	}
 	for _, part := range place.Beside {
-		parts = append(parts, uploadPart{PlacePart: part, kind: partBeside})
+		parts = append(parts, uploadPart{PlacePart: part, kind: partBeside, suggests: suggests})
 	}
 	return parts
+}
+
+func leavesOutWords(whole string, pieces []uploadPart) bool {
+	var marked strings.Builder
+	for _, piece := range pieces {
+		marked.WriteString(piece.Quote)
+	}
+	return strings.Join(strings.Fields(whole), "") != strings.Join(strings.Fields(marked.String()), "")
 }
 
 func (u uploadAnchors) choose(rows []anchoredMark) (map[pmdoc.MarkRef]uploadPlace, error) {
@@ -99,7 +109,7 @@ func (u uploadAnchors) choose(rows []anchoredMark) (map[pmdoc.MarkRef]uploadPlac
 			}
 			inserted := uploadPlace{attrs: attrs}
 			for _, piece := range pieces {
-				inserted.parts = append(inserted.parts, uploadPart{PlacePart: piece})
+				inserted.parts = append(inserted.parts, uploadPart{PlacePart: piece, suggests: true})
 			}
 			chosen[ref] = inserted
 			continue
@@ -167,7 +177,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.MarkRef]uplo
 				if quote != part.Quote {
 					part.Marked = nil
 				}
-				places, err := u.placesOf(blocks[at[ref]+index], spans, order, part.PlacePart, quote, func(block *pmdoc.Node) (pmdoc.BlockSpan, bool) {
+				places, err := u.placesOf(blocks[at[ref]+index], spans, order, part, quote, func(block *pmdoc.Node) (pmdoc.BlockSpan, bool) {
 					if alike == nil {
 						alike = newAlikeBlocks(u)
 					}
@@ -279,7 +289,7 @@ func (u uploadAnchors) clipToMarkedTextblocks(standing map[pmdoc.MarkRef][]stand
 }
 
 func (u uploadAnchors) placesOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pmdoc.BlockSpan, order map[*pmdoc.Node]int,
-	found pmdoc.PlacePart, quote string, changedOrNone func(*pmdoc.Node) (pmdoc.BlockSpan, bool),
+	found uploadPart, quote string, changedOrNone func(*pmdoc.Node) (pmdoc.BlockSpan, bool),
 ) ([]pmdoc.Range, error) {
 	if len(lies) == 0 || quote == "" {
 		return nil, nil
@@ -326,7 +336,7 @@ func (u uploadAnchors) placesOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pm
 	}
 	lay := pmdoc.Range{From: lies[0].Content.From, To: lies[last].Content.To}
 	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[last].Content.To}
-	certain, err := u.quoteStandsForTheMark(found, quote, lay, stand)
+	certain, err := u.quoteStandsForTheMark(found.PlacePart, quote, lay, stand)
 	if err != nil || !certain {
 		return nil, err
 	}
@@ -337,10 +347,40 @@ func (u uploadAnchors) placesOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pm
 	if last > 0 && (uploaded.From >= standing[0].Content.To || uploaded.To <= standing[last].Content.From) {
 		return nil, nil
 	}
+	if found.suggests && (!u.uploaded.EndsBetweenWordsAs(uploaded, u.liveQuotes, found.Range) || addedWordsMoved(found.Quote, quote, lies, standing)) {
+		return nil, nil
+	}
 	if found.Marked != nil {
 		return u.liveQuotes.SameWords(found.Range, found.Marked, u.uploaded, uploaded)
 	}
 	return []pmdoc.Range{uploaded}, nil
+}
+
+func addedWordsMoved(marked, quote string, live, uploaded []pmdoc.BlockSpan) bool {
+	known := map[string]int32{}
+	times := func(texts ...string) map[int32]int {
+		held := map[int32]int{}
+		for _, text := range texts {
+			for _, word := range pmdoc.WordsOf(text, known) {
+				held[word]++
+			}
+		}
+		return held
+	}
+	textsOf := func(blocks []pmdoc.BlockSpan) []string {
+		texts := make([]string, len(blocks))
+		for index, block := range blocks {
+			texts[index] = pmdoc.QuotableText(block.Node)
+		}
+		return texts
+	}
+	now, was, before, after := times(marked), times(quote), times(textsOf(live)...), times(textsOf(uploaded)...)
+	for word, held := range now {
+		if held > was[word] && after[word]-was[word] > before[word]-held {
+			return true
+		}
+	}
+	return false
 }
 
 func (u uploadAnchors) quoteStandsForTheMark(found pmdoc.PlacePart, quote string, lay, stand pmdoc.Range) (bool, error) {
