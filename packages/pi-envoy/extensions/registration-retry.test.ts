@@ -129,6 +129,7 @@ async function withOutageHost<T>(
       return answer;
     }
     if (answer === "accept") {
+      failedAttempts.delete(registration.sessionID);
       sent.push({ atMs, sessionID: registration.sessionID, accepted: true });
       return responseWithRegistration(input, init, {});
     }
