@@ -1418,6 +1418,8 @@ test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbo
   await expectHandoffInPlace(page, before, field, "the thread box's field");
 });
 
+const AFTER_THE_HOLD_MS = 1_100;
+
 const ENDS_OF_A_QUESTION: Readonly<
   Record<string, { readonly options: boolean; readonly end: (item: Locator) => Promise<void> }>
 > = {
@@ -1459,7 +1461,7 @@ const ENDS_OF_A_QUESTION: Readonly<
 };
 
 for (const [way, { end, options }] of Object.entries(ENDS_OF_A_QUESTION)) {
-  // SLOW(>=2s): Open the new issue page and end two questions, each with its write and the reads after it.
+  // SLOW(>=2s): Open the new issue page and end two questions, each with its write and the reads after it, the second one after the hold on a second press.
   test(`${way} on the new issue page's Dashboard hands the focus to the question beside it, and after the last one to a control of the page`, async ({
     page,
   }) => {
@@ -1492,6 +1494,7 @@ for (const [way, { end, options }] of Object.entries(ENDS_OF_A_QUESTION)) {
     await expect
       .poll(() => focusIn("ol > li"), { message: "the other question has the focus" })
       .toBe(true);
+    await page.waitForTimeout(AFTER_THE_HOLD_MS);
     await end(items.first());
     await expect(items).toHaveCount(0);
     await expect
