@@ -1269,14 +1269,14 @@ export function isSessionMoveRoute(route: string): boolean {
   return decoded === SESSION_MOVE_API_PATH || decoded.startsWith(`${SESSION_MOVE_API_PATH}/`);
 }
 
-const API_ROUTE_REWRITTEN = /["<>^`{}]/;
+const API_ROUTE_REWRITTEN = /["<>^`{|}]/;
 
 export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1 or /api/v2. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1298,7 +1298,7 @@ function apiPathProblem(value: unknown): string | undefined {
   }
   const route = path.split("?", 1)[0] ?? "";
   if (API_ROUTE_REWRITTEN.test(route)) {
-    return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, { or }): percent-encode it.`;
+    return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, {, | or }): percent-encode it.`;
   }
   if (route.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
     return `path ${named} holds a . or .. segment: name the route itself.`;

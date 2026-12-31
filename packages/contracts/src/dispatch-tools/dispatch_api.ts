@@ -37,7 +37,7 @@ export function dispatch_api() {
       path: z
         .string({ min: 1 })
         .describe(
-          'Use a route under /api/v2 or /api/v1 and put the query after ?. For /api/v2/session-moves, use POST and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, { and }.'
+          'Use a route under /api/v2 or /api/v1 and put the query after ?. For /api/v2/session-moves, use POST and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, {, | and }.'
         ),
       method: z
         .enum(DISPATCH_API_METHODS)

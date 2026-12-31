@@ -229,6 +229,22 @@ const COMMENT_OWNER_RULE =
 const READ_COMMENT_RULE =
   "Use comment without issue, project, artifact, ref or message to read a conversation.";
 
+const GO_KEEPS_PATH = /^(?:[\w.~$&+,/:;=@!'()*[\]-]|%[0-9a-f]{2})*$/i;
+
+function servedAsSessionMove(path: string): boolean {
+  const route = path.split("?", 1)[0] ?? "";
+  if (/%(?![0-9a-f]{2})/i.test(route)) return false;
+  const decoded = (text: string) =>
+    text.replace(/%([0-9a-f]{2})/gi, (_, octet) => String.fromCharCode(Number.parseInt(octet, 16)));
+  const kept = GO_KEEPS_PATH.test(route);
+  const segments: string[] = [];
+  for (const segment of (kept ? route : decoded(route)).split("/")) {
+    if (segment === "..") segments.pop();
+    else if (segment !== "" && segment !== ".") segments.push(kept ? decoded(segment) : segment);
+  }
+  return segments.slice(0, 3).join("/") === "api/v2/session-moves";
+}
+
 describe("zodSchemaApi", () => {
   test("rejects fractional values when integers are required", () => {
     expect(schemaApi.number({ int: true }).safeParse(1.5).success).toBe(false);
@@ -830,13 +846,32 @@ describe("dispatchToolSpecs", () => {
       "/api/v2/%73ession-moves/assign?actor=other",
       "/api/v2//session-moves",
       "/api/v2//session-moves/consume",
-      "/api/v2%2F/session-moves",
+      "/api/v2/%2Fsession-moves",
+      "/api/v2/|/..%2Fsession-moves",
       "/api/v2/session-moves/%ff",
       "/api/v2/session-moves/consume%",
       "/api/v2/other/../session-moves",
     ]) {
       expect(schema.safeParse({ path: other, method: "POST" }).success, other).toBe(false);
     }
+    const printable = Array.from({ length: 94 }, (_, index) => String.fromCharCode(33 + index));
+    const sent: string[] = [];
+    for (const spelling of [
+      path,
+      `${path}/consume`,
+      "/api/v2//%73ession-moves/%61ssign",
+      "/api/v2/x/..%2Fsession-moves",
+      "/api/v2/x%2F..%2Fsession-moves%2Fconsume",
+    ]) {
+      for (let place = "/api/v2".length; place <= spelling.length; place++) {
+        for (const character of printable) {
+          const other = spelling.slice(0, place) + character + spelling.slice(place);
+          if (servedAsSessionMove(other) && schema.safeParse({ path: other, method: "POST" }).success)
+            sent.push(other);
+        }
+      }
+    }
+    expect(sent).toEqual([]);
   });
 
   test("dispatch_api takes a route under /api/v1 or /api/v2, a write method with a body, and refuses the rest by name", () => {
@@ -863,10 +898,10 @@ describe("dispatchToolSpecs", () => {
     expect(refusals({ path: "/api/v1/whoami", body: "{}" })).toEqual([
       "body goes only with method: a call that names no method is a GET, which sends no body.",
     ]);
-    for (const character of ['"', "<", ">", "^", "`", "{", "}"]) {
+    for (const character of ['"', "<", ">", "^", "`", "{", "|", "}"]) {
       const path = `/api/v1/issues/a${character}b`;
       expect(refusals({ path }), character).toEqual([
-        `path ${JSON.stringify(path)} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, { or }): percent-encode it.`,
+        `path ${JSON.stringify(path)} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, {, | or }): percent-encode it.`,
       ]);
       expect(schema.safeParse({ path: `/api/v1/issues?q=a${character}b` }).success, character).toBe(
         true
