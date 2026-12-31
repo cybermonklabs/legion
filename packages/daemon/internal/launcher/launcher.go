@@ -1612,8 +1612,6 @@ func (w *prefixWriter) Write(p []byte) (int, error) {
 			w.emit(rest[:cut], true)
 			start, scanned = start+cut, len(rest)-cut
 		default:
-			// When no line was emitted, rest already starts at the beginning of partial.
-			// A self-copy still makes the race detector visit the entire buffer.
 			if start > 0 {
 				w.partial = w.partial[:copy(w.partial, rest)]
 			}
