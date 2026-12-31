@@ -1,5 +1,4 @@
 import { STATUS_CODES } from "node:http";
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Page } from "@playwright/test";
 
 import { type HarLookup, harLookup, type LookedUp } from "./har-lookup";
@@ -78,7 +77,7 @@ function replayedAnswer(replay: Replay, request: LookedUp, held = false): Replay
     const batched = readsBatchedAnotherWay(har, method, url);
     if (batched !== undefined) return answered(batched);
   }
-  if (method === "GET" && url === `${replay.origin}/api/v2/dashboard-builds`) {
+  if (method === "GET" && url === `${replay.origin}/api/v1/dashboard/builds`) {
     return { kind: "build-poll" };
   }
   const found = harLookup(har, request);
@@ -90,12 +89,7 @@ function replayedAnswer(replay: Replay, request: LookedUp, held = false): Replay
 
 function buildPoll(entry: string): Fulfilment {
   return {
-    body: JSON.stringify({
-      items: [{ entry, serving: true }],
-      limit: 50,
-      offset: 0,
-      total: 1,
-    } satisfies PageOfDashboardBuildV2),
+    body: JSON.stringify({ live: [entry], serving: entry }),
     contentType: "application/json",
   };
 }
