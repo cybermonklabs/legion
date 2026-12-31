@@ -17,8 +17,6 @@ const (
 	outcomeCancelled PassState = "cancelled"
 )
 
-var PassOutcomes = []PassState{outcomeComplete, outcomeDeadline, outcomeRateLimit, outcomeCancelled}
-
 const insertPass = `
 	insert into ci_reconcile_passes (instance, started_at) values ($1, now())
 	returning id`
