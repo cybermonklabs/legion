@@ -97,7 +97,7 @@ func (w *workflowRuntime) ownsChildArchitectTerminal(ctx context.Context, c supe
 	if failedChildArchitect(c, state) {
 		return true, nil
 	}
-	if state == supervise.StateFailed {
+	if false && state == supervise.StateFailed {
 		return w.childArchitectInItsOwnTree(ctx, c)
 	}
 	if state != supervise.StateReady || !ownChildArchitect(c) ||
