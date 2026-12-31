@@ -1136,42 +1136,31 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // The entry is rebuilt on every pass, so a pass that reads a forged record after one that read the
 // writer's record clears, and never writes the earlier pass's record's fields. Its write is an
 // Update at the revision the pass read, never a create (write says why). Several processes
-// can run under one session id and refresh its claims at once, so once it has lost entryWriteLosses
-// writes (writeEntryAt's stop rule) to what may be the session's own other processes, it reads the
-// leader once more and succeeds where the session's own record already carries the change
-// (machineID, selfSubscribed, no port) and a registration time no earlier than this call's start
-// on this registry's clock: such a record was refreshed while the call ran, as a refresh that
-// landed would have left it. Any other record answers ErrWriteConflict, a record stamped before
-// the call among them, since nothing refreshed it. Writes that keep a record's time
-// (SetRepositoryGap) can make every write lose, and a claim stamped with that older time would
-// land already lapsed. A record another listener refreshed carries that listener's clock. Where
-// that clock runs behind this one by more than the time between this call's start and that
-// refresh, a record refreshed during the call reads as stamped before it and the call answers
-// ErrWriteConflict too, which the claim route answers 503 with Retry-After for its client to claim
-// again; where it runs ahead, a record refreshed just before the call can read as refreshed during
-// it, and the call succeeds with that record's time, which is still a registration of the session's
-// own. An empty machineID is refused with ErrEntryUnbound.
+// can run under one session id and refresh its claims at once, so a call that has lost
+// entryWriteLosses writes (writeEntryAt's stop rule) answers ErrWriteConflict, also where another
+// call has stored the same change by then: a claim is known by the time that its own refresh
+// stamped, and two claims of one time could each record its projects over the other's. The claim
+// route answers that 503 with Retry-After, and its client claims again. An empty machineID is
+// refused with ErrEntryUnbound.
 //
 // It answers prior, the record it decided on, as that read found it and so as it stood before this
 // write, and own true, where that record is the session's own writer's record naming its key (the
-// first case above): the record of the pass whose write landed, or the record the read after the
-// last lost write found already carrying the change. Any other record answers the zero entry and
-// false, and so does an error. A caller that needs a field of the session's own registration as it
-// stood before the refresh takes it from here rather than reading the record again: cmd/listener's
-// roleSetHandler takes the claimant's registered client instance id from it.
+// first case above). Any other record answers the zero entry and false, and so does an error. A
+// caller that needs a field of the session's own registration as it stood before the refresh takes it
+// from here rather than reading the record again: cmd/listener's roleSetHandler takes the claimant's
+// registered client instance id from it.
 //
 // It answers registration too, the registration the session's record carries once it returns
 // (ClaimRegistration): the machine the record names, the admission token the record kept, none for
 // a record written bare, and the registration time (SessionEntry.UpdatedAt, Unix milliseconds) the
 // pass whose write landed stamped, later than the one it found on the session's own record, so that
-// two claims of one millisecond leave two registrations, or, where every write was lost, those the record the last read
-// found already carrying the change carries; and the zero registration with an error.
+// two claims of one millisecond leave two registrations; and the zero registration with an error.
 // cmd/listener's roleSetHandler stamps the claim it writes next at that time
 // (store.RoleClaimRequest.RegisteredAt says why) and fences the claim's credential and scope writes
 // to the registration (ClaimCredentialWithin, KnownSessions.RecordClaimScopeWithin).
 //
-// Each of checks judges the record that a pass reads before the pass writes over it, and the one
-// that the last read finds. The refusal of one is the error, with nothing written.
+// Each of checks judges the record that a pass reads before the pass writes over it. The refusal of
+// one is the error, with nothing written.
 func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, checks ...EntryCheck) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
 	return r.putClearingGap(ctx, sessionID, machineID, false, selfSubscribed, checks)
 }
@@ -1179,8 +1168,7 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 // PutClearingGapKeepingMachine is PutClearingGap for a listener that relays no session
 // (cmd/listener's ENVOY_NO_SESSION_CONSUMER_GRANT), but for the machine: a record it keeps (the
 // first two cases) keeps the machine it names, and gets machineID only where it names none, so the
-// listener that relays the session goes on relaying it; and the read after the last lost write
-// takes the session's own record naming any machine as carrying the change.
+// listener that relays the session goes on relaying it.
 func (r *SessionRegistry) PutClearingGapKeepingMachine(ctx context.Context, sessionID, machineID string, selfSubscribed bool, checks ...EntryCheck) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
 	return r.putClearingGap(ctx, sessionID, machineID, true, selfSubscribed, checks)
 }
@@ -1190,7 +1178,6 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
 	kv, epoch := r.watcher.Handle()
-	started := r.now().UnixMilli()
 	for range entryWriteLosses {
 		stored, revision, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
 		if err != nil {
@@ -1242,13 +1229,6 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 			}
 			return stored, true, claimRegistrationOf(entry), nil
 		}
-	}
-	if stored, _, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID &&
-		(stored.MachineID == machineID || (keepMachine && stored.MachineID != "")) && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
-		if err := checkEntry(checks, stored, found); err != nil {
-			return SessionEntry{}, false, ClaimRegistration{}, err
-		}
-		return stored, true, claimRegistrationOf(stored), nil
 	}
 	return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
 }
