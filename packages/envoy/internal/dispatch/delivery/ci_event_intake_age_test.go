@@ -290,7 +290,7 @@ func TestACoveredRangeAtTheAgeAlarmsGuessedSequenceLeavesItsLaneGap(t *testing.T
 	check := func(at time.Time, quiet bool) {
 		t.Helper()
 		reading.now, reading.quiet = at, quiet
-		if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCIDurable, func(context.Context) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCIDurable, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at); err != nil {
 			t.Fatal(err)
@@ -371,7 +371,7 @@ func TestAMeasuredPrefixHoldingTheAgeAlarmsAnchorResolvesItsRow(t *testing.T) {
 			check := func(at time.Time, quiet bool) {
 				t.Helper()
 				reading.now, reading.quiet = at, quiet
-				if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+				if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 					return reading, nil
 				}, at); err != nil {
 					t.Fatal(err)
@@ -500,7 +500,7 @@ func TestAReceiptFloorPastAnUncommittedReceiptIsUnproved(t *testing.T) {
 	reading := ciStreamReading{epoch: 900, consumerCreated: 41, firstSeq: 1, lastSeq: 20, delivered: 2, ackFloor: 2, now: now}
 	watch := func() {
 		t.Helper()
-		if _, _, err := watchCIPosition(ctx, pool, cievidence.ReceiptsDurable, func(context.Context) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, cievidence.ReceiptsDurable, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, now); err != nil {
 			t.Fatal(err)
