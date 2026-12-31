@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -44,13 +45,11 @@ func retryCalls() []retryCall {
 	}
 }
 
-// dialsFailing is a transport whose first failures dials fail before a connection exists, so no
-// byte of the request is sent; it counts every dial.
-func dialsFailing(t *testing.T, failures int32) (*http.Transport, *atomic.Int32) {
+func dialsFailing(t *testing.T, failing ...int32) (*http.Transport, *atomic.Int32) {
 	t.Helper()
 	var dials atomic.Int32
 	transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		if dials.Add(1) <= failures {
+		if slices.Contains(failing, dials.Add(1)) {
 			return nil, errors.New("connection refused")
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, address)
@@ -77,13 +76,48 @@ func TestACallWhoseConnectionFailedBeforeAnyByteIsTriedOnceMore(t *testing.T) {
 		t.Run(tc.name+" that reaches no listener twice", func(t *testing.T) {
 			t.Parallel()
 			f := listenerclienttest.New(t)
-			transport, dials := dialsFailing(t, 3)
+			transport, dials := dialsFailing(t, 1, 2, 3)
 			err := tc.call(t.Context(), newCaller(t, listenerclient.Options{BaseURL: f.URL(), Transport: transport}))
 			if e := wantError(t, err, "TRANSPORT", "no"); e.Status != 0 {
 				t.Fatalf("status = %d; want none", e.Status)
 			}
 			if dials.Load() != 2 || len(f.Requests()) != 0 {
 				t.Fatalf("%d dials and %d requests; want 2 dials and none", dials.Load(), len(f.Requests()))
+			}
+		})
+	}
+}
+
+func TestABrokerTradeDuringACallIsNoByteSentToTheListener(t *testing.T) {
+	t.Parallel()
+	subscribe := retryCalls()[1]
+	notLive := listenerclienttest.Answer{Status: http.StatusUnauthorized, Body: `{"code":"` + listenerwire.CodeBrokerTokenNotActive + `","error":"the token is not live"}`}
+	for _, tc := range []struct {
+		name                    string
+		refused                 bool
+		dials, requests, trades int
+	}{
+		{"a trade the broker makes", false, 3, 2, 2},
+		{"a trade the broker refuses", true, 1, 1, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			broker := listenerclienttest.NewBroker(t)
+			f := listenerclienttest.New(t)
+			f.Script(subscribe.method, subscribe.route, notLive, listenerclienttest.Answer{Body: subscribe.done})
+			transport, dials := dialsFailing(t, 2)
+			c := newCaller(t, listenerclient.Options{BaseURL: f.URL(), Lookup: broker.Lookup, OwnerSession: "owner", Transport: transport})
+			wantError(t, subscribe.call(t.Context(), c), listenerwire.CodeBrokerTokenNotActive, listenerclient.AppliedNo)
+			transport.CloseIdleConnections()
+			broker.Refuse(tc.refused)
+			err := subscribe.call(t.Context(), c)
+			if tc.refused {
+				wantError(t, err, "TRANSPORT", listenerclient.AppliedNo)
+			} else if err != nil {
+				t.Fatalf("call whose trade connected and whose listener dial failed = %v; want it done on the second attempt", err)
+			}
+			if int(dials.Load()) != tc.dials || len(f.Requests()) != tc.requests || len(broker.Sessions()) != tc.trades {
+				t.Fatalf("%d dials, %d requests at the listener and %d trades; want %d, %d and %d", dials.Load(), len(f.Requests()), len(broker.Sessions()), tc.dials, tc.requests, tc.trades)
 			}
 		})
 	}
