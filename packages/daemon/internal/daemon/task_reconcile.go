@@ -1350,7 +1350,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				return nil
 			}
 			if current.StoppedBy == current.Key && claim.IsTreeRoot(current.Key, current.Tree) &&
-				!workflow.TodoResumesRoot(rootStops, current.StopSeq, issue.Seq) {
+				!workflow.TodoResumesRoot(nil, current.StopSeq, issue.Seq) {
 				at, later := current.StopSeq, workflow.RootStopAt(rootStops, current.StopSeq).Hold
 				pg.OnCommit(ctx, func() {
 					q.work.log.Info(todoStoppedAgain, "issue", hint.Issue, "todo", issue.Seq, "stop_seq", at, "later_stop_seq", later)
