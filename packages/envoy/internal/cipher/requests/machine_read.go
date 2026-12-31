@@ -2685,12 +2685,12 @@ const recordStateSQL = `case cr.kind
 // (createPending), so the record's own expires_at stands in for a request row with none.
 const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 
-// pendingListFrom is the select list, the joins and the approver filter of both of
-// PendingForApprover's statements, which differ only in what they keep of the approver's records
-// and in their order. The approver scan is credential_requests_approver
-// (store/migrations/0011_credential_requests_approver.up.sql) in both: either one reads every
-// record of the approver, as the one statement before records had a state already did, and
-// keeps those of the states it lists. Each row's state is recordStateSQL's, read once in a
+// pendingListFrom is the select list and the joins of both of PendingForApprover's statements and of
+// a page's (pendingPageQuery), and pendingOfApprover the approver filter of the first two, which
+// differ only in what they keep of the approver's records and in their order. The approver scan is
+// credential_requests_page (store/migrations/0078_credential_requests_page.up.sql) in each: either of
+// the first two reads every record of the approver and keeps those of the states it lists, and a
+// page's stops at its size. Each row's state is recordStateSQL's, read once in a
 // lateral of its own, so a statement that filters on it, orders by it and answers it reads one
 // value. The lateral's `offset 0` keeps the planner from pulling it up into the statement, which
 // would copy recordStateSQL into the filter, the select list and the sort key and run a machine
@@ -2729,7 +2729,9 @@ var pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_a
 	left join enrollments enr on enr.id = cr.enrollment_id
 	left join enrollments cur on cur.id = req.enrollment_id
 	cross join lateral (select ` + recordStateSQL + ` as state offset 0) s
-	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
+`
+
+const pendingOfApprover = `	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
 
 // credentialColumnsOf is the one SQL text of the columns of the enrollment aliased alias that
 // namedProjects and unmappedPersonPod read, in the order a scan into enrollmentRow's Kind,
@@ -2778,7 +2780,7 @@ func (e *enrollmentRow) credentialDest() []any {
 // nothing about how Postgres joins in req and enr (a hash join over requests and enrollments,
 // measured locally at 5,000 enrollments — free to change with the planner's own cost estimates,
 // and not this test's concern).
-var pendingForApproverQuery = pendingListFrom + `(
+var pendingForApproverQuery = pendingListFrom + pendingOfApprover + `(
 		cr.kind='agent_secret' and cr.id in (select r.record_id from requests r where r.state='pending' and (r.judge_until is null or r.judge_until <= now()))
 		or cr.kind='launcher_credential' and not exists (
 			select 1 from credential_request_events ev where ev.record_id=cr.id and ev.event in ('approved','denied','expired','cancelled'))
@@ -2793,7 +2795,7 @@ var pendingForApproverQuery = pendingListFrom + `(
 // nobody can.
 // TestPendingForApproverAvoidsSequentialScans holds the dismissal's NOT EXISTS to the table's
 // primary key, as it holds the rest of this statement to pendingForApproverQuery's indexes.
-var pendingOrExpiredForApproverQuery = pendingListFrom + `(
+var pendingOrExpiredForApproverQuery = pendingListFrom + pendingOfApprover + `(
 		s.state = 'pending' and $4::boolean
 		or s.state = 'expired' and $5::boolean and not exists (
 			select 1 from credential_request_dismissals d where d.record_id = cr.id)
@@ -2830,8 +2832,8 @@ var pendingOrExpiredForApproverQuery = pendingListFrom + `(
 // login has no request row and is pending while it carries no terminal decision event, matching
 // credential_request_decision's own partial index — see pendingForApproverQuery's own comment for
 // why that match requires a literal predicate, not record.TerminalEventNames() bound as a
-// parameter. The approver scan itself is credential_requests_approver
-// (store/migrations/0011_credential_requests_approver.up.sql): with 300,000 historical rows and
+// parameter. The approver scan itself is credential_requests_page
+// (store/migrations/0078_credential_requests_page.up.sql): with 300,000 historical rows and
 // no index, this was one sequential scan of the whole table on every 15 s poll tick of every open
 // Dispatch tab (336 ms).
 //
@@ -2857,35 +2859,47 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	if err != nil {
 		return nil, err
 	}
+	out, reads, err := m.readPending(rows, login, !byState)
+	if err != nil {
+		return nil, err
+	}
+	return m.visiblePending(ctx, approver, out, reads)
+}
+
+// pendingSeen is what each row's listing reads beside it: for an agent-secret row the credential
+// projects and reason the person rule (maySeeRecord) reads, and the person the record names as
+// responsible (notify); and for every row whether it waits on the reader only as one of its
+// approvers. It is kept beside the rows and read only once they are closed, so no call to Dispatch
+// holds the pooled connection the read does.
+type pendingSeen struct {
+	sessionProjects []string
+	reason          string
+	notify          string
+	// approverRow is a row that waits on the reader only as one of its approvers (approverRow):
+	// every agent-secret row, and every service's machine login.
+	approverRow bool
+}
+
+// readPending reads and closes rows, each pendingListFrom's columns and then beside's. It leaves out
+// a record whose signed request does not verify here, and logs an expired one only with logExpired
+// (PendingForApprover says why).
+func (m *Machine) readPending(rows pgx.Rows, login string, logExpired bool, beside ...any) ([]PendingSummary, []pendingSeen, error) {
 	defer rows.Close()
 	var out []PendingSummary
-	// seen is what each row's listing reads beside it: for an agent-secret row the credential
-	// projects and reason the person rule (maySeeRecord) reads, and the person the record names as
-	// responsible (notify); and for every row whether it waits on the reader only as one of its
-	// approvers. It is kept beside out and read only once the rows are closed, so no call to
-	// Dispatch holds the pooled connection the read does.
-	type seen struct {
-		sessionProjects []string
-		reason          string
-		notify          string
-		// approverRow is a row that waits on the reader only as one of its approvers
-		// (approverRow): every agent-secret row, and every service's machine login.
-		approverRow bool
-	}
-	var reads []seen
+	var reads []pendingSeen
 	for rows.Next() {
 		var id, kind, approverOf, canonical, requestSession, enrollmentSession, state, notify string
 		var createdAt, expiresAt time.Time
 		var dispatchScopes *[]string
 		var asked, current enrollmentRow
 		if err := rows.Scan(slices.Concat([]any{&id, &kind, &approverOf, &canonical, &createdAt, &requestSession, &enrollmentSession, &state, &expiresAt, &notify, &dispatchScopes},
-			asked.credentialDest(), current.credentialDest())...); err != nil {
-			return nil, err
+			asked.credentialDest(), current.credentialDest(), beside)...); err != nil {
+			return nil, nil, err
 		}
 		m.readRoster(&asked, &current)
 		identifiers, reason, service, err := m.requestedIdentifiers(canonical, createdAt)
 		if err != nil {
-			if !byState || state != "expired" {
+			if logExpired || state != "expired" {
 				m.leaveOut(id, kind, expiresAt, err)
 			}
 			continue
@@ -2895,12 +2909,14 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 			Session: Session{Request: requestSession, Enrollment: enrollmentSession},
 			State:   state, ExpiresAt: expiresAt, DispatchScopes: dispatchScopes, Reason: reason,
 		})
-		reads = append(reads, seen{sessionProjects: m.credentialsProjects(asked, current), reason: reason, notify: notify, approverRow: approverRow(kind, approverOf, login, service == "")})
+		reads = append(reads, pendingSeen{sessionProjects: m.credentialsProjects(asked, current), reason: reason, notify: notify, approverRow: approverRow(kind, approverOf, login, service == "")})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
+	return out, reads, rows.Err()
+}
+
+// visiblePending is the rows of out that approver may see, each read with what readPending kept
+// beside it.
+func (m *Machine) visiblePending(ctx context.Context, approver string, out []PendingSummary, reads []pendingSeen) ([]PendingSummary, error) {
 	// Every agent-secret row here waits on the reader as one of its approvers: by their own login,
 	// record.AnyoneApprover or a group; and so does every service's machine login an older broker
 	// opened, which waits on record.AnyoneApprover or on a person it named, and is no person's own.
@@ -2910,8 +2926,8 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	// when the list holds such a row, so a list of the reader's own machine logins asks Dispatch
 	// nothing.
 	approves := true
-	if slices.ContainsFunc(reads, func(s seen) bool { return s.approverRow }) {
-		approves = m.listApprovesSecrets(ctx, login, "pending")
+	if slices.ContainsFunc(reads, func(s pendingSeen) bool { return s.approverRow }) {
+		approves = m.listApprovesSecrets(ctx, record.CanonicalLogin(approver), "pending")
 	}
 	// Each agent-secret row is listed for the person responsible for it, and for everyone where it
 	// names none (responsiblePerson), and in either case only for a reader who may see it: a

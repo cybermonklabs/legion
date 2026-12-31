@@ -92,6 +92,7 @@ var (
 	BrokerMemberKindUncheckable    = Condition{"MEMBER_KIND_UNCHECKABLE relayed from the secrets broker"}
 	BrokerNoSuchCode               = Condition{"NO_SUCH_CODE relayed from the secrets broker"}
 	BrokerNotApprover              = Condition{"NOT_APPROVER relayed from the secrets broker"}
+	BrokerPageInvalid              = Condition{"PAGE_INVALID relayed from the secrets broker"}
 	BrokerPersonRequired           = Condition{"PERSON_REQUIRED relayed from the secrets broker"}
 	BrokerProjectAccessUnavailable = Condition{"PROJECT_ACCESS_UNAVAILABLE relayed from the secrets broker"}
 	BrokerRateLimited              = Condition{"RATE_LIMITED relayed from the secrets broker"}

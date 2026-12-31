@@ -197,7 +197,10 @@ printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" |
   jq '.pending[] | {record_id, kind, state, expires_at, approve_url}'
 ```
 
-The [HTTP API reference](/legion/broker/reference/api/) documents the page's routes and that list.
+With `limit=<n>` the broker answers one page of that list, and a page that is not the last carries
+`next_after`, which the next request sends as `after`. `GET /v1/pending/count` answers how many
+records the person can still decide. The [HTTP API reference](/legion/broker/reference/api/)
+documents the page's routes and that list.
 
 A request has two ids. The request id is the one `agent-secrets` prints and takes (`self`,
 `status`, `cancel`, and the exit-75 message); the record id is the one the approver's page and list

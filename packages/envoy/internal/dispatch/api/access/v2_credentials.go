@@ -47,6 +47,7 @@ var (
 	brokerMemberKindUncheckableRefusal  = apicode.Refusal{Condition: apicode.BrokerMemberKindUncheckable, Code: apicode.MemberKindUncheckable}
 
 	brokerNotApproverRefusal              = apicode.Refusal{Condition: apicode.BrokerNotApprover, Code: apicode.NotApprover}
+	brokerPageInvalidRefusal              = apicode.Refusal{Condition: apicode.BrokerPageInvalid, Code: apicode.PageInvalid}
 	brokerPersonRequiredRefusal           = apicode.Refusal{Condition: apicode.BrokerPersonRequired, Code: apicode.PersonRequired}
 	brokerProjectAccessUnavailableRefusal = apicode.Refusal{Condition: apicode.BrokerProjectAccessUnavailable, Code: apicode.ProjectAccessUnavailable}
 	brokerRecordIDInputRefusal            = apicode.Refusal{Condition: apicode.BrokerRecordIDInput, Code: apicode.RecordIDInput}
@@ -80,8 +81,8 @@ var (
 	brokerPendingCall = core.BrokerCall{
 		Routes: []string{"GET /v1/pending"},
 		Refusals: []apicode.Refusal{
-			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, core.BrokerInternalRefusal, brokerRequestEndedRefusal,
-			brokerStateInputRefusal,
+			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, core.BrokerInternalRefusal, brokerPageInvalidRefusal,
+			brokerRequestEndedRefusal, brokerStateInputRefusal,
 		},
 	}
 	brokerDecisionCall = core.BrokerCall{

@@ -630,7 +630,15 @@ func routes() []apiRoute {
 		// one, from the kind the broker keeps, and is listed as while it answers. It works for at
 		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
 		// does not answer is 500 INTERNAL before Dispatch gives up.
+		// With ?limit=, from 1 to 200 and with at least one ?state=, it answers a page of that list
+		// and next_after, which is the ?after= of the next page; the last page has none. A page can
+		// hold fewer records than its limit and still name a next one. A record made after the first
+		// page, or decided before its own page is read, is on none of them; every other record is on
+		// one. A page asked for in any other way is 400 PAGE_INVALID.
 		{http.MethodGet, "/v1/pending", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).listPending))},
+		// Count the records the named person can still decide: those GET /v1/pending?state=pending
+		// lists for them, under the same rules, time limit and failures.
+		{http.MethodGet, "/v1/pending/count", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).countPending))},
 		// Approve a pending machine login as the named person, who must type its code: the broker
 		// takes the person's name on the caller's word, from a listed service's ServiceAccount
 		// token whose name carries relaysDecisions. It reads the record only once the caller is

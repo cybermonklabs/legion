@@ -1,0 +1,177 @@
+// Package ciphercontrol is the client of the broker's control routes for products outside its tree.
+package ciphercontrol
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/cipherwire"
+)
+
+// Approver reads and decides what waits on a person. The broker takes the person's login on the
+// caller's word, so a caller names only a person it has authenticated itself.
+type Approver struct {
+	url      string
+	token    func() (string, error)
+	http     *http.Client
+	metadata brokerMetadata
+}
+
+// NewApprover calls the broker at brokerURL as the service whose token the token function returns.
+// It asks for the token again before each call, since a projected token file is rewritten in place.
+// The client's timeout must stay above cipherwire.RelayedDeadline.
+func NewApprover(brokerURL string, token func() (string, error), client *http.Client) *Approver {
+	return &Approver{url: strings.TrimSuffix(brokerURL, "/"), token: token, http: client}
+}
+
+// Answer is what the broker answered. Body is its bytes, for a caller that passes them on.
+type Answer[T any] struct {
+	Body json.RawMessage
+}
+
+func (a Answer[T]) Read() (T, error) {
+	var read T
+	if err := json.Unmarshal(a.Body, &read); err != nil {
+		return read, fmt.Errorf("read the broker's answer: %w", err)
+	}
+	return read, nil
+}
+
+// RefusedError is an answer that is not 2xx.
+type RefusedError struct {
+	Status int
+	// Refusal is empty where the body is no refusal of the broker's, such as a proxy's page.
+	Refusal    cipherwire.Refusal
+	Body       json.RawMessage
+	RetryAfter string
+}
+
+func (e *RefusedError) Error() string {
+	return strings.TrimSpace(fmt.Sprintf("the broker answered %d %s", e.Status, e.Refusal.Code))
+}
+
+// Page is the part of a list to answer: at most Limit rows, after the page whose NextAfter was After.
+// The zero Page is the whole list, and a broker from before pages answers every Page with it.
+type Page struct {
+	Limit int
+	After string
+}
+
+// Pending lists the requests that wait on approver, and after them those that expired and were not
+// dismissed.
+func (a *Approver) Pending(ctx context.Context, approver string, page Page) (Answer[cipherwire.PendingResponse], error) {
+	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}}
+	if page.Limit > 0 {
+		query.Set("limit", strconv.Itoa(page.Limit))
+	}
+	if page.After != "" {
+		query.Set("after", page.After)
+	}
+	return list[cipherwire.PendingResponse](ctx, a, "/v1/pending", query)
+}
+
+// PendingCount counts the requests that wait on approver, the expired ones left out. The broker reads
+// the whole list for it.
+func (a *Approver) PendingCount(ctx context.Context, approver string) (Answer[cipherwire.PendingCountResponse], error) {
+	return list[cipherwire.PendingCountResponse](ctx, a, "/v1/pending/count", url.Values{"approver": {approver}})
+}
+
+// Approve decides for a person in a browser when browser is true; the broker refuses some
+// approvals to every other caller.
+func (a *Approver) Approve(ctx context.Context, recordID string, decision cipherwire.DecideRequest, browser bool) (Answer[cipherwire.DecisionResponse], error) {
+	return post[cipherwire.DecisionResponse](ctx, a, recordPath(recordID, "approve"), decision, browser)
+}
+
+func (a *Approver) Deny(ctx context.Context, recordID string, decision cipherwire.DecideRequest, browser bool) (Answer[cipherwire.StateResponse], error) {
+	return post[cipherwire.StateResponse](ctx, a, recordPath(recordID, "deny"), decision, browser)
+}
+
+func (a *Approver) Dismiss(ctx context.Context, recordID, approver string) (Answer[cipherwire.DismissResponse], error) {
+	return post[cipherwire.DismissResponse](ctx, a, recordPath(recordID, "dismiss"), cipherwire.DismissRequest{Approver: approver}, false)
+}
+
+func (a *Approver) MachineLookup(ctx context.Context, lookup cipherwire.MachineLookupRequest, browser bool) (Answer[cipherwire.RecordResponse], error) {
+	return post[cipherwire.RecordResponse](ctx, a, "/v1/machine-logins/lookup", lookup, browser)
+}
+
+func (a *Approver) Grants(ctx context.Context, approver string) (Answer[cipherwire.ApproverGrantsResponse], error) {
+	return list[cipherwire.ApproverGrantsResponse](ctx, a, "/v1/grants", url.Values{"approver": {approver}})
+}
+
+func (a *Approver) RevokeByApprover(ctx context.Context, grantID, approver string) (Answer[cipherwire.StateResponse], error) {
+	return post[cipherwire.StateResponse](ctx, a, "/v1/grants/"+url.PathEscape(grantID)+"/revoke-by-approver", cipherwire.RevokeByApproverRequest{Approver: approver}, false)
+}
+
+func (a *Approver) MachineLogins(ctx context.Context, approver string) (Answer[cipherwire.LauncherCredentialsResponse], error) {
+	return list[cipherwire.LauncherCredentialsResponse](ctx, a, "/v1/launcher-credentials", url.Values{"approver": {approver}})
+}
+
+func (a *Approver) RevokeMachineLogin(ctx context.Context, credentialID, approver string) (Answer[cipherwire.StateResponse], error) {
+	return post[cipherwire.StateResponse](ctx, a, "/v1/launcher-credentials/"+url.PathEscape(credentialID)+"/revoke-by-approver", cipherwire.RevokeByApproverRequest{Approver: approver}, false)
+}
+
+func (a *Approver) SignIns(ctx context.Context, person string) (Answer[cipherwire.PersonSignInsResponse], error) {
+	return list[cipherwire.PersonSignInsResponse](ctx, a, "/v1/person-signins", url.Values{"person": {person}})
+}
+
+func (a *Approver) RevokeSignIn(ctx context.Context, signInID, person string) (Answer[cipherwire.PersonSignInRevokedResponse], error) {
+	return post[cipherwire.PersonSignInRevokedResponse](ctx, a, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", cipherwire.RevokePersonSignInRequest{Person: person}, false)
+}
+
+func recordPath(recordID, action string) string {
+	return "/v1/credential-requests/" + url.PathEscape(recordID) + "/" + action
+}
+
+func list[T any](ctx context.Context, a *Approver, path string, query url.Values) (Answer[T], error) {
+	body, err := a.call(ctx, http.MethodGet, path+"?"+query.Encode(), nil, false)
+	return Answer[T]{Body: body}, err
+}
+
+func post[T any](ctx context.Context, a *Approver, path string, request any, browser bool) (Answer[T], error) {
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		return Answer[T]{}, fmt.Errorf("encode the body of POST %s: %w", path, err)
+	}
+	body, err := a.call(ctx, http.MethodPost, path, encoded, browser)
+	return Answer[T]{Body: body}, err
+}
+
+func (a *Approver) call(ctx context.Context, method, target string, body []byte, browser bool) (json.RawMessage, error) {
+	token, err := a.token()
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, method, a.url+target, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if browser {
+		request.Header.Set(cipherwire.HeaderApproverBrowser, "true")
+	}
+	response, err := a.http.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read the broker's answer to %s %s: %w", method, target, err)
+	}
+	if response.StatusCode/100 != 2 {
+		// A body that is no refusal leaves Refusal empty, and Body still carries it.
+		refusal, _ := cipherwire.DecodeRefusal(answer)
+		return nil, &RefusedError{Status: response.StatusCode, Refusal: refusal, Body: answer, RetryAfter: response.Header.Get("Retry-After")}
+	}
+	return answer, nil
+}

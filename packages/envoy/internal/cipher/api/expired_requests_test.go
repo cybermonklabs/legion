@@ -2,12 +2,15 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
@@ -43,6 +46,10 @@ func (ts *testServer) overdue(t *testing.T, requestID string) time.Time {
 
 func (ts *testServer) expiredMachineLogin(t *testing.T, host string) (recordID string, deadline time.Time) {
 	t.Helper()
+	code, err := oauth.NewUserCode()
+	if err != nil {
+		t.Fatalf("make the code of the machine login for %s: %v", host, err)
+	}
 	body := record.Body{
 		Request:         signMachineLoginRequest(t, newSigningKey(t), ts.URL, testApprover, host, ""),
 		Approver:        testApprover,
@@ -50,7 +57,7 @@ func (ts *testServer) expiredMachineLogin(t *testing.T, host string) (recordID s
 		LifetimeSeconds: new(3600),
 		RulesVersion:    "rules-v1",
 		ExpiresAt:       time.Now().Add(-time.Hour).UTC().Truncate(time.Second),
-		Code:            "EXPD-WXYZ",
+		Code:            code,
 	}
 	if _, err := ts.Store.Pool.Exec(context.Background(), `insert into credential_requests (id, body, kind, approver, code, expires_at)
 		values ($1,$2,'launcher_credential',$3,$4,$5)`, body.ID(), body.Canonical(), body.Approver, body.Code, body.ExpiresAt); err != nil {
@@ -76,6 +83,63 @@ func listed(rows []wirePendingEntry) []string {
 		out[i] = row.RecordID + "=" + row.State
 	}
 	return out
+}
+
+func TestAPendingListIsReadPageByPageAndCounted(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	want := make([]string, 5)
+	for i := range 3 {
+		_, id, _ := ts.secretRequestOnBox(t, fmt.Sprintf("live-%d", i))
+		want[2-i] = id + "=pending"
+	}
+	for i := range 2 {
+		id, _ := ts.expiredMachineLogin(t, fmt.Sprintf("late-%d", i))
+		want[4-i] = id + "=expired"
+	}
+	type page struct {
+		Pending   []wirePendingEntry `json:"pending"`
+		NextAfter *string            `json:"next_after"`
+	}
+	read := func(query string) page {
+		t.Helper()
+		status, body := ts.ui(t, http.MethodGet, "/v1/pending?state=pending&state=expired&approver="+testApprover+query, nil)
+		if status != http.StatusOK {
+			t.Fatalf("GET /v1/pending%s = %d, want 200: %s", query, status, body)
+		}
+		return decode[page](t, body)
+	}
+
+	var got []string
+	var sizes []int
+	for query := "&limit=2"; ; {
+		answered := read(query)
+		got, sizes = append(got, listed(answered.Pending)...), append(sizes, len(answered.Pending))
+		if answered.NextAfter == nil {
+			break
+		}
+		query = "&limit=2&after=" + url.QueryEscape(*answered.NextAfter)
+	}
+	if !slices.Equal(got, want) || !slices.Equal(sizes, []int{2, 2, 1}) {
+		t.Errorf("the pages of 2 hold %v, %v on each; want %v, 2, 2 and 1", got, sizes, want)
+	}
+	for _, query := range []string{"", "&limit=1000000"} {
+		if whole := read(query); !slices.Equal(listed(whole.Pending), want) || whole.NextAfter != nil {
+			t.Errorf("GET /v1/pending%s holds %v, next_after %v; want %v and none", query, listed(whole.Pending), whole.NextAfter, want)
+		}
+	}
+	if status, body := ts.ui(t, http.MethodGet, "/v1/pending/count?approver="+testApprover, nil); status != http.StatusOK || strings.TrimSpace(string(body)) != `{"pending":3}` {
+		t.Errorf("GET /v1/pending/count = %d %s, want 3: the expired ones are listed and not counted", status, body)
+	}
+	for _, query := range []string{
+		"&state=pending&limit=0", "&state=pending&limit=-1", "&state=pending&limit=two", "&state=pending&after=x",
+		"&state=pending&limit=2&after=", "&state=pending&limit=2&after=x", "&state=pending&limit=2&after=e30", "&limit=2",
+	} {
+		status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover+query, nil)
+		if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "PAGE_INVALID" {
+			t.Errorf("GET /v1/pending%s = %d %s, want 400 PAGE_INVALID", query, status, body)
+		}
+	}
 }
 
 // If this test fails because it is brittle, delete it.
