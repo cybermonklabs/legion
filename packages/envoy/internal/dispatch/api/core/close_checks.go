@@ -899,6 +899,11 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 		return false, ErrStaleCloseChecks
 	}
 	if read.run != nil && read.Inputs.artifact != "" {
+		if read.Refusal != nil {
+			if err := s.confirmStoredBranches(ctx, q, read.run.live.Observed); err != nil {
+				return false, err
+			}
+		}
 		if err := s.decideCloseAgain(ctx, key, read, view); err != nil {
 			return false, err
 		}
