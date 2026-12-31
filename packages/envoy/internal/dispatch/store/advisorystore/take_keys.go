@@ -509,6 +509,9 @@ func (r *keyRewriter) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql stri
 func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 	a.part.began = true
 	_, err := results.Exec()
+	if a.conn == nil {
+		return nil
+	}
 	a.probed = true
 	if err == nil {
 		a.runs = true
