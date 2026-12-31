@@ -85,24 +85,9 @@ func (f natsWindowFeed) Consumer(ctx context.Context) (WindowConsumer, error) {
 	return WindowConsumer{Bound: bound, AckFloor: floor, Pending: pending, AckPending: ackPending}, nil
 }
 
-type caughtUpWindowFeed struct{}
-
-func (caughtUpWindowFeed) Stream(context.Context) (WindowStream, error) {
-	return WindowStream{ID: "caught-up", LastSeq: 1, MaxAge: 72 * time.Hour}, nil
-}
-
-func (caughtUpWindowFeed) Consumer(context.Context) (WindowConsumer, error) {
-	return WindowConsumer{Bound: true, AckFloor: 1}, nil
-}
-
-// CaughtUpWindowEventFeed is a WindowEventFeed for a window whose events are all applied, for a
-// test harness that delivers each event itself (mergewindowtest.Harness) and reconciles as
-// production does, through Repair. No production caller builds it.
-func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
-
 // WithEventFeed has the repair pass read the stream at its start and the delivery durable when
 // it records a repository. A bounded repair can advance read_at only if the durable counts as
-// caught up (caughtUp). With no feed, every pass reads each repository whole, as Pass does.
+// caught up (caughtUp). With no feed, every pass reads each repository whole.
 func (r *WindowReconcile) WithEventFeed(feed WindowEventFeed) *WindowReconcile {
 	r.events = feed
 	return r
@@ -125,20 +110,33 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 	return consumer.Bound && (consumer.AckFloor >= through.seq || consumer.Pending == 0 && consumer.AckPending == 0)
 }
 
-// Repair is one repair pass over the repositories (sweep): each repository's cold start or slow
-// reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
-// it reads each repository whole.
-func (r *WindowReconcile) Repair(ctx context.Context) error {
-	_, err := r.sweep(ctx, r.events == nil)
-	return err
-}
-
 const windowGapKeep = 7 * 24 * time.Hour
 
-func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error) {
+// Sweep is one pass over the repositories. A complete one reads each repository whole, and so does
+// every pass with no event feed. Any other repairs each repository, and reads whole only one that
+// owes its cold start or its slow reconcile (windowColdStartOwed), or whose base has moved. The
+// answer says whether every repository was taken up for a whole read; the error names each one
+// whose read failed.
+//
+// It reads each repository, then repairs stale mergeability with what time is left, within one
+// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
+// at each refresh. Then it reads the changed files of each repository that it read or repaired
+// without a failure (readPassFiles), with time of their own past that deadline, so no backlog of
+// file lists keeps a later repository from its read and no repository read leaves the file reads no
+// time. It gives the first turn to the repository whose last first turn was longest ago, from a
+// shared record, so a repository started near a deadline still gets a full first turn after a lease
+// handoff; the file reads take the same order. An attempt is recorded before its read starts and is
+// not a complete read. Where the order cannot be read, the repositories are read in configuration
+// order. The reads remain sequential and their queries use the bulk GraphQL slot. A failure does
+// not stop another unless the deadline ends. A repository the deadline left unstarted is a failure
+// of the pass, logged as not started, while file reads their end left undone are none. Each
+// repository logs its result and failed stage; the pass's line counts the repositories read
+// completely (complete_reads); every call is counted under the window caller.
+func (r *WindowReconcile) Sweep(ctx context.Context, complete bool) (bool, error) {
 	if r == nil || len(r.repos) == 0 {
 		return true, nil
 	}
+	complete = complete || r.events == nil
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
