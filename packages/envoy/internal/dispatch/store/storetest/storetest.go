@@ -1052,6 +1052,13 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	}, nil)
 }
 
+// OpenSnapshotTemplate copies a named database prebuilt in the test's PostgreSQL snapshot.
+func OpenSnapshotTemplate(t testing.TB, name string) *store.Store {
+	t.Helper()
+	ready(t)
+	return clone(t, name, nil)
+}
+
 // openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a
 // database (ready), has maker answer the template of key under t's connect end (testdb.ConnectEnd),
 // failing t where it could not be made, and returns a store on a new database cloned from it,

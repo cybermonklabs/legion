@@ -23,12 +23,18 @@ func NewInteractionHandler(t *testing.T, makeDocs func(*store.Store) docs.API, a
 
 func NewInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, adjust ...func(*api.DepsInput)) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
 	t.Helper()
-	database := storetest.Open(t)
+	return interactionServerOn(t, storetest.Open(t), true, makeDocs, adjust...)
+}
+
+func interactionServerOn(t testing.TB, database *store.Store, seed bool, makeDocs func(*store.Store) docs.API, adjust ...func(*api.DepsInput)) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
+	t.Helper()
 	var docsAPI docs.API
 	if makeDocs != nil {
 		docsAPI = makeDocs(database)
 	}
-	apitest.SeedPeople(t, database, "alice", "bob")
+	if seed {
+		apitest.SeedPeople(t, database, "alice", "bob")
+	}
 	input := api.DepsInput{
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),

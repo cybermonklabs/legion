@@ -44,27 +44,46 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 		{http.MethodPatch, func(key string) string { return "/api/v1/issues/" + key }, func(status string) map[string]string { return map[string]string{"status": status} }},
 	}
 	pauses := &closePauseClock{Clock: clock.Real()}
-	handler, database, documents := testserver.ClosedSettlementHandlerSettlingAfter(t, time.Hour, func(input *api.DepsInput) { input.Clock = pauses })
-	issue := apitest.CreateInteractionIssue(t, handler, "FULL", "Close beside a full document", "Context\n")
-	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes\n").ID
+	fixture := openFullCloseFixture(t)
+	var handler http.Handler
+	var database *store.Store
+	var documents *docs.Service
+	adjust := func(input *api.DepsInput) { input.Clock = pauses }
+	if fixture == nil {
+		handler, database, documents = testserver.ClosedSettlementHandlerSettlingAfter(t, time.Hour, adjust)
+	} else {
+		handler, database, documents = testserver.ClosedSettlementHandlerOnStore(t, fixture.database, fixture.building, time.Hour, adjust)
+	}
+	var issue, notes string
 	settle := func() {
 		t.Helper()
-		if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		if err := documents.SettleIssueDocuments(t.Context(), issue); err != nil {
 			t.Fatal(err)
 		}
 		if err := documents.Evict(t.Context(), notes); err != nil {
 			t.Fatal(err)
 		}
 	}
-	settle()
-	typeWithoutBlockIDs(t, database, notes, typed)
-	if settled {
+	if fixture == nil || fixture.building {
+		issue = apitest.CreateInteractionIssue(t, handler, "FULL", "Close beside a full document", "Context\n").Key
+		notes = testserver.UploadIssueDocument(t, handler, issue, "notes.md", "Notes\n").ID
 		settle()
+		typeWithoutBlockIDs(t, database, notes, typed)
+		if settled {
+			settle()
+		}
+		fillToItemLimit(t, database, notes)
+		if fixture.capture(t, issue, notes) {
+			return
+		}
+	} else {
+		issue, notes = fixture.issue, fixture.document
+		requireFullCloseDocument(t, database, notes)
 	}
-	full := fillToItemLimit(t, database, notes)
+	full := docs.MaxUpdateItems()
 	question := func() string {
 		t.Helper()
-		return apitest.FindBlockAsk(t, handler, issue.Key, notes, "full-question")
+		return apitest.FindBlockAsk(t, handler, issue, notes, "full-question")
 	}
 	reads := func(when, text, state string) {
 		t.Helper()
@@ -96,7 +115,7 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 	for _, route := range routes {
 		move := func(status string) {
 			t.Helper()
-			apitest.RequireTaken(t, route.method+" moves the issue to "+status, apitest.DispatchRequest(t, pauses.during(handler), route.method, route.path(issue.Key), route.body(status), "alice"), http.StatusOK)
+			apitest.RequireTaken(t, route.method+" moves the issue to "+status, apitest.DispatchRequest(t, pauses.during(handler), route.method, route.path(issue), route.body(status), "alice"), http.StatusOK)
 		}
 		move("done")
 		if paused := pauses.count.Swap(0); paused != 0 {
@@ -112,7 +131,7 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 			t.Errorf("after the close with %s the document owes a settlement: %t, want %t", route.method, owes, !settled)
 		}
 		if settled {
-			testserver.RequireWithdrawn(t, handler, issue.Key, asked, model.Actor{Kind: "user", ID: "alice", Proven: true})
+			testserver.RequireWithdrawn(t, handler, issue, asked, model.Actor{Kind: "user", ID: "alice", Proven: true})
 		}
 		reads("after the close with "+route.method, "Notes\n\n"+typed, closed)
 		move("todo")
@@ -151,33 +170,50 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 	t.Helper()
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)
 	options.Settle = time.Hour
+	fixture := openFullCloseFixture(t)
+	if fixture != nil {
+		options.Store = fixture.database
+		options.LeavesOwedSettlements = true
+	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
-	documents := deps.Docs.(*docs.Service)
-	rig := &testserver.AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served}
-	issue := rig.Issue(t, "Close beside a full Verification", fullVerificationChecks(apitest.CiCheckOrdinary))
-	apitest.WriteKnownMergeOnBase(t, database, apitest.CloseRepo, 31, apitest.HeadCommit, issue, "main", apitest.AfterMergeM)
-	apitest.VerifyFixturePullRepository(t, database, apitest.CloseRepo, 31)
-	apitest.SettleIssue(t, documents, issue)
-	if respelled != "" {
-		apitest.RespellText(t, database, apitest.ReadResults(t, handler, issue).VerificationArtifactID, 1, "at the head.", respelled)
-	}
-	rig.Record(t, issue, "edited", "tester", "pass", apitest.HeadCommit)
-	rig.Record(t, issue, "kept", "tester", "pass", apitest.HeadCommit)
-	read := apitest.ReadResults(t, handler, issue)
-	for _, check := range []string{"edited", "kept"} {
-		if stands := apitest.CheckOf(t, read, check).PassStands; stands.Answer != "yes" {
-			t.Fatalf("before the edit the check %s stands as %+v, want a pass", check, stands)
+	var issue, verification string
+	if fixture == nil || fixture.building {
+		documents := deps.Docs.(*docs.Service)
+		rig := &testserver.AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served}
+		issue = rig.Issue(t, "Close beside a full Verification", fullVerificationChecks(apitest.CiCheckOrdinary))
+		apitest.WriteKnownMergeOnBase(t, database, apitest.CloseRepo, 31, apitest.HeadCommit, issue, "main", apitest.AfterMergeM)
+		apitest.VerifyFixturePullRepository(t, database, apitest.CloseRepo, 31)
+		apitest.SettleIssue(t, documents, issue)
+		if respelled != "" {
+			apitest.RespellText(t, database, apitest.ReadResults(t, handler, issue).VerificationArtifactID, 1, "at the head.", respelled)
 		}
+		rig.Record(t, issue, "edited", "tester", "pass", apitest.HeadCommit)
+		rig.Record(t, issue, "kept", "tester", "pass", apitest.HeadCommit)
+		read := apitest.ReadResults(t, handler, issue)
+		for _, check := range []string{"edited", "kept"} {
+			if stands := apitest.CheckOf(t, read, check).PassStands; stands.Answer != "yes" {
+				t.Fatalf("before the edit the check %s stands as %+v, want a pass", check, stands)
+			}
+		}
+		verification = read.VerificationArtifactID
+		if err := documents.Evict(t.Context(), verification); err != nil {
+			t.Fatal(err)
+		}
+		writeStoredBlocks(t, database, verification, func(*pmdoc.Node) []*pmdoc.Node {
+			typed := parseTyped(t, edited+"\nTyped last.\n")
+			typed[2].Attrs.BlockID = pmdoc.Attr[string]{}
+			return typed
+		})
+		fillToItemLimit(t, database, verification)
+		if fixture.capture(t, issue, verification) {
+			return
+		}
+	} else {
+		issue, verification = fixture.issue, fixture.document
+		apitest.VerifyFixturePullRepository(t, database, apitest.CloseRepo, 31)
+		requireFullCloseDocument(t, database, verification)
 	}
-	if err := documents.Evict(t.Context(), read.VerificationArtifactID); err != nil {
-		t.Fatal(err)
-	}
-	writeStoredBlocks(t, database, read.VerificationArtifactID, func(*pmdoc.Node) []*pmdoc.Node {
-		typed := parseTyped(t, edited+"\nTyped last.\n")
-		typed[2].Attrs.BlockID = pmdoc.Attr[string]{}
-		return typed
-	})
-	full := fillToItemLimit(t, database, read.VerificationArtifactID)
+	full := docs.MaxUpdateItems()
 
 	for _, route := range []struct {
 		method, path string
@@ -202,7 +238,7 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 		}
 		apitest.SetIssueStatus(t, handler, issue, "todo")
 	}
-	if count := storedItems(t, database, read.VerificationArtifactID); count != full {
+	if count := storedItems(t, database, verification); count != full {
 		t.Errorf("the closes left the Verification %d items, want the %d it held", count, full)
 	}
 }
@@ -272,7 +308,7 @@ func storedItems(t *testing.T, database *store.Store, document string) int {
 	return loaded.Doc.StructCount()
 }
 
-func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
+func fillToItemLimit(t *testing.T, database *store.Store, document string) {
 	t.Helper()
 	full := docs.MaxUpdateItems()
 	fill := full - storedItems(t, database, document)
@@ -285,8 +321,13 @@ func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 	if folded, err := docs.NewPgVersioned(database).Compact(t.Context(), document, 1); err != nil || folded == 0 {
 		t.Fatalf("fold the stored history into one update: %d updates folded, error %v", folded, err)
 	}
+	requireFullCloseDocument(t, database, document)
+}
+
+func requireFullCloseDocument(t *testing.T, database *store.Store, document string) {
+	t.Helper()
+	full := docs.MaxUpdateItems()
 	if count := storedItems(t, database, document); count != full {
 		t.Fatalf("the stored document holds %d items, want %d", count, full)
 	}
-	return full
 }

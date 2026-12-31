@@ -1,4 +1,6 @@
 load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/postgres:defs.bzl", "postgres_server")
+load("//bazel/postgres:snapshot.bzl", "postgres_filled_snapshot")
 load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
 
 # gazelle:build_tags testhooks
@@ -10,6 +12,7 @@ go_test(
     srcs = [
         "edit_decode_cap_plain_test.go",
         "edit_load_before_lock_cap_plain_test.go",
+        "issue_close_item_limit_fixture_test.go",
         "issue_close_item_limit_plain_test.go",
         "main_test.go",
         "results_ci_parity_events_test.go",
@@ -91,4 +94,24 @@ go_test(
 
 test_parts(
     long_parts = ["norace_test"],
+    part_services = {"norace_test": ["postgres_dispatch_full_close"]},
+)
+
+postgres_filled_snapshot(
+    name = "full_close_snapshot",
+    testonly = True,
+    base = "//bazel/postgres:dispatch_snapshot",
+    builder = ":norace_test_inner",
+    builder_args = [
+        "-test.run=^(TestAnIssueClosesBesideNewBlocksAtTheItemLimit|TestAnIssueClosesBesideADocumentAtTheItemLimit|TestACloseBesideAFullVerificationReadsTheWordsOfItsChecks|TestACloseBesideAFullVerificationTakesOtherBranches)$",
+        "-test.timeout=5m",
+        "-test.v",
+    ],
+    builder_env = {"DISPATCH_FULL_CLOSE_FIXTURE": "build"},
+)
+
+postgres_server(
+    name = "full_close_postgres",
+    medium_shm_mib = 2048,
+    snapshot = ":full_close_snapshot",
 )

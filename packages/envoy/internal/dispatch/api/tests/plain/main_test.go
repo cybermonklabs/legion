@@ -3,6 +3,7 @@
 package plain_test
 
 import (
+	"fmt"
 	"os"
 	"testing"
 
@@ -12,5 +13,14 @@ import (
 
 // TestMain runs the tests under cmdtest.Run, which removes the servers that they built.
 func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Run(func() int { return testserver.RunTests(m) }))
+	os.Exit(cmdtest.Run(func() int {
+		code := testserver.RunTests(m)
+		if code == 0 && os.Getenv(closeFixtureMode) == "build" {
+			if err := verifyFullCloseTemplates(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+		}
+		return code
+	}))
 }

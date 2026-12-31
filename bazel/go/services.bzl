@@ -51,6 +51,17 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_full_close": struct(
+        label = "//packages/envoy/internal/dispatch/api/tests/plain:full_close_postgres",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//packages/envoy/internal/dispatch/api/tests/plain:full_close_postgres",
+            "DISPATCH_FULL_CLOSE_FIXTURE": "read",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//packages/envoy/internal/dispatch/api/tests/plain:full_close_postgres",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//packages/envoy/internal/dispatch/api/tests/plain:full_close_postgres",
+        },
+        data = [],
+    ),
     "postgres_dispatch_disk": struct(
         label = "//bazel/postgres:server_dispatch_disk",
         env = {
