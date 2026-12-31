@@ -218,7 +218,7 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 		}
 		s.modes[i], s.shared[i] = mode, mode == Shared
 	}
-	if row.oneExclusiveKey && exclusive > 1 {
+	if row.oneExclusiveKey && exclusive > len(modes) {
 		panic("advisorystore: a transaction takes at most one " + row.Name + " key exclusive, so a wait takes no more")
 	}
 	return s
@@ -499,7 +499,7 @@ func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 	a.part.began = true
 	_, err := results.Exec()
 	a.probed = true
-	if err == nil {
+	if err == nil || a.conn != nil {
 		a.runs = true
 		return nil
 	}
@@ -510,7 +510,7 @@ func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 func (a *KeyAnswer) unrun(err error) {
 	var server *pgconn.PgError
 	ended := a.part.ended(err)
-	a.unread = err != nil && a.part.began && !ended && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed()
+	a.unread = err != nil && !ended && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed()
 	if ended {
 		a.attempt.cancel(a.state())
 		return
