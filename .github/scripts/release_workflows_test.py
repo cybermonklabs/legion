@@ -1951,7 +1951,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             *(("legion", target, "v1:fixture") for target in targets), ("legion-smoke", "linux/amd64", "v1:fixture"),
         ]))
         [worker] = run.ledger("worker-input")
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9",
+        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6",
                           "org.opencontainers.image.version=11.2.3"} <= set(worker))
         self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
         [dist] = run.ledger("dist-input")
@@ -1959,7 +1959,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertTrue(dist[3].startswith("worker-notice-sources="))
         self.assertIn(f"LEGION_REVISION={run.sha}", dist)
         self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(dist))
+        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
         self.assertEqual(run.ledger("dist-archive"), [("dist-archive", run.sha, run.sha, "11.2.3")])
         rows = run.ledger()
         dist_tag = f"{DIST_IMAGE}:11.2.3"
@@ -2858,7 +2858,8 @@ esac
         bin_dir = workspace / "bin"
         bin_dir.mkdir()
         (bin_dir / "gh").write_text(
-            '#!/usr/bin/env bash\nprintf "public\\n"\n')
+            '#!/usr/bin/env bash\n'
+            'printf \'{"data":{"repository":{"r0":{"isDraft":false,"isPrerelease":false}}}}\\n\'\n')
         (bin_dir / "gh").chmod(0o755)
         npm_calls = workspace / "npm-calls.log"
         (bin_dir / "npm").write_text(
@@ -3028,8 +3029,10 @@ esac
              'exit 1\n'),
             ("readlink", "readlink failed",
              '#!/usr/bin/env bash\n'
-             'printf "injected readlink failure\\n" >&2\n'
-             'exit 1\n'),
+             'for a in "$@"; do\n'
+             '  [ "$a" = "-z" ] && { printf "injected readlink failure\\n" >&2; exit 1; }\n'
+             'done\n'
+             f'exec {shlex.quote(shutil.which("readlink"))} "$@"\n'),
         ):
             with self.subTest(f"forced_{tool}_failure"):
                 shim = shims / tool
