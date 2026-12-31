@@ -156,7 +156,9 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	if err != nil {
 		return nil, err
 	}
-	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[model.StackLendingEdge])
+	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (edge model.StackLendingEdge, err error) {
+		return edge, row.Scan(&edge.Lower, &edge.Lender, &edge.Stack, &edge.Trunk)
+	})
 	if err != nil {
 		return nil, err
 	}
