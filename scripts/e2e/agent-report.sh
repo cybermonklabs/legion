@@ -103,9 +103,9 @@ judge() {
 }
 
 self_test() {
-  self_test_work=$(mktemp -d)
-  trap 'rm -rf "$self_test_work"' EXIT
-  local work=$self_test_work faults=0
+  local faults=0
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
   local waits='{"key":"k","attempt":"a","launch":1,"answer":null}' other='{"key":"other","attempt":"a","launch":1,"answer":'
   local keyless='{"pod":"p","reports":[{"attempt":"a","launch":1,"answer":null}]}'
   local answer='{\"code\":\"REPORT_INVALID\",\"error\":\"no head\"}' done_=',"receipt":"r","from":1,"status":"applied"}'
@@ -234,7 +234,7 @@ work_now() {
   fault work >"$dir/workflow.json" || return 1
   work_of "$dir/workflow.json" >"$1"
 }
-fault() { "$AGENT_REPORT_FAULT" "$1" "$case" "$issue"; }
+fault() { env "$AGENT_REPORT_FAULT" "$1" "$case" "$issue"; }
 # within SECONDS WHAT COMMAND...: repeats the command until it succeeds.
 within() {
   local until=$((SECONDS + $1)) what=$2
