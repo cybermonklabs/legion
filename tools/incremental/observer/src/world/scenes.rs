@@ -40,6 +40,8 @@ pub enum Moment {
     Answered,
     /// The unit is over, and its record is to be made: before the facts of its own are asked once more ([`World::seen_of`]).
     Facts,
+    /// After the look at what another unit was told, which comes without the lock, and before the lock is taken again.
+    Early,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

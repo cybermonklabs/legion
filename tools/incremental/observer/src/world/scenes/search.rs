@@ -1386,6 +1386,12 @@ struct Cell {
     then: usize,
 }
 
+/// Whether the walk plays the look that comes before the lock alone, at what another unit was told. Its points are those of the first
+/// moment, so that each other point keeps its number.
+fn is_early() -> bool {
+    std::env::var_os("LOOK_GRID_EARLY").is_some_and(|value| value == "1")
+}
+
 /// How many combinations the grid has.
 const CELLS: u64 =
     (USES.len() * WAYS.len() * GRID_MOMENTS.len() * 2 * GRID_CHANGES.len() * WHO.len() * THEN.len()) as u64;
@@ -1407,7 +1413,7 @@ impl Cell {
             "{} {} at {:?} (passing {}), change {:?} by {:?}{}, then {}",
             USES[self.of_use],
             WAYS[self.way],
-            GRID_MOMENTS[self.moment],
+            self.moment(),
             self.passing,
             GRID_CHANGES[self.change],
             WHO[self.who].0,
@@ -1459,21 +1465,34 @@ impl Cell {
             stirs: way.ends_with("/p").then(|| "r/d1/other".to_owned()),
             ends_late: THEN[self.then] == "nothing, and its end is heard late",
             ready,
-            asks: None,
+            // Only what another unit was told is looked at without the lock. So `b` asks first there.
+            asks: self.is_told().then(|| match USES[self.of_use] {
+                "stat" | "readlink" | "lstat" => self.call(way),
+                _ => Op::Read(way.into()),
+            }),
             now,
             between: Vec::new(),
             later: Vec::new(),
             by,
             ends_now,
             ends_later: false,
-            moment: GRID_MOMENTS[self.moment],
+            moment: self.moment(),
             passing: self.passing,
         }
     }
 
     /// The same calls with nothing that changes and no look held: where they come by.
-    fn quiet(&self) -> (usize, usize, usize) {
-        (self.of_use, self.way, self.then)
+    fn quiet(&self) -> (usize, usize, usize, bool) {
+        (self.of_use, self.way, self.then, self.is_told())
+    }
+
+    /// Whether another unit asked the same before.
+    fn is_told(&self) -> bool {
+        self.moment() == Moment::Early
+    }
+
+    fn moment(&self) -> Moment {
+        if is_early() { Moment::Early } else { GRID_MOMENTS[self.moment] }
     }
 
     /// The number of the combination: the inverse of [`Cell::of`].
@@ -1640,7 +1659,7 @@ fn a_look_that_a_change_overtakes_is_not_kept_wrongly_anywhere_on_the_grid() {
     }
     let alone = std::env::temp_dir().join(format!("observer-grid-alone-{}", std::process::id()));
     // Where the calls of each use come by with nothing changed: by use, way and what comes after it.
-    let mut quiet: HashMap<(usize, usize, usize), BTreeMap<String, usize>> = HashMap::new();
+    let mut quiet: HashMap<(usize, usize, usize, bool), BTreeMap<String, usize>> = HashMap::new();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     // The first point that was kept wrongly near each hole, and how many were.
     let mut first_of: BTreeMap<&str, (u64, usize, String, usize)> = BTreeMap::new();
@@ -1658,9 +1677,12 @@ fn a_look_that_a_change_overtakes_is_not_kept_wrongly_anywhere_on_the_grid() {
         last = Some(position);
         cases += 1;
         let cell = Cell::of(walk.at(position));
+        if is_early() && cell.moment != 0 {
+            continue;
+        }
         let case = cell.case();
         let mut count = |what| *counts.entry(what).or_default() += 1;
-        if !scenes && holes.iter().any(|(_, point)| *point == cell) {
+        if !scenes && !is_early() && holes.iter().any(|(_, point)| *point == cell) {
             count("left out: the exact scene of a hole");
             continue;
         }

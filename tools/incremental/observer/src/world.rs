@@ -742,6 +742,8 @@ impl World {
                 let from = from();
                 drop(state);
                 ahead = Some((from, answer::stat(path, false)));
+                #[cfg(test)]
+                scenes::stand(path, scenes::Moment::Early);
                 state = self.state();
                 continue;
             }
