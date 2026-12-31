@@ -369,7 +369,7 @@ func checkMountedNativeStepPhase(t *testing.T, target string, backend uint32, ph
 		}
 	}
 	plan := statement.plan
-	blocks, diskSorts := planSpills(t, plan)
+	blocks, diskSorts := apitest.PlanSpills(t, plan)
 	t.Logf("%s %s backend %d temp written blocks %.0f disk sorts %d, planner settings %s\nSQL: %s\nPlan: %s",
 		target, phase.name, backend, blocks, diskSorts, statement.settings, statement.text, plan)
 	nodes := explaintest.Nodes(t, plan)

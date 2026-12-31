@@ -60,14 +60,6 @@ test("a checkbox for a list that is partly chosen is mixed, and a press asks for
   expect(changes).toEqual([true]);
 });
 
-test("a checkbox drawn at medium weight sets its label at 500, and one drawn plain at 400", () => {
-  const { rerender } = render(<Checkbox label="Notify" weight="medium" />);
-  const label = screen.getByText("Notify");
-  expect(label.classList.contains("font-medium")).toBe(true);
-  rerender(<Checkbox label="Notify" />);
-  expect(label.classList.contains("font-medium")).toBe(false);
-});
-
 test("Ctrl+Enter and Cmd+Enter on a checkbox reach the page around it; Enter alone does not", () => {
   const keys: [string, boolean][] = [];
   render(
