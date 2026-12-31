@@ -1177,7 +1177,7 @@ func leftTreeStops(t *testing.T, pool *pgxpool.Pool) []record.SuperviseRequest {
 	t.Helper()
 	var stops []record.SuperviseRequest
 	for _, request := range pwPayloads[record.SuperviseRequest](t, pool, ltMember) {
-		if request.Op != "start" && request.Tree == ltRoot {
+		if request.Op != "start" && request.Tree == ltRoot && request.Role == claim.RoleImplementer {
 			request.Claim = ""
 			stops = append(stops, request)
 		}
