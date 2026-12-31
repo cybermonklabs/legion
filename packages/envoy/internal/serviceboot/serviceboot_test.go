@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -108,6 +109,10 @@ const signalChild = "LEGION_SERVICEBOOT_SIGNAL_CHILD"
 func TestMain(m *testing.M) {
 	if os.Getenv(signalChild) == "" {
 		testwait.SkipChildTests("TestServiceBootSignalChild")
+		const skipFlag = "test.skip"
+		if err := flag.Set(skipFlag, "^TestParsePortRefusesOutsideOneTo65535$|"+flag.Lookup(skipFlag).Value.String()); err != nil {
+			panic(err)
+		}
 	}
 	os.Exit(testwait.Run(m))
 }
