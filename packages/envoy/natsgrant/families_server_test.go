@@ -76,10 +76,11 @@ func TestEarlyFamilyServer(t *testing.T) {
 	add("WebhookListener", listener(natsgrant.WebhookListener(machine, storeWords)))
 	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine, storeWords)))
 	add("Dispatch", listener(natsgrant.Dispatch(machine, storeWords)))
+	add("DispatchListener", listener(natsgrant.DispatchListener(machine, storeWords)))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
 	add("Host without family denies", natsgrant.Host(machine))
-	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
-	listeners, dispatchAndListeners := six[:4], six[:5]
+	built := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener", "Host"}
+	listeners, dispatchAndListeners := built[:4], built[:5]
 	const permit, duplicate = "notifications.envoy.kept.delivery-permit.p", "notifications.envoy.kept.delivery-duplicate.p"
 	controllerSamples := []struct {
 		pattern, subject string
@@ -129,7 +130,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		requireStored(name, subject)
 	}
 
-	for _, name := range six {
+	for _, name := range built {
 		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
 		for _, row := range earlyFamilyRows() {
 			for _, subject := range subjects[row.deny] {
@@ -144,7 +145,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range six {
+	for _, name := range built {
 		if name == "Host" {
 			continue
 		}
@@ -241,7 +242,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for _, subject := range []string{"notifications.envoy.deadletter.s.c", "notifications.envoy.list.ses_a", notice} {
 		require.True(t, published["kind:"+natsgrant.KindCatchupStore+" "+subject], "kind:%s published no %s", natsgrant.KindCatchupStore, subject)
 	}
-	for _, name := range six[:5] {
+	for _, name := range built[:6] {
 		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake"} {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}

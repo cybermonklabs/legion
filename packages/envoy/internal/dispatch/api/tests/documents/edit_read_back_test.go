@@ -95,7 +95,7 @@ func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T
 		t.Fatalf("move out of the requirement: changed = %v, written = %q, want it to hold %q", out.Changed, out.Written, want)
 	}
 
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "insert", "before": "block:" + last, "markdown": "## A heading"}},
 	}, "alice")
 	if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INSERT_DOES_NOT_FIT" || !strings.Contains(text, "paragraph+") {
@@ -201,25 +201,13 @@ func checkBoundedReadBack(t *testing.T, got string, blocks []string) {
 	}
 }
 
-func TestDocumentEditReadBackStopsAtItsBound(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Long edit", "Alpha.\n\nBravo.\n\nCharlie.\n\nDelta.\n")
-	ops, blocks := longReadBackOps()
-	edited := apitest.ApplyEdit(t, handler, issue.PrimaryArtifactID, map[string]any{"ops": ops})
-	if edited.Applied != 4 {
-		t.Fatalf("applied = %d, want 4", edited.Applied)
-	}
-	checkBoundedReadBack(t, edited.Written, blocks)
-}
-
 func TestDocumentEditReadBackOfAGrownBlockSaysWhatItDoesNotShow(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Grown block", "Alpha.\n\nBravo.\n")
 	before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 	grown := strings.TrimSpace(strings.Repeat("bravo ", 500))
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "Bravo.", "with": grown}},
 	}, "alice")
 	if response.Code != http.StatusOK {

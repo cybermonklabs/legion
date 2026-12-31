@@ -212,6 +212,7 @@ type IssueWriteResult struct {
 	ReopenedAbove   reopenedIssues            `json:"-" dispatch:"private"`
 	Displays        map[string]string         `json:"-" dispatch:"private"`
 	AdmissionReply  json.RawMessage           `json:"-" dispatch:"private"`
+	ControllerFeed  *ControllerFeed           `json:"-" dispatch:"private"`
 }
 
 type PreparedIssueWrite func() (IssueWriteResult, error)
@@ -407,7 +408,7 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 		read.targets = needsAddWaits(read.blockerAdds)
 	}
 	callerProject := call.Writer.CallerProject
-	if (callerProject != "" || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
+	if (callerProject.Tied() || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
 		if err := RefuseUnseenDependencies(ctx, q, callerProject, read.targets, read.parentKey); err != nil {
 			return issueWriteRead{}, err
 		}
@@ -482,6 +483,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			var err error
 			if verifiedRead, err = s.readChecksOfClose(WithGitHubFacts(readCtx, facts), &call, read); err != nil {
 				return IssueWriteResult{}, err
+			}
+			if s.BeforeCloseOwnerLocks != nil {
+				s.BeforeCloseOwnerLocks(ctx, key)
 			}
 		}
 		return s.writeIssueTransaction(schemaCtx, call, read, verifiedRead, &readingClose)
@@ -663,7 +667,8 @@ func (s *Server) PrepareIssueWrite(
 	// label removal need not open or close its issue, so it takes it as a planned stop; without
 	// it a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
-	changesGraph := read.writesGraph(input) || mayStop || input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
+	changesGraph := read.writesGraph(input) || mayStop || input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status) ||
+		(s.Deps.ControllerFeedWrites && input.Advances != nil)
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
 	var provenSessions bool
 	var project string
@@ -721,6 +726,28 @@ func (s *Server) PrepareIssueWrite(
 			if inheriting, err = refs.IssueInheritingDescendantRows(ctx, tx, key); err != nil {
 				return IssueWriteResult{}, err
 			}
+		}
+	}
+	var membershipKeys, feedProjects []string
+	if s.Deps.ControllerFeedWrites {
+		var feedKeys []string
+		if input.Advances != nil || parentProvided {
+			membershipKeys, err = issueSubtree(ctx, tx, key)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			feedKeys = membershipKeys
+		} else if closes || priorityProvided && !intPointersEqual(move.own, priority) {
+			feedKeys = append(feedKeys, key)
+			if slices.Contains(move.changed, "resolved_priority") {
+				for _, below := range inheriting {
+					feedKeys = append(feedKeys, below.Key)
+				}
+			}
+		}
+		feedProjects, err = controllerFeedIssueProjects(ctx, tx, feedKeys)
+		if err != nil {
+			return IssueWriteResult{}, err
 		}
 	}
 
@@ -791,7 +818,7 @@ func (s *Server) PrepareIssueWrite(
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
-		if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, append(blockers, key), actor, call.outageEnd.project); err != nil {
+		if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, append(blockers, key), actor, slices.Concat(feedProjects, []string{call.outageEnd.project})...); err != nil {
 			return IssueWriteResult{}, err
 		}
 		replayed, err := call.outageEnd.prepare(ctx, tx, key)
@@ -945,6 +972,15 @@ func (s *Server) PrepareIssueWrite(
 	}
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !StringPointersEqual(before.Parent, afterParent)
+	var feed ControllerFeed
+	feedsMembership := s.Deps.ControllerFeedWrites && (parentChanged || input.Advances != nil)
+	var membershipBefore map[string]map[string]bool
+	if feedsMembership {
+		membershipBefore, err = issueServes(ctx, tx, membershipKeys)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+	}
 	plan := issueWritePlanOfPatch(call, read, before)
 	statusAuthority, labelController, err := s.patchStatusRights(ctx, tx, call, before, plan, provenSessions, labels, labelsAfter, reopen, read)
 	if err != nil {
@@ -1097,7 +1133,11 @@ func (s *Server) PrepareIssueWrite(
 		for _, descendant := range inheriting {
 			seeds = append(seeds, descendant.Key)
 		}
-		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor); err != nil {
+		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor, feedProjects...); err != nil {
+			return IssueWriteResult{}, err
+		}
+	} else if call.outageEnd == nil && len(feedProjects) > 0 {
+		if _, err := scope.lockRankOrders(ctx, tx, nil, actor, feedProjects...); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -1353,6 +1393,22 @@ func (s *Server) PrepareIssueWrite(
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
+		if s.Deps.ControllerFeedWrites {
+			if kind == model.IssueClosed {
+				feed.Add(after.Project, model.ControllerFeedChange{Kind: "closed", Issue: key, Title: after.Title, Before: &before.Status, After: &after.Status})
+			}
+			if slices.Contains(changedFields, "priority") {
+				feed.addLevel(after.Project, key, after.Title, "priority", before.Priority, after.Priority)
+			}
+			if slices.Contains(changedFields, "resolved_priority") {
+				feed.addLevel(after.Project, key, after.Title, "resolved_priority", before.ResolvedPriority, after.ResolvedPriority)
+			}
+			if feedsMembership {
+				if err := feed.addMembershipChanges(ctx, tx, membershipKeys, membershipBefore); err != nil {
+					return IssueWriteResult{}, err
+				}
+			}
+		}
 		if call.WriteID != "" {
 			if err := queueWriteID(ledger, call.WriteID, key); err != nil {
 				return IssueWriteResult{}, err
@@ -1472,7 +1528,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if len(inheriting) > 0 {
-			inherited, err := s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed)
+			inherited, err := s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move, &feed)
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
@@ -1539,6 +1595,9 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if !scope.commits() {
+			if err := s.queueControllerFeedAfter(ledger, event, after.Project, &feed); err != nil {
+				return IssueWriteResult{}, err
+			}
 			displays := aboveComments
 			if call.Comment != nil {
 				displays[key] = commentBody
@@ -1546,7 +1605,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{
 				Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: appended,
 				NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
-				ReopenedAbove: movedAbove, Displays: displays,
+				ReopenedAbove: movedAbove, Displays: displays, ControllerFeed: &feed,
 			}, nil
 		}
 		if call.Close != nil {
@@ -1588,6 +1647,9 @@ func (s *Server) PrepareIssueWrite(
 				return BindRequestKeyRecovery(ctx, tx, point)
 			}
 		}
+		if err := s.queueControllerFeedAfter(ledger, event, after.Project, &feed); err != nil {
+			return IssueWriteResult{}, err
+		}
 		if err := ledger.CommitReading(ctx, goingCommit); err != nil {
 			return IssueWriteResult{}, writeIDTaken(err, call.WriteID)
 		}
@@ -1596,6 +1658,7 @@ func (s *Server) PrepareIssueWrite(
 			movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
 		}
 		s.Publish(ctx, AppendedEvents(appended...)...)
+		s.PublishControllerFeed(&feed)
 		if input.ExternalLinks != nil {
 			s.leaveRelinkedHeadsUnread(call.Outliving, changedLinks)
 		}
@@ -1731,7 +1794,7 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 
 func (s *Server) queueInheritedPriorityEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
-	inheriting []refs.IssueDescendant, changed []string,
+	inheriting []refs.IssueDescendant, move priorityMove, feed *ControllerFeed,
 ) ([]*model.Event, error) {
 	chains := make(map[string][]string, len(inheriting)+1)
 	chains[written] = ancestors
@@ -1757,7 +1820,7 @@ func (s *Server) queueInheritedPriorityEvents(
 			continue
 		}
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
-		payload.Changed = changed
+		payload.Changed = move.changed
 		payload.Ancestors = chains[key]
 		markParkUnchanged(&payload)
 		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event(actor), actor, payload))
@@ -1765,6 +1828,9 @@ func (s *Server) queueInheritedPriorityEvents(
 			return nil, err
 		}
 		queued = append(queued, event)
+		if s.Deps.ControllerFeedWrites && slices.Contains(move.changed, "resolved_priority") {
+			feed.addLevel(issue.Project, key, issue.Title, "resolved_priority", move.before.priority, issue.ResolvedPriority)
+		}
 	}
 	return queued, nil
 }

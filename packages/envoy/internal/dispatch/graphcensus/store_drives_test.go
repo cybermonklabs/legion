@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -400,6 +401,63 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 			}
 		},
 		Counts: map[StoredKind][]string{{graphstore.KindInteraction, graphstore.AttributeState}: {"command_bar_run"}},
+	}}
+}
+
+func lateCopyDrives(t *testing.T) []StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	const site = "outbox/late_copies.go#nameSessions"
+	return []StoreDrive{{
+		Name: site, Sites: []string{site, "graphstore/write.go#Write"}, Database: database,
+		Ready: func(t *testing.T) {
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into projects (key, name, default_assignee) values ('LATE', 'Late copies', 'alice');
+				insert into issues (key, project_key, number, title, created_by, rank, route) values
+					('LATE-1', 'LATE', 1, 'One', '{"kind":"user","id":"alice"}', 'U', 'session:ses_late');
+				create sequence failed_records;
+				create function fail_the_record_while_routed() returns trigger language plpgsql as $$
+				begin
+					if new.published_at is not null and exists (select from issues where key = new.issue_key and route is not null) then
+						perform nextval('failed_records');
+						raise exception 'the record fails';
+					end if;
+					return new;
+				end $$;
+				create trigger fail_the_record_while_routed before update on events
+					for each row execute function fail_the_record_while_routed();
+			`); err != nil {
+				t.Fatalf("route an issue to a session and make its record fail: %v", err)
+			}
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				_, err := events.NewBroker().Append(t.Context(), tx, model.Event{
+					IssueKey: new("LATE-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+					Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-000000000195", Body: "A late copy."}},
+				})
+				return err
+			}); err != nil {
+				t.Fatalf("append the comment's event: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			defer startOutbox(t, database)()
+			await := func(what, holds string) {
+				t.Helper()
+				testwait.Until(t, what, func() (bool, bool) {
+					var held bool
+					if err := database.Pool.QueryRow(t.Context(), holds).Scan(&held); err != nil {
+						t.Fatalf("read %s: %v", what, err)
+					}
+					return held, held
+				})
+			}
+			await("the record of the session's copy to fail", `select is_called from failed_records`)
+			if _, err := database.Pool.Exec(t.Context(), `update issues set route = null where key = 'LATE-1'`); err != nil {
+				t.Fatalf("take the issue's route away: %v", err)
+			}
+			await("the event to name the session", `select 'notifications.agent.ses_late' = any(published_destinations) from events`)
+		},
+		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.TupleDeliveredTo}: {"bus_delivery"}},
 	}}
 }
 

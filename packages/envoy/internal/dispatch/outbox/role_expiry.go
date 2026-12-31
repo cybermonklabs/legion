@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -345,7 +346,8 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 			release(held, 0)
 			continue
 		}
-		event, forward, taken, err := eventKeptAgain(ctx, deps, held)
+		resolution, resolveErr := resolveRole(ctx, deps, held.role)
+		event, forward, taken, err := eventKeptAgain(ctx, deps, held, roleResolution{resolution: resolution, err: resolveErr, at: deps.now()})
 		switch {
 		case errors.Is(err, errIntentCopyWaits):
 			release(held, mentionPendingDelay)
@@ -367,6 +369,13 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 			continue
 		}
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
+		if forward.skip != "" && resolution.State == roles.Unclaimed {
+			cannot = append(cannot, cannotKeep{held: held, known: rolesend.Account{
+				Arrival: rolesend.NotDelivered, Own: true,
+				Why: "no session holds this role, and its name is too long for a new claim",
+			}})
+			continue
+		}
 		if forward.err != nil {
 			deps.countRoleForwardHeld(forward.heldState)
 			slog.Info("dispatch outbox: an expired copy waits for its role's holder",
@@ -469,7 +478,7 @@ type cannotKeep struct {
 	known rolesend.Account
 }
 
-func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *batchEvent, forward *roleForward, taken bool, err error) {
+func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, resolved roleResolution) (event *batchEvent, forward *roleForward, taken bool, err error) {
 	read, err := readEvents(ctx, deps, []int64{held.eventID})
 	if err != nil || len(read) == 0 {
 		return nil, nil, false, err
@@ -486,8 +495,6 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 	event.item.Topic = subjectnames.RoleTopic(held.role)
 	event.item.DedupeKey = held.dedupeKey
 	event.item = classifyOutboxRoleCopy(event.item, event.event, held.role)
-	resolution, resolveErr := resolveRole(ctx, deps, held.role)
-	resolved := roleResolution{resolution: resolution, err: resolveErr, at: deps.now()}
 	if held.deferredForOrdinaryHolder && !resolved.live() {
 		deps.RoleSender = nil
 	}

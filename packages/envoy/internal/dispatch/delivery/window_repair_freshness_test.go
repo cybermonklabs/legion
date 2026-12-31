@@ -1164,7 +1164,7 @@ func TestACompleteReadBroughtForwardStaysOwedUntilOneSucceeds(t *testing.T) {
 	}
 }
 
-// A complete read after a push moved the base that leaves an open pull request with no mergeable
+// A complete read after a push moved the base that leaves a pull request outside draft with no mergeable
 // answer, GitHub still computing the merges, owes another complete read: the merge bot takes a
 // pull request only where GitHub reads it mergeable at its head, and an UNKNOWN keeps no answer.
 // The next pass reads the repository whole again, and goes on while the answers are missing, at

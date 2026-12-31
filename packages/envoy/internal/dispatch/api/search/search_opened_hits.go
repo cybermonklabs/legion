@@ -96,8 +96,8 @@ func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor,
 	stopRecord := core.AuthTimeOf(readCtx).Span()
 	err = tx.QueryRow(readCtx, `
 		select r.caller_kind, r.caller_id, r.page_offset, r.result_kinds, r.result_ids
-		  from search_records r where r.id = $1::uuid and `+searchRecordOfItsMakerSeenSQL("r", "$2"),
-		search, access.VisibilityArgument(viewer)).Scan(&recordKind, &recordID, &offset, &kinds, &ids)
+		  from search_records r where r.id = $1::uuid and `+searchRecordOfItsMakerSeenSQL("r", "$2", "$3", "$4"),
+		search, access.VisibilityArgument(viewer), callerKind, callerID).Scan(&recordKind, &recordID, &offset, &kinds, &ids)
 	stopRecord()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return searchRecordMissing(search)

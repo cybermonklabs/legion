@@ -232,6 +232,10 @@ func taskDependentNoticeBody(notice workflowstore.TaskDependentNotice) string {
 	if notice.Check != "" {
 		input += fmt.Sprintf(" on check `%s`", notice.Check)
 	}
-	return fmt.Sprintf("%s. Report `%s`. Your task `%s` (attempt `%s`) continues with its original inputs.",
-		input, notice.Receipt, notice.DependentTask, notice.DependentAttempt)
+	input += fmt.Sprintf(". Report `%s`.", notice.Receipt)
+	if notice.Fix != "" {
+		input += fmt.Sprintf(" Its CI fix, attempt `%s`, is active: Dispatch sends the findings of your report to it, and only its agent pushes to the input's branch until it reports.", notice.Fix)
+	}
+	return fmt.Sprintf("%s Your task `%s` (attempt `%s`) continues with its original inputs.",
+		input, notice.DependentTask, notice.DependentAttempt)
 }

@@ -178,6 +178,7 @@ type TestServerOptions struct {
 	// list, so a test of the composed routes gives the mount of the composition.
 	Register               RegisterServer
 	TestHooks              bool
+	TestHookProcessID      func() string
 	ServedOrigins          []string
 	FormerOrigins          []string
 	PushPublicKey          string
@@ -219,6 +220,7 @@ type TestServerOptions struct {
 	Serve                  func(*api.ServerForTest) http.Handler
 	Shares                 *accesslog.Shares
 	ListenerRosterUncached bool
+	ControllerFeedWrites   bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
 	ControllerDeliveryGate bool
@@ -389,7 +391,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ListenerRosterUncached: options.ListenerRosterUncached},
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyTimeout:           options.EnvoyTimeout,
@@ -424,6 +426,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		deps.IdentityCache = nil
 	}
 	deps.LiveSocketAge = options.LiveSocketAge
+	deps.ControllerFeedWrites = options.ControllerFeedWrites
 	deps.ControllerDeliveryGate = options.ControllerDeliveryGate
 	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock

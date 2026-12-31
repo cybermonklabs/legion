@@ -9545,14 +9545,14 @@ describe("envoy OMP extension", () => {
     await envoyExtension(fixture.pi);
     const context = sessionContext("ses_role_bound");
     await fixture.handlers.get("session_start")?.({}, context);
-    await claimEnvoyRole("ses_role_bound", role, context);
-    await subscribeLegionNotice("ses_role_bound", notice, context, role);
-    expect(await followedTopics(fixture.tools, context)).toContain(notice);
     const tool = (name: string) => {
       const found = fixture.tools.find((candidate) => candidate.name === name);
       if (found === undefined) throw new Error(`${name} was not registered`);
       return found;
     };
+    await tool("envoy_role_set").execute("", { role });
+    await subscribeLegionNotice("ses_role_bound", notice, context, role);
+    expect(await followedTopics(fixture.tools, context)).toContain(notice);
 
     const refused = await tool("envoy_role_set").execute("", { role: "release-captain" });
     expect(refused.isError).toBe(true);
@@ -11662,7 +11662,7 @@ describe("envoy OMP extension", () => {
       transcriptRole,
       holdStart = false,
     }: {
-      claimAtStart?: boolean;
+      claimAtStart?: boolean | "by the model";
       transcriptRole?: string;
       holdStart?: boolean;
     } = {}
@@ -11929,9 +11929,10 @@ describe("envoy OMP extension", () => {
     }
     const started = fixture.handlers.get("session_start")?.({}, context);
     if (!holdStart) await started;
-    if (claimAtStart) await claimEnvoyRole(sessionID, "legion-controller", context);
+    if (claimAtStart === true) await claimEnvoyRole(sessionID, "legion-controller", context);
     const roleTool = fixture.tools.find((tool) => tool.name === "envoy_role_set");
     if (roleTool === undefined) throw new Error("role tool was not registered");
+    if (claimAtStart === "by the model") await roleTool.execute("", { role: "legion-controller" });
     const gate = (role: string) => {
       const reached = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -12026,7 +12027,8 @@ describe("envoy OMP extension", () => {
   test("a reclaim that waited behind the model's move reclaims the role that move took", async () => {
     const { fixture, live, roleTool, claims, gate, nextRegistration } = await gatedRoleFixture(
       "reclaim-after-tool-move",
-      "ses_reclaim_tool"
+      "ses_reclaim_tool",
+      { claimAtStart: "by the model" }
     );
     const held = gate("release-captain");
     const moved = roleTool.execute("", { role: "release-captain" });
@@ -12058,7 +12060,7 @@ describe("envoy OMP extension", () => {
 
   test("a plugin's claim that waited across a /new is refused, and the new session claims nothing", async () => {
     const { fixture, live, context, roleTool, claimSessions, gate, nextRegistration } =
-      await gatedRoleFixture("claim-across-new", "ses_claim_old");
+      await gatedRoleFixture("claim-across-new", "ses_claim_old", { claimAtStart: "by the model" });
     const held = gate("release-captain");
     const moved = roleTool.execute("", { role: "release-captain" });
     await held.reached;
@@ -12079,7 +12081,7 @@ describe("envoy OMP extension", () => {
 
   test("a reclaim still waiting when a /new opens another session claims nothing for it", async () => {
     const { fixture, live, roleTool, claimSessions, gate, nextRegistration } =
-      await gatedRoleFixture("reclaim-across-new", "ses_rq_old");
+      await gatedRoleFixture("reclaim-across-new", "ses_rq_old", { claimAtStart: "by the model" });
     const held = gate("release-captain");
     const moved = roleTool.execute("", { role: "release-captain" });
     await held.reached;
@@ -12120,10 +12122,10 @@ describe("envoy OMP extension", () => {
   });
 
   test("a fork that overtakes another fork's waiting reclaim still carries the role", async () => {
-    const { fixture, live, context, roleTool, claimSessions, gate, nextRegistration } =
-      await gatedRoleFixture("fork-over-fork", "ses_ff");
+    const { fixture, live, roleTool, claimSessions, gate, nextRegistration } =
+      await gatedRoleFixture("fork-over-fork", "ses_ff", { claimAtStart: "by the model" });
     const held = gate("legion-controller");
-    const claimed = claimEnvoyRole("ses_ff", "legion-controller", context).catch(() => undefined);
+    const claimed = roleTool.execute("", { role: "legion-controller" });
     await held.reached;
     const registering = nextRegistration("ses_ff_fork");
     const forked = fixture.handlers.get("session_switch")?.(
@@ -12145,19 +12147,10 @@ describe("envoy OMP extension", () => {
   });
 
   test("a heartbeat's role check in a fork-over-fork gap leaves the role to the second fork's reclaim", async () => {
-    const {
-      fixture,
-      live,
-      context,
-      roleTool,
-      handedBack,
-      registrations,
-      tick,
-      gate,
-      nextRegistration,
-    } = await gatedRoleFixture("heartbeat-fork-gap", "ses_hb");
+    const { fixture, live, roleTool, handedBack, registrations, tick, gate, nextRegistration } =
+      await gatedRoleFixture("heartbeat-fork-gap", "ses_hb", { claimAtStart: "by the model" });
     const held = gate("legion-controller");
-    const claimed = claimEnvoyRole("ses_hb", "legion-controller", context).catch(() => undefined);
+    const claimed = roleTool.execute("", { role: "legion-controller" });
     await held.reached;
     const registering = nextRegistration("ses_hb_fork");
     const forked = fixture.handlers.get("session_switch")?.(
@@ -12268,7 +12261,8 @@ describe("envoy OMP extension", () => {
   test("a heartbeat's role check waits for the model's move in flight and checks the role it took", async () => {
     const { roleTool, claims, holders, tick, gate, nextRegistration } = await gatedRoleFixture(
       "heartbeat-during-move",
-      "ses_hm"
+      "ses_hm",
+      { claimAtStart: "by the model" }
     );
     const regained: string[] = [];
     onEnvoyRoleRegained(async (role: string, reason: string) => {
@@ -12290,6 +12284,31 @@ describe("envoy OMP extension", () => {
     });
     await roleTool.execute("", { role: "release-captain" });
     expect(claims.slice(before)).toEqual(["release-captain", "release-captain"]);
+    expect(regained).toEqual([]);
+  });
+
+  test("a role taken after an outage fires no regain at the next heartbeat", async () => {
+    const { roleTool, refuseRegistrations, tick, nextRegistration } = await gatedRoleFixture(
+      "role-taken-after-outage",
+      "ses_ta",
+      { claimAtStart: "by the model" }
+    );
+    const regained: string[] = [];
+    onEnvoyRoleRegained(async (role: string, reason: string) => {
+      regained.push(`${role}:${reason}`);
+    });
+    const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const refused = refuseRegistrations(2);
+    tick();
+    await refused;
+    await drain();
+    await roleTool.execute("", { role: "release-captain" });
+    const recovered = nextRegistration("ses_ta");
+    tick();
+    await recovered;
+    await drain();
+    await roleTool.execute("", { role: "release-captain" });
+    await drain();
     expect(regained).toEqual([]);
   });
 
@@ -12589,7 +12608,7 @@ describe("envoy OMP extension", () => {
 
   test("a branch to before the last role move whose reclaim fails keeps no role its transcript does not record", async () => {
     const { fixture, live, manager, roleTool, claimSessions, failClaims, tick, nextRegistration } =
-      await gatedRoleFixture("branch-before-move", "ses_bm");
+      await gatedRoleFixture("branch-before-move", "ses_bm", { claimAtStart: "by the model" });
     const beforeMove = fixture.entries.length;
     await roleTool.execute("", { role: "release-captain" });
     failClaims(2);
@@ -13110,7 +13129,8 @@ describe("envoy OMP extension", () => {
     const role = "release-captain";
     const { fixture, live, roleTool, holders, instanceID } = await gatedRoleFixture(
       "claim-record-names-its-process",
-      "ses_cr"
+      "ses_cr",
+      { claimAtStart: "by the model" }
     );
     expect((await roleTool.execute("", { role })).isError).toBeFalsy();
     expect(
@@ -13899,7 +13919,9 @@ describe("envoy OMP extension", () => {
 
   test("a hand-back the listener fails under the session's own id is made by a later pass", async () => {
     const { fixture, live, manager, holders, roleTool, failHandBacks, tick } =
-      await gatedRoleFixture("own-id-hand-back-retried", "ses_oi");
+      await gatedRoleFixture("own-id-hand-back-retried", "ses_oi", {
+        claimAtStart: "by the model",
+      });
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     const beforeMove = fixture.entries.length;
     expect((await roleTool.execute("", { role: "reviewer" })).isError).not.toBe(true);
@@ -14011,7 +14033,9 @@ describe("envoy OMP extension", () => {
         handBacksStillFailing,
         gateHandBack,
         tick,
-      } = await gatedRoleFixture("abandoned-settle-restores-failed", "ses_rf_ab");
+      } = await gatedRoleFixture("abandoned-settle-restores-failed", "ses_rf_ab", {
+        claimAtStart: "by the model",
+      });
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
       const beforeMove = fixture.entries.length;
       expect((await roleTool.execute("", { role: "reviewer" })).isError).not.toBe(true);
@@ -14120,7 +14144,9 @@ describe("envoy OMP extension", () => {
       failHandBacks,
       onHandBack,
       tick,
-    } = await gatedRoleFixture("own-id-hand-back-reregistered", "ses_t2r");
+    } = await gatedRoleFixture("own-id-hand-back-reregistered", "ses_t2r", {
+      claimAtStart: "by the model",
+    });
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     const reviewer = "notifications.role.reviewer@ses_t2r";
     const beforeMove = fixture.entries.length;
@@ -14337,7 +14363,8 @@ describe("envoy OMP extension", () => {
   test("the model's move off a role a fork holds under its parent hands that hold back under the parent", async () => {
     const { fixture, live, holders, roleTool, failClaims } = await gatedRoleFixture(
       "move-off-parent-hold",
-      "ses_mp"
+      "ses_mp",
+      { claimAtStart: "by the model" }
     );
     failClaims(2);
     await fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_mp_fork"));
@@ -14951,7 +14978,8 @@ describe("envoy OMP extension", () => {
   test("a claim whose turn comes between the host's move and its switch event sends nothing", async () => {
     const { fixture, live, context, roleTool, claimSessions, gate } = await gatedRoleFixture(
       "queued-claim-in-host-window",
-      "ses_qw"
+      "ses_qw",
+      { claimAtStart: "by the model" }
     );
     const held = gate("release-captain");
     const moving = roleTool.execute("", { role: "release-captain" });
@@ -14993,7 +15021,7 @@ describe("envoy OMP extension", () => {
 
   test("a reclaim whose turn comes between the host's move and its switch event does nothing", async () => {
     const { fixture, live, context, roleTool, claimSessions, gate, nextRegistration } =
-      await gatedRoleFixture("reclaim-in-host-window", "ses_rw");
+      await gatedRoleFixture("reclaim-in-host-window", "ses_rw", { claimAtStart: "by the model" });
     const warnings: string[] = [];
     const stopSink = logger.registerLogSink((entry) => {
       if (entry.level === "warn") warnings.push(entry.message);
@@ -15061,7 +15089,8 @@ describe("envoy OMP extension", () => {
     const notice = "notifications.legion.ACME.controller";
     const { fixture, context, roleTool, gate } = await gatedRoleFixture(
       "role-moves-back",
-      "ses_role_back"
+      "ses_role_back",
+      { claimAtStart: "by the model" }
     );
     const held = gate("release-captain");
     const away = roleTool.execute("", { role: "release-captain" });
@@ -15085,7 +15114,8 @@ describe("envoy OMP extension", () => {
     const notice = "notifications.legion.ACME.release";
     const { fixture, context, roleTool, gate } = await gatedRoleFixture(
       "role-moves-twice",
-      "ses_role_twice"
+      "ses_role_twice",
+      { claimAtStart: "by the model" }
     );
     const held = gate("release-captain");
     const first = roleTool.execute("", { role: "release-captain" });
@@ -15127,7 +15157,7 @@ describe("envoy OMP extension", () => {
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
   });
 
-  test("the model's role move waits for a plugin's claim in flight and names the role that claim took", async () => {
+  test("the model's role move waits for a plugin's claim in flight and is refused with the role that claim took", async () => {
     const { context, roleTool, claims, gate } = await gatedRoleFixture(
       "role-move-after-claim",
       "ses_role_claim"
@@ -15138,15 +15168,20 @@ describe("envoy OMP extension", () => {
     const moved = roleTool.execute("", { role: "reviewer" });
     held.release();
     await claimed;
-    expect((await moved).details).toEqual({ role: "reviewer", released: "release-captain" });
-    expect(claims).toEqual(["legion-controller", "release-captain", "reviewer"]);
+    const refused = await moved;
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]?.text).toBe(
+      "Legion gave this agent the role release-captain, and it stays"
+    );
+    expect(claims).toEqual(["legion-controller", "release-captain"]);
   });
 
   test("a plugin's first role-bound subscription of a topic whose registration fails unfollows the topic and does not keep the role in place", async () => {
     const notice = "notifications.legion.ACME.controller";
     const { fixture, context, roleTool, refuseRegistrations } = await gatedRoleFixture(
       "role-bound-subscribe-fails",
-      "ses_role_fail"
+      "ses_role_fail",
+      { claimAtStart: "by the model" }
     );
     refuseRegistrations(3);
     await expect(
@@ -15162,7 +15197,8 @@ describe("envoy OMP extension", () => {
     const notice = "notifications.legion.ACME.controller";
     const { fixture, context, roleTool, refuseRegistrations } = await gatedRoleFixture(
       "role-bound-renewal-fails",
-      "ses_role_renew"
+      "ses_role_renew",
+      { claimAtStart: "by the model" }
     );
     await subscribeLegionNotice("ses_role_renew", notice, context, "legion-controller");
     const refused = refuseRegistrations(2);
@@ -15180,7 +15216,9 @@ describe("envoy OMP extension", () => {
   test("a plugin's second role-bound subscription of a topic waits for the first, and when the first's registration fails and the second's lands, the topic stays followed", async () => {
     const notice = "notifications.legion.ACME.controller";
     const { fixture, context, roleTool, registrations, holdRegistration, refuseRegistrations } =
-      await gatedRoleFixture("role-bound-subscriptions-in-turn", "ses_role_turn");
+      await gatedRoleFixture("role-bound-subscriptions-in-turn", "ses_role_turn", {
+        claimAtStart: "by the model",
+      });
     const held = holdRegistration("ses_role_turn");
     const first = subscribeLegionNotice("ses_role_turn", notice, context, "legion-controller").then(
       () => undefined,
@@ -16884,6 +16922,8 @@ describe("envoy OMP extension", () => {
     const base = sessionContext("ses_refused");
     const context: SessionContext = {
       ...base,
+      isIdle: () => true,
+      hasPendingMessages: () => false,
       sessionManager: { ...base.sessionManager, getBranch: () => fixture.entries },
       setInterval: (callback) => intervals.push(callback),
       ui: {
@@ -16917,6 +16957,9 @@ describe("envoy OMP extension", () => {
       roleClaimBody("ses_refused", role, { soft: true }),
     ]);
     expect(notifications.filter((message) => message.includes("is now held by"))).toHaveLength(1);
+    expect(fixture.messages.filter((message) => message.includes(role))).toEqual([
+      `This session no longer has the role ${role}: ses_newer holds it.`,
+    ]);
     expect(regained).toEqual([]);
     expect(fixture.entries.filter((entry) => entry.customType === "envoy-role-claim")).toEqual([
       roleClaimRecord(role, "ses_refused"),
@@ -17153,7 +17196,7 @@ describe("envoy OMP extension", () => {
           roleClaims.push(body);
           if (wedgeClaim) {
             wedgeClaim = false;
-            await claimAnswered.promise;
+            await heldUntilAborted(claimAnswered.promise, init?.signal);
           }
           return response({
             session_id: body.session_id,
@@ -22903,6 +22946,67 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    test("a turn's messages stream from the session's branch view without a copy of the branch, and a branch after a reset still replaces the conversation", async () => {
+      const at = (ms: number) => new Date(ms).toISOString();
+      const reply = (id: string, parentId: string | null, ms: number) => ({
+        id,
+        message: {
+          content: [{ text: `Reply ${id}.`, type: "text" }],
+          role: "assistant",
+          timestamp: ms,
+        },
+        parentId,
+        timestamp: at(ms),
+        type: "message",
+      });
+      const branch: unknown[] = [reply("r0", null, 10)];
+      const { context, fixture } = await bootDirectSession("turn-without-branch-copies", {
+        branch,
+        entries: branch,
+      });
+      let copies = 0;
+      Object.assign(context.sessionManager, {
+        getBranch: () => {
+          copies += 1;
+          return [...branch];
+        },
+        getBranchView: () => branch,
+        getLeafId: () => transcriptEntryId(branch.at(-1)) ?? null,
+      });
+      const liveFrames = () =>
+        natsState.published
+          .filter((item) => item.subject === framesSubject)
+          .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+      const streamed = (from: number) =>
+        liveFrames()
+          .slice(from)
+          .flatMap((frame) =>
+            frame.kind === "message" || frame.kind === "conversation-cleared"
+              ? [frame.kind === "message" ? frame.message.id : frame.kind]
+              : []
+          );
+      await attachViewer();
+      const beforeTurn = liveFrames().length;
+      const copiesBeforeTurn = copies;
+      for (let index = 1; index <= 5; index += 1) {
+        const entry = reply(`r${index}`, `r${index - 1}`, 10 + index);
+        branch.push(entry);
+        await fixture.handlers.get("message_end")?.({ message: entry.message }, context);
+      }
+      expect(streamed(beforeTurn)).toEqual(["a11", "a12", "a13", "a14", "a15"]);
+      expect(copies - copiesBeforeTurn).toBe(0);
+
+      const beforeReset = liveFrames().length;
+      const after = reply("after", "reset", 30);
+      branch.push(
+        { id: "reset", parentId: "r5", timestamp: at(20), type: "reset_boundary" },
+        after
+      );
+      await fixture.handlers.get("message_end")?.({ message: after.message }, context);
+      expect(streamed(beforeReset)).toEqual(["conversation-cleared", "a30"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("each path that walks a long session reads an entry's name at most once per process, and bodies only for the rows it sends", async () => {
       const session = "ses_delivery";
       const reads: Reads = new Map();
@@ -23031,7 +23135,9 @@ describe("envoy OMP extension", () => {
           const now = performance.now();
           longest = Math.max(longest, now - last);
           last = now;
-          if (handling) setImmediate(tick);
+          if (!handling) return;
+          jest.advanceTimersByTime(1);
+          setImmediate(tick);
         };
         reading = true;
         setImmediate(tick);

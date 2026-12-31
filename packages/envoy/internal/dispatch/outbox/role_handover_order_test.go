@@ -96,7 +96,7 @@ func TestOutboxHandoverDeliberateCopyPassesRoutineDebt(t *testing.T) {
 				if _, err := rig.client.LastStoredMessage(ctx, inbox); !errors.Is(err, natsgo.ErrMsgNotFound) {
 					t.Fatalf("unreadable claim let source %d through: %v", laterSequence, err)
 				}
-				if _, err := rig.client.StoredMessageAt(ctx, earlierSequence); err != nil {
+				if _, err := rig.client.StoredMessageAt(ctx, kept, earlierSequence); err != nil {
 					t.Fatalf("the claimed copy must still be present at %d: %v", earlierSequence, err)
 				}
 				t.Logf("the broker refused final membership for source %d before its confirmed deletion: %v", earlierSequence, refusal)

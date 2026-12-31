@@ -390,8 +390,6 @@ var callerRuleChecks *callerRuleCheck
 
 const passBase = "pass (a): each answer is the base's"
 
-const callerWriteLanes = 4
-
 type callerRun struct {
 	capture  bool
 	mu       sync.Mutex
@@ -521,9 +519,11 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 // answer, and the table to the callers, the command and the base commit this package names. The
 // mounts no caller is answered below 400 on must be the ones callerUnadmitted names.
 //
-// Each part (compareCallerPart) sends its own mounts to a world of its own, in the table's order,
-// since a write's answer and the order a later request finds it in decide what a caller after it
-// is answered. Each pass is then a subtest of the part:
+// Each part (compareCallerPart) sends its own mounts, in the table's order. The reads of a part
+// share a world. Each write has a world of its own: what a write leaves behind, such as a session's
+// tie to a person, its place in a project or a project's fence, decides what the callers of another
+// mount are answered, and a route that comes or goes gives the others new neighbours. Each pass is
+// then a subtest of the part:
 //
 //   - (a) Each answer's status, code, WWW-Authenticate, Connection and Cache-Control, whether it
 //     names the request's Idempotency-Key back and whether it names a personal token's expiry
@@ -544,10 +544,7 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 // and judges only the mounts no caller is answered below 400 on, which must be callerUnadmitted's
 // for it to write the table. The table records the checkout's commit and the command; its answers
 // are the base's only when the checkout's product code is. A capture has worlds of its own, which
-// are not the parts': one of the reads and one of the writes for each server setting, and the
-// deployment's writes, the most, dealt by their order to callerWriteLanes worlds. The parts deal
-// those writes, on projects private and public, to a multiple of callerWriteLanes lanes, so that
-// no two mounts share a world in a part that shared none when the table was captured.
+// are not the parts': one of the reads for each server setting, and one of each write.
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
@@ -561,42 +558,33 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	t.Run("worlds", func(t *testing.T) {
 		for _, server := range callerServers {
-			for _, reads := range []bool{true, false} {
-				var sent []callerMount
-				for _, mount := range mounts {
-					if server.sends(mount) && (mount.method == http.MethodGet) == reads {
-						sent = append(sent, mount)
-					}
-				}
-				if len(sent) == 0 {
+			var reads []callerMount
+			for _, mount := range mounts {
+				if !server.sends(mount) {
 					continue
 				}
-				lanes := 1
-				if !reads && (server == callerServer{} || server == callerServer{public: true}) {
-					lanes = callerWriteLanes
+				if mount.method == http.MethodGet {
+					reads = append(reads, mount)
+					continue
 				}
-				for lane := range lanes {
-					name := fmt.Sprintf("writes, %s, lane %d of %d", server, lane+1, lanes)
-					if reads {
-						name = "reads, " + server.String()
-					}
-					t.Run(name, func(t *testing.T) {
-						t.Parallel()
-						var world *callerWorld
-						if reads {
-							world = newCallerReads(t, server, service, iap)
-						} else {
-							world = newCallerWrites(t, server, service, iap)
-						}
-						for at := lane; at < len(sent); at += lanes {
-							mount := sent[at]
-							t.Run(mount.Name(), func(t *testing.T) {
-								run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
-							})
-						}
+				t.Run(mount.Name()+", "+server.String(), func(t *testing.T) {
+					t.Parallel()
+					world := newCallerWrites(t, server, service, iap)
+					run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
+				})
+			}
+			if len(reads) == 0 {
+				continue
+			}
+			t.Run("reads, "+server.String(), func(t *testing.T) {
+				t.Parallel()
+				world := newCallerReads(t, server, service, iap)
+				for _, mount := range reads {
+					t.Run(mount.Name(), func(t *testing.T) {
+						run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 					})
 				}
-			}
+			})
 		}
 	})
 	if t.Failed() {

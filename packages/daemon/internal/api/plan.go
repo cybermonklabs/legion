@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -23,14 +24,14 @@ import (
 )
 
 type PlanRegisterRequest struct {
-	GrantID       string                          `json:"grantId"`
-	Issue         string                          `json:"issue"`
-	ArtifactID    string                          `json:"artifactId"`
-	Version       int                             `json:"version"`
-	Cancellations []dispatch.PlanTaskCancellation `json:"cancellations,omitempty"`
+	GrantID       string                        `json:"grantId"`
+	Issue         string                        `json:"issue"`
+	ArtifactID    string                        `json:"artifactId"`
+	Version       int                           `json:"version"`
+	Cancellations []report.PlanTaskCancellation `json:"cancellations,omitempty"`
 
-	Transfers planDispositionList[dispatch.PlanTaskTransfer] `json:"transfers,omitempty"`
-	Archives  planDispositionList[dispatch.PlanTaskArchive]  `json:"archives,omitempty"`
+	Transfers planDispositionList[report.PlanTaskTransfer] `json:"transfers,omitempty"`
+	Archives  planDispositionList[report.TaskArchive]      `json:"archives,omitempty"`
 }
 
 type planDispositionList[T any] []T

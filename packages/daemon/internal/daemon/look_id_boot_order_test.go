@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,11 +31,40 @@ const (
 	runLeftLineText = "workflow: production check of a run that left with no merge closes as not run"
 )
 
-func listingBoard(t *testing.T, listing []map[string]any) string {
+// listingBoard is the Dispatch the boot reads: the listing, the project's rank order and its outside task
+// grants (none), and for each listed issue its workflow, its row and its history. A listed park (backlog) is a
+// person's move to it at the listed revision, the one event the history holds after the revision the daemon
+// recorded.
+func listingBoard(t *testing.T, project string, listing []map[string]any) string {
 	t.Helper()
+	listed := func(key string) map[string]any {
+		i := slices.IndexFunc(listing, func(row map[string]any) bool { return row["key"] == key })
+		if i < 0 {
+			return nil
+		}
+		return listing[i]
+	}
+	history := make(map[string][]map[string]any)
+	for i, row := range listing {
+		status, _ := row["status"].(string)
+		if !dispatch.Parked(status) {
+			continue
+		}
+		payload := map[string]any{"key": row["key"], "title": row["title"], "status": status, "rank": row["rank"],
+			"labels": row["labels"], "resolved_repo": row["resolved_repo"], "changed": []string{"status"}}
+		if parent, ok := row["parent"]; ok {
+			payload["parent"] = parent
+		}
+		key := row["key"].(string)
+		history[key] = append(history[key], map[string]any{"id": int64(100 + i), "issue_key": key, "seq": row["last_seq"],
+			"type": "issue.updated", "notify": true, "created_at": time.Now().UTC(), "actor": map[string]string{"kind": "user", "id": "a-person"},
+			"payload": payload})
+	}
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		key, events := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/issues/"), "/events")
+		issuePath := strings.TrimPrefix(r.URL.Path, "/api/v2/issues/")
+		key, events := strings.CutSuffix(issuePath, "/events")
+		workflowKey, workflow := strings.CutSuffix(issuePath, "/workflow")
 		var body any
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
@@ -41,9 +72,36 @@ func listingBoard(t *testing.T, listing []map[string]any) string {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/rank-order"):
 			project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/projects/"), "/rank-order")
 			body = map[string]any{"project": project, "revision": 1, "keys": []string{}}
-		case r.Method == http.MethodGet && events &&
-			slices.ContainsFunc(listing, func(row map[string]any) bool { return row["key"] == key }):
-			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
+			body = map[string]any{"grants": []any{}}
+		case r.Method == http.MethodGet && events && listed(key) != nil:
+			query := r.URL.Query()
+			after, _ := strconv.ParseInt(query.Get("after"), 10, 64)
+			ids := query["ids"]
+			page := []map[string]any{}
+			for _, event := range history[key] {
+				if len(ids) > 0 && !slices.Contains(ids, strconv.FormatInt(event["id"].(int64), 10)) ||
+					len(ids) == 0 && event["seq"].(int64) <= after {
+					continue
+				}
+				page = append(page, event)
+			}
+			body = dispatchtest.Page(query, page)
+		case r.Method == http.MethodGet && workflow && listed(workflowKey) != nil:
+			// The task workflow takes a listed status that no delivered event applied from this read and
+			// the issue row below (applyUnseenListedStatus, recoverTaskStopFromRead).
+			row := listed(workflowKey)
+			snapshot := map[string]any{"issue": workflowKey, "project": project, "revision": row["last_seq"],
+				"open": row["status"] != record.DoneStatus, "status": row["status"], "labeled": len(row["labels"].([]string)) > 0,
+				"admission": map[string]bool{"eligible": false}}
+			if parent, ok := row["parent"].(string); ok {
+				snapshot["parent"] = map[string]any{"issue": parent}
+			}
+			body = snapshot
+		case r.Method == http.MethodGet && listed(issuePath) != nil:
+			row := maps.Clone(listed(issuePath))
+			row["project"] = project
+			body = row
 		default:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
@@ -75,7 +133,7 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 	cfg := workflowConfig(t, natsURL)
 	project := cfg.Project
 	root, child, readmitted := project+"-1", project+"-2", project+"-3"
-	cfg.DispatchURL = listingBoard(t, []map[string]any{
+	cfg.DispatchURL = listingBoard(t, project, []map[string]any{
 		listedIssue(root, "done", "", 3, true),
 		listedIssue(child, "backlog", root, 3, false),
 		listedIssue(readmitted, "backlog", "", 3, true),
@@ -134,9 +192,16 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 	startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
 	check := func(key string) record.ProductionCheck { return readProductionCheck(t, st.Pool(), records, key) }
+	// The child is closed here (workflow.ClosedHere), so the listing's park reaches only its copy of
+	// Dispatch's status: its own status stays done.
 	testwait.Eventually(t, "the listing's parks of "+child+" and "+readmitted+" applied", func() bool {
-		return readIssue(t, st.Pool(), child).Status == "backlog" && !check(readmitted).Open()
+		parkedChild, parkedRoot := readIssue(t, st.Pool(), child), readIssue(t, st.Pool(), readmitted)
+		return parkedChild.DispatchStatus == "backlog" && parkedChild.LastDispatchSeq == 3 &&
+			parkedRoot.DispatchStatus == "backlog" && parkedRoot.LastDispatchSeq == 3 && !check(readmitted).Open()
 	})
+	if got := readIssue(t, st.Pool(), child); got.Status != record.DoneStatus || got.Phase != phase.Done {
+		t.Fatalf("the closed child after the listing's park = status %q at %s, want it kept done", got.Status, got.Phase)
+	}
 	if got := check(readmitted); got.Outcome != record.CheckNotRun || got.OpenedGeneration != 7 {
 		t.Fatalf("the re-admitted root's check after the boot = %+v, want it given generation 7 and closed as not run", got)
 	}

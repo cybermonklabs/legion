@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -391,7 +393,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
-		const projectInterval = 15 * time.Second
+		const projectInterval = api.RoomReadIntervalForTest
 		rig := newAgentBearerRigWithCheck(t, fake, projectInterval)
 		token := rig.mint(t, "the agent's page", "person")
 		caller := ciphertokentest.NewCaller(t)
