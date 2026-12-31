@@ -19,8 +19,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -416,7 +416,7 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
 	subscribeViews(t, live, []map[string]any{timelineOf(day, day.Add(4*time.Hour))})
 	waitForEveryEventPublished(t, rig.database)
-	published, err := bustest.Connect(t, rig.nats).SubscribeSync("notifications.>")
+	published, err := envoybustest.ConnectFixture(t, rig.nats).SubscribeSync("notifications.>")
 	if err != nil {
 		t.Fatalf("subscribe to the notification stream: %v", err)
 	}
