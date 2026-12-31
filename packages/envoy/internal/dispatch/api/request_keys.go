@@ -761,20 +761,14 @@ func (s *server) claimRequestKey(
 			lost = core.HeldRequestKey{}
 			continue
 		}
-		if !mounted.KeepsRefusals() && held.Status != nil && *held.Status/100 == 4 {
-			released, err := pool.Exec(ctx, `
-				delete from request_keys
-				where login = $1 and idempotency_key = $2 and created_at = $3
-				  and status between 400 and 499 and recovery is null and committed_at is null
-			`, login, claim.Key, held.CreatedAt)
-			if err != nil {
-				s.RefuseKeyed(w, r, route, fmt.Errorf("release a refusal an idempotency key keeps: %w", err), nil)
-				return claim, true
-			}
-			if released.RowsAffected() == 1 {
-				lost = core.HeldRequestKey{}
-				continue
-			}
+		released, err := s.releaseUnkeptRefusal(ctx, mounted, login, claim.Key, held)
+		if err != nil {
+			s.RefuseKeyed(w, r, route, err, nil)
+			return claim, true
+		}
+		if released {
+			lost = core.HeldRequestKey{}
+			continue
 		}
 		state := held.State(digest, route)
 		if s.answerHeldKey(w, r, key, held, state, mounted, route) {
@@ -820,6 +814,21 @@ func (s *server) claimRequestKey(
 	s.writeKeyInFlight(w, r, route, key, lost.Recovery)
 	lost.NoteChargedSession(r.Context())
 	return claim, true
+}
+
+func (s *server) releaseUnkeptRefusal(ctx context.Context, mounted core.ApiRoute, login, key string, held core.HeldRequestKey) (bool, error) {
+	if mounted.KeepsRefusals() || held.Status == nil || *held.Status/100 != 4 {
+		return false, nil
+	}
+	released, err := s.Deps.Store.Pool.Exec(ctx, `
+		delete from request_keys
+		where login = $1 and idempotency_key = $2 and created_at = $3
+		  and status between 400 and 499 and recovery is null and committed_at is null
+	`, login, key, held.CreatedAt)
+	if err != nil {
+		return false, fmt.Errorf("release a refusal an idempotency key keeps: %w", err)
+	}
+	return released.RowsAffected() == 1, nil
 }
 
 func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (held core.HeldRequestKey, found bool, err error) {
@@ -996,6 +1005,14 @@ func (s *server) answerFromKeyAlone(
 	if err != nil {
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
+	}
+	if found {
+		var released bool
+		if released, err = s.releaseUnkeptRefusal(ctx, mounted, prepared.login, prepared.storageKey, held); err != nil {
+			s.RefuseKeyed(w, r, route, err, nil)
+			return
+		}
+		found = !released
 	}
 	if found {
 		state := held.State(prepared.digest, route)
