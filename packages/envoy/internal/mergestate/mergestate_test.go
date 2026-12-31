@@ -45,7 +45,7 @@ func pullRequestBody(action, state, base string) map[string]any {
 	}
 }
 
-func readRecord(t *testing.T, b *memBucket, p PullRequest) (Record, bool) {
+func readRecord(t testing.TB, b *memBucket, p PullRequest) (Record, bool) {
 	t.Helper()
 	value, _, err := b.Get(Key(p))
 	if err != nil {
@@ -637,6 +637,32 @@ func TestAnUnnameableCopyLogsOneErrorOnceRemovedFromTheQueue(t *testing.T) {
 	if r, _ := readRecord(t, b.memBucket, testPR); r.Pending != nil || len(r.Queued) != 0 {
 		t.Errorf("record still owes %+v and queues %+v, want nothing left", r.Pending, r.Queued)
 	}
+	t.Run("another listener removes the record before the write", func(t *testing.T) {
+		if _, _, err := update(b, testPR, true, func(r *Record) error {
+			*r = queued
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		l.Bucket = &raceBucket{Bucket: b, key: Key(testPR), before: func() {
+			if err := l.publishQueued(queued); err != nil {
+				t.Fatal(err)
+			}
+			_, revision, err := b.Get(Key(testPR))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Delete(Key(testPR), revision); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		if err := l.publishQueued(queued); err != nil {
+			t.Fatal(err)
+		}
+		if got := countErrors(); got != 2 {
+			t.Errorf("the removal and losing writer logged %d ERROR lines, want 2 total:\n%s", got, logs.String())
+		}
+	})
 }
 
 func TestTheRecordKeyIsItsOwn(t *testing.T) {

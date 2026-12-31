@@ -539,6 +539,14 @@ func unloadableStoredText(t *testing.T, v apitest.DeclaredVariant) (http.Handler
 	}
 	apitest.StoreDeclaredVersion(t, database, document.ID, latest, v)
 	halfDonePrune(t, database, document.ID)
+	// An open document that only lacks newer rows is read without a whole load.
+	// One whose history another server replaced is not.
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into doc_room_state (artifact_id, generation) values ($1::uuid, 1)
+		on conflict (artifact_id) do update set generation = doc_room_state.generation + 1
+	`, document.ID); err != nil {
+		t.Fatalf("replace the history of %s: %v", document.ID, err)
+	}
 	return handler, broken, issue.Key, document
 }
 
@@ -723,7 +731,7 @@ func declaredDefineAtAVersion(t *testing.T) {
 			apitest.StoreDeclaredVersion(t, rig.Database, document, version, v)
 			defined, asked := rig.DefineAsks(map[string]any{"ask_id": blockID, "version": version, "words": []string{words}})
 			if asked == v.Newer {
-				t.Errorf("POST /api/v1/definitions of %q at version %d (blockWordingAt) over %s sends the side question %t (agent %+v), want %t",
+				t.Errorf("POST /api/v2/definitions of %q at version %d (blockWordingAt) over %s sends the side question %t (agent %+v), want %t",
 					words, version, v.Name, asked, defined.Agent, !v.Newer)
 			}
 		})

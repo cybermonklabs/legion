@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The limit of 20 queued command-bar runs, and the rule that only the newest run of a conversation
+  can be continued, count every run of the person, also one in a project that they no longer see.
+  Neither refusal names such a run. While every project is public nothing changes.
+time: 2026-12-30T13:30:00Z
+custom:
+  Issue: going-run-limits

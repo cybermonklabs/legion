@@ -9,10 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -21,11 +22,11 @@ import (
 
 type nodeModelNodes struct {
 	comment         model.Comment
-	lens, premortem api.LensInvokedForTest
-	finding         api.LensFindingForTest
-	risk            api.RiskWrittenForTest
-	constraint      api.ConstraintReadForTest
-	run             api.GoingRequestForTest
+	lens, premortem issues.LensInvokedForTest
+	finding         issues.LensFindingForTest
+	risk            issues.RiskWrittenForTest
+	constraint      issues.ConstraintReadForTest
+	run             going.GoingRequestForTest
 }
 
 func writeNodeModelNodes(t *testing.T, rig testserver.ReasoningRig) nodeModelNodes {
@@ -38,13 +39,13 @@ func writeNodeModelNodes(t *testing.T, rig testserver.ReasoningRig) nodeModelNod
 	})
 	nodes.finding = nodes.lens.Findings[0]
 	nodes.premortem = rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", map[string]any{"verdict": "The *migration* is the risk."})
-	nodes.risk = apitest.DecodeBody[api.RiskWrittenForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/risks", map[string]any{
+	nodes.risk = apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/risks", map[string]any{
 		"lens": nodes.premortem.Address, "heading": "The **migration** locks the table.",
 		"early_warning": "Writes queue.", "prevention": "Build the index *concurrently*.",
 	}, false, http.StatusCreated))
-	nodes.constraint = apitest.DecodeBody[api.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/constraints",
+	nodes.constraint = apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/constraints",
 		map[string]any{"standard": "RFC **9110**", "reference": "section 9.2.2"}, false, http.StatusCreated))
-	nodes.run = apitest.DecodeBody[api.GoingRequestForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v2/going-requests",
+	nodes.run = apitest.DecodeBody[going.GoingRequestForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v2/going-requests",
 		map[string]any{"words": "Which **risk** comes first?"}, false, http.StatusCreated))
 	return nodes
 }
@@ -159,7 +160,7 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	proposed := []string{nodes.lens.Address, nodes.risk.Address, paragraph}
 
 	target := "/api/v1/issues/" + rig.Issue + "/proposed"
-	read := apitest.DecodeBody[api.IssueProposedForTest](t, apitest.TreesRequest(t, rig.Handler, target, true))
+	read := apitest.DecodeBody[issues.IssueProposedForTest](t, apitest.TreesRequest(t, rig.Handler, target, true))
 	var answered []string
 	for _, held := range read.Nodes {
 		if !slices.Contains(proposed, held.Node.Ref) {

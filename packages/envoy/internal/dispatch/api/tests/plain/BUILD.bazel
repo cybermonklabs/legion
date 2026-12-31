@@ -6,8 +6,10 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "plain_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "edit_decode_cap_plain_test.go",
+        "edit_load_before_lock_cap_plain_test.go",
         "issue_close_item_limit_plain_test.go",
         "main_test.go",
         "results_ci_parity_events_test.go",
@@ -30,6 +32,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shared_inner = True,  # keep
@@ -40,11 +43,11 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/cirecord",
+        "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/bodybudget",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/cistore",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
@@ -52,6 +55,10 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -71,7 +78,8 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/webhook",
+        "//packages/envoy/webhooktest",
+        "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -82,11 +90,5 @@ go_test(
 )
 
 test_parts(
-    capped_parts = [
-        "no_database_test",
-    ],
-    long_parts = [
-        "no_database_test",
-        "norace_test",
-    ],
+    long_parts = ["norace_test"],
 )

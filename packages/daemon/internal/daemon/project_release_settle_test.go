@@ -108,8 +108,12 @@ func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 	r.wantNoNoticeAtTheNextBoot()
 }
 
+// wantNoNoticeAtTheNextBoot restarts the daemon over the released pod and wants its walk of the standing records to
+// queue no notice or controller notice about the issue, and to leave no record standing. The workspace-taken notice
+// this walk once queued is retired: #13801 removed its writer (podreplace.go:213 at 993265ea55fd^) and its kind.
 func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	r.t.Helper()
+	before := r.issueNoticeRows()
 	next := r.restart()
 	next.rt.ScriptIssuePod(podUpdateIssue, "")
 	claims, _, err := next.s.sweepClaims(next.ctx)
@@ -119,18 +123,28 @@ func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	if _, err := next.s.finishReplacements(next.ctx, claims); err != nil {
 		r.t.Fatalf("the next boot's finish of the standing records: %v", err)
 	}
-	for _, row := range next.rows(record.OutboxKindNotice) {
-		var notice record.Notice
-		if err := json.Unmarshal(row.Payload, &notice); err != nil {
-			r.t.Fatal(err)
-		}
-		if notice.Kind == "workspace-taken" {
-			r.t.Errorf("the next boot queued a retired workspace-taken notice: %+v", notice)
+	for id, row := range next.issueNoticeRows() {
+		if _, held := before[id]; !held {
+			r.t.Errorf("the next boot queued outbox row %d about %s: %s, want no notice: the release settled the pod's record", id, podUpdateIssue, row)
 		}
 	}
 	if records := next.replacementRecords(); records != 0 {
 		r.t.Errorf("the store holds %d pod_replacements record(s) after the next boot's walk, want none", records)
 	}
+}
+
+// issueNoticeRows reads the notice and controller-notice rows of the outbox about the round's issue, by row id.
+func (r *podUpdateRig) issueNoticeRows() map[int64]string {
+	r.t.Helper()
+	rows := map[int64]string{}
+	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
+		for _, row := range r.rows(kind) {
+			if row.Issue == podUpdateIssue {
+				rows[row.ID] = string(row.Kind) + " " + string(row.Payload)
+			}
+		}
+	}
+	return rows
 }
 
 func TestProjectReleaseSettlesTheRecordOfALaunchRefusedAfterRoundPodEnds(t *testing.T) {

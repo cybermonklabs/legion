@@ -16,12 +16,16 @@ test("a multi-pick's mark is a checkbox ticked by its fill; a single pick's is a
   try {
     const mark = (name: string) =>
       screen.getByRole("option", { name }).querySelector('[aria-hidden="true"]');
+    const sign = (name: string) => mark(name)?.querySelector("svg")?.getAttribute("data-icon");
     expect(mark("ticked")?.className).toContain("bg-primary");
-    expect(mark("ticked")?.textContent).toBe("✓");
+    expect(sign("ticked")).toBe("check");
     expect(mark("unticked")?.className).not.toContain("bg-primary");
-    expect(mark("unticked")?.textContent).toBe("");
-    expect(mark("chosen")?.textContent).toBe("✓");
-    expect(mark("other")?.textContent).toBe("");
+    expect(sign("unticked")).toBeUndefined();
+    expect(sign("chosen")).toBe("check");
+    expect(sign("other")).toBeUndefined();
+    for (const name of ["ticked", "unticked", "chosen", "other"]) {
+      expect(mark(name)?.textContent).toBe("");
+    }
   } finally {
     view.unmount();
   }
@@ -30,7 +34,9 @@ test("a multi-pick's mark is a checkbox ticked by its fill; a single pick's is a
 test("a choice draws its mark, its words and its count", () => {
   const view = render(<FieldChoice active={false} detail="4" mark="box" selected words="api" />);
   try {
-    expect(screen.getByRole("option").textContent).toBe("✓api4");
+    const option = screen.getByRole("option");
+    expect(option.textContent).toBe("api4");
+    expect(option.querySelector('svg[data-icon="check"]')).not.toBeNull();
   } finally {
     view.unmount();
   }

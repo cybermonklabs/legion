@@ -702,7 +702,7 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	service.addConnection(artifactID, 1, storedOrderBob)
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		if err := service.AcceptSuggestion(ctx, artifactID, "s1", "Primary", alice); err != nil {
+		if err := service.AcceptSuggestion(ctx, artifactID, "", "s1", "Primary", alice); err != nil {
 			return fmt.Errorf("accept: %w", err)
 		}
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
@@ -784,7 +784,7 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 					return
 				}
 				keepUp(service, artifactID, peer.Doc, stopped)
-				time.Sleep(rand.N(gap))
+				testwait.Span(t, rand.N(gap), "the span is the soak's load, the typist's pause between two edits")
 			}
 		}
 	})
@@ -938,7 +938,7 @@ func TestStoredOrderSoak(t *testing.T) {
 	for round := range rounds {
 		watched.unstored.Store(false)
 		paused.Store(false)
-		time.Sleep(5 * time.Millisecond)
+		testwait.Span(t, 5*time.Millisecond, "the span is the soak's load, the typists' edits alone before the round's writes join them")
 		for index, document := range documents {
 			switch round % 4 {
 			case 0:

@@ -3,9 +3,12 @@
 package access_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -28,26 +32,40 @@ var sightKnownLeaks = map[string][]string{
 	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 }
 
+const sightAgentRoutesHeldBy = "TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows reads an agent of a private project as its member and as an outsider"
+
+var sightEchoedProject = []string{"GET /api/v1/near-copy-checks", "GET /api/v2/related-check-stats"}
+
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
 	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
 	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
-	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
-	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
-	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
-	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
+	"GET /api/v2/merge-bot/groups": "the merge bot's queue of pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-bot/shadow": "the merge bot's shadow queue of pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-bot/staging": "the merge bot's stagings of pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-bot/journal": "the merge bot's journal of the units it landed, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-bot/tree-checks": "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-window/labels": "the merge window's writes of its held label on pull requests, no project's row",
+	"GET /api/v1/people":              "everyone who has signed in, no project's row",
+	"GET /api/v1/users":               "everyone who has signed in, no project's row",
+	"GET /api/v2/users":               "everyone who has signed in, no project's row",
+	"GET /api/v1/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
+		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
+	"GET /api/v2/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
+		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
 		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
-	"GET /api/v1/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
-		"before anything is read, and a member is a person, no project's row",
 	"GET /api/v2/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
 		"before anything is read, and a member is a person, no project's row",
 	"GET /api/v1/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
@@ -62,11 +80,25 @@ var sightBlindExempt = map[string]string{
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
 	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
+	"GET /api/v2/projects/{key}/exclusion-roster": "read by the one service DISPATCH_EXCLUSION_ROSTER_READERS names for the project: the control viewer is refused 403 " +
+		"SERVICE_CALLER_REQUIRED; TestProjectExclusionRosterAdmitsOnlyTheProjectReader reads it as that service while the project is private",
 	"GET /api/v2/projects/{key}/outside-task-grants": "the path project's own proven daemon's alone: every person, the control viewer among them, " +
 		"is refused 403 RUN_REPORT_FORBIDDEN before anything is read (gateRunReport); TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants " +
 		"uses that daemon as the control and holds a grant withheld from it once the grant's source project is private",
 	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/agents/states":                                          "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/pods":                                            "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/messages":                           "HIDDEN's agent has no message in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/states":                                          "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/pods":                                            "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/{session_id}/messages":                           "HIDDEN's agent has no message in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/artifacts":                          "HIDDEN's agent has no file in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/{session_id}/artifacts":                          "HIDDEN's agent has no file in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/stream/history":                     "the walk's server has no agent conversation relay; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/{session_id}/stream/history":                     "the walk's server has no agent conversation relay; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "the walk's path names no file of HIDDEN's agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "the walk's path names no file of HIDDEN's agent; " + sightAgentRoutesHeldBy,
 	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 }
@@ -187,7 +219,7 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	var seenChild, reportIssue string
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) {
 		seedHiddenReads(t, tour, f)
@@ -210,14 +242,22 @@ func holdSightWalkPart(t *testing.T) {
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
 	markers := f.HiddenMarkers()
-	routes := api.ServerRoutesForTest(f.Rig.Served)
+	routes := testserver.ServedRoutes(f.Rig.Served)
 	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
-	if len(routes) != mounted {
-		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
-	}
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = route.Method + " " + route.Pattern
+	}
+	mine := map[string]bool{}
+	// No part is dealt a composed route that the server's list lacks, so every part counts it as missed.
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
+		name := apptest.RouteName(route)
+		return (mine[name] || !slices.Contains(names, name)) &&
+			(route.Method == http.MethodGet || answersEveryBrowserItsRule(route) ||
+				sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true))
+	})
+	if len(routes) != mounted {
+		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
 	}
 	dealt := sightWalkDeal(names, routes)
 	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
@@ -226,7 +266,6 @@ func holdSightWalkPart(t *testing.T) {
 	if problems := sightDealShape(dealt, names, routes); len(problems) != 0 {
 		t.Fatalf("the shape of the deal: %s", strings.Join(problems, "; "))
 	}
-	mine := map[string]bool{}
 	for _, name := range dealt[part] {
 		mine[name] = true
 	}
@@ -263,7 +302,7 @@ func holdSightWalkPart(t *testing.T) {
 	workflowReads := 0
 	checkLeaks := func(route core.ApiRouteForTest, call apitest.SightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
-		for _, field := range apitest.LeakedFields(response.Body.String(), markers, call) {
+		for _, field := range apitest.LeakedFields(pastSentProject(t, name, call, response), markers, call) {
 			if !slices.Contains(sightKnownLeaks[name], field) {
 				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
 					route.Sight, call.Target, login, field, response.Code, response.Body.String())
@@ -290,6 +329,7 @@ func holdSightWalkPart(t *testing.T) {
 			for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
 				if answersEveryBrowserItsRule(route) {
 					response := f.Serve(route, call, login)
+					visits.Add(route)
 					if !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.Target, login,
 							response.Code, response.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller))
@@ -312,6 +352,7 @@ func holdSightWalkPart(t *testing.T) {
 					continue
 				}
 				response := f.Serve(route, call, login)
+				visits.Add(route)
 				if route.Sight == core.SightUntilPrivateForTest && !refused {
 					if testserver.RefusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
@@ -380,7 +421,7 @@ func holdSightWalkPart(t *testing.T) {
 				seen = seen || response.Code == http.StatusOK
 				continue
 			}
-			held := apitest.HeldMarkers(markers, call, response.Body.String())
+			held := apitest.HeldMarkers(markers, call, pastSentProject(t, name, call, response))
 			switch route.Sight {
 			case core.SightOwnForTest, core.SightDeploymentForTest:
 				if len(held) > 0 {
@@ -455,4 +496,30 @@ func holdSightWalkPart(t *testing.T) {
 		part+1, sightWalkParts, reportReads)
 	t.Logf("part %d of %d walked %d rows, left out %d test hooks of the %d dealt to it; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
 		part+1, sightWalkParts, walked, hooks, len(dealt[part]), blind, len(unheld))
+}
+
+func pastSentProject(t *testing.T, name string, call apitest.SightCall, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	body := response.Body.String()
+	if !slices.Contains(sightEchoedProject, name) || response.Code != http.StatusOK {
+		return body
+	}
+	target, err := url.Parse(call.Target)
+	if err != nil {
+		t.Fatalf("parse %s: %v", call.Target, err)
+	}
+	fields := apitest.DecodeBody[map[string]any](t, response)
+	project := fields["project"]
+	if single, held := project.(string); held {
+		project = []any{single}
+	}
+	if fmt.Sprint(project) != fmt.Sprint(target.Query()["project"]) {
+		return body
+	}
+	delete(fields, "project")
+	rest, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("write the rest of %s: %v", body, err)
+	}
+	return string(rest)
 }

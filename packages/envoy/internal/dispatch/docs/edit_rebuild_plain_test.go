@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"strings"
 	"sync"
@@ -181,6 +182,33 @@ func TestAnEditsRebuildIgnoresASilentLegacyListener(t *testing.T) {
 	}
 	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
 		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+	}
+}
+
+//nolint:paralleltest // its oversizedHistory fixture peaks at 543 MB of HeapInuse without the race detector (TestAnUndecodableHistoryLoadsAsDocumentUnloadable); keeping its million structs beside other tests would exceed this target's memory.
+func TestAColdEditOfAHistoryAlreadyPastTheDecodeCapIsRefused(t *testing.T) {
+	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter}}
+	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	stored := func(more ...[]byte) (*Service, string) {
+		t.Helper()
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		appendUpdates(t, NewPgVersioned(service.store), artifactID, append([][]byte{typedParagraph(t, editBefore)}, more...)...)
+		return service, artifactID
+	}
+	service, artifactID := stored()
+	if edit, err := joinedApplyOps(service, artifactID, ops, agent, nil); err != nil || !edit.Changed || edit.Applied != 1 {
+		t.Fatalf("the edit of the paragraph alone: changed %t, applied %d, error %v; want one applied edit", edit.Changed, edit.Applied, err)
+	}
+
+	service, artifactID = stored(oversizedHistory(t)...)
+	history := historyCountOf(t, service, artifactID)
+	edit, err := joinedApplyOps(service, artifactID, ops, agent, nil)
+	if !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("a cold edit of a history already past the decode cap: changed %t, error %v; want ErrDocumentUnloadable and not ErrServiceUnavailable", edit.Changed, err)
+	}
+	if now := historyCountOf(t, service, artifactID); now != history {
+		t.Fatalf("the refused edit left the stored history %+v, want it as it was, %+v", now, history)
 	}
 }
 

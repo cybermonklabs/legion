@@ -90,7 +90,7 @@ func TestAFloodPastEachReceiveBoundIsDroppedAndCounted(t *testing.T) {
 					consumer.handle()
 					return roombus.Answer{}, true
 				},
-			}, roombus.Options{Clock: countClock})
+			}, roombus.Options{Clock: clocktest.WithNow(countClock, time.Now)})
 			b := connectRooms(t, url, "process-b")
 			body := []byte(row.body)
 			if pad := row.size - len(body) - len(`,"pad":""`); pad > 0 {
@@ -128,6 +128,8 @@ func TestAFloodPastEachReceiveBoundIsDroppedAndCounted(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, refusal{ID: "last", Process: "process-a", Refused: true}, answer)
 				if row.kind == "owner" {
+					prober := roombus.New(roombus.Over(b), "process-b", roombus.Options{})
+					require.ErrorIs(t, prober.Probe(testwait.Context(t), "process-a"), roombus.ErrRefused)
 					require.Equal(t, &roombus.Query{ID: "last", Sender: "process-b", Room: document, Kind: roombus.QueryHolds, Owner: "process-a"}, refused.Load())
 				} else {
 					require.Nil(t, refused.Load())

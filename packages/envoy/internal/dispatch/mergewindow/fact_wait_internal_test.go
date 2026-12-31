@@ -24,24 +24,24 @@ func TestAHeadWaitsOnlyWhileEveryFactItLacksIsYoung(t *testing.T) {
 		waitsFor []string
 		wake     time.Duration
 	}{
-		{name: "a fact missing for a minute", head: head("failure", lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
-		{name: "a fact missing for the bound", head: head("failure", lacks(old))},
-		{name: "one of two facts missing for the bound", head: head("failure", lacks(young, old))},
-		{name: "one fact named by two pull requests of the head", head: head("failure", lacks(young), lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
+		{name: "a fact missing for a minute", head: head("action_required", lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
+		{name: "a fact missing for the bound", head: head("action_required", lacks(old))},
+		{name: "one of two facts missing for the bound", head: head("action_required", lacks(young, old))},
+		{name: "one fact named by two pull requests of the head", head: head("action_required", lacks(young), lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
 		{name: "a hold beside a missing fact", head: head("failure", PullRequestVerdict{Kind: Held}, lacks(young))},
 		{name: "a hold known beside an unanswered question", head: head("failure", PullRequestVerdict{Kind: NotJudged, Unread: []string{young}, confirmed: []Holder{{Number: 3}}})},
 		{name: "a wait for a queue place beside a missing fact", head: head("failure", PullRequestVerdict{Kind: WaitsForCap}, lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
-		{name: "a pass beside a missing fact", head: head("failure", PullRequestVerdict{Kind: Free}, lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
+		{name: "a pass beside a missing fact", head: head("action_required", PullRequestVerdict{Kind: Free}, lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
 		{name: "a queued pull request at the head", head: head("success", PullRequestVerdict{Kind: Queued}, lacks(young))},
-		{name: "no fact named", head: head("failure", lacks())},
-		{name: "the window's check required", head: head("failure", lacks(young)), required: []string{"ci-ok", checknames.MergeWindowCheck}},
-		{name: "the old name of the window's check required", head: head("failure", lacks(young)), required: []string{checknames.MergeOrderCheck}},
+		{name: "no fact named", head: head("action_required", lacks())},
+		{name: "the window's check required", head: head("action_required", lacks(young)), required: []string{"ci-ok", checknames.MergeWindowCheck}},
+		{name: "the old name of the window's check required", head: head("action_required", lacks(young)), required: []string{checknames.MergeOrderCheck}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := Snapshot{Repo: "o/r", RequiredChecks: row.required}
 			now := start.Add(GitHubReadBound)
-			v := Evaluation{Heads: []HeadVerdict{{Head: "other", Conclusion: "failure", PullRequests: []PullRequestVerdict{lacks(old)}}, row.head}}
+			v := Evaluation{Heads: []HeadVerdict{{Head: "other", Conclusion: "action_required", PullRequests: []PullRequestVerdict{lacks(old)}}, row.head}}
 			wake := v.waitForFacts(s, missingSince(s, v, map[string]time.Time{old: start}, now), now, GitHubReadBound)
 			var want time.Time
 			if row.wake > 0 {
@@ -57,9 +57,9 @@ func TestAHeadWaitsOnlyWhileEveryFactItLacksIsYoung(t *testing.T) {
 func TestAFactIsMissingFromTheFirstJudgementOfAnUnbrokenRun(t *testing.T) {
 	t.Parallel()
 	start := time.Unix(1_700_000_000, 0).UTC()
-	const checks, reviews, owners, bot = "the checks of #1", "the reviews of #2", "the code owners of #3", "the merge bot's groups"
+	const checks, reviews, owners, bot = "the checks of #1", "the reviews of #2", "changed files or CODEOWNERS data for #3", "the merge bot's groups"
 	lacking := func(facts ...string) Evaluation {
-		return Evaluation{Heads: []HeadVerdict{{Head: "h", Conclusion: "failure", PullRequests: []PullRequestVerdict{{Kind: NotJudged, Unread: facts}}}}}
+		return Evaluation{Heads: []HeadVerdict{{Head: "h", Conclusion: "action_required", PullRequests: []PullRequestVerdict{{Kind: NotJudged, Unread: facts}}}}}
 	}
 	at := func(minute int) time.Time { return start.Add(time.Duration(minute) * time.Minute) }
 	prior := map[string]time.Time{checks: at(0), reviews: at(4)}

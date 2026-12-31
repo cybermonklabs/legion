@@ -150,7 +150,7 @@ func componentsInputRefusal(ctx context.Context, q Queryer, project string, inpu
 	return nil
 }
 
-var IssueComponentsTerms = refs.IssueComponentOwnerTerms(issueComponentsWalk, false) + `, comp as (
+var IssueComponentsTerms = refs.IssueComponentOwnerTerms(issueComponentsWalk) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
 		       ` + issueComponentsMemberArrays + `
 		from comp_owner o
@@ -173,7 +173,7 @@ var issueComponentsWalk = `comp_chain as (
 		where c.depth < ` + ParentDepthCapSQL + `
 	)`
 
-var IssueComponentsTermsAtCut = IssueComponentsTermsAtCutOver(refs.IssueComponentOwnerTerms(issueComponentsWalk, false))
+var IssueComponentsTermsAtCut = IssueComponentsTermsAtCutOver(refs.IssueComponentOwnerTerms(issueComponentsWalk))
 
 func IssueComponentsTermsAtCutOver(owners string) string {
 	return owners + `, comp as (

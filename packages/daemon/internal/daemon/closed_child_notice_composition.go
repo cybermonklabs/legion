@@ -141,8 +141,8 @@ type publishedClosedChildNotice struct {
 
 // keepClosedChildNotice keeps the key the notice goes out under, before each attempt, with the notice
 // as it was offered: the publish carries the plain notice alone and the row is gone once published,
-// so a listener's exception of the publish is re-held from what the key keeps (closedChildException).
-// Each attempt keeps the same notice, so it can be re-held for 72 hours from the latest.
+// so Envoy's stored notice of the publish is held to what the key keeps (closedChildException).
+// Each attempt keeps the same notice, so the key and its notice live 7 days from the latest.
 func (r *outbox) keepClosedChildNotice(ctx context.Context, row record.OutboxRow, queued record.ClosedChildCheckNotice) error {
 	offered, _ := queued.Notice.Published(row.ID)
 	offered.Resends = 0
@@ -160,10 +160,11 @@ func (r *outbox) keepClosedChildNotice(ctx context.Context, row record.OutboxRow
 	return nil
 }
 
-// closedChildCopyLapsed reports whether queued is a re-held copy queued more than 72 hours ago
-// (store.PublishedControllerNoticeRetention, the time a kept notice can be re-held). The exception path
-// writes the copy's mark, reholdMark of the count it copies from, in the transaction that queues it,
-// and never deletes it, so a copy with no mark is lapsed too. Delivery drops a lapsed copy before any
+// closedChildCopyLapsed reports whether queued is a copy queued more than 72 hours ago
+// (store.PublishedControllerNoticeRetention). This release queues no
+// copy of a closed-child check notice, so queued is a copy that an earlier release left in the outbox,
+// with its mark, reholdMark of the count it copies from, written in the transaction that queued it and
+// never deleted: a copy with no mark is lapsed too. Delivery drops a lapsed copy before any
 // read or route, so a copy that can never reach its architect (Dispatch never answers, no ancestor
 // architect runs, no holder answers) ends within its 72 hours and one retry's wait, at most 64 s
 // (fault.Backoff), and the way back of 20261228153522 waits out every copy on time alone.

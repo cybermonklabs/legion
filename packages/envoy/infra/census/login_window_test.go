@@ -120,20 +120,26 @@ func TestLoginLevelStartKeepsAnOldEndBeyondTheCensusGuard(t *testing.T) {
 
 func TestLoginLevelStartRequiresThirtyMinutesOfAStockClosedList(t *testing.T) {
 	t.Parallel()
+	const (
+		whole   = `"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`
+		partial = `"closedWindow":{"complete":false,"since":"%s"}`
+	)
 	for _, row := range []struct {
-		name, since string
-		build       natsversion.HubRule
-		pass        bool
+		name  string
+		edits []string
+		build natsversion.HubRule
+		pass  bool
 	}{
-		{"stock list that covers thirty minutes", "2026-12-23T11:29:59Z", natsversion.HubRule{}, true},
-		{"stock list that covers ten minutes", "2026-12-23T11:50:00Z", natsversion.HubRule{}, false},
-		{"patched list that covers ten minutes", "2026-12-23T11:50:00Z", fixtureRule(), true},
+		{"stock list that covers thirty minutes", []string{whole, fmt.Sprintf(partial, "2026-12-23T11:29:59Z")}, natsversion.HubRule{}, true},
+		{"stock list that covers ten minutes", []string{whole, fmt.Sprintf(partial, "2026-12-23T11:50:00Z")}, natsversion.HubRule{}, false},
+		{"patched list that covers ten minutes", []string{whole, fmt.Sprintf(partial, "2026-12-23T11:50:00Z")}, fixtureRule(), true},
+		{"whole stock list of a server that started ten minutes before", []string{"2026-12-23T10:00:00Z", "2026-12-23T11:50:00Z"}, natsversion.HubRule{}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newStartWorld(t)
 			w.deps.rule = row.build
-			w.fixture.SetLog(framed(replaced(t, fixtureBody(t), `"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`, `"closedWindow":{"complete":false,"since":"`+row.since+`"}`)))
+			w.fixture.SetLog(framed(replaced(t, fixtureBody(t), row.edits...)))
 			result := w.run(t)
 			if row.pass {
 				require.NotNil(t, result.Reading)

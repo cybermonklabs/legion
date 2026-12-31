@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -55,10 +56,16 @@ func NewKeyedRigWith(t *testing.T, options TestServerOptions, pattern string, an
 }
 
 func (rig *KeyedRig) V2Writes(write http.HandlerFunc) http.Handler {
+	return rig.V2Answers(func(route core.ApiRouteForTest) http.HandlerFunc {
+		return api.ServerKeyedWritesForTest(rig.Server, route, write)
+	})
+}
+
+func (rig *KeyedRig) V2Answers(answers func(route core.ApiRouteForTest) http.HandlerFunc) http.Handler {
 	route := api.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/test/{thing}/writes", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
 	})[0]
-	gated := api.ServerGateCallerScopesForTest(rig.Server, route, api.ServerKeyedWritesForTest(rig.Server, route, write))
+	gated := api.ServerGateCallerScopesForTest(rig.Server, route, answers(route))
 	mux := http.NewServeMux()
 	mux.HandleFunc(route.Method+" "+route.Pattern,
 		api.RouteContextForTest(api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerAddInvocationStepsToRefusalsForTest(rig.Server, route, gated))))
@@ -134,7 +141,7 @@ func UnionProbe(route core.ApiRouteForTest, extra map[string]any) (body, member,
 		}
 	}
 	members := map[string]any{}
-	written, err := json.Marshal(route.Body.Arms[arm])
+	written, err := json.Marshal(reflect.Zero(route.Body.Arms[arm]).Interface())
 	if err == nil {
 		err = json.Unmarshal(written, &members)
 	}

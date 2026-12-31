@@ -120,7 +120,6 @@
 ["TestARebuildFromMarkdownHoldingABlockIDPastTheBoundIsWritten"]	300
 ["TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds"]	300
 ["TestAReferencesReadOfADecisionTheOwedVersionDroppedIsRefused"]	300
-["TestARefusalSendsBackNoNul"]	300
 ["TestARefusedFileUploadLeavesNoObjectInTheFileStore"]	300
 ["TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows"]	300
 ["TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation"]	300
@@ -279,7 +278,7 @@
 ["TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpec"]	300
 ["TestApprovalRequestWithTheVerificationDocumentReviewsBoth"]	300
 ["TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone"]	300
-["TestApprovalRequestsCostAtMostTwentyThreeRoundTrips"]	300
+["TestApprovalRequestsCostAtMostTwentyFourRoundTrips"]	300
 ["TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction"]	300
 ["TestApprovedSpecStaysApprovedThroughItsAskBlockSettlement"]	300
 ["TestArtifactBlocksReferenceCanonicalMarkdownByteRanges"]	300

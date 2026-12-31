@@ -2682,7 +2682,7 @@ func TestACutStillClassifiesALockWhenItsResponseIsLost(t *testing.T) {
 		runnerPID := runner.PgConn().PID()
 		fake := clocktest.New(time.Unix(0, 0).UTC())
 		run := Locking{Timeout: lockTimeout, RetryBudget: budget, Clock: fake, Deadline: giveUp(t)}.ForRun()
-		run.cuttingBound = withCuttingBound("its stalled reply ends only at the cutting reading's own bound, and RetryLockTimeouts must return with RunDeadline before the test's give-up", func() time.Duration { return deadlineCancelTimeout })
+		run.watchOptions = append(run.watchOptions, withCuttingBound("its stalled reply ends only at the cutting reading's own bound, and RetryLockTimeouts must return with RunDeadline before the test's give-up", func() time.Duration { return deadlineCancelTimeout }))
 		done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 			return run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {

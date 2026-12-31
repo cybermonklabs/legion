@@ -2,24 +2,27 @@ import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
-import { Button } from "@legion/design/ui";
+import { Button, innermostModal, NOTICE_LAYER } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
+import { focusOwnStop } from "../../components/focus-place";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
 import { borderStrong, surfaceBg, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { writeStorage } from "../writes/write-storage";
+import { focusOnDocument } from "./roving";
 import { reloadAfterSave, UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
-const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
+const DASHBOARD_BUILDS_PATH = "/api/v2/dashboard-builds";
 
 interface NavigateEvent extends Event {
   readonly destination: { readonly sameDocument: boolean; readonly url: string };
@@ -31,7 +34,7 @@ interface Navigation {
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
 }
 
-async function deploymentChanged(): Promise<boolean> {
+export async function deploymentChanged(): Promise<boolean> {
   const running = runningBuild();
   const read = beginRead(DASHBOARD_BUILDS_PATH);
   let body = "";
@@ -48,11 +51,8 @@ async function deploymentChanged(): Promise<boolean> {
   } finally {
     endRead(read, utf8Bytes(body));
   }
-  const { live } = JSON.parse(body) as { live?: unknown };
-  if (!Array.isArray(live) || live.length !== 1) {
-    return false;
-  }
-  const [newest] = live;
+  const { items, total } = JSON.parse(body) as Partial<PageOfDashboardBuildV2>;
+  const newest = total === 1 ? items?.[0]?.entry : undefined;
   return (
     typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
   );
@@ -145,8 +145,6 @@ function spendAskedChunkReload(): void {
   spendChunkReload(askedAt);
 }
 
-/**
- */
 function chunkReloadRecordable(now: number): boolean {
   try {
     const before = window.sessionStorage.getItem(CHUNK_RELOADS_STORAGE_KEY);
@@ -275,8 +273,6 @@ function holdsUnkeptInput(): boolean {
   return false;
 }
 
-/**
- */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const reload = usePersonReload();
@@ -324,38 +320,42 @@ export function DeploymentResilience(): ReactNode {
     return () => window.removeEventListener("focus", checkForUpdate);
   }, []);
 
-  if (!updateAvailable) {
-    return null;
-  }
-
   return (
-    <section
-      aria-label="A new version is available"
-      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-(--layer-notice) in-[body:has([data-anchored-panel]:not([aria-modal]))]:z-(--layer-notice-under-list) mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
-      ref={bannerRef}
-      role="status"
-    >
-      <p className={`text-sm ${textSecondaryOnSurface}`}>
-        {reload.held
-          ? UNSAVED_HOLD_WORDS
-          : "A new version is available - Reload to receive all updates"}
-      </p>
-      <div className="flex shrink-0 items-center gap-2">
-        <Button onClick={reload.press} type="button" variant="primary">
-          Reload
-        </Button>
-        <Button
-          aria-label="Dismiss update notice"
-          onClick={() => {
-            dismissed.current = true;
-            setUpdateAvailable(false);
-          }}
-          type="button"
-          variant="ghost"
+    <div aria-live="off" className="contents">
+      {updateAvailable ? (
+        <section
+          aria-label="A new version is available"
+          className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 ${NOTICE_LAYER} mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
+          ref={bannerRef}
+          role="status"
         >
-          Dismiss
-        </Button>
-      </div>
-    </section>
+          <p className={`text-sm ${textSecondaryOnSurface}`}>
+            {reload.held
+              ? UNSAVED_HOLD_WORDS
+              : "A new version is available - Reload to receive all updates"}
+          </p>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button onClick={reload.press} type="button" variant="primary">
+              Reload
+            </Button>
+            <Button
+              aria-label="Dismiss update notice"
+              onClick={() => {
+                const modal = innermostModal();
+                const focusHere =
+                  focusOnDocument() || bannerRef.current?.contains(document.activeElement);
+                if (modal !== null && focusHere) focusOwnStop(modal);
+                dismissed.current = true;
+                setUpdateAvailable(false);
+              }}
+              type="button"
+              variant="ghost"
+            >
+              Dismiss
+            </Button>
+          </div>
+        </section>
+      ) : null}
+    </div>
   );
 }

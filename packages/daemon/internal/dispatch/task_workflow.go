@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -376,11 +375,10 @@ type WorkflowCIFailure struct {
 }
 
 type WorkflowPeople struct {
-	Status    WorkflowStatus     `json:"status"`
-	Approvals []WorkflowApproval `json:"approvals"`
-	Asks      []WorkflowAsk      `json:"asks"`
-	Waits     []WorkflowWait     `json:"waits"`
-	Notices   []WorkflowNotice   `json:"notices"`
+	Status  WorkflowStatus   `json:"status"`
+	Asks    []WorkflowAsk    `json:"asks"`
+	Waits   []WorkflowWait   `json:"waits"`
+	Notices []WorkflowNotice `json:"notices"`
 }
 
 type WorkflowStatus struct {
@@ -426,21 +424,6 @@ type WorkflowAskResolution struct {
 	Reason string    `json:"reason"`
 	Actor  Actor     `json:"actor"`
 	At     time.Time `json:"at"`
-}
-
-type WorkflowApproval struct {
-	ArtifactID    string                  `json:"artifact_id"`
-	LatestVersion int                     `json:"latest_version"`
-	Review        *Approval               `json:"review"`
-	Sequence      *int64                  `json:"sequence"`
-	Retired       bool                    `json:"retired"`
-	Gates         []WorkflowPublishedGate `json:"gates"`
-}
-
-type WorkflowPublishedGate struct {
-	Step        string     `json:"step"`
-	Holds       *bool      `json:"holds"`
-	PublishedAt *time.Time `json:"published_at"`
 }
 
 type WorkflowWait struct {
@@ -611,9 +594,32 @@ func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt strin
 	return result, nil
 }
 
+// TaskLaunchTextClient reads what Dispatch holds of a launch's task text beside its word on the
+// launch. The answers of the launcher of an agent run need both: a launcher may start no task whose
+// text Dispatch has not saved.
+type TaskLaunchTextClient interface {
+	TaskLaunchText(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (TaskLaunchWord, error)
+}
+
+// TaskLaunchWord is what Dispatch says of one launch: whether it may receive work, and what it holds
+// of its task text. A Dispatch that keeps no task texts names no text, and so does a launch whose
+// text was never saved.
+type TaskLaunchWord struct {
+	Eligible bool
+	TaskText *report.SavedTaskText
+}
+
 func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
+	word, err := c.TaskLaunchText(ctx, launch, session, proof)
+	return word.Eligible, err
+}
+
+// TaskLaunchText asks Dispatch about one launch and keeps what it says of the launch's task text.
+// The route never answers with the text itself: the worker reads that on its own route, and the
+// times here say only when it was saved and when it was first read.
+func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (TaskLaunchWord, error) {
 	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
-		return false, fmt.Errorf("the current claim has no exact task launch proof")
+		return TaskLaunchWord{}, fmt.Errorf("the current claim has no exact task launch proof")
 	}
 	headers := http.Header{}
 	headers.Set("X-Dispatch-Task-Session", session)
@@ -622,15 +628,13 @@ func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLa
 	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
 	payload, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
-		return false, err
+		return TaskLaunchWord{}, err
 	}
-	var answer struct {
-		Eligible bool `json:"eligible"`
+	var answer report.TaskLaunchEligibility
+	if err := c.decode(payload, &answer); err != nil {
+		return TaskLaunchWord{}, fmt.Errorf("decode the task launch authorization: %w", err)
 	}
-	if err := json.Unmarshal(payload, &answer); err != nil {
-		return false, fmt.Errorf("decode the task launch authorization: %w", err)
-	}
-	return answer.Eligible, nil
+	return TaskLaunchWord{Eligible: answer.Eligible, TaskText: answer.TaskText}, nil
 }
 
 func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, close TaskReleaseClose) (TaskRelease, error) {

@@ -5,7 +5,7 @@ import (
 )
 
 type RelatedAsk struct {
-	State string `json:"state" enum:"open,answered,resolved"`
+	State string `json:"state" closedset:"ask_state,v1"`
 }
 
 // RelatedChecksReport is GET /api/v1/related-checks, and the report GET /api/v2/related-check-stats

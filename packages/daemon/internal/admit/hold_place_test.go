@@ -26,8 +26,7 @@ func heldListing() intake.DispatchIssue {
 
 func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
-	position := intake.DispatchConsumerPosition{AckFloorStream: admission.Target(), Idle: true}
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, position, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, consumerAt(admission, 100, true), admission); err != nil {
 		t.Fatalf("apply the consumer position %s: %v", eventID, err)
 	}
 }
@@ -42,7 +41,7 @@ func TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot(t *te
 		{
 			name: "the Dispatch consumer's hold",
 			hold: func(_ *testing.T, admission *Admission) {
-				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, 100)
+				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, intake.BarrierAt(heldSource, 100))
 			},
 			release: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				reachConsumer(t, pool, admission, "position-1")
@@ -61,7 +60,7 @@ func TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot(t *te
 		{
 			name: "both holds",
 			hold: func(_ *testing.T, admission *Admission) {
-				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, 100)
+				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, intake.BarrierAt(heldSource, 100))
 				admission.HoldForCatchUp("LEGION-9")
 			},
 			release: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {

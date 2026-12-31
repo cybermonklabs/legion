@@ -1,8 +1,11 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -10,7 +13,7 @@ import { frameAndTasks } from "../../__tests__/frames";
 import { heldSession } from "../../__tests__/held-session";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
-import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
@@ -19,16 +22,24 @@ import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-draf
 import { UnsavedInput } from "../doc/UnsavedInput";
 import { setAnswerDraft } from "../inbox/answer-drafts";
 import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
+import { InboxDrawer } from "../inbox/InboxDrawer";
+import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
+import { mockIssueReads } from "../inbox/inbox-page-fixture";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
+import { AppDialog } from "./AppDialog";
 import {
   DeploymentResilience,
   importWhenOnline,
   installChunkFailureRecovery,
   spendChunkReload,
 } from "./DeploymentResilience";
+import { KeptPanel } from "./KeptPanel";
+import { KeymapProvider } from "./KeymapProvider";
+import { ShortcutHelp } from "./ShortcutHelp";
+import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -144,6 +155,39 @@ test("a stored value that does not parse as a list of times reads as no reloads 
     { reloads: true, value: '"3"', after: [now] },
     { reloads: true, value: `[null, "x", ${now}]`, after: [now, now] },
   ]);
+});
+
+test("a chunk failure's reload keeps the hold of a person who had the cursor in a document", () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const stop = holdKeysOfALostText();
+  const place = document.createElement("section");
+  place.setAttribute(DOCUMENT_PLACE, "artifact-1");
+  const text = document.createElement("div");
+  text.className = "ProseMirror";
+  text.contentEditable = "true";
+  text.tabIndex = 0;
+  place.append(text);
+  document.body.append(place);
+  try {
+    text.focus();
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event("pagehide"));
+    place.remove();
+    stop();
+    const stopAfterTheLoad = holdKeysOfALostText();
+    const key = new KeyboardEvent("keydown", { cancelable: true, key: "a" });
+    window.dispatchEvent(key);
+    stopAfterTheLoad();
+    expect(key.defaultPrevented).toBe(true);
+  } finally {
+    stop();
+    place.remove();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
 });
 
 test("a chunk that fails while the page is being left does not reload over the navigation", () => {
@@ -410,12 +454,17 @@ test("a chunk that fails while online is a real failure, not a network blip", as
   });
 });
 
+function buildsServed(serving: string, ...others: string[]): PageOfDashboardBuildV2 {
+  const items = [serving, ...others].sort().map((entry) => ({ entry, serving: entry === serving }));
+  return { items, limit: 50, offset: 0, total: items.length };
+}
+
 function serverAnswering(
   builds: { status: number; body: unknown } | "network failure",
   pageEntry = "/assets/index-new.js"
 ) {
   function respond(input: RequestInfo | URL): Promise<Response> {
-    if (input === "/api/v1/dashboard/builds") {
+    if (input === "/api/v2/dashboard-builds") {
       if (builds === "network failure") {
         return Promise.reject(new TypeError("Failed to fetch"));
       }
@@ -442,7 +491,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
@@ -455,7 +504,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
     const notice = await screen.findByRole("status", { name: "A new version is available" });
     expect(notice).toHaveTextContent("A new version is available - Reload");
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
       headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
       signal: expect.any(AbortSignal),
@@ -625,6 +674,141 @@ test("the notice's Reload reloads only once the open document's save has settled
     view.unmount();
     save.close();
     reload.mockRestore();
+  }
+});
+
+test("a notice that comes while a dialog of the design package is open is not hidden with the page", () => {
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <main>The page</main>
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  try {
+    expect(screen.getByText("The page").closest('[aria-hidden="true"]')).not.toBeNull();
+    act(() => requireEventReload());
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+interface DialogUnderNotice {
+  readonly name: string;
+  readonly dialog: ReactNode;
+  readonly reads?: () => readonly { mockRestore(): void }[];
+  readonly open?: (user: UserEvent) => Promise<void>;
+}
+
+const DECLINABLE = [issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] })];
+
+const DIALOGS: readonly DialogUnderNotice[] = [
+  {
+    dialog: (
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    ),
+    name: "Rename",
+  },
+  {
+    dialog: (
+      <MemoryRouter>
+        <ShortcutHelp onClose={() => undefined} snapshot={[]} />
+      </MemoryRouter>
+    ),
+    name: "Keyboard shortcuts",
+  },
+  {
+    dialog: (
+      <MemoryRouter>
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <KeymapProvider>
+            <InboxDrawer onClose={() => undefined} open />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    ),
+    name: "Decline to answer",
+    open: async (user) => {
+      const card = await screen.findByTestId("ask-ask-a");
+      act(() => within(card).getByRole("radio", { name: "Ship" }).focus());
+      await user.keyboard("n");
+      await screen.findByRole("dialog", { name: "Decline to answer" });
+    },
+    reads: () => [
+      spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+      spyOn(api, "getInbox").mockResolvedValue(DECLINABLE),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      mockAskReads(DECLINABLE),
+      mockIssueReads(),
+    ],
+  },
+];
+
+for (const { dialog, name, open, reads } of DIALOGS) {
+  test(`Dismiss pressed in the notice over the dialog ${name} gives the focus to that dialog`, async () => {
+    const user = userEvent.setup();
+    const spies = reads?.() ?? [];
+    const view = render(
+      <>
+        <DeploymentResilience />
+        {dialog}
+      </>
+    );
+    try {
+      await open?.(user);
+      const opened = screen.getByRole("dialog", { name });
+      await waitFor(() => expect(opened.contains(document.activeElement)).toBe(true));
+      act(() => requireEventReload());
+      const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+      act(() => dismiss.focus());
+      expect(document.activeElement, "the setup did not reach Dismiss").toBe(dismiss);
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("status", { name: "A new version is available" })).toBeNull();
+      expect(document.activeElement).toBe(opened);
+    } finally {
+      view.unmount();
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+}
+
+test("Dismiss pressed as Safari presses it, which leaves the focus on the page, gives the focus to the open dialog", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  try {
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveFocus());
+    act(() => requireEventReload());
+    const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+    dismiss.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      save.blur();
+    });
+    await user.click(dismiss);
+    expect(screen.queryByRole("status", { name: "A new version is available" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Rename" })).toHaveFocus();
+  } finally {
+    view.unmount();
   }
 });
 
@@ -853,6 +1037,35 @@ test("a retired build offers Reload on a visible page, or on a hidden one holdin
   } finally {
     reload.mockRestore();
     dateNow.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a retired build offers Reload on a hidden page with a dialog open in one of its hidden tabs", async () => {
+  const page = (shown: boolean) => (
+    <KeymapProvider>
+      <DeploymentResilience />
+      <KeptPanel shown={shown}>
+        <AppDialog label="Name this version" onClose={() => undefined}>
+          <input aria-label="What changed?" />
+        </AppDialog>
+      </KeptPanel>
+    </KeymapProvider>
+  );
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(page(true));
+  try {
+    view.rerender(page(false));
+    await act(frameAndTasks);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    setPageHidden(true);
+    act(() => requireBuildReload());
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    reload.mockRestore();
     window.sessionStorage.clear();
   }
 });
@@ -1221,17 +1434,36 @@ const noNotice: [string, { status: number; body: unknown } | "network failure"][
     "two builds are live, one newer, while / names the newer one",
     {
       status: 200,
-      body: {
-        serving: "/assets/index-new.js",
-        live: ["/assets/index-current.js", "/assets/index-new.js"],
-      },
+      body: buildsServed("/assets/index-new.js", "/assets/index-current.js"),
     },
+  ],
+  [
+    "two builds are live, the other one first in the list",
+    {
+      status: 200,
+      body: buildsServed("/assets/index-another.js", "/assets/index-current.js"),
+    },
+  ],
+  [
+    "the answer has the form of /api/v1",
+    { status: 200, body: { live: ["/assets/index-new.js"], serving: "/assets/index-new.js" } },
+  ],
+  [
+    "no build is live",
+    {
+      status: 200,
+      body: { items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2,
+    },
+  ],
+  [
+    "the one live build has no name",
+    { status: 200, body: { items: [{ entry: null }], limit: 50, offset: 0, total: 1 } },
   ],
   [
     "the one live build is the tab's own",
     {
       status: 200,
-      body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
+      body: buildsServed("/assets/index-current.js"),
     },
   ],
   [
@@ -1260,7 +1492,7 @@ for (const [when, builds] of noNotice) {
         screen.queryByRole("status", { name: "A new version is available" })
       ).not.toBeInTheDocument();
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+      expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
         cache: "no-store",
         headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
         signal: expect.any(AbortSignal),
@@ -1282,7 +1514,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const view = render(<DeploymentResilience />);
@@ -1296,7 +1528,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     expect(
       screen.queryByRole("status", { name: "A new version is available" })
     ).not.toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
       headers: { "Dispatch-Web-Build": "dev-build" },
       signal: expect.any(AbortSignal),
@@ -1315,7 +1547,7 @@ test("the check of a page with no build names no build and no capability", async
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const view = render(<DeploymentResilience />);
@@ -1326,7 +1558,7 @@ test("the check of a page with no build names no build and no capability", async
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     await settleCheck();
 
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
       signal: expect.any(AbortSignal),
     });
@@ -1345,7 +1577,7 @@ test("waits one minute before checking for another deployment on focus", async (
     serverAnswering(
       {
         status: 200,
-        body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
+        body: buildsServed("/assets/index-current.js"),
       },
       "/assets/index-current.js"
     )
@@ -1396,7 +1628,7 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
             start(body) {
               buildsBody = body;
               body.enqueue(
-                new TextEncoder().encode('{"serving":"/assets/index-new.js","live":["/')
+                new TextEncoder().encode('{"total":1,"items":[{"serving":true,"entry":"/')
               );
               signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
             },
@@ -1432,7 +1664,7 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
     deadlines[1]?.controller.abort(new DOMException("timed out", "TimeoutError"));
     await settleCheck();
     try {
-      buildsBody?.enqueue(new TextEncoder().encode('assets/index-new.js"]}'));
+      buildsBody?.enqueue(new TextEncoder().encode('assets/index-new.js"}]}'));
       buildsBody?.close();
     } catch {}
     await settleCheck();

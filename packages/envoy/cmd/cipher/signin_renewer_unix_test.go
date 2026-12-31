@@ -970,6 +970,7 @@ func TestRenewerEnvironmentKeepsOnlyWhatItReads(t *testing.T) {
 	got := renewerEnv([]string{
 		"HOME=/home/ada",
 		"AGENT_SECRETS_URL=https://broker.example",
+		renewerLineageVar + "=fixture-lineage",
 		"HTTPS_PROXY=http://proxy.example:3128",
 		"GOOGLE_APPLICATION_CREDENTIALS=/etc/agent-secrets/credentials.json",
 		"GCE_METADATA_HOST=metadata.example",
@@ -980,6 +981,7 @@ func TestRenewerEnvironmentKeepsOnlyWhatItReads(t *testing.T) {
 	want := []string{
 		"HOME=/home/ada",
 		"AGENT_SECRETS_URL=https://broker.example",
+		renewerLineageVar + "=fixture-lineage",
 		"HTTPS_PROXY=http://proxy.example:3128",
 		"GOOGLE_APPLICATION_CREDENTIALS=/etc/agent-secrets/credentials.json",
 		"GCE_METADATA_HOST=metadata.example",

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -205,8 +206,6 @@ const (
 	deltaChainAtTheCut = 7
 	deltaPinnedVersion = 3
 )
-
-var deltaChainReads = []int{1, deltaChainAtTheCut, deltaChainAtTheCut + 1, deltaChainVersions - 1, deltaChainVersions}
 
 func deltaChainText(k int) string {
 	word := deltaEarlierWord
@@ -401,7 +400,6 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add := func(row, target string, trees bool, version string) {
 		present = append(present, deltaRead{row: row, target: target, trees: trees, version: version, want: http.StatusOK})
 	}
-	atTheCut := map[string]bool{}
 	for _, a := range w.artifacts {
 		add(a.row, "/api/v1/artifacts/"+a.id, false, "")
 		add(a.row, a.twin+"/"+a.slug, false, "")
@@ -411,30 +409,17 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		} else {
 			add(a.row, "/api/v2/artifacts/"+a.id+"?include=text", false, "")
 		}
-		for index, version := range a.whole {
-			if a == w.chain && !slices.Contains(deltaChainReads, version.number) {
-				continue
-			}
+		for _, version := range a.whole {
 			number := strconv.Itoa(version.number)
 			names := a.id + "/" + number
-			atTheCut[names] = version.text == nil || a == w.chain || a == w.handbook || a.id == w.spec
-			everyForm := version.text == nil || slices.Contains(a.deltas, version.number)
-			paths := []string{"/api/v1/artifacts/" + a.id}
-			if index == 0 {
-				paths = append(paths, a.twin+"/"+a.slug)
-			}
-			for _, path := range paths {
+			for _, path := range []string{"/api/v1/artifacts/" + a.id, a.twin + "/" + a.slug} {
 				add(a.row, path+"/versions/"+number, false, names)
-				if everyForm {
-					add(a.row, path+"/versions/"+number+"?download=true", false, names)
-					add(a.row, path+"/versions/"+number+"?blocks=true", false, names)
-					add(a.row, path+"/versions/"+number, true, names)
-				}
+				add(a.row, path+"/versions/"+number+"?download=true", false, names)
+				add(a.row, path+"/versions/"+number+"?blocks=true", false, names)
+				add(a.row, path+"/versions/"+number, true, names)
 			}
 			add(a.row, "/api/v2/artifacts/"+a.id+"/versions/"+number, false, names)
-			if everyForm {
-				add(a.row, "/api/v2/artifacts/"+a.id+"/versions/"+number+"?include=blocks", false, names)
-			}
+			add(a.row, "/api/v2/artifacts/"+a.id+"/versions/"+number+"?include=blocks", false, names)
 		}
 	}
 	issue, project := "/api/v1/issues/"+w.issue, "/api/v1/projects/"+deltaProject
@@ -505,9 +490,6 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		route := deltaRouteOf(mux, read.target)
 		switch {
 		case answers[route].AsOf == core.AsOfAnswersForTest:
-			if read.version != "" && !atTheCut[read.version] {
-				continue
-			}
 			atCut := read
 			atCut.atCut = true
 			if later[read.version] {
@@ -723,7 +705,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 			goingHits = append(goingHits, going.Hit{Kind: "document", ID: artifact.id, Block: goingBlocks[artifact.id]})
 		}
 	}
-	goingWhole, _, goingWholeErr := api.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
+	goingWhole, _, goingWholeErr := apiMoveGoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
 
 	for _, artifact := range world.artifacts {
 		if len(artifact.deltas) > 0 {
@@ -920,7 +902,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		if _, held := goingWhole[going.Hit{Kind: "issue", ID: world.issue}.Key()]; !held {
 			t.Errorf("the going items' text holds no text of the issue %s while every row was whole: %v", world.issue, goingWhole)
 		}
-		after, _, err := api.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
+		after, _, err := apiMoveGoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
 		if err != nil {
 			t.Fatalf("goingItemText after the change: %v", err)
 		}

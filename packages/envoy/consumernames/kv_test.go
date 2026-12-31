@@ -1,6 +1,7 @@
 package consumernames
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -224,6 +225,50 @@ func TestTheKVStoreSeesADeleteMarkerAsADeletedRecord(t *testing.T) {
 	}
 }
 
+type crossedRequester struct {
+	connRequester
+	asked, answered string
+}
+
+func (r crossedRequester) Request(ctx context.Context, msg *natsgo.Msg) (*natsgo.Msg, error) {
+	crossed := *msg
+	crossed.Data = bytes.Replace(msg.Data, []byte(r.asked), []byte(r.answered), 1)
+	return r.connRequester.Request(ctx, &crossed)
+}
+
+func TestTheKVStoreRefusesTheAnswerOfAnotherKey(t *testing.T) {
+	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone})
+	ctx := testwait.Context(t)
+	for _, key := range []string{"ses-asked", "ses-live", "ses-deleted"} {
+		if _, err := live.store.Write(ctx, key, Record{Start: 5}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kv, err := live.js.KeyValue(ctx, SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Delete(ctx, "ses-deleted"); err != nil {
+		t.Fatal(err)
+	}
+	for _, crossed := range []crossedRequester{
+		{asked: "ses-asked", answered: "ses-live"},
+		{asked: "ses-asked", answered: "ses-deleted"},
+		{asked: SentinelKey, answered: "ses-live"},
+		{asked: SentinelKey, answered: "ses-deleted"},
+	} {
+		crossed.conn = live.conn
+		store := NewKVStore(crossed)
+		read := func() error { _, _, err := store.Read(ctx, crossed.asked); return err }
+		if crossed.asked == SentinelKey {
+			read = func() error { _, err := store.State(ctx); return err }
+		}
+		if err := read(); err == nil || errors.Is(err, ErrNoRecord) || IsSelectionStateLost(err) {
+			t.Errorf("the read of %s, answered with the message of %s, = %v; want a failed read, which says nothing of what is stored", crossed.asked, crossed.answered, err)
+		}
+	}
+}
+
 func TestTheKVStoreWritesOnlyOverTheRevisionItRead(t *testing.T) {
 	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone})
 	ctx := context.Background()
@@ -381,7 +426,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 	}
 	killed := errors.New("killed")
-	sel, err = names.Select(ctx, "ses-1", nil)
+	sel, err = names.Select(ctx, "ses-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +436,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	recovery := New(Config{Store: live.store, Server: live.family, Prefix: func(string) string { return "session" }, Fixed: func(string) string { return "session" },
 		Floor: func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream }, StreamID: func(context.Context) (string, error) { return "names-stream", nil },
 		Owner: "p2", SettleAge: time.Millisecond, CreateBound: testCreateBound})
-	if _, err := recovery.Select(ctx, "ses-1", create); err != nil {
+	if _, err := recovery.SelectCreating(ctx, "ses-1", create); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := names.Delete(ctx, "ses-1", nil); err != nil {

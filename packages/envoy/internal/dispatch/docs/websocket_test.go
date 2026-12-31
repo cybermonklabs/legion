@@ -378,6 +378,16 @@ func (s *panickingRoomLoadStore) LoadRoom(ctx context.Context, room string) (Sto
 	panic("the store's read of this room's history panicked")
 }
 
+func (s *panickingRoomLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if room != s.room || s.loads.Add(1) > 1 {
+		return s.VersionedStore.LoadForEdit(ctx, room, client)
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	panic("the store's read of this room's history panicked")
+}
+
 func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

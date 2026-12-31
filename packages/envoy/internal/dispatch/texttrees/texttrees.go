@@ -118,7 +118,7 @@ func StoreFor(ctx context.Context, st *store.Store, mode pmdoc.DisplayMode, text
 
 // Store reads each of texts for display in mode and stores the trees (StoreModeTrees).
 //
-// An empty text has no tree (pmdoc.DisplayJSON) and no row, and neither has one whose encoding
+// An empty text has no tree (pmdoc.DisplayTreeToStore) and no row, and neither has one whose encoding
 // failed: a reader shown no tree falls back to the markdown beside it, exactly as it does for a
 // text no row holds yet.
 func (t Table) Store(ctx context.Context, mode pmdoc.DisplayMode, texts ...string) error {
@@ -212,8 +212,7 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
-// storeTrees runs storeTreesQuery on t's pool: the one statement StoreModeTrees stores trees with,
-// a named method so keyedwrite's Allowed list names the write itself.
+// storeTrees runs storeTreesQuery on t's pool: the one statement StoreModeTrees stores trees with.
 func (t Table) storeTrees(ctx context.Context, version int, sums [][]byte, modes []int16, encoded [][]byte) error {
 	_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
 	return err

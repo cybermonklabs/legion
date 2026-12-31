@@ -32,12 +32,6 @@ func (s *Stream[T]) Subscribe(buffer int) (<-chan T, func()) {
 	}
 }
 
-func (s *Stream[T]) SubscriberCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.subscribers)
-}
-
 func (s *Stream[T]) Publish(value T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

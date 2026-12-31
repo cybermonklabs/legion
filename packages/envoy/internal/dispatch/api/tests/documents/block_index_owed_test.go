@@ -15,10 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,13 +40,13 @@ func TestTheStateRouteWritesAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testi
 	rig := testserver.NewOwedSpecRig(t)
 	decided := apitest.WantStatus(t, "proposed on the owed version's decision d1",
 		apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("d1"), graphstore.StateProposed, "alice"), http.StatusOK)
-	before := apitest.DecodeBody[api.NodeStateWrittenForTest](t, decided)
+	before := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, decided)
 	rig.RequireOwed("proposed on the owed version's requirement r1", apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("r1"), graphstore.StateProposed, "alice"))
 	rig.RequireOwed("proposed on the owed version's check k1", apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("k1"), graphstore.StateProposed, "alice"))
 
 	rig.Reconcile()
 	apitest.WantStatus(t, "proposed on r1 once indexed", apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("r1"), graphstore.StateProposed, "alice"), http.StatusOK)
-	after := apitest.DecodeBody[api.NodeStateWrittenForTest](t, apitest.WantStatus(t, "proposed on d2 once indexed",
+	after := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, apitest.WantStatus(t, "proposed on d2 once indexed",
 		apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("d2"), graphstore.StateProposed, "alice"), http.StatusOK))
 	if before.Node.Address != rig.Address("d1") || after.Node.Address != rig.Address("d2") ||
 		before.Node.Kind != after.Node.Kind || before.Node.State != after.Node.State ||
@@ -95,11 +97,11 @@ func TestAnOwedSpecsBlockIsNotFoundForACallerWhoMayNotSeeIt(t *testing.T) {
 func TestThePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
-	constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, apitest.WantStatus(t, "write a constraint", rig.Post("/constraints",
+	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.WantStatus(t, "write a constraint", rig.Post("/constraints",
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, "alice"), http.StatusCreated))
-	premortem := apitest.DecodeBody[api.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.Post("/lenses",
+	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.Post("/lenses",
 		map[string]any{"on": "dispatch://" + rig.Issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
-	risk := apitest.DecodeBody[api.RiskWrittenForTest](t, apitest.WantStatus(t, "write a risk under it", rig.Post("/risks", map[string]any{
+	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.WantStatus(t, "write a risk under it", rig.Post("/risks", map[string]any{
 		"lens": premortem.Address, "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",
 	}, "alice"), http.StatusCreated))
 	constrained := func(from string) *httptest.ResponseRecorder {
@@ -124,7 +126,7 @@ func TestThePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *test
 
 	rig.Reconcile()
 	apitest.WantStatus(t, "a constrained_by out of r1 once indexed", constrained(rig.Address("r1")), http.StatusOK)
-	written := apitest.DecodeBody[api.PointerWrittenForTest](t, apitest.WantStatus(t, "a prevented_by to k1 once indexed", prevented(rig.Address("k1")), http.StatusOK))
+	written := apitest.DecodeBody[issues.PointerWrittenForTest](t, apitest.WantStatus(t, "a prevented_by to k1 once indexed", prevented(rig.Address("k1")), http.StatusOK))
 	if written.To.Address != rig.Address("k1") {
 		t.Fatalf("the prevented_by once indexed is at %+v, want k1 at %s", written.To, rig.Address("k1"))
 	}
@@ -170,7 +172,7 @@ func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
 	apitest.RequireRefusedNaming(t, "a conversion whose risk 0 names the owed version's decision d1", convert(rig.Address("d1"), true), http.StatusBadRequest, "ARTIFACT_INPUT")
 
 	rig.Reconcile()
-	report := apitest.DecodeBody[api.PremortemReport](t, apitest.WantStatus(t, "a conversion naming k1 once indexed", convert(rig.Address("k1"), true), http.StatusOK))
+	report := apitest.DecodeBody[documents.PremortemReport](t, apitest.WantStatus(t, "a conversion naming k1 once indexed", convert(rig.Address("k1"), true), http.StatusOK))
 	if len(report.Risks) == 0 || !slices.Equal(report.Risks[0].PreventedBy, []string{rig.Address("k1")}) {
 		t.Fatalf("the dry run once indexed answers %+v, want risk 0 prevented by k1 at %s", report.Risks, rig.Address("k1"))
 	}
@@ -188,7 +190,7 @@ func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 		apitest.WantStatus(t, "a lens on "+on, rig.Post("/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice"), http.StatusCreated)
 	}
 	invoke(rig.Address("d1"))
-	before := apitest.DecodeBody[api.NodeLensesForTest](t, apitest.WantStatus(t, "the lens read of the owed version's decision d1", read(rig.Address("d1")), http.StatusOK))
+	before := apitest.DecodeBody[graph.NodeLensesForTest](t, apitest.WantStatus(t, "the lens read of the owed version's decision d1", read(rig.Address("d1")), http.StatusOK))
 	rig.RequireOwed("the lens read of the owed version's requirement r1", read(rig.Address("r1")))
 	rig.RequireOwed("a lens on r1", rig.Post("/lenses", map[string]any{"on": rig.Address("r1"), "kind": "trade-off"}, "alice"))
 	rig.RequireOwed("a lens triggered by r1", rig.Post("/lenses", map[string]any{
@@ -202,7 +204,7 @@ func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 	rig.Reconcile()
 	apitest.WantStatus(t, "the lens read of r1 once indexed", read(rig.Address("r1")), http.StatusOK)
 	invoke(rig.Address("d2"))
-	after := apitest.DecodeBody[api.NodeLensesForTest](t, apitest.WantStatus(t, "the lens read of d2 once indexed", read(rig.Address("d2")), http.StatusOK))
+	after := apitest.DecodeBody[graph.NodeLensesForTest](t, apitest.WantStatus(t, "the lens read of d2 once indexed", read(rig.Address("d2")), http.StatusOK))
 	if before.On.Address != rig.Address("d1") || after.On.Address != rig.Address("d2") || before.On.Kind != after.On.Kind ||
 		before.On.State != after.On.State || before.On.Visibility != after.On.Visibility ||
 		len(before.Lenses) != 1 || len(after.Lenses) != 1 {
@@ -383,7 +385,7 @@ func withHiddenBlock(t *testing.T, database *store.Store, nodeID string, fn func
 func TestAnOwedSpecsCheckIsNotFoundAsARisksPreventedByForACallerWhoMayNotSeeIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
-	premortem := apitest.DecodeBody[api.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.Post("/lenses",
+	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.Post("/lenses",
 		map[string]any{"on": "dispatch://" + rig.Issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
 	risk := func(login string) *httptest.ResponseRecorder {
 		return rig.Post("/risks", map[string]any{

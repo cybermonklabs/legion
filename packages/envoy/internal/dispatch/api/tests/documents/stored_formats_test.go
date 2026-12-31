@@ -48,7 +48,7 @@ const (
 
 type storedFormatRow map[string]json.RawMessage
 
-func (r storedFormatRow) text(t *testing.T, column string) string {
+func (r storedFormatRow) Text(t *testing.T, column string) string {
 	t.Helper()
 	raw, held := r[column]
 	if !held {
@@ -86,7 +86,7 @@ func readStoredFormatRows(t *testing.T, fixture string) [3]storedFormatRow {
 		if err := json.Unmarshal([]byte(line), &row); err != nil {
 			t.Fatalf("read a row of %s: %v", path, err)
 		}
-		artifact := row.text(t, "artifact_id")
+		artifact := row.Text(t, "artifact_id")
 		byArtifact[artifact] = append(byArtifact[artifact], row)
 	}
 	var document []storedFormatRow
@@ -197,7 +197,7 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 	d.Upload(t, 2)
 	testserver.AwaitSettled(t, database, d.id)
 	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+d.id+"/versions",
-		map[string]string{"summary": rows[2].text(t, "summary")}, "alice")
+		map[string]string{"summary": rows[2].Text(t, "summary")}, "alice")
 	if named.Code != http.StatusCreated {
 		t.Fatalf("name version 3: status=%d body=%s", named.Code, named.Body.String())
 	}
@@ -242,7 +242,7 @@ func storedFormatNumber(value *int) string {
 func (d *storedFormatDocument) Upload(t *testing.T, number int) apitest.UploadedArtifact {
 	t.Helper()
 	response := apitest.DispatchRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts",
-		map[string]string{"name": storedFormatDocumentName, "content": d.rows[number-1].text(t, "markdown")}, "alice")
+		map[string]string{"name": storedFormatDocumentName, "content": d.rows[number-1].Text(t, "markdown")}, "alice")
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("upload version %d: status=%d body=%s", number, response.Code, response.Body.String())
 	}
@@ -318,7 +318,7 @@ func (d *storedFormatDocument) Answers(t *testing.T) map[string]storedFormatAnsw
 	answers["GET /api/v1/issues/{key}/decisions"] = d.get(t, "/api/v1/issues/"+d.issue+"/decisions", false)
 	answers["POST /api/v1/issues/{key}/artifacts with version 1's stored text"] = storedFormatAnswerOf(t,
 		apitest.SessionRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts", map[string]any{
-			"actor": apitest.SessionActor(), "name": storedFormatDocumentName, "content": d.rows[0].text(t, "markdown"),
+			"actor": apitest.SessionActor(), "name": storedFormatDocumentName, "content": d.rows[0].Text(t, "markdown"),
 		}))
 	testserver.AwaitSettled(t, d.database, d.id)
 	answers["GET /api/v1/artifacts/{id}/reviews"] = d.get(t, document+"/reviews", false)
@@ -391,6 +391,48 @@ func encodeStoredFormatValue(t *testing.T, value any) []byte {
 		t.Fatalf("encode an answer: %v", err)
 	}
 	return encoded.Bytes()
+}
+
+func nameStoredFormatAskDocuments(t *testing.T, path string, recorded any) {
+	t.Helper()
+	answer, ok := recorded.(map[string]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions answer is not an object", path)
+	}
+	body, ok := answer["body"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions body is not an object", path)
+	}
+	entries, ok := body["entries"].([]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions entries are not an array", path)
+	}
+	for index, value := range entries {
+		entry, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d is not an object", path, index)
+		}
+		node, ok := entry["node"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d has no node object", path, index)
+		}
+		kind, ok := node["kind"].(string)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d has no node kind string", path, index)
+		}
+		if kind != "ask" {
+			continue
+		}
+		document, ok := entry["document"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded ask entry %d has no document object", path, index)
+		}
+		artifactID, ok := document["artifact_id"].(string)
+		if !ok || strings.TrimSpace(artifactID) == "" {
+			t.Fatalf("%s: recorded ask entry %d has no nonempty document artifact_id string", path, index)
+		}
+		entry["question_document"] = artifactID
+	}
 }
 
 func storedFormatCallerCache(t *testing.T, recorded any, current storedFormatAnswer) any {
@@ -479,6 +521,9 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 		case !wasRecorded:
 			t.Errorf("%s: this build reads %s, which %s does not hold", fixture, name, path)
 		default:
+			if name == "GET /api/v1/issues/{key}/decisions" {
+				nameStoredFormatAskDocuments(t, path, recorded)
+			}
 			recorded = storedFormatCallerCache(t, recorded, answers[name])
 			want, got := encodeStoredFormatValue(t, recorded), encodeStoredFormatValue(t, answered)
 			if !bytes.Equal(want, got) {
@@ -512,7 +557,7 @@ func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 	t.Run("a version declaring a newer schema version", func(t *testing.T) {
 		t.Parallel()
 		d := writeStoredFormat(t, readStoredFormatRows(t, storedFormatFixtures[len(storedFormatFixtures)-1]))
-		written := d.rows[0].text(t, "markdown")
+		written := d.rows[0].Text(t, "markdown")
 		respelled := strings.Replace(written,
 			"- The first item\n- The second item\n  - A nested item\n",
 			"* The first item\n* The second item\n  * A nested item\n", 1)

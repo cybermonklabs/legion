@@ -488,6 +488,7 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 
 	confirmOutboxNeverMerged(t, r.pool, child)
 	r.moved(child, root.Key, "todo")
+	childSeq := r.seq
 	r.startFirstPhase(child)
 	childs := r.startRow(child, claim.RoleArchitect)
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
@@ -496,15 +497,35 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 		t.Fatalf("the child's re-admission launched its architect to %d launches in all, want 4", got)
 	}
 
+	var rereadChild bool
+	r.admission.UseTaskReader(func(key string) {
+		rereadChild = rereadChild || key == child
+	})
 	r.readmitRoot()
+	reopened := readIssue(t, r.pool, root.Key)
+	readmission := reopened.Readmitted()
+	if readmission == nil || readmission.Seq != r.seq {
+		t.Fatalf("the root after its todo has re-admission %+v, want sequence %d", readmission, r.seq)
+	}
+	if !rereadChild {
+		t.Fatalf("the root's re-admission did not request a reread of %s", child)
+	}
+	if latest := r.startRow(child, claim.RoleArchitect); latest.ID != childs.ID {
+		t.Fatalf("the root's re-admission queued architect start %d for %s, want only a task reread", latest.ID, child)
+	}
+
+	member := readIssue(t, r.pool, child)
+	carried := mustOutboxRow(t, child, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: claim.RoleArchitect,
+		Generation: member.ArchitectGeneration(), Readmission: readmission}, time.Now())
+	enqueueOutbox(t, r.pool, r.records, carried)
 	roots := r.startRow(child, claim.RoleArchitect)
-	if roots.ID == childs.ID {
-		t.Fatalf("the root's re-admission queued no start of %s's architect, want the return of the tree's members to start it", child)
+	if roots.ID <= childs.ID {
+		t.Fatalf("the carried start is row %d, want a new row after %d", roots.ID, childs.ID)
 	}
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 	r.run(roots, 0, architect)
 	if got := len(r.rt.CallsOf("Spawn")); got != 6 {
-		t.Fatalf("the root's re-admission launched the child's architect to %d launches in all, want 6", got)
+		t.Fatalf("the carried start under the root's re-admission launched the child's architect to %d launches in all, want 6", got)
 	}
 
 	r.run(childs, 1, architect)
@@ -513,6 +534,9 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 		t.Fatalf("the child's re-admission's start, attempted again after the root's, launched the architect to %d launches, want 6: it took that re-admission already", got)
 	}
 	wantHeld(t, architect)
+	if took := architect.Claim().Readmissions; took[child] != childSeq || took[root.Key] != readmission.Seq {
+		t.Fatalf("the architect took re-admissions %v, want %s at %d and %s at %d", took, child, childSeq, root.Key, readmission.Seq)
+	}
 }
 
 func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing(t *testing.T) {

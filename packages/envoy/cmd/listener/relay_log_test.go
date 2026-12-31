@@ -152,6 +152,69 @@ func TestEachRelayEventWritesItsRecordWhenTheSettingIsOn(t *testing.T) {
 	})
 }
 
+// A registration that the relay loop takes before the binding is gained, and works on after it,
+// starts its relay as the gain's: with cause binding, once, and with its move counted. The gain
+// comes at each of the two moments that a pass leaves open: after the pass took its events and
+// before it reads the ownership, and after that read, between two of its sessions.
+func TestAGainDuringAPassStartsEachRelayAsTheGains(t *testing.T) {
+	t.Parallel()
+	gainDuring := func(t *testing.T, gainInPass func(t *testing.T, rig *outcomeRig, gate *loopGate, gain func())) {
+		rig := newOutcomeRig(t)
+		log, lines := withRelayLog(t, rig)
+		holder := rig.relays.bindings
+		holder.log = log
+		sessions := []string{"ses_log_gain_in_pass_one", "ses_log_gain_in_pass_two"}
+		gate := newLoopGate(t, rig.relays)
+		gate.holdLoop(t, rig.relays)
+		for _, sessionID := range sessions {
+			startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+			rig.register(t, sessionID)
+		}
+		holder.started(serverNow(t, rig.harness.client))
+		holder.acquire().bound("own-deliver-subject")
+
+		gainInPass(t, rig, gate, func() { rig.relays.setOwned(true) })
+
+		for _, sessionID := range sessions {
+			start := awaitRelayRecords(t, lines, relayEventStart, map[string]any{"session_id": sessionID}, 1)[0]
+			if start["cause"] != string(relayStartBinding) || start["move_kind"] != moveBinding || start["move_counted"] != true {
+				t.Fatalf("%s's relay start %v, want cause binding and a counted binding move", sessionID, start)
+			}
+		}
+		awaitCounts(t, rig.met, outcomeCounts{moveSeries(moveBinding): float64(len(sessions))})
+		for _, sessionID := range sessions {
+			if starts := relayRecordsIn(lines.String(), relayEventStart, map[string]any{"session_id": sessionID}); len(starts) != 1 {
+				t.Fatalf("%s's relay starts %v, want one", sessionID, starts)
+			}
+		}
+	}
+	t.Run("before the pass reads the ownership", func(t *testing.T) {
+		t.Parallel()
+		gainDuring(t, func(t *testing.T, rig *outcomeRig, gate *loopGate, gain func()) {
+			registrations := rig.relays.registrations
+			registrations.mu.Lock()
+			resume := sync.OnceFunc(registrations.mu.Unlock)
+			t.Cleanup(resume)
+			gate.release()
+			testwait.Until(t, "the pass to take its events", func() (int, bool) {
+				rig.relays.eventsMu.Lock()
+				defer rig.relays.eventsMu.Unlock()
+				return len(rig.relays.events), len(rig.relays.events) == 0
+			})
+			gain()
+			resume()
+		})
+	})
+	t.Run("between two sessions of the pass", func(t *testing.T) {
+		t.Parallel()
+		gainDuring(t, func(_ *testing.T, rig *outcomeRig, gate *loopGate, gain func()) {
+			once := sync.OnceFunc(gain)
+			rig.relays.beforeGapSettle = func(string, relayCancelReason, uint64) { once() }
+			gate.release()
+		})
+	})
+}
+
 type interleavedSession struct {
 	standIn            *sessionStandIn
 	relayID, firstRun  string

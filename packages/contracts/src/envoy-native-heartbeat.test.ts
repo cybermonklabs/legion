@@ -151,6 +151,7 @@ test("mail encoders refuse faults and fields of the other state", () => {
     mailbox_id: "m",
     log_id: "l",
     list_seq: null,
+    list_write: null,
     list_read: false,
     newest: new Map(),
     taken_off: new Map(),
@@ -164,6 +165,7 @@ test("mail encoders refuse faults and fields of the other state", () => {
     { mailbox_id: "m" },
     { log_id: "l" },
     { list_seq: null },
+    { list_write: null },
     { list_read: false },
     { newest: new Map() },
     { taken_off: new Map() },
@@ -177,6 +179,13 @@ test("mail encoders refuse faults and fields of the other state", () => {
   expect(() => answer({ ...known, newest: new Map([["bad.session", 0n]]) })).toThrow();
   expect(() => answer({ ...known, newest: new Map([["ses_a", -1n]]) })).toThrow();
   expect(() => answer({ ...known, list_seq: 0n })).toThrow();
+  expect(() => answer({ ...known, list_write: "4f".repeat(16) })).toThrow(/only one/);
+  expect(() => answer({ ...known, list_seq: 1n })).toThrow(/only one/);
+  expect(() => answer({ ...known, list_seq: 1n, list_write: "4F".repeat(16) })).toThrow(
+    /list_write/
+  );
+  expect(() => answer({ ...known, gaps_full: true } as never)).toThrow(/gaps_full/);
+  expect(() => answer({ state: "unknown", retry_after_ms: 1, gaps_full: true })).not.toThrow();
   expect(() => answer({ state: "unknown", retry_after_ms: 0 })).toThrow();
   expect(() => encodeHeartbeatRequest({ ...request, mail_fault: "" } as never)).toThrow();
   expect(() =>
@@ -221,6 +230,7 @@ test("mail encoders sort maps supplied by a caller", () => {
           mailbox_id: "m",
           log_id: "l",
           list_seq: null,
+          list_write: null,
           list_read: false,
           newest: new Map([
             ["ses_b", 1n],
@@ -237,7 +247,7 @@ test("mail encoders sort maps supplied by a caller", () => {
       },
     })
   ).toBe(
-    '{"request_id":"0123456789abcdef0123456789abcdef","result":{"presence":"stands","mail":{"state":"known","mailbox_id":"m","log_id":"l","list_seq":null,"list_read":false,"newest":{"ses_a":0,"ses_b":1},"taken_off":{"a":["a"],"z":["z"]},"gaps":true,"given_again":false,"replaces_wanted":true}}}'
+    '{"request_id":"0123456789abcdef0123456789abcdef","result":{"presence":"stands","mail":{"state":"known","mailbox_id":"m","log_id":"l","list_seq":null,"list_write":null,"list_read":false,"newest":{"ses_a":0,"ses_b":1},"taken_off":{"a":["a"],"z":["z"]},"gaps":true,"given_again":false,"replaces_wanted":true}}}'
   );
 });
 
@@ -254,13 +264,14 @@ test("mail decoders keep distinct flags and host sequences", () => {
     ]),
   });
   const answer = decodeHeartbeatAnswer(
-    '{"request_id":"0123456789abcdef0123456789abcdef","result":{"presence":"stands","mail":{"state":"known","mailbox_id":"m","log_id":"l","list_seq":90211,"list_read":true,"newest":{"ses_a":48213},"taken_off":{},"gaps":false,"given_again":false,"replaces_wanted":true}}}'
+    '{"request_id":"0123456789abcdef0123456789abcdef","result":{"presence":"stands","mail":{"state":"known","mailbox_id":"m","log_id":"l","list_seq":90211,"list_write":"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f","list_read":true,"newest":{"ses_a":48213},"taken_off":{},"gaps":false,"given_again":false,"replaces_wanted":true}}}'
   );
   expect("result" in answer && answer.result.mail).toEqual({
     state: "known",
     mailbox_id: "m",
     log_id: "l",
     list_seq: 90211n,
+    list_write: "4f".repeat(16),
     list_read: true,
     newest: new Map([["ses_a", 48213n]]),
     taken_off: new Map(),

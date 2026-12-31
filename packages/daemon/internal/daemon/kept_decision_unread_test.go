@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -31,18 +32,18 @@ const (
 )
 
 type keptFate struct {
-	row      int64
-	sent     outboxPublish
-	refs     []string
-	state    keptFateState
-	reason   string
-	told     bool
-	heard    int
-	heardAt  int64
-	gaveBack []string
-	reported bool
-	taken    int
-	restarts int
+	row          int64
+	sent         outboxPublish
+	refs         []string
+	state        keptFateState
+	reason       string
+	told         bool
+	heard        int
+	heardAt      int64
+	gaveBack     []string
+	timedOutLate bool
+	taken        int
+	restarts     int
 }
 
 type keptUntoldRead struct {
@@ -84,8 +85,8 @@ const (
 	keptToldAgainFirst  = "ends heard again once what the first end gave back was told again"
 	keptRowWaits        = "ends heard while the catch-up waits for its next send"
 	keptCopyWaits       = "ends heard while a copy waits for its send"
-	keptReportedLate    = "ended catch-ups that a late report asked to send again"
-	keptReportedInTime  = "ended catch-ups that a late report asked to send again while their launch stood"
+	keptTimedOutLate    = "ended catch-ups that a receipt timeout read late asked to send again"
+	keptTimedOutInTime  = "ended catch-ups that a receipt timeout read late asked to send again while their launch stood"
 	keptReplacedRead    = "replaced catch-ups whose answer was lost, read"
 	keptReplacedEnded   = "replaced catch-ups whose answer was lost, ended unread"
 
@@ -114,7 +115,7 @@ func (c keptCounts) unreached() []string {
 	for _, cause := range append(slices.Clone(keptFurtherCauses), keptReadInTheTreeLeft, keptReadAgainThere) {
 		reached["further reads "+cause] = c.reads[cause]
 	}
-	for _, what := range []string{keptReportedInTime, keptReplacedRead, keptReplacedEnded} {
+	for _, what := range []string{keptTimedOutInTime, keptReplacedRead, keptReplacedEnded} {
 		reached[what] = c.unread[what]
 	}
 	for _, reason := range keptUnreadReasons {
@@ -256,8 +257,8 @@ func (r *keptRun) unreadSteps() []func() {
 	if ends := r.unheardEnds(); len(ends) > 0 {
 		steps = append(steps, func() { r.hearEnd(ends[r.rng.IntN(len(ends))]) })
 	}
-	if late := r.unreportedEnds(); len(late) > 0 {
-		steps = append(steps, func() { r.reportLate(late[r.rng.IntN(len(late))]) })
+	if late := r.endsNotTimedOut(); len(late) > 0 {
+		steps = append(steps, func() { r.timeOutLate(late[r.rng.IntN(len(late))]) })
 	}
 	if stored := r.storedUnread(); len(stored) > 0 {
 		steps = append(steps, func() { r.readStored(stored[r.rng.IntN(len(stored))]) })
@@ -621,7 +622,7 @@ func (r *keptRun) replaced(states ...keptFateState) []*keptFate {
 }
 
 func (r *keptRun) settleWhatIsLeft() bool {
-	return r.endWhatIsStored() || r.hearEnds(1) || r.reportEachEndLate()
+	return r.endWhatIsStored() || r.hearEnds(1) || r.timeOutEachEndLate()
 }
 
 func (r *keptRun) endWhatIsStored() bool {
@@ -650,29 +651,36 @@ func (r *keptRun) hearEnds(heard int) bool {
 	return len(ends) > 0
 }
 
-func (r *keptRun) reportEachEndLate() bool {
-	late := r.unreportedEnds()
+func (r *keptRun) timeOutEachEndLate() bool {
+	late := r.endsNotTimedOut()
 	for _, fate := range late {
-		r.reportLate(fate)
+		r.timeOutLate(fate)
 	}
 	return len(late) > 0
 }
 
-func (r *keptRun) unreportedEnds() []*keptFate {
-	return r.fatesWhere(func(fate *keptFate) bool { return fate.state == keptEnded && fate.heard > 0 && !fate.reported })
+func (r *keptRun) endsNotTimedOut() []*keptFate {
+	return r.fatesWhere(func(fate *keptFate) bool { return fate.state == keptEnded && fate.heard > 0 && !fate.timedOutLate })
 }
 
-func (r *keptRun) reportLate(fate *keptFate) {
-	fate.reported = true
-	r.counts.unread.note(keptReportedLate, 1)
+func (r *keptRun) timeOutLate(fate *keptFate) {
+	fate.timedOutLate = true
+	r.counts.unread.note(keptTimedOutLate, 1)
 	if r.isOfTheLaunchThatStands(fate) {
-		r.counts.unread.note(keptReportedInTime, 1)
+		r.counts.unread.note(keptTimedOutInTime, 1)
 	}
-	report := laneReport{fmt.Sprintf("kept-late:%d", fate.row), "delivery_failed", fate.sent.topic, fate.sent.message, fate.sent.payload, fate.sent.key, ""}
-	if err := r.runner.rehold(r.ctx, report.envelope(r.t)); err != nil {
-		r.fatalf("apply the listener's late report of the catch-up of row %d: %v", fate.row, err)
+	_, issue, named := parseNoticeSummary(fate.sent.message)
+	if !named {
+		r.fatalf("the message %q of the catch-up of row %d names no issue", fate.sent.message, fate.row)
 	}
-	r.tracef("report-late row %d last-row=%d", fate.row, r.lastRow())
+	notice, architect := fate.sent.payload.(record.Notice), claim.Token(strings.TrimPrefix(fate.sent.topic, notify.RoleTopicPrefix))
+	row := mustOutboxRow(r.t, issue, notice, r.runner.now())
+	row.ID = fate.row
+	if err := r.runner.noticeAnswered(r.ctx, row, notice, treeSnapshot{}, architect, fate.sent.key, notify.Published{},
+		confirmedAnswer(notify.ReasonReceiptTimeout, "")); err != nil {
+		r.fatalf("answer the send of the catch-up of row %d with a receipt timeout read late: %v", fate.row, err)
+	}
+	r.tracef("time-out-late row %d last-row=%d", fate.row, r.lastRow())
 	r.heldAfterEachEnd()
 }
 

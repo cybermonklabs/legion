@@ -23,8 +23,8 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 ARG LEAK_CHECK_TAG=leak-check-v72
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-ARG GO_VERSION=1.27.3
-ARG GO_SHA256=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
+ARG GO_VERSION=1.27.5
+ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 # Held back: gopls v0.25.0 answers a rename sent right after an edit from the old text, https://go.dev/cl/865513
 ARG GOPLS_VERSION=0.23.0
 ARG UV_VERSION=0.13.5
@@ -140,6 +140,8 @@ COPY scripts/plugin-skills.ts scripts/plugin-skills.ts
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
+COPY scripts/codex-skill-transform.ts scripts/codex-skill-transform.ts
+RUN bun build --target=bun scripts/codex-skill-transform.ts --outfile /out/codex-skill-transform.js
 RUN bun packages/contracts/scripts/gen-api.ts
 
 ARG PI_ENVOY_VERSION
@@ -289,7 +291,7 @@ RUN set -eu; \
     printf 'BAZELISK_HOME=/opt/bazelisk\n' > /out/bazeliskrc; \
     rm -rf "$t"
 
-FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
+FROM docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS go-base
 WORKDIR /src
 
 ENV GOPROXY=https://proxy.golang.org|direct
@@ -1206,6 +1208,44 @@ COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 COPY --from=plugin /out/codex-envoy /opt/legion/codex-envoy
 COPY --from=codex /out/codex /opt/legion/codex
+# Role files: stage each role's skills per host into /opt/legion/role-files/<role>/<host>/skills/
+# and role text into /opt/legion/roles/. Each role's directory is isolated — no cross-role union.
+# Community skills come from the pi-legion build output (bundled superpowers and compound-engineering).
+# At launch, the selected role's staged skills are linked to the host's discovery directory.
+# This has no dependency on pi-legion extensions, only its bundled community packages.
+USER root
+RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
+    set -eu; \
+    install -d -m 0755 -o root -g root /opt/legion/roles; \
+    install -d -m 0755 -o 1000 -g 1000 /opt/legion/role-files; \
+    for role in architect planner implementer tester reviewer merger; do \
+      src="/tmp/role-text-src/$role.md"; \
+      test -f "$src" || { echo "role text missing: $src" >&2; exit 1; }; \
+      install -m 0644 -o root -g root "$src" "/opt/legion/roles/$role.md"; \
+    done; \
+    echo "role-files: installed role text for 6 roles"
+USER 1000:1000
+COPY --chmod=0755 scripts/install-role-files.sh /opt/legion/bin/install-role-files
+COPY --from=plugin --chmod=0644 /out/codex-skill-transform.js /opt/legion/bin/codex-skill-transform.js
+COPY --chmod=0755 scripts/activate-role.sh /opt/legion/bin/activate-role
+RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp/role-skills.json \
+    set -eu; \
+    sp=/opt/legion/pi-legion/node_modules/superpowers/skills; \
+    ce=/opt/legion/pi-legion/node_modules/compound-engineering/skills; \
+    for role in architect planner implementer tester reviewer merger controller; do \
+      for host in omp claude codex; do \
+        dest="/opt/legion/role-files/$role/$host/skills"; \
+        install-role-files \
+          --role "$role" --host "$host" \
+          --target-dir "$dest" \
+          --skill-table /tmp/role-skills.json \
+          --skills-source /opt/legion/pi-legion/dist/skills \
+          --roles-source /nonexistent \
+          --community-root "superpowers=$sp" \
+          --community-root "compound-engineering=$ce"; \
+      done; \
+    done; \
+    echo "role-files: staged skills for 7 roles x 3 hosts"
 COPY --from=go /out/legion /opt/legion/bin/legion
 COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
@@ -1367,14 +1407,18 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
-RUN --network=none set -eu; \
+RUN --network=none --mount=type=tmpfs,target=/run/codex-home set -eu; \
     test -z "$(find /opt/legion/codex-envoy /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
-    codex_version="$(/opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
+    codex_version="$(HOME=/run/codex-home CODEX_HOME=/run/codex-home /opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
     test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
     test -x /opt/legion/codex/bin/codex-code-mode-host; \
     test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
     DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
-      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null
+      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null; \
+    if [ -e /home/legion/.codex ] || [ -L /home/legion/.codex ]; then \
+      echo "the image ships /home/legion/.codex: a build step ran Codex with its default home" >&2; \
+      ls -laR /home/legion/.codex >&2; exit 1; \
+    fi
 USER root
 RUN python3 - <<'PY'
 import os

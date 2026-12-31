@@ -230,7 +230,7 @@ func TestPublicTaskSnapshotConcealsPrivateTaker(t *testing.T) {
 	}{{"unrelated daemon", outsiderDaemon, false}, {"source daemon", source.Daemon, true}, {"taking daemon", taker.Daemon, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := apitest.WantStatus(t, "read the public source's workflow", source.Call(t, http.MethodGet, "/workflow", tc.caller, nil), http.StatusOK)
-			view := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, response)
+			view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
 			if view.Issue != source.Issue.Key || len(view.Attempts) != 1 || view.Attempts[0].ID != grant.Attempt ||
 				apitest.TaskSlotIn(t, *view.TaskWorkflow, "work").Attempt != grant.Attempt {
 				t.Fatalf("workflow lost the original held attempt: %+v", view)
@@ -266,10 +266,10 @@ func TestSelectedWorkflowConcealsAFormerlyVisibleQualifiedNeed(t *testing.T) {
 	hiddenRef := "dispatch://" + private.Issue.Key + "/tasks/default/" + privateTask
 	shownRef := "dispatch://" + other.Issue.Key + "/tasks/default/visible-input"
 	waiter.SetPlan(t, apitest.GraphTask("local"), apitest.GraphTask("waiting", "local", hiddenRef, shownRef))
-	read := func(caller testserver.TourCaller) (api.IssueWorkflowSnapshotForTest, string) {
+	read := func(caller testserver.TourCaller) (core.IssueWorkflowSnapshotForTest, string) {
 		t.Helper()
 		response := apitest.WantStatus(t, "read the waiter workflow", waiter.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
-		workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, response)
+		workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
 		if workflow.Issue != waiter.Issue.Key || workflow.Plan == nil || len(workflow.Plan.Tasks) != 2 {
 			t.Fatalf("read lost the visible issue or selected plan: %s", response.Body)
 		}
@@ -353,7 +353,7 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			response := apitest.WantStatus(t, "read the original source and standing result", source.Call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK)
-			view := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, response)
+			view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
 			slot := apitest.TaskSlotIn(t, *view.TaskWorkflow, "work")
 			if view.Issue != source.Issue.Key || slot.Key != "default/work" || slot.Attempt != grant.Attempt || slot.Ready || len(view.Attempts) != 1 {
 				t.Fatalf("public source, task key or held attempt changed: %s", response.Body)
@@ -451,20 +451,40 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 	tour := testserver.NewRouteTour(t)
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
 	input, public, waiter := testserver.DefaultDependencyIssue(t, tour), testserver.DefaultDependencyIssue(t, tour), testserver.DefaultDependencyIssue(t, tour)
-	const privateTask = "late-private-plan-input"
+	const privateTask, publicTask, addedPublicTask = "late-private-plan-input", "visible-plan-input", "additional-visible-plan-input"
 	input.SetPlan(t, apitest.GraphTask(privateTask))
-	public.SetPlan(t, apitest.GraphTask("visible-plan-input"))
-	privateRef := "dispatch://" + input.Issue.Key + "/tasks/default/" + privateTask
-	publicRef := "dispatch://" + public.Issue.Key + "/tasks/default/visible-plan-input"
-	tasks := []map[string]any{apitest.GraphTask("wait", privateRef, publicRef)}
-	write := func(generation int) model.PlanRecord {
+	public.SetPlan(t, apitest.GraphTask(publicTask), apitest.GraphTask(addedPublicTask))
+	privateIssue := "dispatch://" + input.Issue.Key
+	publicIssue := "dispatch://" + public.Issue.Key
+	privateRef := privateIssue + "/tasks/default/" + privateTask
+	publicRef := publicIssue + "/tasks/default/" + publicTask
+	privateNeeds := []model.TaskNeed{
+		{Reference: privateIssue, Issue: input.Issue.Key},
+		{Reference: privateRef, Issue: input.Issue.Key, TaskKey: "default/" + privateTask},
+	}
+	publicNeeds := []model.TaskNeed{
+		{Reference: publicIssue, Issue: public.Issue.Key},
+		{Reference: publicRef, Issue: public.Issue.Key, TaskKey: "default/" + publicTask},
+		{Reference: publicIssue + "/tasks/default/" + addedPublicTask, Issue: public.Issue.Key, TaskKey: "default/" + addedPublicTask},
+	}
+	needsByGeneration := map[int64][]model.TaskNeed{
+		1: slices.Concat(privateNeeds, publicNeeds[:2]),
+		2: slices.Concat(privateNeeds, publicNeeds),
+	}
+	write := func(generation int64) model.PlanRecord {
 		t.Helper()
+		expected := needsByGeneration[generation]
+		var references []string
+		for _, need := range expected {
+			references = append(references, need.Reference)
+		}
+		tasks := []map[string]any{apitest.GraphTask("wait", references...)}
 		id := uuid.NewString()
 		response := apitest.WantStatus(t, "the proven source daemon records the qualified plan", waiter.Call(t, http.MethodPut,
 			"/plans/"+id, waiter.Daemon, map[string]any{"source": "default", "generation": generation, "tasks": tasks}), http.StatusOK)
 		plan := apitest.DecodeBody[model.PlanRecord](t, response)
-		if plan.ID != id || len(plan.Tasks) != 1 || len(plan.Tasks[0].QualifiedNeeds) != 2 {
-			t.Fatalf("writer did not retain both canonical dependency references: %+v", plan)
+		if plan.ID != id || plan.Generation != generation || len(plan.Tasks) != 1 || len(plan.Tasks[0].QualifiedNeeds) != len(expected) {
+			t.Fatalf("writer did not retain generation %d's canonical dependencies: %+v", generation, plan)
 		}
 		return plan
 	}
@@ -498,23 +518,36 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 	apitest.WantStatus(t, "administratively close the issue for its ordinary finished-plan readers", waiter.Call(t, http.MethodPatch, "", approved,
 		map[string]string{"status": "done"}), http.StatusOK)
 	marker := tour.Issue(t)
+	generationByID := map[string]int64{original.ID: 1, current.ID: 2}
+	visibleNeeds := func(generation int64, authorized bool) []model.TaskNeed {
+		needs := needsByGeneration[generation]
+		if authorized {
+			return needs
+		}
+		return needs[len(privateNeeds):]
+	}
+	checkAuthored := func(t *testing.T, generation int64, needs *[]string, authorized bool) {
+		t.Helper()
+		want := visibleNeeds(generation, authorized)
+		if needs == nil || !slices.EqualFunc(*needs, want, func(ref string, expected model.TaskNeed) bool {
+			return ref == expected.Reference
+		}) {
+			t.Errorf("generation %d authored needs = %v, want %+v for approved=%t", generation, needs, want, authorized)
+		}
+	}
 	checkPlan := func(t *testing.T, plan model.PlanRecord, wantID string, authorized bool) {
 		t.Helper()
-		if plan.ID != wantID || plan.Issue != waiter.Issue.Key || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "wait" {
+		generation, known := generationByID[wantID]
+		if !known || plan.ID != wantID || plan.Generation != generation || plan.Issue != waiter.Issue.Key || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "wait" {
 			t.Fatalf("visible plan or task changed: %+v", plan)
 		}
 		task := plan.Tasks[0]
-		want := []string{publicRef}
-		if authorized {
-			want = []string{privateRef, publicRef}
-		}
-		if task.Needs == nil || !slices.Equal(*task.Needs, want) {
-			t.Errorf("plan %s authored needs = %v, want %v for approved=%t", wantID, task.Needs, want, authorized)
-		}
-		if len(task.QualifiedNeeds) != len(want) || !slices.EqualFunc(task.QualifiedNeeds, want, func(need model.TaskNeed, ref string) bool {
-			return need.Reference == ref && (need.Issue != input.Issue.Key || authorized) && need.TaskKey != ""
+		checkAuthored(t, generation, task.Needs, authorized)
+		want := visibleNeeds(generation, authorized)
+		if !slices.EqualFunc(task.QualifiedNeeds, want, func(need, expected model.TaskNeed) bool {
+			return need.Reference == expected.Reference && need.Issue == expected.Issue && need.TaskKey == expected.TaskKey
 		}) {
-			t.Errorf("plan %s qualified needs = %+v, want %v for approved=%t", wantID, task.QualifiedNeeds, want, authorized)
+			t.Errorf("plan %s qualified needs = %+v, want %+v for approved=%t", wantID, task.QualifiedNeeds, want, authorized)
 		}
 	}
 	readerFor := func(authorized bool) testserver.TourCaller {
@@ -583,8 +616,8 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 	t.Run("replay", func(t *testing.T) {
 		for _, authorized := range []bool{true, false} {
 			client := socket(t, authorized)
-			if start := testserver.SubscribeEventsStart(t, client, "events", &replayAfter); !start.ReplayComplete {
-				t.Fatalf("resumed event pulse did not reach the already written plan: %+v", start)
+			if start := testserver.SubscribeEventsStart(t, client, "events", &replayAfter); start.ReplayComplete != authorized {
+				t.Fatalf("a resume from before the project was private began with %+v, want a complete replay only for the reader who still sees it, approved=%t", start, authorized)
 			}
 			checkEvents(t, readSocket(t, client, replayAfter), authorized, original.ID, current.ID)
 		}
@@ -593,6 +626,12 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 		t.Helper()
 		return apitest.WantStatus(t, path, tour.Serve(tour.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: path}}),
 			testserver.TourRequest{As: readerFor(authorized)}, "")), http.StatusOK)
+	}
+	checkPrivateKey := func(t *testing.T, body string, authorized bool) {
+		t.Helper()
+		if !authorized && strings.Contains(body, input.Issue.Key) {
+			t.Errorf("%s exposed the private issue key %q to the limited reader: %s", t.Name(), input.Issue.Key, body)
+		}
 	}
 	for _, path := range []string{"/api/v1/events/log", "/api/v2/events", "/api/v1/issues/" + waiter.Issue.Key + "/events", "/api/v2/issues/" + waiter.Issue.Key + "/events"} {
 		t.Run(path, func(t *testing.T) {
@@ -625,24 +664,60 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 			}
 		})
 	}
-	for _, path := range []string{"/api/v1/issues/" + waiter.Issue.Key + "/steps", "/api/v2/issues/" + waiter.Issue.Key + "/step-tasks", "/api/v2/issues/" + waiter.Issue.Key + "?include=blocker_evidence"} {
-		t.Run(path, func(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version+"-step-tasks", func(t *testing.T) {
 			for _, authorized := range []bool{true, false} {
-				body := read(t, path, authorized).Body.String()
-				if !strings.Contains(body, publicRef) {
-					t.Errorf("%s lost the visible need for approved=%t: %s", path, authorized, body)
+				var tasks []model.StepTask
+				if version == "v1" {
+					response := read(t, "/api/v1/issues/"+waiter.Issue.Key+"/steps", authorized)
+					checkPrivateKey(t, response.Body.String(), authorized)
+					tasks = apitest.DecodeBody[model.IssueSteps](t, response).Tasks
+				} else {
+					response := read(t, "/api/v2/issues/"+waiter.Issue.Key+"/step-tasks", authorized)
+					checkPrivateKey(t, response.Body.String(), authorized)
+					tasks = apitest.DecodeBody[core.PageForTest[model.StepTask]](t, response).Items
 				}
-				if strings.Contains(body, privateRef) != authorized {
-					t.Errorf("%s names the private need = %t for approved=%t: %s", path, !authorized, authorized, body)
+				if len(tasks) != 1 || tasks[0].Task != "wait" {
+					t.Fatalf("current Steps lost its task: %+v", tasks)
 				}
+				checkAuthored(t, 2, tasks[0].Needs, authorized)
 			}
 		})
 	}
+	t.Run("blocker-evidence-plan-versions", func(t *testing.T) {
+		for _, authorized := range []bool{true, false} {
+			response := read(t, "/api/v2/issues/"+waiter.Issue.Key+"?include=blocker_evidence", authorized)
+			checkPrivateKey(t, response.Body.String(), authorized)
+			answer := apitest.DecodeBody[struct {
+				Evidence struct {
+					Plans []struct {
+						Generation int64 `json:"generation"`
+						Tasks      []struct {
+							ID    string    `json:"id"`
+							Needs *[]string `json:"needs"`
+						} `json:"tasks"`
+					} `json:"plans"`
+				} `json:"blocker_evidence"`
+			}](t, response)
+			seen := make(map[int64]bool)
+			for _, plan := range answer.Evidence.Plans {
+				if needsByGeneration[plan.Generation] == nil || seen[plan.Generation] || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "wait" {
+					t.Fatalf("unexpected blocker evidence plan: %+v", plan)
+				}
+				checkAuthored(t, plan.Generation, plan.Tasks[0].Needs, authorized)
+				seen[plan.Generation] = true
+			}
+			if len(seen) != len(needsByGeneration) {
+				t.Fatalf("blocker evidence omitted a generation: %v", seen)
+			}
+		}
+	})
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version+"-finished-plans", func(t *testing.T) {
 			path := "/api/" + version + "/projects/" + core.LegionProjectOfForTest(waiter.Issue.Key) + "/plans"
 			for _, authorized := range []bool{true, false} {
 				response := read(t, path, authorized)
+				checkPrivateKey(t, response.Body.String(), authorized)
 				listed := apitest.DecodeBody[struct {
 					Issues []model.FinishedIssue `json:"issues"`
 					Items  []model.FinishedIssue `json:"items"`
@@ -681,7 +756,7 @@ func TestWorkflowSnapshotConcealsOnlyThePrivateChildBinding(t *testing.T) {
 	check := func(caller testserver.TourCaller, authorized bool) {
 		t.Helper()
 		response := apitest.WantStatus(t, "read the visible parent workflow", parent.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
-		view := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, response)
+		view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
 		if view.Issue != parent.Issue.Key || view.Plan == nil || len(view.Plan.Tasks) != 3 {
 			t.Fatalf("parent or selected plan disappeared: %s", response.Body)
 		}
@@ -1171,6 +1246,14 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 				checkAuthors(t, path, versions, local, control.Payload.Version.Authors)
 			}
 
+			t.Run("v1 project artifacts", func(t *testing.T) {
+				path := "/api/v1/projects/" + sourceProject + "/artifacts"
+				rows := apitest.DecodeBody[[]artifactAttributionRead](t, read(t, path))
+				plan := findArtifact(t, rows, document.ID)
+				checkPlanAuthors(t, path, plan.Versions)
+				checkCreator(t, findArtifact(t, rows, note.ID).Artifact, note.ID, wantNoteCreator)
+			})
+
 			for _, readForm := range []struct{ name, query string }{
 				{"v1 issue artifacts default", ""},
 				{"v1 issue artifacts latest", "?versions=latest"},
@@ -1348,7 +1431,7 @@ func TestOutsideTaskGrantRecoveryRequiresSourceApproval(t *testing.T) {
 	}), http.StatusOK)
 	version := apitest.ApproveAdviceDocument(t, source.Handler, source.Issue.Document)
 	held := testserver.TakeOutsideTaskForRecovery(t, source, "work")
-	requireApproval := func(view api.IssueWorkflowSnapshotForTest, want bool) {
+	requireApproval := func(view core.IssueWorkflowSnapshotForTest, want bool) {
 		t.Helper()
 		basis := view.Approval
 		if !basis.Required || basis.Approved != want || len(basis.Cited) != 1 ||

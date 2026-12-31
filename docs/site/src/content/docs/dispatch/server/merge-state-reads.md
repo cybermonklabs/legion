@@ -8,7 +8,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 
 - It runs only in a process whose roles include `worker`, as the job `merge-state reads`, and is on there when NATS is configured and the App's private key (`DISPATCH_APP_PEM_B64`) is present.
   When it is off it logs one line at start: `dispatch: merge-state reads off: they need NATS and the GitHub App private key`.
-  A pass while NATS is not connected reads nothing and logs `merge state pass skipped: the bucket is not bound` at INFO; a pass that finds no bucket logs `merge state pass could not list the records` at WARN with the open's error.
+  A pass while NATS is not connected reads nothing and logs `merge state pass skipped: the bucket is not bound` at INFO; a pass that finds no bucket logs `merge state pass could not list the records` at WARNING with the open's error.
 
 - The records live in the dedicated JetStream KV bucket `envoy_merge_state`, which the listener creates (`mergestate.Open`), or the topology Job where the listener runs with `ENVOY_STREAMS_OPERATOR_MADE=1`, and which has no bucket-wide expiry, unlike the CI bucket's seven days.
   A record keeps each `(head, session)` identity the listener sent across restarts, closes and reopens, so a session is not told twice of one head.
@@ -53,6 +53,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A new trigger starts these waits at 4 seconds again.
   There is no limit on the number of tries, for as long as the listener's scans renew the record's 90-second interest lease.
   Once the lease lapses, the retries stop.
+  Every 30 seconds (`mergestate.ScanInterval`) a scan renews the lease of each followed topic and of its records, and retires ended records only after its last renewal.
+  The scan, the refresh at the listener's start and a push to a base branch each write up to 64 records at once.
   Two `CONFLICTING` reads of one head and base at least a minute apart (`mergestate.ConfirmWait`) decide its notice, and an answer read for an older trigger cannot discharge a newer one.
 
 - A read that fails is tried again too, for as long as the lease runs:

@@ -367,7 +367,12 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 			if n, failed, blocked, throttled, err := ProcessBatch(t.Context(), deps); err != nil || n != 0 || failed != 1 || blocked || !throttled {
 				t.Fatalf("failure: %d stored, %d failed, blocked %t, throttled %t, %v", n, failed, blocked, throttled, err)
 			}
-			assertUnchanged("a failed call and its retry")
+			assertUnchanged("a failed call")
+			forceEligible(t, db, "issue", "NOWR-2")
+			if n, failed, blocked, throttled, err := ProcessBatch(t.Context(), deps); err != nil || n != 0 || failed != 1 || blocked || !throttled {
+				t.Fatalf("retry: %d stored, %d failed, blocked %t, throttled %t, %v", n, failed, blocked, throttled, err)
+			}
+			assertUnchanged("the retry of a failed call")
 			mustExec(t, db.Pool, `insert into search_upkeep_counts (kind, model, matched, dead, items)
 				select 'component', '', false, false, count(*) + 17 from components
 				on conflict (kind, model, matched, dead) do update set items = excluded.items`)
