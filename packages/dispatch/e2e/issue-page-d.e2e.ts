@@ -360,25 +360,15 @@ async function holdInboxCode(page: Page) {
     const call = code.promise
       .then(() => route.continue())
       .catch((error: unknown) => {
-        // Removing the last route can let Playwright handle the request first.
-        if (
-          error instanceof Error &&
-          error.message === "route.continue: Route is already handled!"
-        ) {
-          return;
-        }
         continueFailure ??= { error };
       });
     calls.push(call);
     return call;
   };
   async function release(): Promise<void> {
-    try {
-      await page.unroute(INBOX_CODE, hold);
-    } finally {
-      code.resolve();
-      await Promise.all(calls);
-    }
+    code.resolve();
+    await Promise.all(calls);
+    await page.unrouteAll({ behavior: "wait" });
     if (continueFailure !== undefined) throw continueFailure.error;
   }
 
