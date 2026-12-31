@@ -224,7 +224,7 @@ sign_in() {
 
 mint_token() {
   local plaintext scopes
-  request "cookie:$1" POST /api/v1/me/agent-tokens "$(jq -cn --arg n "${driver%.sh} $1 $stamp" '{name: $n}')"
+  request "cookie:$1" POST /api/v2/me/agent-tokens "$(jq -cn --arg n "${driver%.sh} $1 $stamp" '{name: $n}')"
   want_status 201 setup "mint a personal token for $1"
   plaintext="$(jq -er '.token | select(type == "string" and . != "")' "$work/body")" ||
     fail setup "mint a personal token for $1" "the answer holds no token"
@@ -238,7 +238,7 @@ mint_token() {
 revoke_tokens() {
   local person
   for person in "${!minted[@]}"; do
-    request "cookie:$person" DELETE "/api/v1/me/agent-tokens/$(q "${minted[$person]}")"
+    request "cookie:$person" DELETE "/api/v2/me/agent-tokens/$(q "${minted[$person]}")"
     [[ "$status" == 2?? ]] ||
       printf '%s: could not revoke the token %s minted: HTTP %s: %s\n' "$driver" "$person" "$status" "$(body)" >&2
   done
