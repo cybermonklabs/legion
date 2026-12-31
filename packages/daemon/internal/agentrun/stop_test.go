@@ -573,6 +573,11 @@ func TestStoppedWorkOfClaudeCodeDoesNotStartAgain(t *testing.T) {
 			after:  func(message said) []map[string]any { return append(message.begins(), message.aborts(3), claudeRests) },
 			ends:   []launcherwire.EndReason{stopped, completed, stopped},
 		},
+		"the turn with the end of a job failed before the stop": {
+			before: func() []map[string]any { return append(job.begins(), job.fails(2)) },
+			after:  func(message said) []map[string]any { return append(message.begins(), message.aborts(3), claudeRests) },
+			ends:   []launcherwire.EndReason{stopped, stopped, stopped},
+		},
 		"the turn with the end of a job completes after the stop": {
 			before: job.begins,
 			after: func(message said) []map[string]any {

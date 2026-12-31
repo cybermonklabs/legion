@@ -320,7 +320,7 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time
 	again := t.stopped
 	t.stopped, r.halted = true, true
 	for _, waits := range r.queue {
-		waits.settled = waits.settled || !waits.resulted
+		waits.settled = waits.settled || waits.result == nil || waits.result.Reason != launcherwire.EndReasonCompleted
 	}
 	running := t.sent || t.kind == journal.KindProgram
 	session := r.session

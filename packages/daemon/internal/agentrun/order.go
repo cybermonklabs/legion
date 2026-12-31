@@ -102,7 +102,7 @@ func (r *runner) leave() {
 }
 
 // settle gives a turn to the stop before it. A stop ends all that was there: the turn that ran, each turn of the
-// program that waited behind it, and each message that the program had got. The adapter answers a stop at once. Claude
+// program that waited behind it and had not completed, and each message that the program had got. The adapter answers a stop at once. Claude
 // Code can begin such a message all the same, or say only later how such a turn ended. In whatever order that comes,
 // it ends as stopped, and gives no new try, no debt and no turn. Only what came after the stop starts work.
 //
