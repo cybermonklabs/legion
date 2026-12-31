@@ -49,7 +49,7 @@ func (s *server) withWriteCredentialCheck(next http.HandlerFunc) http.HandlerFun
 			if fresh {
 				return committed, nil
 			}
-			check := r.WithContext(store.WithoutBeforeCommit(ctx))
+			check := r.WithContext(store.AsideFromRequest(ctx))
 			if err := s.callerResolvesAgain(check); err != nil {
 				return nil, core.RefuseWrite(ctx, held, err)
 			}
