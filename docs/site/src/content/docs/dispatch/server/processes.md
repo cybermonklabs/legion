@@ -45,7 +45,8 @@ It must be a person's own Send or Aside, not one an agent wrote for them, on no 
 Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
 When a `worker` process is killed, another one takes over each loop that it held, once the hold or lease lapses.
-Until that loop has caught up, Dispatch refuses a request that needs what the loop has not written yet, as whenever the loop is behind, and the same request succeeds afterwards:
+Until that loop has caught up, Dispatch refuses a request that needs what the loop has not written yet, as whenever the loop is behind.
+A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`:
 
 - A search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED`.
   A search at the present time, or at a time that the fill has reached, is not refused.
@@ -53,7 +54,7 @@ Until that loop has caught up, Dispatch refuses a request that needs what the lo
 - A request that needs the block index of a document whose newest version is not indexed yet, as after a write of more than 2,000 blocks, answers `409 BLOCK_INDEX_OWED`.
 
 While Dispatch cannot tell that a killed process no longer holds a document, a request that must rebuild the document's history answers `409 DOCUMENT_LIVE` and writes nothing.
-A rolling release makes none of these refusals: a process that it stops gives up what it holds first.
+A rebuild is refused in the same way while a process of another build is live, as during a rolling release.
 
 What several processes share, and what each keeps of its own:
 

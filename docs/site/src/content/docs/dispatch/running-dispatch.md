@@ -2275,8 +2275,8 @@ The next announcer pass then makes the cutover.
 
 ### Moving the search fills to `worker`
 
-The first release that carries #15588 runs both search fills in processes whose roles include `worker`; an earlier one runs them in `api`.
-Take these steps for each deploy and each rollback that crosses that release.
+`legion-envoy-v66.0.0` and each later release run both search fills in processes whose roles include `worker`; an earlier one runs them in `api`.
+Take these steps for each deploy and each rollback that crosses `legion-envoy-v66.0.0`.
 
 - Before the deploy, take `DISPATCH_POOL_SIZE_LEASES`, or `poolSizes.leases` in an entry of `roles`, out of every process, and leave it out for a rollback.
   The new release refuses to start with it above 0 in a process without `worker`, and below 52 in a process with it.
