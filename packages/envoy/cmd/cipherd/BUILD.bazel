@@ -385,13 +385,6 @@ _CIPHERD_BINARIES = [
         ],
         "command": "cipherd-test-native",
     },
-    {
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-        }],
-        "command": "envoy-listener",
-    },
     _HUBPROCESS_BINARIES,
 ]
 
