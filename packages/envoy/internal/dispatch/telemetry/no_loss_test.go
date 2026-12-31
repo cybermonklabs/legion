@@ -981,6 +981,28 @@ func TestNoLossCICases(t *testing.T) {
 func TestTwoReplicaRig(t *testing.T) {
 	store := twoReplicaStore(t, keptLiveMigration)
 	servers := store.Servers()
+	const nativeWaitTable = "events.telemetrytest_native_wait"
+	ddl := store.ServerClient(t, servers[0], telemetrytest.Schema)
+	answer, err := ddl.Query(t.Context(), "CREATE TABLE "+nativeWaitTable+" (n UInt8) ENGINE = Memory")
+	if err != nil {
+		t.Fatalf("rig native DDL wait: create %s: %v", nativeWaitTable, err)
+	}
+	rows := strings.Split(strings.TrimSpace(answer), "\n")
+	var applied []string
+	for _, row := range rows {
+		fields := strings.Split(row, "\t")
+		if len(fields) == 5 && fields[2] == "OK" {
+			applied = append(applied, fields[1])
+		}
+	}
+	slices.Sort(applied)
+	if len(rows) != len(servers) || !slices.Equal(applied, servers) {
+		t.Fatalf("rig native DDL wait: got %q, want one OK status for each replica %v", answer, servers)
+	}
+	t.Logf("rig native DDL wait: %s completed on %v", nativeWaitTable, applied)
+	if err := ddl.Exec(t.Context(), "DROP TABLE "+nativeWaitTable+" SYNC"); err != nil {
+		t.Fatalf("rig native DDL wait: drop %s: %v", nativeWaitTable, err)
+	}
 	first := newPhase(t, "rig: one message on two replicas", rigBudget)
 	message := newBatch("rig one message", 1)
 	began := time.Now()
