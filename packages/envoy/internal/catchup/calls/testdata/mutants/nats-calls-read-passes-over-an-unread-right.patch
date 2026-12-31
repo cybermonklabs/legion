@@ -1,0 +1,14 @@
+# nats-calls-read-passes-over-an-unread-right: a message whose right could not be read counts as looked at.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/an_event_of_a_project_while_the_private_ones_are_unread
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -135,7 +135,7 @@
+ 	}
+ 	switch visible.JudgeSubject(viewer.Reader, viewer.Private, subject) {
+ 	case visible.NotNow:
+-		return search.Unknown
++		return search.Closed
+ 	case visible.Withheld, visible.AnotherSession:
+ 		return search.Closed
+ 	}

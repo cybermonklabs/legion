@@ -1,0 +1,14 @@
+# nats-visible-subject-shows-an-instruction: an instruction to a session that was replaced reaches the one after it.
+# package: ./internal/visible/
+# must fail: TestJudgeSubject/an_instruction_to_a_replaced_session
+--- a/packages/envoy/internal/visible/subject.go
++++ b/packages/envoy/internal/visible/subject.go
+@@ -13,7 +13,7 @@
+ // the message, and on a subject of no project it can name the one that shows it.
+ func JudgeSubject(reader Reader, private PrivateList, subject string) Answer {
+ 	copied := Copy{Subject: subject, Origin: subject}
+-	if copied.isInputTo(reader.Replaced) {
++	if copied.isInputTo(nil) {
+ 		return AnotherSession
+ 	}
+ 	worst := seen

@@ -1,0 +1,14 @@
+# nats-calls-read-shows-the-whole-text: a text goes out whole where a part of it has to be cut.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatBecomesOfEachStoredMessage/an_event_that_speaks_of_a_hidden_project
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -196,7 +196,7 @@
+ 	case visible.Whole:
+ 		made, err = form.Whole()
+ 	case visible.Cut:
+-		made, err = form.Cut(verdict.Data)
++		made, err = form.Whole()
+ 	default:
+ 		got.left = LeftWithheld
+ 		return got, true

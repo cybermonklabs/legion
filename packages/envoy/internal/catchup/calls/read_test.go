@@ -1,0 +1,321 @@
+package calls
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/catchup/copies"
+	"github.com/sjawhar/envoy/internal/catchup/search"
+	"github.com/sjawhar/envoy/internal/catchup/topics"
+	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	readerOf   = "ses_r"
+	readLog    = "log-a.v1"
+	readTopic  = "notifications.dispatch.issue.>"
+	alphaIssue = "notifications.dispatch.issue.ALPHA.ALPHA-1.issue.updated"
+	readNonce  = "0123456789abcdef0123456789abcdef"
+)
+
+var readStored = time.UnixMilli(1798387190000)
+
+func readCallOf(mayFollow ...string) *readCall {
+	return &readCall{
+		Calls:   New(Settings{MayFollow: mayFollow}),
+		caller:  Caller{Session: readerOf, Scope: fullScope},
+		request: native.SessionReadRequest{RequestID: readNonce, Topic: readTopic, Limit: 50},
+	}
+}
+
+func viewerFor(member visible.Member, state visible.ListState, private ...string) copies.Viewer {
+	return copies.Viewer{
+		Reader:  visible.ReaderOf(readerOf, fullScope, member),
+		Private: visible.PrivateList{State: state, Projects: private}, MayFollow: []string{topics.EveryTopic},
+	}
+}
+
+func issueText(t *testing.T, subject, project, payload string) []byte {
+	t.Helper()
+	return textFrom(t, "dispatch", subject, `{"type":"issue.updated","issue_key":"`+project+`-1","actor":{"kind":"user","id":"alice"},"payload":`+payload+`}`)
+}
+
+func textFrom(t *testing.T, source, topic, payload string) []byte {
+	t.Helper()
+	text, err := json.Marshal(map[string]any{
+		"event_id": "event-1", "source": source, "source_event_id": "s-1", "topic": topic, "dedupe_key": "key-1", "issued_at": 1798387100000,
+		"payload_summary": "a summary", "payload": payload, "trace_id": "trace-1",
+	})
+	require.NoError(t, err)
+	return text
+}
+
+func logMessage(seq uint64, subject string, data []byte) search.Message {
+	return search.Message{Seq: seq, Subject: subject, Data: data, StoredAt: readStored}
+}
+
+func TestWhatTheSubjectOfAMessageDecides(t *testing.T) {
+	t.Parallel()
+	subagentOf := func(session string) string {
+		return "notifications.agent.subagent~" + base64.RawURLEncoding.EncodeToString([]byte(session)) + "~child"
+	}
+	limited, full := viewerFor(visible.LimitedMember, visible.ListWhole, "PRIV"), viewerFor(visible.FullMember, visible.ListWhole, "PRIV")
+	for _, row := range []struct {
+		name    string
+		viewer  copies.Viewer
+		subject string
+		want    search.Verdict
+	}{
+		{"an event of a project of the rights", limited, alphaIssue, search.Open},
+		{"an event of another project for a limited member", limited, "notifications.dispatch.issue.BETA.BETA-1.issue.updated", search.Closed},
+		{"an event of another public project for a full member", full, "notifications.dispatch.issue.BETA.BETA-1.issue.updated", search.Open},
+		{"an event of a private project outside the rights", full, "notifications.dispatch.issue.PRIV.PRIV-1.issue.updated", search.Closed},
+		{"an event of a project while the private ones are unread", viewerFor(visible.FullMember, visible.ListUnread), "notifications.dispatch.issue.BETA.BETA-1.issue.updated", search.Unknown},
+		{"a private name of a project of the rights", limited, "private.ALPHA.notifications.dispatch.record.ALPHA.ALPHA-7.plan.recorded", search.Open},
+		{"a private name of another project", full, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded", search.Closed},
+		{"the agent subject of the session", limited, "notifications.agent.ses_r", search.Open},
+		{"the agent subject of the session under a project", limited, "notifications.agent.ALPHA.ses_r", search.Open},
+		{"the agent subject of another session", full, "notifications.agent.ses_b", search.Closed},
+		{"the agent subject of another session under a project", full, "notifications.agent.ALPHA.ses_b", search.Closed},
+		{"a subagent of the session", limited, subagentOf("ses_r"), search.Open},
+		{"a subagent of another session", full, subagentOf("ses_b"), search.Closed},
+		{"the lane from Dispatch to the session", limited, "notifications.dispatch.agent.ALPHA.ses_r", search.Open},
+		{"the lane from Dispatch to another session", full, "notifications.dispatch.agent.ALPHA.ses_b", search.Closed},
+		{"the merge state for another session", full, "notifications.github._._.merge_state.ses_b.acme.widgets.7", search.Closed},
+		{"a merge state that names no session", full, "notifications.github._._.merge_state.ses_b", search.Closed},
+		{"a role", full, "notifications.role.ALPHA.reviewer", search.Closed},
+		{"a notice to the session", full, "notifications.envoy.notice.ALPHA.ses_r", search.Closed},
+		{"a wake of the session", full, "notifications.envoy.brokerwake.ses_r", search.Closed},
+		{"an instruction of the daemon to the session", full, "notifications.legion.alpha.input.v1.ses_r.instruction", search.Closed},
+		{"an event of GitHub for a full member", full, "notifications.github.acme.widgets.push", search.Open},
+		{"an event of GitHub for a limited member", limited, "notifications.github.acme.widgets.push", search.Closed},
+		{"an event of CI", full, "notifications.github.acme.widgets.ci.build", search.Closed},
+		{"a raw event of CI", full, "notifications.ci.acme", search.Closed},
+		{"a team, whose projects the subject does not show", limited, "notifications.team.alpha", search.Open},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, row.want, readCallOf(topics.EveryTopic).judgeSubject(row.viewer, row.subject))
+		})
+	}
+	t.Run("a topic that the settings close", func(t *testing.T) {
+		t.Parallel()
+		require.Equal(t, search.Closed, readCallOf("notifications.team.>").judgeSubject(limited, alphaIssue))
+	})
+}
+
+func TestWhatBecomesOfEachStoredMessage(t *testing.T) {
+	t.Parallel()
+	limited := viewerFor(visible.LimitedMember, visible.ListWhole, "PRIV")
+	agent := "notifications.agent.ses_r"
+	again := func(first string) search.Message {
+		message := logMessage(7, agent, textFrom(t, "agent", agent, "hello"))
+		message.Header = nats.Header{native.HeaderOriginSubject: {first}}
+		return message
+	}
+	whole := issueText(t, alphaIssue, "ALPHA", `{"blocked_by":["ALPHA-2"]}`)
+	for _, row := range []struct {
+		name    string
+		viewer  copies.Viewer
+		message search.Message
+		left    LeftOut
+		waits   bool
+		kind    string
+		project string
+		keeps   string
+		lacks   string
+	}{
+		{name: "an event of a project of the rights", viewer: limited, message: logMessage(7, alphaIssue, whole), kind: "message", project: "ALPHA", keeps: string(whole)},
+		{name: "an event that speaks of a hidden project", viewer: limited, message: logMessage(7, alphaIssue, issueText(t, alphaIssue, "ALPHA", `{"blocked_by":["PRIV-2","ALPHA-2"]}`)),
+			kind: "message", project: "ALPHA", keeps: "ALPHA-2", lacks: "PRIV-2"},
+		{name: "a text of a team that names a project of the rights", viewer: limited, message: logMessage(7, "notifications.team.alpha", textFrom(t, "agent", alphaIssue, "hello")), left: LeftWithheld},
+		{name: "a text that names no project", viewer: limited, message: logMessage(7, "notifications.deploy.finished", textFrom(t, "agent", "notifications.deploy.finished", "hello")), left: LeftWithheld},
+		{name: "a text that names another project", viewer: limited, message: logMessage(7, "notifications.deploy.finished", textFrom(t, "agent", "notifications.dispatch.issue.BETA.BETA-1.issue.updated", "hello")), left: LeftWithheld},
+		{name: "a text that names a project of the rights", viewer: limited, message: logMessage(7, "notifications.deploy.finished", textFrom(t, "agent", alphaIssue, "hello")),
+			kind: "message", keeps: "hello"},
+		{name: "an event of Dispatch on the subject of a team", viewer: limited, message: logMessage(7, "notifications.team.alpha", issueText(t, "notifications.team.alpha", "ALPHA", `{}`)), left: LeftForged},
+		{name: "a source that may not stand on its subject", viewer: limited, message: logMessage(7, alphaIssue, textFrom(t, "github", alphaIssue, "{}")), left: LeftForged},
+		{name: "a text that is no envelope", viewer: limited, message: logMessage(7, alphaIssue, []byte("hello")), left: LeftUnreadable},
+		{name: "a text that is too large", viewer: limited, message: logMessage(7, alphaIssue, issueText(t, alphaIssue, "ALPHA", `{"text":"`+strings.Repeat("x", 1_000_000)+`"}`)),
+			kind: "too_large", project: "ALPHA", keeps: `\"reason\":\"too_large\"`},
+		{name: "own mail with a first name of a project of the rights", viewer: limited, message: again(alphaIssue), kind: "message", project: "ALPHA", keeps: "hello"},
+		{name: "own mail with a first name of a hidden project", viewer: limited, message: again("notifications.dispatch.issue.PRIV.PRIV-1.issue.updated"), left: LeftWithheld},
+		{name: "an event while the private projects are not synced", viewer: viewerFor(visible.LimitedMember, visible.ListPartial), message: logMessage(7, alphaIssue, whole), waits: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, known := storedMessageFor(row.viewer, readLog, row.message)
+			require.Equal(t, !row.waits, known)
+			require.Equal(t, row.left, got.left)
+			if row.kind == "" {
+				require.Zero(t, got.copied)
+				return
+			}
+			require.Equal(t, row.kind, got.copied.Kind)
+			require.Equal(t, row.project, got.copied.OriginProject)
+			require.Equal(t, row.message.Subject, got.copied.OriginSubject)
+			require.Equal(t, uint64(7), got.copied.LogSeq)
+			require.Equal(t, uint64(1798387190000), got.copied.FirstAt)
+			require.Contains(t, got.copied.Body, row.keeps)
+			if row.lacks != "" {
+				require.NotContains(t, got.copied.Body, row.lacks)
+			}
+		})
+	}
+}
+
+func TestAWildcardBringsNoMessageToAnother(t *testing.T) {
+	t.Parallel()
+	const own, older, stranger = "notifications.agent." + readerOf, "notifications.agent.ses_old", "notifications.agent.ses_b"
+	hello := textFrom(t, "agent", own, "hello")
+	event := issueText(t, alphaIssue, "ALPHA", `{}`)
+	of := textFrom(t, "agent", alphaIssue, "hello")
+	for _, row := range []struct {
+		name          string
+		subject       string
+		first         string
+		text          []byte
+		full, limited bool
+	}{
+		{name: "the event on its own topic", subject: alphaIssue, text: event, full: true, limited: true},
+		{name: "mail of the session itself", subject: own, text: hello, full: true, limited: true},
+		{name: "own mail that was an event first", subject: own, first: alphaIssue, text: event, full: true, limited: true},
+		{name: "mail to an older session", subject: older, text: hello},
+		{name: "mail to an older session under a project", subject: "notifications.agent.ALPHA.ses_old", text: hello},
+		{name: "mail to a stranger", subject: stranger, text: hello},
+		{name: "mail to a stranger about a project of the rights", subject: stranger, text: of},
+		{name: "mail to a subagent of a stranger", subject: "notifications.agent.subagent~" + base64.RawURLEncoding.EncodeToString([]byte("ses_b")) + "~child", text: of},
+		{name: "an event that was stored for a stranger", subject: stranger, first: alphaIssue, text: event},
+		{name: "own mail that was of a stranger first", subject: own, first: stranger, text: of},
+		{name: "own mail that was of an older session first", subject: own, first: older, text: of},
+		{name: "own mail that was of a role first", subject: own, first: "notifications.role.ALPHA.reviewer", text: of},
+		{name: "own mail that was a wake first", subject: own, first: "notifications.envoy.brokerwake." + readerOf, text: of},
+		{name: "own mail that was kept for a role first", subject: own, first: "notifications.envoy.kept.role.ALPHA.reviewer", text: of},
+		{name: "own mail that was a list first", subject: own, first: "notifications.envoy.list.ses_b", text: of},
+		{name: "own mail that was a receipt first", subject: own, first: "envoy.private.direct_send.receipt", text: of},
+		{name: "own mail that was an instruction to a stranger first", subject: own, first: "notifications.legion.alpha.input.v1.ses_b.instruction", text: of},
+		{name: "own mail that was an instruction of no session first", subject: own, first: "notifications.legion.alpha.input.v1", text: of},
+		{name: "own mail that was an instruction to the session first", subject: own, first: "notifications.legion.alpha.input.v1.ses_r.instruction", text: of, full: true, limited: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for member, comes := range map[visible.Member]bool{visible.FullMember: row.full, visible.LimitedMember: row.limited} {
+				r, viewer := readCallOf(topics.EveryTopic), viewerFor(member, visible.ListWhole, "PRIV")
+				r.request.Topic, viewer.Reader.Replaced = "notifications.>", []string{"ses_old"}
+				message := logMessage(7, row.subject, row.text)
+				if row.first != "" {
+					message.Header = nats.Header{native.HeaderOriginSubject: {row.first}}
+				}
+				page := search.Page{LogID: readLog, Reached: 7}
+				if r.judgeSubject(viewer, row.subject) == search.Open {
+					page.Messages = []search.Message{message}
+				}
+				got, err := r.answer(viewer, page)
+				require.NoError(t, err)
+				require.Equal(t, comes, len(got.Result.Messages) == 1, "member %d", member)
+			}
+		})
+	}
+}
+
+func TestAPageSaysWhatItsTopicLeavesOut(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		topic string
+		want  []string
+	}{
+		{"every topic", "notifications.>", []string{"private_projects", "github_events", "no_project", "ci_events", "direct_mail"}},
+		{"a topic that reaches no event of CI", "notifications.dispatch.>", []string{"private_projects", "no_project", "direct_mail"}},
+		{"a project of the rights", "notifications.dispatch.issue.ALPHA.>", nil},
+		{"the name of the session", "notifications.agent." + readerOf, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := readCallOf(topics.EveryTopic)
+			r.request.Topic = row.topic
+			for _, after := range []*native.SessionLogPlace{nil, {LogID: readLog, LogSeq: 100}} {
+				r.request.After = after
+				got, err := r.answer(viewerFor(visible.LimitedMember, visible.ListWhole), search.Page{LogID: readLog, Reached: 120, More: true})
+				require.NoError(t, err)
+				require.Equal(t, row.want, got.Result.LeavesOut)
+			}
+		})
+	}
+}
+
+func TestACutLeavesTheIDOfTheMessage(t *testing.T) {
+	t.Parallel()
+	message := logMessage(7, alphaIssue, issueText(t, alphaIssue, "ALPHA", `{"blocked_by":["PRIV-2","ALPHA-2"]}`))
+	cut, _ := storedMessageFor(viewerFor(visible.LimitedMember, visible.ListWhole, "PRIV"), readLog, message)
+	whole, _ := storedMessageFor(viewerFor(visible.FullMember, visible.ListWhole), readLog, message)
+	require.NotEqual(t, whole.copied.Body, cut.copied.Body)
+	require.Len(t, cut.copied.MessageID, 64)
+	require.Equal(t, whole.copied.MessageID, cut.copied.MessageID)
+}
+
+func TestHowFarAnAnswerReaches(t *testing.T) {
+	t.Parallel()
+	event := issueText(t, alphaIssue, "ALPHA", `{}`)
+	large := issueText(t, alphaIssue, "ALPHA", `{"text":"`+strings.Repeat("x", 400_000)+`"}`)
+	limited := viewerFor(visible.LimitedMember, visible.ListWhole)
+	notSynced := viewerFor(visible.LimitedMember, visible.ListPartial)
+	team := logMessage(104, "notifications.team.alpha", textFrom(t, "agent", "notifications.team.alpha", "hello"))
+	page := func(more bool, messages ...search.Message) search.Page {
+		return search.Page{LogID: readLog, Reached: 120, More: more, Messages: messages, Unreadable: []search.Range{{From: 102, To: 103}, {From: 119, To: 119}}, Withheld: []uint64{101, 118}}
+	}
+	for _, row := range []struct {
+		name       string
+		viewer     copies.Viewer
+		page       search.Page
+		numbers    []uint64
+		reached    uint64
+		more       bool
+		unreadable []native.SessionLogRange
+		left       map[LeftOut]int
+		stands     bool
+	}{
+		{name: "all that the search saw", viewer: limited, page: page(false, team, logMessage(105, alphaIssue, event), logMessage(117, alphaIssue, event)),
+			numbers: []uint64{105, 117}, reached: 120, unreadable: []native.SessionLogRange{{From: 102, To: 103}, {From: 119, To: 119}}, left: map[LeftOut]int{LeftWithheld: 3}},
+		{name: "three texts of which two fit", viewer: limited, page: page(false, logMessage(105, alphaIssue, large), logMessage(106, alphaIssue, large), logMessage(117, alphaIssue, large)),
+			numbers: []uint64{105, 106}, reached: 116, more: true, unreadable: []native.SessionLogRange{{From: 102, To: 103}}, left: map[LeftOut]int{LeftWithheld: 1}},
+		{name: "a message whose right cannot be read", viewer: notSynced, page: page(false, logMessage(105, alphaIssue, event)),
+			reached: 104, more: true, unreadable: []native.SessionLogRange{{From: 102, To: 103}}, left: map[LeftOut]int{LeftWithheld: 1}},
+		{name: "a right that cannot be read at the first number", viewer: notSynced, page: search.Page{LogID: readLog, Reached: 120, Messages: []search.Message{logMessage(101, alphaIssue, event)}}, stands: true},
+		{name: "a right that cannot be read at the first number behind expired ones", viewer: notSynced,
+			page: search.Page{LogID: readLog, Reached: 120, Expired: &search.Range{From: 101, To: 110}, Messages: []search.Message{logMessage(111, alphaIssue, event)}}, stands: true},
+		{name: "an empty page that has moved", viewer: limited, page: search.Page{LogID: readLog, Reached: 101, More: true}, reached: 101, more: true, left: map[LeftOut]int{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := readCallOf(topics.EveryTopic)
+			r.request.After = &native.SessionLogPlace{LogID: readLog, LogSeq: 100}
+			got, err := r.answer(row.viewer, row.page)
+			if row.stands {
+				require.ErrorIs(t, err, search.ErrNotMoved)
+				return
+			}
+			require.NoError(t, err)
+			var numbers []uint64
+			for _, message := range got.Result.Messages {
+				numbers = append(numbers, message.LogSeq)
+			}
+			require.Equal(t, row.numbers, numbers)
+			require.Equal(t, row.reached, got.Result.Reached)
+			require.Equal(t, row.more, got.Result.More)
+			require.Equal(t, row.unreadable, got.Result.Unreadable)
+			require.Equal(t, row.left, got.LeftOut)
+			require.Equal(t, []string{"private_projects", "no_project"}, got.Result.LeavesOut)
+			raw, err := native.EncodeSessionReadPageAnswer(native.SessionCallAnswer[native.SessionReadPageResult]{RequestID: readNonce, Result: &got.Result})
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(raw), 1<<20)
+		})
+	}
+}

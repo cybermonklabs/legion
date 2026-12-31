@@ -1,0 +1,15 @@
+# nats-calls-read-goes-on-behind-an-unread-right: the page says that it has looked at a message that it could not judge.
+# package: ./internal/catchup/calls/
+# must fail: TestHowFarAnAnswerReaches/a_message_whose_right_cannot_be_read
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -218,8 +218,7 @@
+ 	for _, message := range page.Messages {
+ 		got, known := storedMessageFor(viewer, page.LogID, message)
+ 		if !known {
+-			page = page.Before(message.Seq)
+-			break
++			continue
+ 		}
+ 		messages = append(messages, got)
+ 	}

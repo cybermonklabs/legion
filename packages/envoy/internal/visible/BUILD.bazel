@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "visible",
     srcs = [
+        "addressee.go",
         "direct.go",
         "projects.go",
+        "subject.go",
         "visible.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/visible",
@@ -20,7 +22,10 @@ go_library(
 go_test(
     name = "visible_test",
     size = "small",
-    srcs = ["visible_test.go"],
+    srcs = [
+        "subject_test.go",
+        "visible_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":visible"],
     deps = [

@@ -287,6 +287,10 @@ func TestHowAPageBehindAPlaceEnds(t *testing.T) {
 			w.first = 10
 			w.plays = []play{{steps: gives(from(10, 20)...)}}
 		}, ends{messages: []uint64{12}, reached: 20, expired: &Range{5, 9}, readers: 1}},
+		"the place is the beginning of a log whose first messages have expired": {func(w *world, q *Question) {
+			q.After.Seq, w.first = 0, 10
+			w.plays = []play{{steps: gives(from(10, 20)...)}}
+		}, ends{messages: []uint64{12}, reached: 20, expired: &Range{1, 9}, readers: 1}},
 		"messages expire while the page begins": {func(w *world, q *Question) {
 			w.plays = []play{{opens: func() { w.first = 8 }, steps: gives(from(8, 20)...)}}
 		}, ends{messages: []uint64{12}, reached: 20, expired: &Range{5, 7}, readers: 1, took: time.Second}},

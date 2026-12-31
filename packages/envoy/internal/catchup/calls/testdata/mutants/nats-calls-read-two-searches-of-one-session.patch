@@ -1,0 +1,14 @@
+# nats-calls-read-two-searches-of-one-session: one session holds two searches at once.
+# package: ./internal/catchup/calls/
+# must fail: TestAReaderGetsWhatItMaySeeOfATopic
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -102,7 +102,7 @@
+ func (c *Calls) beginSearch(session string) bool {
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
+-	if c.searching[session] {
++	if c.searching[""] {
+ 		return false
+ 	}
+ 	c.searching[session] = true

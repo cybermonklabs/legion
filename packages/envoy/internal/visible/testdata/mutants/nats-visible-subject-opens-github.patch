@@ -1,0 +1,14 @@
+# nats-visible-subject-opens-github: a limited member gets the text of an event of GitHub read for it.
+# package: ./internal/visible/
+# must fail: TestJudgeSubject/an_event_of_GitHub_for_a_limited_member
+--- a/packages/envoy/internal/visible/subject.go
++++ b/packages/envoy/internal/visible/subject.go
+@@ -17,7 +17,7 @@
+ 		return AnotherSession
+ 	}
+ 	worst := seen
+-	if reader.Member != FullMember && copied.isOf(contracts.GithubEvents) {
++	if reader.Member == FullMember && copied.isOf(contracts.GithubEvents) {
+ 		worst = reader.seesBeyondRights()
+ 	}
+ 	var named []string

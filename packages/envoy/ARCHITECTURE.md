@@ -48,6 +48,7 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.
 
 - A page of stored messages is judged message by message, never by the topic that was asked for, so a wildcard brings nothing from the lanes of another session, a role or Envoy.
+  Where a message has another first name, both names count, and a session that this one replaced is another one here.
   The subject under which the log holds a message is judged first, before its text is read, since texts are the costly part, and then the text, as in a page of mail.
   A message whose right cannot be read now ends the page before it, and a page that could not move for that is no answer.
 

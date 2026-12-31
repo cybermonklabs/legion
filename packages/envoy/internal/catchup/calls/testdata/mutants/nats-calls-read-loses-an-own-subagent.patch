@@ -1,0 +1,14 @@
+# nats-calls-read-loses-an-own-subagent: the mail of an own subagent counts as that of another session.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/a_subagent_of_the_session
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -157,7 +157,7 @@
+ 	if to := native.ParseAgentInputSubject(subject); to.Class != native.AgentInputOutside {
+ 		return to.Input.Session != session
+ 	}
+-	to := visible.Addressee(subject)
++	to := visible.SessionOf(subject)
+ 	return to != "" && to != session || to == "" && contracts.UnderPerSessionFormPrefix(subject) ||
+ 		strings.HasPrefix(subject, contracts.RoleTopicPrefix) || strings.HasPrefix(subject, envoyLanes) || bus.ListenerOwnLaneOf(subject) != ""
+ }

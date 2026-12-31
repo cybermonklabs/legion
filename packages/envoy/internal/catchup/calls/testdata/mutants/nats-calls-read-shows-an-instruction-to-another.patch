@@ -1,0 +1,15 @@
+# nats-calls-read-shows-an-instruction-to-another: own mail comes that was first an instruction to another session.
+# package: ./internal/catchup/calls/
+# must fail: TestAWildcardBringsNoMessageToAnother/own_mail_that_was_an_instruction_to_a_stranger_first
+# must fail: TestAWildcardBringsNoMessageToAnother/own_mail_that_was_an_instruction_of_no_session_first
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -155,7 +155,7 @@
+ 
+ func forAnother(session, subject string) bool {
+ 	if to := native.ParseAgentInputSubject(subject); to.Class != native.AgentInputOutside {
+-		return to.Input.Session != session
++		return false
+ 	}
+ 	to := visible.Addressee(subject)
+ 	return to != "" && to != session || to == "" && contracts.UnderPerSessionFormPrefix(subject) ||

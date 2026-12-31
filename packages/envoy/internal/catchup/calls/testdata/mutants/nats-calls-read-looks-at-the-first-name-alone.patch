@@ -1,0 +1,15 @@
+# nats-calls-read-looks-at-the-first-name-alone: a message comes that lies on the lane of another session and was first stored on a topic.
+# package: ./internal/catchup/calls/
+# must fail: TestAWildcardBringsNoMessageToAnother/an_event_that_was_stored_for_a_stranger
+# must fail: TestAWildcardBringsNoLaneOfAnother
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -143,7 +143,7 @@
+ }
+ 
+ func (r *readCall) reaches(subject string) bool {
+-	if forAnother(r.caller.Session, subject) {
++	if false {
+ 		return false
+ 	}
+ 	if visible.Addressee(subject) != "" {

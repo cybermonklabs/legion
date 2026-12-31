@@ -1,0 +1,14 @@
+# nats-calls-read-gaps-by-no-rights: the words of a page do not go by the rights of the session.
+# package: ./internal/catchup/calls/
+# must fail: TestAPageSaysWhatItsTopicLeavesOut/a_project_of_the_rights
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -253,7 +253,7 @@
+ }
+ 
+ func (r *readCall) leavesOut() (words []string) {
+-	for _, gap := range leavesOut(r.caller.Session, r.caller.Scope, listentry.List{Topics: []string{r.request.Topic}}) {
++	for _, gap := range leavesOut(r.caller.Session, native.CanonicalScope{}, listentry.List{Topics: []string{r.request.Topic}}) {
+ 		words = gap.What
+ 	}
+ 	return words

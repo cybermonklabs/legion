@@ -1,0 +1,14 @@
+# nats-calls-read-gaps-are-cut-off: a page that is cut for its size no longer says what its topic leaves out.
+# package: ./internal/catchup/calls/
+# must fail: TestHowFarAnAnswerReaches/three_texts_of_which_two_fit
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -234,7 +234,7 @@
+ 			break
+ 		}
+ 		page = page.Before(answer.Result.Messages[len(answer.Result.Messages)-1].LogSeq)
+-		answer = storedPage(page, messages, leaves)
++		answer = storedPage(page, messages, nil)
+ 	}
+ 	if page.More && page.Reached <= r.begin(page) {
+ 		return StoredPage{}, &lists.TryAgain{Why: "the search has not moved", Err: search.ErrNotMoved}

@@ -1,0 +1,15 @@
+# nats-calls-read-standing-still-is-a-page: the caller gets a page that has not moved and begins the same search again.
+# package: ./internal/catchup/calls/
+# must fail: TestHowFarAnAnswerReaches/a_right_that_cannot_be_read_at_the_first_number
+# must fail: TestHowFarAnAnswerReaches/a_right_that_cannot_be_read_at_the_first_number_behind_expired_ones
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -236,7 +236,7 @@
+ 		page = page.Before(answer.Result.Messages[len(answer.Result.Messages)-1].LogSeq)
+ 		answer = storedPage(page, messages, leaves)
+ 	}
+-	if page.More && page.Reached <= r.begin(page) {
++	if page.More && r.begin(page) == 1 {
+ 		return StoredPage{}, &lists.TryAgain{Why: "the search has not moved", Err: search.ErrNotMoved}
+ 	}
+ 	return answer, nil

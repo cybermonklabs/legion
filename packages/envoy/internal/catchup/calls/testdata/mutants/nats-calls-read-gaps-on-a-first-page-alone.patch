@@ -1,0 +1,16 @@
+# nats-calls-read-gaps-on-a-first-page-alone: a later page does not say what its topic leaves out.
+# package: ./internal/catchup/calls/
+# must fail: TestAPageSaysWhatItsTopicLeavesOut/every_topic
+# must fail: TestAPageSaysWhatItsTopicLeavesOut/a_topic_that_reaches_no_event_of_CI
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -224,6 +224,9 @@
+ 		messages = append(messages, got)
+ 	}
+ 	leaves := r.leavesOut()
++	if r.request.After != nil {
++		leaves = nil
++	}
+ 	answer, size := storedPage(page, messages, leaves), 0
+ 	for {
+ 		var err error

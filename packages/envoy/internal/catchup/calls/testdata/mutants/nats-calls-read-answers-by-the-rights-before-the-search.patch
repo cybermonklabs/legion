@@ -1,0 +1,14 @@
+# nats-calls-read-answers-by-the-rights-before-the-search: the answer goes by the rights that stood before the search.
+# package: ./internal/catchup/calls/
+# must fail: TestAReaderGetsWhatItMaySeeOfATopic
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -95,7 +95,7 @@
+ 	if page.OtherLog {
+ 		return StoredPage{Result: native.SessionReadPageResult{Status: native.SessionReadPageStatusOtherLog}}, cleanup, nil
+ 	}
+-	answer, err := r.answer(r.viewer(ctx), page)
++	answer, err := r.answer(viewer, page)
+ 	return answer, cleanup, err
+ }
+ 

@@ -1,0 +1,14 @@
+# nats-calls-read-takes-a-private-name-for-no-topic: no message of a private project comes, whatever the rights say.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/a_private_name_of_a_project_of_the_rights
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -130,7 +130,7 @@
+ }
+ 
+ func (r *readCall) judgeSubject(viewer copies.Viewer, subject string) search.Verdict {
+-	if !r.reaches(contracts.PublicForm(subject)) {
++	if !r.reaches(subject) {
+ 		return search.Closed
+ 	}
+ 	switch visible.JudgeSubject(viewer.Reader, viewer.Private, subject) {

@@ -1,0 +1,14 @@
+# nats-calls-read-searches-a-refused-topic: a topic that the session may not follow is searched all the same.
+# package: ./internal/catchup/calls/
+# must fail: TestAReaderGetsWhatItMaySeeOfATopic
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -75,7 +75,7 @@
+ 	switch {
+ 	case verdict.Later:
+ 		return StoredPage{}, nothing, &lists.TryAgain{Why: "the private projects are unread"}
+-	case verdict.Reason != "":
++	case verdict.Reason == "-":
+ 		return StoredPage{Result: native.SessionReadPageResult{Status: native.SessionReadPageStatusRefused, Reason: verdict.Reason, Instead: verdict.Instead}}, nothing, nil
+ 	}
+ 	question := search.Question{

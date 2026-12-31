@@ -1,0 +1,14 @@
+# nats-calls-read-shows-a-lane-of-no-session: a page brings a merge state whose name holds no session.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/a_merge_state_that_names_no_session
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -158,7 +158,7 @@
+ 		return to.Input.Session != session
+ 	}
+ 	to := visible.Addressee(subject)
+-	return to != "" && to != session || to == "" && contracts.UnderPerSessionFormPrefix(subject) ||
++	return to != "" && to != session ||
+ 		strings.HasPrefix(subject, contracts.RoleTopicPrefix) || strings.HasPrefix(subject, envoyLanes) || bus.ListenerOwnLaneOf(subject) != ""
+ }
+ 

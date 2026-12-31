@@ -1,0 +1,15 @@
+# nats-calls-read-shows-the-lanes-of-envoy: a page brings the notices and wakes that Envoy wrote for the session.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/a_notice_to_the_session
+# must fail: TestWhatTheSubjectOfAMessageDecides/a_wake_of_the_session
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -159,7 +159,7 @@
+ 	}
+ 	to := visible.Addressee(subject)
+ 	return to != "" && to != session || to == "" && contracts.UnderPerSessionFormPrefix(subject) ||
+-		strings.HasPrefix(subject, contracts.RoleTopicPrefix) || strings.HasPrefix(subject, envoyLanes) || bus.ListenerOwnLaneOf(subject) != ""
++		strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+ }
+ 
+ type storedMessage struct {

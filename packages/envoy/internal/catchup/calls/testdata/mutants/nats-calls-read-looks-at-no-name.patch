@@ -1,0 +1,18 @@
+# nats-calls-read-looks-at-no-name: a message to another session comes where its text names a project that the caller sees.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/the_merge_state_for_another_session
+# must fail: TestAWildcardBringsNoMessageToAnother/mail_to_an_older_session
+# must fail: TestAWildcardBringsNoMessageToAnother/mail_to_a_stranger_about_a_project_of_the_rights
+# must fail: TestAWildcardBringsNoMessageToAnother/an_event_that_was_stored_for_a_stranger
+# must fail: TestAWildcardBringsNoLaneOfAnother
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -157,7 +157,7 @@
+ 	if to := native.ParseAgentInputSubject(subject); to.Class != native.AgentInputOutside {
+ 		return to.Input.Session != session
+ 	}
+-	to := visible.Addressee(subject)
++	to := session
+ 	return to != "" && to != session || to == "" && contracts.UnderPerSessionFormPrefix(subject) ||
+ 		strings.HasPrefix(subject, contracts.RoleTopicPrefix) || strings.HasPrefix(subject, envoyLanes) || bus.ListenerOwnLaneOf(subject) != ""
+ }

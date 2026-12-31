@@ -74,12 +74,13 @@ type Calls struct {
 	settings Settings
 	moves    func(ctx context.Context, store *stores.Store, session string) moveRecord
 
-	mu    sync.Mutex
-	taken map[takenEntry]int64
+	mu        sync.Mutex
+	taken     map[takenEntry]int64
+	searching map[string]bool
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, moves: readMove, taken: map[takenEntry]int64{}}
+	return &Calls{settings: s, moves: readMove, taken: map[takenEntry]int64{}, searching: map[string]bool{}}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.

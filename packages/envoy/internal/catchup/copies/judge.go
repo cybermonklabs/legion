@@ -55,12 +55,7 @@ func Judge(v Viewer, e Entry) Judged {
 		return Judged{Disposition: "copy", Copy: out}
 	}
 
-	projects, known := projectsOf(v, e)
-	subject := addressOf(e.Body.OriginSubject)
-	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
-		Subject: subject, Origin: subject, Text: frameprojects.Read([]byte(e.Body.Body)),
-		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
-	})
+	verdict := v.Sees(e, e.Body.OriginSubject)
 	switch verdict.Answer {
 	case visible.Whole, visible.Cut:
 		out.FirstAt, out.PublicationDigest, out.Publisher = published(e.Body.FirstAt, e.Header), e.Body.PublicationDigest, e.Body.Publisher
@@ -73,6 +68,17 @@ func Judge(v Viewer, e Entry) Judged {
 		return Judged{Disposition: "daemon"}
 	}
 	return Judged{}
+}
+
+// Sees is what v may see now of the text of e, which has a Body. first is the name under which the message was first
+// stored.
+func (v Viewer) Sees(e Entry, first string) visible.Verdict {
+	projects, known := projectsOf(v, e)
+	subject := addressOf(e.Body.OriginSubject)
+	return visible.Judge(v.Reader, v.Private, visible.Copy{
+		Subject: subject, Origin: addressOf(first), Text: frameprojects.Read([]byte(e.Body.Body)),
+		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
+	})
 }
 
 func published(stated uint64, header native.CopyHeader) uint64 {

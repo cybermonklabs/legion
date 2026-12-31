@@ -1,0 +1,14 @@
+# nats-calls-read-since-is-lost: a page begins at the oldest message although the caller named a time.
+# package: ./internal/catchup/calls/
+# must fail: TestAReaderGetsWhatItMaySeeOfATopic
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -86,7 +86,7 @@
+ 		question.After = &search.Place{LogID: request.After.LogID, Seq: request.After.LogSeq}
+ 	}
+ 	if request.Since != 0 {
+-		question.Since = time.UnixMilli(int64(request.Since))
++		question.Since = time.Time{}
+ 	}
+ 	page, cleanup, err := searcher.Page(ctx, question)
+ 	if err != nil {

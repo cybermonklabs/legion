@@ -1,0 +1,14 @@
+# nats-calls-read-shows-mail-first-a-receipt: own mail comes that first lay on a lane of the listener.
+# package: ./internal/catchup/calls/
+# must fail: TestAWildcardBringsNoMessageToAnother/own_mail_that_was_a_receipt_first
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -159,7 +159,7 @@
+ 	}
+ 	to := visible.Addressee(subject)
+ 	return to != "" && to != session || to == "" && contracts.UnderPerSessionFormPrefix(subject) ||
+-		strings.HasPrefix(subject, contracts.RoleTopicPrefix) || strings.HasPrefix(subject, envoyLanes) || bus.ListenerOwnLaneOf(subject) != ""
++		strings.HasPrefix(subject, contracts.RoleTopicPrefix) || strings.HasPrefix(subject, envoyLanes)
+ }
+ 
+ type storedMessage struct {

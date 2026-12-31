@@ -1,0 +1,14 @@
+# nats-calls-read-an-empty-page-of-the-notices: a page of the own notices says that nothing is there, although no page brings one.
+# package: ./internal/catchup/calls/
+# must fail: TestAReaderGetsWhatItMaySeeOfATopic
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -69,7 +69,7 @@
+ 	r := &readCall{Calls: c, store: store, conn: conn, caller: caller, request: request}
+ 	viewer := r.viewer(ctx)
+ 	verdict := topics.Judge(caller.Session, caller.Scope, c.settings.MayFollow, viewer.Private, []string{request.Topic})[0]
+-	if strings.HasPrefix(request.Topic, envoyLanes) {
++	if request.Topic == envoyLanes {
+ 		verdict.Reason = native.SessionTopicReasonPrivateLane
+ 	}
+ 	switch {

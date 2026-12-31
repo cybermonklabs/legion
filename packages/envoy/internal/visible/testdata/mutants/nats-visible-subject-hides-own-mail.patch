@@ -1,0 +1,14 @@
+# nats-visible-subject-hides-own-mail: the project in an own subject hides the mail that lies there.
+# package: ./internal/visible/
+# must fail: TestJudgeSubject/the_own_subject_under_another_project
+--- a/packages/envoy/internal/visible/subject.go
++++ b/packages/envoy/internal/visible/subject.go
+@@ -21,7 +21,7 @@
+ 		worst = reader.seesBeyondRights()
+ 	}
+ 	var named []string
+-	if !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
++	if !strings.HasPrefix(subject, "-") {
+ 		named = contracts.SubjectProjects(subject)
+ 	}
+ 	return judge(reader, private, worst, named, nil, nil).Answer

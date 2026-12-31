@@ -1,0 +1,16 @@
+# nats-calls-read-looks-at-the-stored-name-alone: own mail comes that was first another session or a role.
+# package: ./internal/catchup/calls/
+# must fail: TestAWildcardBringsNoMessageToAnother/own_mail_that_was_of_an_older_session_first
+# must fail: TestAWildcardBringsNoMessageToAnother/own_mail_that_was_of_a_role_first
+# must fail: TestAWildcardBringsNoLaneOfAnother
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -171,7 +171,7 @@
+ func storedMessageFor(viewer copies.Viewer, logID string, message search.Message) (got storedMessage, known bool) {
+ 	got.seq = message.Seq
+ 	first := bus.KeepOf(message.Subject, message.Header).Origin
+-	if forAnother(viewer.Reader.Session, contracts.PublicForm(first)) {
++	if false {
+ 		got.left = LeftWithheld
+ 		return got, true
+ 	}

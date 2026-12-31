@@ -1,0 +1,14 @@
+# nats-calls-read-one-search-for-good: a session gets one page and never another.
+# package: ./internal/catchup/calls/
+# must fail: TestAReaderGetsWhatItMaySeeOfATopic
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -112,7 +112,7 @@
+ func (c *Calls) endSearch(session string) {
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
+-	delete(c.searching, session)
++	delete(c.searching, "")
+ }
+ 
+ type readCall struct {

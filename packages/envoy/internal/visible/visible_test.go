@@ -359,6 +359,10 @@ func TestJudge(t *testing.T) {
 			if got.Answer != row.want || !errors.Is(got.Err, row.err) {
 				t.Fatalf("answer %d, error %v, want %d, %v", got.Answer, got.Err, row.want, row.err)
 			}
+			switch early := JudgeSubject(row.reader, row.list, row.copied.Subject); {
+			case early == NotNow && got.Answer != NotNow && got.Answer != Withheld, early > Cut && got.Answer != early:
+				t.Errorf("the subject alone gives answer %d, and the text %d", early, got.Answer)
+			}
 			switch row.want {
 			case Whole:
 				if !bytes.Equal(got.Data, row.copied.Text.Data) {

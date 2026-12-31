@@ -1,0 +1,14 @@
+# nats-calls-read-expired-numbers-count-as-moved: the expired numbers alone count as a page that has moved.
+# package: ./internal/catchup/calls/
+# must fail: TestHowFarAnAnswerReaches/a_right_that_cannot_be_read_at_the_first_number_behind_expired_ones
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -244,8 +244,6 @@
+ 
+ func (r *readCall) begin(page search.Page) uint64 {
+ 	switch {
+-	case page.Expired != nil:
+-		return page.Expired.To
+ 	case r.request.After != nil:
+ 		return r.request.After.LogSeq
+ 	}
