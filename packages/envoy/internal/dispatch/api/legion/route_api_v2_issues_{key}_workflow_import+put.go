@@ -175,7 +175,7 @@ func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue stri
 	return err
 }
 
-func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *Events.Broker, issue string, imported []workflowstore.TaskImportAttempt) ([]model.Event, error) {
+func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, imported []workflowstore.TaskImportAttempt) ([]model.Event, error) {
 	if len(imported) == 0 {
 		return nil, nil
 	}
