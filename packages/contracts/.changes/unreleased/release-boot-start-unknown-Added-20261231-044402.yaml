@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Adds `bootStartUnknown` to each claim line of a project release's result, in the project release response and
+  the daemon state schema: true where the release cannot tell whether the next boot starts the claim, with
+  `bootStarts` false. Daemon API entry `20261231012218`.
+time: 2026-12-31T04:44:02Z
+custom:
+  Issue: INFRA-10280
