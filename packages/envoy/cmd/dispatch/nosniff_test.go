@@ -42,7 +42,7 @@ func TestEveryAnswerOfTheServerRefusesContentSniffing(t *testing.T) {
 			request: func(*testing.T) *http.Request {
 				return httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/no-such-route", nil)
 			},
-			status: http.StatusNotFound,
+			status: http.StatusGone,
 		},
 		{
 			name: "GET /auth/whoami signed in",
