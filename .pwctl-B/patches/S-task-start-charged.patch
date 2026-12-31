@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1268,7 +1268,7 @@
+ 		return err
+ 	}
+ 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
+-		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree) || errors.Is(err, runtime.ErrAwaitingPodRound) {
++		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrAwaitingPodRound) {
+ 		m.claim.State = StateQueued
+ 		if unwritten := m.persist(starting); unwritten != nil {
+ 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
