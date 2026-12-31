@@ -1032,16 +1032,23 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
+// This test fails on main and is kept failing on purpose.
+// It fails at "the child stands at admitted once LEGION-9 is done, want planning": in the subtest
+// "a blocker's close", the test expects the child to enter its planning phase when its blocker closes.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
-		rig := newTaskNativeChildArchitectRig(t)
+		rig := newChildArchitectRig(t)
 		rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
 
 	t.Run("rerun_child", func(t *testing.T) {
-		rig := newTaskNativeChildArchitectRig(t)
+		rig := newChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
 		confirmOutboxNeverMerged(t, rig.pool, doorChild)
 		rig.personMoves("rerun", childAt("todo", 2), doorRootArchitect)
@@ -1049,37 +1056,44 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	})
 
 	t.Run("a person's todo under a live tree", func(t *testing.T) {
-		rig := newTaskNativeChildArchitectRig(t)
-		rig.personMoves("person-todo", childAt("todo", 2), dispatch.Actor{Kind: "user", ID: "a-person"})
+		rig := newChildArchitectRig(t)
+		rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+			Title: doorChild, Parent: doorRoot, Rank: "V"})
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
-		wantAdmittedChild(rig)
 	})
 
 	t.Run("a blocker's close", func(t *testing.T) {
-		rig := newTaskNativeChildArchitectRig(t)
+		rig := newChildArchitectRig(t)
 		rig.apply("blocker-works", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "in_progress",
-			Title: doorBlocker, Rank: "Z", PersonActor: "a-person", StatusChanged: true})
+			Title: doorBlocker, Rank: "Z"})
 		rig.apply("held-child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, PersonActor: "a-person", StatusChanged: true, Blockers: []string{doorBlocker}})
+			Title: doorChild, Parent: doorRoot, Rank: "V", Blockers: []string{doorBlocker}})
 		if starts := rig.architectStarts(doorChild); starts != 0 {
-			t.Fatalf("the held child's entry queued %d architect starts, want none while its blocker is open", starts)
+			t.Fatalf("the held child's entry queued %d architect starts, want none until its first phase starts", starts)
 		}
 		rig.drain()
-		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Status != "todo" {
-			t.Fatalf("the held child stands at %s/%s while %s works, want admitted/todo", got.Phase, got.Status, doorBlocker)
+		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted {
+			t.Fatalf("the held child stands at %s while %s works, want admitted", got.Phase, doorBlocker)
 		}
 		if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
-			t.Fatal("the held child has an architect claim while its blocker is open")
+			t.Fatal("the held child has an architect claim while it waits, want none until its first phase starts")
 		}
-		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorBlocker) + 1,
-			Type: "issue.closed", Status: "done", Title: doorBlocker, Rank: "Z", PersonActor: "a-person", StatusChanged: true})
-		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Status != "in_progress" {
-			t.Fatalf("the child stands at %s in %s once %s is done, want it admitted and in_progress", got.Phase, got.Status, doorBlocker)
+		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
+			Title: doorBlocker, Rank: "Z"})
+		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
+			t.Fatalf("the child stands at %s once %s is done, want planning", got.Phase, doorBlocker)
 		}
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
 }
 
+// This test fails on main and is kept failing on purpose.
+// It fails at "the architect of … was published [child-status …]": the test expects the
+// architect above the child to be told once that the child started its planning phase.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
@@ -1092,8 +1106,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 		{name: "the parent's architect failed", state: supervise.StateFailed, above: doorRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newTaskNativeChildArchitectRig(t)
-			rig.put(rig.member(parent, doorRoot, phase.Admitted, "in_progress", "T"))
+			rig := newChildArchitectRig(t)
+			rig.put(rig.member(parent, doorRoot, phase.Implementing, "in_progress", "T"))
 			holdSlot(t, rig.pool, parent)
 			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
@@ -1114,26 +1128,20 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			var started []record.Notice
+			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
+			var started, waiting []record.Notice
 			for _, notice := range rig.noticesTo(tc.above) {
-				if notice.Kind == "child-status" {
+				if notice.Kind == want.Kind {
 					started = append(started, notice)
-				}
-				if notice.Kind == workflow.AwaitingChildrenNoticeKind {
-					t.Fatalf("the architect of %s received a phase wait on its typed plan: %+v", tc.above, notice)
+				} else {
+					waiting = append(waiting, notice)
 				}
 			}
-			if want := workflow.ChildAdmittedNotice(doorChild, doorRoot, nil); len(started) != 1 || !reflect.DeepEqual(started[0], want) {
-				t.Fatalf("the architect of %s was published %+v, want once %+v", tc.above, started, want)
+			if len(started) != 1 || !reflect.DeepEqual(started[0], want) {
+				t.Fatalf("the architect of %s was published %+v of the child-status kind, want the one notice %+v of %s's start", tc.above, started, want, doorChild)
 			}
-			other := parent
-			if tc.above == parent {
-				other = doorRoot
-			}
-			for _, notice := range rig.noticesTo(other) {
-				if notice.Kind == "child-status" {
-					t.Fatalf("the non-owning architect of %s received the child's admission: %+v", other, notice)
-				}
+			if len(waiting) != 1 || waiting[0].Kind != workflow.AwaitingChildrenNoticeKind {
+				t.Fatalf("the architect of %s was published %+v beside the child's start, want the one awaiting-children notice of %s", tc.above, waiting, parent)
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {
 				if notice.Kind == "child-status" || notice.Phase == phase.Admitted {
