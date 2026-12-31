@@ -37,11 +37,11 @@ import (
 )
 
 type scriptedDecisions struct {
-	yes   []string
-	picks map[string]string
-	empty atomic.Int32
-	held  chan struct{}
-	left  chan struct{}
+	yes    []string
+	picks  map[string]string
+	faults chan struct{}
+	held   chan struct{}
+	left   chan struct{}
 }
 
 type scriptedTitles string
@@ -62,9 +62,11 @@ func startChangePlanner(t *testing.T, served *api.ServerForTest, first *scripted
 		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
 			t.Errorf("decode the decision request: %v", err)
 		}
-		if script.empty.Add(-1) >= 0 {
+		select {
+		case <-script.faults:
 			_, _ = w.Write([]byte("{}"))
 			return
+		default:
 		}
 		if script.held != nil {
 			select {
@@ -365,12 +367,12 @@ func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		after, refused string
-		empty          int32
+		faults         int
 		pause          time.Duration
 	}{
 		{after: "a refused claim", refused: "update on going_runs", pause: time.Second},
 		{after: "a failed call", refused: "insert on going_plans", pause: 500 * time.Millisecond},
-		{after: "a fault of the model", empty: 1, pause: 500 * time.Millisecond},
+		{after: "a fault of the model", faults: 1, pause: 500 * time.Millisecond},
 	} {
 		t.Run(tc.after, func(t *testing.T) {
 			t.Parallel()
@@ -381,9 +383,11 @@ func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {
 			if tc.refused != "" {
 				refuseFirst(t, w, tc.refused, 1)
 			}
-			script := &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}
-			script.empty.Store(tc.empty)
-			startChangePlanner(t, w.Server, script, "")
+			faults := make(chan struct{}, 1)
+			for range tc.faults {
+				faults <- struct{}{}
+			}
+			startChangePlanner(t, w.Server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}, faults: faults}, "")
 			served.AwaitArmedAt(t, fmt.Sprintf("the pause of %v after %s", tc.pause, tc.after), served.Now().Add(tc.pause))
 			served.Advance(tc.pause)
 			w.Reaches(t, path, "waiting")
