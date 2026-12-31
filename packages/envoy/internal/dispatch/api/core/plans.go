@@ -3,7 +3,6 @@ package core
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -225,25 +224,14 @@ func RedactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*
 
 // ProjectKeptPlan is a kept answer that is a plan, less the references to an issue that the request's viewer cannot see.
 func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte, error) {
-	var plan model.PlanRecord
-	if err := json.Unmarshal(body, &plan); err != nil {
+	plan, err := decodeStoredPlan(body)
+	if err != nil {
 		return nil, fmt.Errorf("decode a kept plan: %w", err)
 	}
-	tasks := make([]*workflowstore.PlanTask, len(plan.Tasks))
-	for index, task := range plan.Tasks {
-		tasks[index] = &workflowstore.PlanTask{
-			Needs: task.Needs, ChildIssue: task.ChildIssue, QualifiedNeeds: task.QualifiedNeeds, DependencyInputs: task.DependencyInputs,
-		}
-	}
-	changed, err := RedactVisiblePlanReferences(ctx, q, tasks)
-	if err != nil || !changed {
+	if changed, err := RedactVisiblePlanReferences(ctx, q, plan.references()); err != nil || !changed {
 		return body, err
 	}
-	for index, task := range tasks {
-		kept := &plan.Tasks[index]
-		kept.Needs, kept.ChildIssue, kept.QualifiedNeeds, kept.DependencyInputs = task.Needs, task.ChildIssue, task.QualifiedNeeds, task.DependencyInputs
-	}
-	return json.Marshal(plan)
+	return plan.projected()
 }
 
 // RedactVisiblePlanVersions takes out of each version, in place, the references to an issue that the

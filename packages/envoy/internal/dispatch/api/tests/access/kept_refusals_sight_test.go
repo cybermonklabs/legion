@@ -17,7 +17,7 @@ import (
 
 const wordsOfAnyKeptRefusal = "this request was refused when it was first sent: send it under a new Idempotency-Key to read why"
 
-func TestAKeptRefusalNamesNoIssueThatItsReaderDoesNotSee(t *testing.T) {
+func TestAKeptRefusalKeepsItsCodeAloneForWhoMissesAProject(t *testing.T) {
 	t.Parallel()
 	root := apitest.SightHidden + "-1"
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
@@ -25,8 +25,6 @@ func TestAKeptRefusalNamesNoIssueThatItsReaderDoesNotSee(t *testing.T) {
 		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
 		testserver.SeedProject(t, f.Rig, "THIRD", "Third")
 	})
-	apitest.SeedExec(t, f.Rig.Database, "a second private project, which the person doesn't see",
-		`update projects set owner = 'stranger@example.com', visibility = 'private' where key = 'THIRD'`)
 	under := apitest.CreatedIssue(t, "file SEEN's issue that defines gale again", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightSeen, "title": "Defines gale again", "parent": root, "force": true,
 			"spec": apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))}, "alice"))
@@ -56,32 +54,38 @@ func TestAKeptRefusalNamesNoIssueThatItsReaderDoesNotSee(t *testing.T) {
 			t.Fatalf("%s: %d %s, want 409 SPEC_FORM that names %s", path, first.Code, first.Body.String(), root)
 		}
 		if again := byThePerson(at); !apitest.Replayed(again) || again.Code != first.Code || again.Body.String() != first.Body.String() {
-			t.Errorf("%s: the person, who sees each issue that it names, repeats: %d %s, want the first answer %s", path, again.Code, again.Body.String(), first.Body.String())
+			t.Errorf("%s: the person, who sees every project, repeats: %d %s, want the first answer %s", path, again.Code, again.Body.String(), first.Body.String())
 		}
 		request := agent.Presenting(t, http.MethodPost, path, token, map[string]any{})
 		request.Header.Set(contracts.IdempotencyKeyHeader, keys[at])
 		requireCodeAlone("an agent of the person with a token for SEEN", at, f.Rig.Serve(request))
 	}
+	apitest.SeedExec(t, f.Rig.Database, "a second private project, which the person doesn't see",
+		`update projects set owner = 'stranger@example.com', visibility = 'private' where key = 'THIRD'`)
+	for at := range paths {
+		requireCodeAlone("the person, who misses THIRD,", at, byThePerson(at))
+	}
 	for _, planted := range []struct {
-		names, words string
-		status       int
-		whole        bool
+		says, words string
+		status      int
+		whole       bool
 	}{
-		{"a public issue", "see " + under.Key, http.StatusConflict, true},
-		{"a project that the person sees", "see the project " + apitest.SightHidden, http.StatusConflict, true},
-		{"a project that the person doesn't see", "see the project THIRD", http.StatusConflict, false},
-		{"the document of the path", "see " + under.PrimaryArtifactID, http.StatusConflict, true},
-		{"an item by an id that says nothing of its place", "see " + uuid.NewString(), http.StatusConflict, false},
-		{"an item that the request named and that isn't there", "no comment " + uuid.NewString(), http.StatusNotFound, true},
+		{"names nothing", "no rule holds here", http.StatusConflict, false},
+		{"names a public issue", "see " + under.Key, http.StatusConflict, false},
+		{"names a hidden project", "see THIRD", http.StatusConflict, false},
+		{"names a project that isn't there", "see GUESS", http.StatusConflict, false},
+		{"says that a row isn't there", "no comment " + uuid.NewString(), http.StatusNotFound, true},
 	} {
-		apitest.SeedExec(t, f.Rig.Database, "a kept refusal that names "+planted.names, `update request_keys
-			set status = $2, response = convert_to($3, 'UTF8') where idempotency_key = $1`, keys[0], planted.status, `{"code":"SPEC_FORM","error":"`+planted.words+`"}`)
-		if _, words := testserver.RefusalOf(t, byThePerson(0)); (words == planted.words) != planted.whole || !planted.whole && words != wordsOfAnyKeptRefusal {
-			t.Errorf("a kept refusal that names %s comes back as %q, want its own words: %t", planted.names, words, planted.whole)
+		kept, want := `{"code":"SPEC_FORM","error":"`+planted.words+`","next_step":"say more","findings":[],"steps":[]}`, `{"code":"SPEC_FORM","error":"`+wordsOfAnyKeptRefusal+`"}`
+		if planted.whole {
+			want = kept
+		}
+		apitest.SeedExec(t, f.Rig.Database, "a kept refusal that "+planted.says,
+			`update request_keys set status = $2, response = convert_to($3, 'UTF8') where idempotency_key = $1`, keys[0], planted.status, kept)
+		if again := byThePerson(0); again.Code != planted.status || strings.TrimSpace(again.Body.String()) != want {
+			t.Errorf("a kept refusal that %s comes back as %d %s, want %s", planted.says, again.Code, again.Body.String(), want)
 		}
 	}
-	apitest.SeedExec(t, f.Rig.Database, "the person loses HIDDEN", `delete from project_access where project_key = $1 and principal = $2`, apitest.SightHidden, apitest.SightControl)
-	requireCodeAlone("the person, who has lost HIDDEN,", 1, byThePerson(1))
 }
 
 func TestAKeptApprovalRequestNamesNoRootThatItsReaderDoesNotSee(t *testing.T) {
