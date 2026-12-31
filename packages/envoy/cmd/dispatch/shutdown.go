@@ -217,7 +217,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, c clock.C
 		cancel()
 	}
 	grace := shutdownGrace(boot)
-	exitDeadline := c.Now().Add(grace - shutdownExitReserve)
+	exitDeadline := c.Now()
 	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
