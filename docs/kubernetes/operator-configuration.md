@@ -118,7 +118,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Percent-encode such a credential's `/`, `?` and `#`, or give the dashboard address with no credential.
   A refused value with an `@`, a `?` or a `#` is named without its userinfo, query and fragment.
   A query or a fragment loads: an agent's links then fall back to `dispatch://` references.
-  Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`), the origin of `DISPATCH_PUBLIC_URL` is also the one each proof names when the command's `DISPATCH_URL` is a Kubernetes Service name (a host that ends in `.svc.cluster.local`), and any other `DISPATCH_URL` off that origin stops the command at start ([the token files](../../packages/envoy-client/README.md#the-dispatch-commands-token-files)).
+  Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`), the origin of `DISPATCH_PUBLIC_URL` is also the one each proof names when the command's `DISPATCH_URL` is a Kubernetes Service name (a host that ends in `.svc.cluster.local`), and any other `DISPATCH_URL` off that origin stops the command at start ([the `dispatch` command](../../packages/envoy-client/README.md#the-dispatch-command)).
   An agent's `slack_post` refuses a post linking an address inside the cluster.
   Like every `pod.env` variable, it reaches an agent with the start command of its next generation, so set it in the same restart that installs this release, which relaunches the controller once.
   To hand a later change to a running agent, start its next generation with `legion claims stop` and then `legion claims retry`, which resumes its session; the stop cuts off a turn that runs, so stop the agent between turns.
@@ -354,7 +354,7 @@ each issue's pod (every role of it alike) and the image probe's.
   An entry of `pod.env` or `role_config_files` that the configuration added after the pod was made does not reach the pod, even where the pod holds a file at its path.
   A recorded entry that the operator drops from the configuration keeps reaching it.
   A recorded entry under a mount whose files the template does not show is told even after its key left the ConfigMap or Secret, and Oh My Pi then refuses to start, as it did before the record existed.
-  To take a broken overlay out of a kept issue pod before it is next made, have the project's controller replace the pod with `replace_pod`, which replaces it only over a clean read of its workspace ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  To take a broken overlay out of a kept issue pod before it is next made, have the project's controller replace the pod with `replace_pod`, which asks the pod's roles to push first and does not read its workspace ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   The controller's own pod, which no round covers, keeps the entries until a launch replaces it, which its next launch that installs nothing does once the operator's volumes or mounts change ("Turning it on" below).
 
 - **Which files a kept pod holds.**

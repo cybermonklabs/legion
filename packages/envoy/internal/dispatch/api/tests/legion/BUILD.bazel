@@ -48,6 +48,7 @@ go_test(
         "lone_cr_reply_writes_test.go",
         "lone_cr_writes_test.go",
         "main_test.go",
+        "merger_without_a_pull_test.go",
         "parent_approval_hooks_test.go",
         "parent_approval_mixed_rollout_test.go",
         "parent_approval_person_request_test.go",

@@ -25,6 +25,9 @@ Every pod of a machine id, active or standby:
   NATS hands each message of a queue group to one member, so two pods in one group never both forward a role message,
   and listeners left in different groups each forward it, of which the stream keeps one copy for the holder by the forward's `Nats-Msg-Id` (`roleForward.msgID`, `role_lane.go`);
 
+- takes the role sends that the role service hands over, unless it is an edge listener or signs in to NATS with no service credential (`takesNoRolePass`, `role_pass.go`):
+  it starts once its `/v1` is open, whether or not it holds the delivery lease, answers each as its own publish route answers one, and leaves the queue group (`native.RolePassQueue`), of which NATS gives each send to one pod, before its HTTP server stops;
+
 - runs the self-health monitor over its caches and its own role lane; an inactive role lane is logged at each probe and is never a reason to rebuild or restart the pod (`isUnrecoverableSelfHealthFailure`);
 
 - reports the Legion wakes the routes it serves raise

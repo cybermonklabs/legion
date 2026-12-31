@@ -14,6 +14,8 @@ import yaml
 SCRIPT = Path(__file__).with_name('ci-larger-parts.py')
 MODULE = runpy.run_path(str(SCRIPT))
 WORKFLOWS = Path(__file__).parents[1] / 'workflows'
+# The selection step runs this script of the tested checkout.
+STEP_SCRIPT = Path(__file__).with_name('ci-steps') / 'select-affected-targets.sh'
 TEST = '//packages/daemon/internal/daemon:daemon_test'
 # Shard 1 is the test itself; shard n is <test>_shard_<n>.
 DAEMON = [TEST] + [f'{TEST}_shard_{shard}' for shard in range(2, 113)]
@@ -108,8 +110,9 @@ class SelectionStepTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.tree = self.root / 'tree'
-        (self.tree / '.github/scripts').mkdir(parents=True)
+        (self.tree / '.github/scripts/ci-steps').mkdir(parents=True)
         shutil.copy(SCRIPT, self.tree / '.github/scripts')
+        shutil.copy(STEP_SCRIPT, self.tree / '.github/scripts/ci-steps')
         selector = self.root / 'base/.github/scripts/ci-required.py'
         selector.parent.mkdir(parents=True)
         selector.write_text('import os\nimport sys\nsys.stdout.write(open(os.environ["LABELS"]).read())\n')

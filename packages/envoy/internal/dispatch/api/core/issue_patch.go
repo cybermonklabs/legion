@@ -152,9 +152,7 @@ func closedIssueWriteRefusal(call IssueWriteCall, read issueWriteRead, before mo
 	if before.ClosedAt == nil {
 		return 0, nil
 	}
-	fields := fieldsOnClosedIssue(call, before, read.componentsProvided,
-		read.priorityProvided || read.assigneeProvided || read.parentProvided || read.waits.Provided || read.changesBlockers ||
-			read.repoProvided || read.dueDateProvided)
+	fields := fieldsOnClosedIssue(call, before, read)
 	if !fields.permits(call.Fields.Status != nil && !read.closes) {
 		return fields, Errorf(apicode.IssueClosed, "issue is closed")
 	}

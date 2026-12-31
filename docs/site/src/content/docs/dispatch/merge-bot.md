@@ -725,8 +725,8 @@ each unit not merged yet it:
    a run, stack layers, and merges GitHub's auto-merge made on the bot's post. A later
    sweep or rollback confirms such a merge first, then reads its staging for the run. Where
    that read fails it logs `a settled merge is confirmed with its trailers unjudged, since its
-   staging's run is unknown` once, at Warn with the error, and where the store no longer holds the
-   staging it logs the same line once at Info, judging no layer's trailers. A stack's unit in a
+   staging's run is unknown` once, at WARNING with the error, and where the store no longer holds the
+   staging it logs the same line once at INFO, judging no layer's trailers. A stack's unit in a
    repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as
    `stack_not_proven`, before any post on its heads.
 

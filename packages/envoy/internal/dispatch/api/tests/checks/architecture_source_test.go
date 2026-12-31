@@ -11,16 +11,23 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -682,6 +689,98 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	}
 	if got, want := apitest.ListSources(t, handler, "CORE")[1].String(), "CORE acme/infra@main enabled=true commit=- error=- components=0"; got != want {
 		t.Fatalf("acme/infra after legion/arch's syncs = %s, want %s", got, want)
+	}
+}
+
+// TestASharedImportIsStoredAfterItsFirstCallerSignsOut holds the import before its head lookup:
+// a caller that comes after that lookup makes an import of its own, which would hide a refusal
+// of the shared one.
+func TestASharedImportIsStoredAfterItsFirstCallerSignsOut(t *testing.T) {
+	t.Parallel()
+	app, fakeClock := apitest.TwoSourceFake(), clocktest.New(time.Now())
+	var holding atomic.Bool
+	asked, release := make(chan struct{}), make(chan struct{})
+	app.RepositoryRead = func() {
+		if !holding.CompareAndSwap(true, false) {
+			return
+		}
+		close(asked)
+		select {
+		case <-release:
+		case <-t.Context().Done():
+		}
+	}
+	options := testserver.ArchitectureAppOptions(t, app)
+	options.Store, options.Clock = storetest.Open(t), fakeClock
+	sessions := peoplestore.NewPgSessionStore(options.Store.Pool)
+	options.Identity = identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: sessions}
+	handler, database, _ := testserver.NewTestServer(t, options)
+	signIn := apitest.SeedCheckCookie(t, database)
+	asPerson := func(method, target string, body any) *http.Request {
+		request := apitest.NewDispatchRequest(t, method, target, body, "")
+		request.Header["Cookie"] = signIn["Cookie"]
+		return request
+	}
+	if created := apitest.ServedBy(handler, asPerson(http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "CORE"})); created.Code != http.StatusCreated {
+		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body)
+	}
+	if saved := apitest.ServedBy(handler, asPerson(http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"})); saved.Code != http.StatusOK {
+		t.Fatalf("save the source: status=%d body=%s", saved.Code, saved.Body)
+	}
+
+	holding.Store(true)
+	target := apitest.SourcePath("CORE", "legion/arch") + "/sync"
+	keyed := asPerson(http.MethodPost, target, nil)
+	keyed.Header.Set(contracts.IdempotencyKeyHeader, "shared-import")
+	first := apitest.StartResultRequest(handler, keyed)
+	testwait.Receive(t, "the first caller's import to read GitHub", asked)
+	goroutines, second := make(chan uint64, 1), make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		goroutines <- goroutinetest.ID()
+		second <- apitest.AgentRequest(t, handler, http.MethodPost, target, nil, "agent-token")
+	}()
+	joining := testwait.Receive(t, "the second caller's goroutine to start", goroutines)
+	apitest.AwaitParked(t, "the second caller's goroutine", joining, "select", "architecture.(*Importer).syncAfter", func() string {
+		select {
+		case answer := <-second:
+			return fmt.Sprintf("the second caller was answered %d %s while GitHub held the import, want it waiting for the import", answer.Code, answer.Body)
+		default:
+			return ""
+		}
+	})
+
+	if err := sessions.RevokeSessions(t.Context(), apitest.CheckPerson); err != nil {
+		t.Fatalf("sign the first caller out: %v", err)
+	}
+	fakeClock.Advance(apitest.RevokedWithin)
+	if next := apitest.ServedBy(handler, asPerson(http.MethodGet, "/api/v1/whoami", nil)); next.Code != http.StatusUnauthorized {
+		t.Fatalf("the signed-out caller's next request: status=%d body=%s, want 401", next.Code, next.Body)
+	}
+	close(release)
+
+	answer := testwait.Receive(t, "the second caller's answer", second)
+	testwait.Receive(t, "the first caller's answer", first)
+	if answer.Code != http.StatusOK {
+		t.Errorf("the second caller, whose credential stands: status=%d body=%s, want 200", answer.Code, answer.Body)
+	} else if got, want := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, answer).String(), "CORE legion/arch@main enabled=true commit="+apitest.ShaArch+" error=- components=2"; got != want {
+		t.Errorf("the second caller was answered %s, want %s", got, want)
+	}
+	var stored string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(last_commit, '') || ' ' ||
+		       coalesce((select string_agg(id, ',' order by id) from components where project_key = 'CORE'), '')
+		from architecture_sources where project_key = 'CORE'
+	`).Scan(&stored); err != nil {
+		t.Fatalf("read the stored import: %v", err)
+	}
+	if want := apitest.ShaArch + " api,store"; stored != want {
+		t.Errorf("the stored commit and components = %q, want %q", stored, want)
+	}
+	if marked := apitest.CountRows(t, database, `select count(*) from request_keys where idempotency_key = 'shared-import' and committed_at is not null`); marked != 1 {
+		t.Errorf("the shared import marked %d of its first caller's keys committed, want 1", marked)
+	}
+	if want := []string{"legion/arch@main", "legion/arch@main"}; !reflect.DeepEqual(app.HeadReads, want) {
+		t.Errorf("head reads of the save and the one shared import = %q, want %q", app.HeadReads, want)
 	}
 }
 

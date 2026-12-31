@@ -226,6 +226,8 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
     { instructions: TYPED },
     BY_TYPED
   );
+  const editRecord = hand.card.locator("p", { hasText: /^Edited / });
+  if (surface === "reading pane") await expect(editRecord).toHaveCount(0);
 
   await setModelRules([await instructedRule(seeded.askId, SHORTER, BY_TYPED, BY_SHORTER)]);
   await hand.grab();
@@ -270,6 +272,7 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   );
   await expectRuleLine(page, hand, LABEL_RULE);
   await expect(hand.question).toContainText(BY_SHORTER);
+  if (surface === "reading pane") await expect(editRecord).toHaveCount(1);
   await badge.click();
   await expectOpenAboveQuestion(hand);
   await expect(field).toHaveValue(RELABEL);

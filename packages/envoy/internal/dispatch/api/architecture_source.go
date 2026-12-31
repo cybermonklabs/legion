@@ -17,7 +17,8 @@ import (
 )
 
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `order by project_key, id`)
+	seen, arguments := core.ProjectRowsSeen(r.Context(), "project_key")
+	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where true`+seen+` order by project_key, id`, arguments...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -68,7 +69,11 @@ func querySources(ctx context.Context, q core.Queryer, tail string, args ...any)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) { return architecture.ScanSource(row) })
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) {
+		source, err := architecture.ScanSource(row)
+		source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
+		return source, err
+	})
 }
 
 type putArchitectureSourceInput struct {
