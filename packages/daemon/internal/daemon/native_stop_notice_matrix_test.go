@@ -282,10 +282,10 @@ func (r *nmRig) startWire() {
 	}
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	queue.life, queue.lifecycleHandlers = life, []intake.Handler{engine}
+	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
+	queue.life, queue.lifecycleHandlers = life, r.admitted
 	w.taskIssues = queue
 	r.queue, r.halt = queue, cancel
-	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
 }
 
 // commitSourceStop stores a person's backlog of nmSource and, in the same commit, the notice
