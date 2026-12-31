@@ -594,6 +594,19 @@ func TestSuggestionDecisionSurvivesThreadStateChanges(t *testing.T) {
 			}
 			check("after resolving", "alice", resolver)
 			check("after resolving", "bob", resolver)
+			if tc.decision != "" {
+				state := tc.decision + "ed"
+				for login, repeats := range map[string]bool{"alice": false, "bob": !tc.noRetainedDecision} {
+					answer := put(state, login)
+					if repeats && answer.Code != http.StatusOK {
+						t.Errorf("%s again as %s, who decided it: status=%d body=%s, want 200", state, login, answer.Code, answer.Body.String())
+					}
+					if code, _ := testserver.RefusalOf(t, answer); !repeats && (answer.Code != http.StatusConflict || code != "ALREADY_ACTIONED") {
+						t.Errorf("%s as %s, whom no event names as its decider: status=%d body=%s, want 409 ALREADY_ACTIONED", state, login, answer.Code, answer.Body.String())
+					}
+				}
+				check("after the repeats", "alice", resolver)
+			}
 
 			denied := apitest.DispatchRequest(t, handler, http.MethodGet, readPath, nil, "carol")
 			if denied.Code != http.StatusNotFound || strings.Contains(denied.Body.String(), "suggestion_decision") ||

@@ -512,7 +512,7 @@ func CommentStateUnchanged(ctx context.Context, q core.Queryer, comment model.Co
 			present.State = "resolved"
 		case present.State:
 			decision, err := readSuggestionDecision(ctx, q, comment)
-			if err != nil {
+			if err != nil || decision.At == "" {
 				return false, err
 			}
 			setter = apiform.SetBy(apiform.IdentityOf(decision.Actor))

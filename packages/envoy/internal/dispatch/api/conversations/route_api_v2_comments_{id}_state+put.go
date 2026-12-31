@@ -24,14 +24,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - " +
 			"is that person and names nothing. Accepting an unanchored suggestion, and accepting or rejecting a comment " +
 			"with no suggestion, are 400 INVALID_SUGGESTION. " +
-			"Accepting, rejecting or resolving a suggestion already accepted or rejected is 409 ALREADY_ACTIONED, but for " +
-			"the body equal to its state from the writer who decided it, whoever has resolved its thread since. A " +
-			"body equal to the comment's present state, from the caller who set it, answers 200 and writes nothing (an " +
-			"accept's answer with lost null), and {state: resolved} on a decided suggestion is such a body from the " +
-			"writer who last resolved its thread, as its accept or reject does; an open thread records no setter, so a " +
-			"body of open on an open thread writes nothing whoever sends it. Answers the comment; 400 STATE_INVALID " +
-			"for any other state, 409 ISSUE_CLOSED on a closed issue for every body but one that writes nothing and a " +
-			"resolve of a decided suggestion. 404 COMMENT_NOT_FOUND " +
+			"A body equal to the comment's present state, from the caller who set it, answers 200 and writes nothing (an " +
+			"accept's answer with lost null). While the thread of a decided suggestion is resolved, that caller is the " +
+			"writer who decided it for its decision, whoever has resolved the thread since, and the writer who last " +
+			"resolved the thread, as an accept or a reject does, for {state: resolved}; an open thread records no setter, " +
+			"so a body of open on an open thread writes nothing whoever sends it. Any other accept or reject of a " +
+			"suggestion already accepted or rejected is 409 ALREADY_ACTIONED, and so is any other resolve of it while its " +
+			"thread is resolved. Answers the comment; 400 STATE_INVALID " +
+			"for any other state, 409 ISSUE_CLOSED on a closed issue for every body that would write, but for a " +
+			"resolve of a decided suggestion while its thread is resolved. 404 COMMENT_NOT_FOUND " +
 			"for an id no comment has and, before every rule over what the comment holds, for a comment the caller may " +
 			"not read, which changes nothing: one of a project it does not read, or of an agent's conversation that " +
 			"the conversation's rule does not let it read.",
