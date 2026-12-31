@@ -457,7 +457,7 @@ func TestStagingHalfWaitsForAMemberWhoseChecksTheWindowHasNotRead(t *testing.T) 
 			}
 			five := readyPull(5, 1)
 			five.Head, five.FactsHead, five.ChecksHead = "head-5", "head-5", "head-5"
-			setStagingGitHubInputs(&five, five.GitHubReadiness.Base)
+			setStagingGitHubInputs(&five, in.Snapshot.BaseSHA)
 			five.Rank.HasIssue = false
 			in.Snapshot.PullRequests = append(in.Snapshot.PullRequests, five)
 			in.Evaluation.Admissions = append(slices.Clone(in.Evaluation.Admissions), mergewindow.Admission{Number: 5, Head: "head-5", Kind: mergewindow.Free})
@@ -490,9 +490,10 @@ func TestStagingHalfWaitsForAMemberWhoseChecksTheWindowHasNotRead(t *testing.T) 
 	}
 }
 
-// The same, end to end through the merge window: two ready pull requests start one staging, the
-// CI record of every open head cannot be read, so the window reads each head's checks as unread,
-// and the staging's run passes. The bot keeps the run until the window reads the checks again.
+// The same, end to end through the merge window: two ready pull requests start one staging, then
+// neither the CI record nor GitHub's check rollup of any open head can be read, so the window reads
+// each head's checks as unread, and the staging's run passes. The bot keeps the run until the window
+// reads the checks again.
 func TestTheMergeBotKeepsAPassedRunWhileTheMergeWindowReadsNoHeadsChecks(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModeStage)
@@ -543,6 +544,7 @@ func TestTheMergeBotKeepsAPassedRunWhileTheMergeWindowReadsNoHeadsChecks(t *test
 	}
 	for _, m := range want {
 		w.h.CI.Refuse(m.Head)
+		w.h.GitHub.HideHeadRollup(m.Head)
 	}
 	w.h.Reconcile()
 	w.h.Pass()
