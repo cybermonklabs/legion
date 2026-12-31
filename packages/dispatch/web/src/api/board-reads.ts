@@ -11,7 +11,7 @@ import {
 import { ApiError, api, notOfferedYetError } from "./client";
 import type { Query } from "./paths";
 import { boardMovesSettled } from "./queries";
-import type { IssueSummary } from "./types";
+import type { IssueSummaryPage } from "./types";
 
 export const BOARD_PAGE_ROWS = 50;
 export type BoardCellLane = 0 | 1 | 2 | 3 | null;
@@ -40,11 +40,7 @@ const cellKey = (project: string, filters: BoardFilters, { status, lane }: Board
   [...boardFilterKey(project, filters), status, lane === undefined ? "all" : lane] as const;
 
 export type BoardClaimWarning = "refilling" | "unreachable";
-export type BoardPage = Omit<IssueListPageV2, "items" | "total"> & {
-  readonly items: IssueSummary[] | null;
-  readonly total: number;
-  readonly claimWarning?: BoardClaimWarning;
-};
+export type BoardPage = IssueSummaryPage & { readonly claimWarning?: BoardClaimWarning };
 export interface BoardCount {
   readonly total: number;
   readonly claimWarning?: BoardClaimWarning;

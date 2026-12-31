@@ -72,7 +72,6 @@ function renderPage(
   beforeMe?: () => void | Promise<void>
 ) {
   const { list: boardIssues } = answerBoardReads([]);
-  answerRequests(http.get("/api/v1/issues", () => Response.json([])));
   const getProjectAsksWaitingCount = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({
     count: blockedOnYou,
   });

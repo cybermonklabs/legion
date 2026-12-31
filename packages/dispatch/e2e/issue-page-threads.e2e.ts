@@ -1925,8 +1925,8 @@ const SIX_READS = {
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
   events: (url: URL, key: string) =>
-    url.pathname === `/api/v1/issues/${key}/events` &&
-    url.searchParams.get("order") === "desc" &&
+    url.pathname === `/api/v2/issues/${key}/events` &&
+    url.searchParams.get("sort") === "-seq" &&
     url.searchParams.get("limit") === "200",
   messages: (url: URL, key: string) =>
     url.pathname === `/api/v1/issues/${key}/messages` &&

@@ -4,6 +4,7 @@
  *  and anchored Changes the reader sends. The inventory reads the same records on both builds. */
 
 import { readFile, writeFile } from "node:fs/promises";
+import { ISSUE_DETAILS } from "../web/src/api/types";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
@@ -1412,15 +1413,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${api}/agents`,
     `${api}/agents/states`,
     `${api}/credential-requests`,
-    `${api}/issues`,
     `${api}/me/agents/state`,
     `${api}/projects`,
     `${issue}/subscribers`,
+    "/api/v2/issues",
     "/api/v2/me/inbox",
     "/api/v2/priorities",
   ]);
   const project = data.key.split("-")[0];
-  const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
+  const issueRead = `/api/v2/issues/${data.key}?${ISSUE_DETAILS.map((part) => `include=${part}`).join("&")}`;
   const issuePage = new Set([
     issueRead,
     `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
@@ -1532,7 +1533,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       (path === `${issue}/asks?state=all&thread=1` ||
         path === `${issue}/comments?limit=100&order=activity` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
-        (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
+        (sent.pathname === `/api/v2/issues/${data.key}/events` &&
+          sent.searchParams.get("limit") === "1"))
     );
   };
   expect(
@@ -1540,14 +1542,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${surface} sent reads absent on main`
   ).toEqual([]);
   if (surface === "Inbox drawer") {
-    const issueReads = traffic.requests.flatMap(({ method, path }) => {
-      if (method !== "GET") return [];
-      if (path === issueRead) return [path];
-      const sent = new URL(path, "http://ask-body.test");
-      return sent.pathname === referenceReads
-        ? sent.searchParams.getAll("read").filter((read) => read === issueRead)
-        : [];
-    });
+    const issueReads = traffic.requests.filter(
+      ({ method, path }) => method === "GET" && path === issueRead
+    );
     expect(issueReads, "the drawer reads the seeded issue exactly once").toHaveLength(1);
     const threadReads = traffic.requests.flatMap(({ method, path }) => {
       if (method !== "GET") return [];

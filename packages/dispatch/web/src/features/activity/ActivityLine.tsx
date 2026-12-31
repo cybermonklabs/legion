@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { issueArtifactsQuery, issueQuery } from "../../api/queries";
+import { issueQuery } from "../../api/queries";
 import type { DispatchEvent } from "../../api/types";
 import { linkText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
@@ -61,12 +61,7 @@ function SavedVersionLine({
 }): ReactNode {
   const issue = useQuery(issueQuery(issueKey));
   const id = event.payload.artifact_id;
-  const document = issue.data?.artifacts?.find((artifact) => artifact.id === id);
-  const attachments = useQuery({
-    ...issueArtifactsQuery(issueKey),
-    enabled: document === undefined && issue.data?.artifact_count !== undefined,
-  });
-  const artifact = document ?? attachments.data?.find((attachment) => attachment.id === id);
+  const artifact = issue.data?.artifacts?.find((held) => held.id === id);
   if (artifact === undefined) {
     return (
       <span>

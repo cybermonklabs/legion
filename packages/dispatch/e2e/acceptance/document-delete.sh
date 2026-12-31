@@ -429,10 +429,10 @@ before() {
 }
 
 events_of() {
-  get "/api/v1/issues/$key/events?order=desc&limit=200"
+  get "/api/v2/issues/$key/events?sort=-seq&limit=200"
   want_status 200 "$row" "read the history of $key"
   answer="$(jq -c --arg t "$1" --arg d "$2" \
-    '[.[] | select(.type == $t and .payload.artifact.id == $d) | [.actor.kind, .actor.id]]' "$work/body")"
+    '[.items[] | select(.type == $t and .payload.artifact.id == $d) | [.actor.kind, .actor.id]]' "$work/body")"
 }
 
 removed_whole() {

@@ -531,7 +531,7 @@ test("a search mark inside a reference stays on the words as the server sent it,
   try {
     const page = await context.newPage();
     const summaryHeld = Promise.withResolvers<void>();
-    await page.route(new RegExp(`/api/v1/issues/${issue.key}/summary$`), async (route) => {
+    await page.route(new RegExp(`/api/v2/issues/${issue.key}$`), async (route) => {
       await summaryHeld.promise;
       await route.continue();
     });

@@ -443,7 +443,7 @@ expect R1 "the refusal names the entry, the twelfth, and its risk, 11" true \
   '.error | test("\\b12\\b") and test("\\b11\\b")'
 
 
-send GET "/api/v1/issues/$key2"
+send GET "/api/v2/issues/$key2"
 want_status 200 F "read $key2"
 assignee="$(jq -r '.assignee // empty' "$work/body")"
 [[ -n "$assignee" ]] || fail F "read the default assignee of $project" "$key2 went to nobody: $(body)"

@@ -143,10 +143,11 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
     ) {
       return [];
     }
-    const latest = document.versions?.find((version) => version.number === approval.latest_version);
+    const latest =
+      document.latest_version === approval.latest_version ? document.latest_version_at : undefined;
     return [
       {
-        at: newest([latest?.created_at, approval.at, document.created_at]),
+        at: newest([latest, approval.at, document.created_at]),
         document,
         id: document.id,
         kind: "stale",

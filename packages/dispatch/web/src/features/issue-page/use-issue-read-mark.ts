@@ -13,7 +13,7 @@ export function useIssueReadMark(issueKey: string, ready: boolean): DwellRef {
   const state = useQuery(userStateQuery());
   const lastReadSeq = stateForIssue(state.data, issueKey).last_read_seq;
   const head = useQuery({
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
+    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, sort: "-seq" }),
     queryKey: ["events", issueKey, "head"],
   });
   const headSeq = head.data?.[0]?.seq ?? 0;

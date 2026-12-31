@@ -1039,7 +1039,7 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     const ancestorRequested = Promise.withResolvers<void>();
     const ancestorReady = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${parent.key}`,
+      (url) => url.pathname === `/api/v2/issues/${parent.key}`,
       async (route) => {
         if (route.request().method() !== "GET") return route.fallback();
         ancestorRequested.resolve();
@@ -1591,7 +1591,7 @@ test("an unavailable ancestor uses one retry policy per attempt @phone", async (
     await page.setViewportSize({ width: 390, height: 844 });
     let attempts = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${parent.key}`,
+      (url) => url.pathname === `/api/v2/issues/${parent.key}`,
       async (route) => {
         if (route.request().method() !== "GET") return route.fallback();
         attempts++;

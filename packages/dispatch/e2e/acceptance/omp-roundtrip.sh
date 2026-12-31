@@ -125,7 +125,7 @@ await_steer() {
 human_get_issue() {
   curl --fail-with-body --silent --show-error \
     -H 'X-Dispatch-User: sjawhar' \
-    "$DISPATCH_URL/api/v1/issues/$ISSUE_KEY"
+    "$DISPATCH_URL/api/v2/issues/$ISSUE_KEY?include=open_asks"
 }
 
 await_new_ask() {

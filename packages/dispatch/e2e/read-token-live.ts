@@ -411,8 +411,8 @@ async function main(): Promise<void> {
   const issue = await createIssue({ project, title: "Read by a read-only token" });
   console.log(`seeded ${project}: issue ${issue.key}`);
 
-  const issuePath = `/api/v1/issues/${issue.key}`;
-  const comments = `${issuePath}/comments`;
+  const issuePath = `/api/v2/issues/${issue.key}`;
+  const comments = `/api/v1/issues/${issue.key}/comments`;
   const comment = { body: commentBody };
   const keyed = { [IDEMPOTENCY_KEY_HEADER]: `read-token-live-${randomUUID()}` };
   const readOnly: Want = { code: DISPATCH_READ_ONLY_TOKEN, status: 403 };

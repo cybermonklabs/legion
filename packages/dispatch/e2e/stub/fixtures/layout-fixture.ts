@@ -2,18 +2,14 @@ import type { CommentEventPayload, CommentThreadPage, IssueEventPayload } from "
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 
 import type { Body, Result } from "../../../web/src/api/paths";
-import type {
-  Actor,
-  ArtifactWithTrees,
-  CommentWithTrees,
-  IssueDetails,
-} from "../../../web/src/api/types";
+import type { Actor, ArtifactV2, CommentWithTrees } from "../../../web/src/api/types";
 import { keepTodaysConversation } from "../../conversation-option";
 import {
   type Ask,
   answers,
   type Endpoint,
   getEndpoint,
+  readsIssueDetails,
   UnmodelledQuery,
   UnmodelledRequest,
 } from "./endpoint";
@@ -85,30 +81,25 @@ function readComment(given: LayoutInput, issueKey: string, world: World): Commen
 function specRecord(given: LayoutInput, issueKey: string, world: World) {
   const { id, text } = given.issue.spec;
   const createdBy = author(world);
-  const version = {
-    authors: [createdBy],
-    created_at: world.at,
-    named: false,
-    number: 1,
-    size: Buffer.byteLength(`${text}\n`),
-    summary: null,
-  };
   return {
-    approval: { carries_version: null, latest_version: version.number, state: "draft" },
+    approval: { carries_version: null, latest_version: 1, state: "draft" },
     created_at: world.at,
     created_by: createdBy,
     id,
     issue_key: issueKey,
     kind: "doc",
+    latest_version: 1,
+    latest_version_at: world.at,
+    latest_version_size: Buffer.byteLength(`${text}\n`),
     name: "spec.md",
     primary: true,
     project: given.project.key,
     ref_key: `${issueKey}/spec`,
     session_id: null,
     slug: "spec",
+    unsettled: null,
     version_count: 1,
-    versions: [version],
-  } satisfies ArtifactWithTrees;
+  } satisfies ArtifactV2;
 }
 
 function openedIssue(given: LayoutInput, issueKey: string, world: World) {
@@ -149,32 +140,39 @@ function openedIssue(given: LayoutInput, issueKey: string, world: World) {
   } satisfies IssueEventPayload;
 }
 
-function issueRecord(given: LayoutInput, issueKey: string, world: World): IssueDetails {
+function issueRecord(
+  given: LayoutInput,
+  issueKey: string,
+  world: World
+): Result<"/api/v2/issues/{key}", "get"> {
   const spec = specRecord(given, issueKey, world);
   return {
     ...openedIssue(given, issueKey, world),
     approval_gate: [{ approval: spec.approval, artifact_id: spec.id }],
-    artifact_count: 1,
     artifacts: [spec],
-    blocks: [],
     children: [],
-    comment_count: 1,
-    design_gates: [],
-    holder_state: null,
-    last_seen: null,
+    conversation_nodes: false,
     last_seq: commentCreatedSeq,
     open_asks: [],
     progress: { children: null, tasks: null },
-    referenced_by_count: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-    takeable_at: null,
+    reach: {
+      holder_state: null,
+      last_seen: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+      takeable_at: null,
+    },
     updated_at: commentPostedAt(world),
   };
 }
 
-type IssueEvent = Result<"/api/v1/issues/{key}/events", "get">[number];
+type IssueEventsPage = Result<"/api/v2/issues/{key}/events", "get">;
+type IssueEvent = NonNullable<IssueEventsPage["items"]>[number];
+
+function eventsPage(items: IssueEvent[]): IssueEventsPage {
+  return { items, limit: 1, offset: 0, total: items.length };
+}
 
 function issueCreated(given: LayoutInput, issueKey: string, world: World): IssueEvent {
   const issue = openedIssue(given, issueKey, world);
@@ -247,17 +245,12 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
   return [
     {
       answer: (world, ask) => {
-        const query = { artifacts: "documents", referenced_by_count: "none", versions: "latest" };
-        if (!matchesQuery(ask, query)) {
-          throw new UnmodelledQuery(
-            "expected artifacts=documents, versions=latest and referenced_by_count=none"
-          );
-        }
+        readsIssueDetails(ask);
         return answers(issueRecord(given, issueKey, world));
       },
       method: "GET",
-      path: issuePath,
-      queries: ["artifacts", "referenced_by_count", "versions"],
+      path: `/api/v2/issues/${encodeURIComponent(issueKey)}`,
+      queries: ["include"],
     },
     {
       answer: (world) =>
@@ -306,19 +299,19 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
     {
       answer: (world, ask) => {
         if (matchesQuery(ask, { after: "0", limit: "1" })) {
-          return answers([issueCreated(given, issueKey, world)]);
+          return answers(eventsPage([issueCreated(given, issueKey, world)]));
         }
         if (matchesQuery(ask, { after: String(commentCreatedSeq), limit: "1" })) {
-          return answers([] satisfies IssueEvent[]);
+          return answers(eventsPage([]));
         }
-        if (matchesQuery(ask, { limit: "1", order: "desc" })) {
-          return answers([commentCreated(given, issueKey, world)]);
+        if (matchesQuery(ask, { limit: "1", sort: "-seq" })) {
+          return answers(eventsPage([commentCreated(given, issueKey, world)]));
         }
         throw new UnmodelledQuery("expected the unread boundary or the newest issue event");
       },
       method: "GET",
-      path: `${issuePath}/events`,
-      queries: ["after", "limit", "order"],
+      path: `/api/v2/issues/${encodeURIComponent(issueKey)}/events`,
+      queries: ["after", "limit", "sort"],
     },
     fixedRead(`${issuePath}/handoffs`, [] satisfies Result<"/api/v1/issues/{key}/handoffs", "get">),
     fixedRead(`${issuePath}/messages`, [] satisfies Result<"/api/v1/issues/{key}/messages", "get">),
@@ -349,11 +342,11 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
 
 const layoutShellPaths: Record<string, true> = {
   "/api/v1/credential-requests": true,
-  "/api/v1/issues": true,
   "/api/v1/me/agents/state": true,
   "/api/v1/me/asks/waiting-count": true,
   "/api/v1/me/replies": true,
   "/api/v1/projects": true,
+  "/api/v2/issues": true,
   "/api/v2/me/inbox": true,
   "/api/v2/priorities": true,
   "/auth/whoami": true,

@@ -140,7 +140,7 @@ test("a meaning that cites a part of an issue's spec names the part, and its iss
     "href",
     "/issues/CORE-2/spec#b-intro"
   );
-  expect(getIssue.mock.calls).toEqual([["CORE-2", { referenced_by_count: "none" }]]);
+  expect(getIssue.mock.calls).toEqual([["CORE-2"]]);
 });
 
 test("a scroll of the page moves the popover with the words while they are in view, and closes it once they leave the window", async () => {

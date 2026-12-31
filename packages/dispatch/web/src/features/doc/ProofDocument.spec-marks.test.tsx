@@ -41,6 +41,8 @@ function version(number: number): Version {
 }
 
 const spec: Artifact = { ...artifact, versions: [1, 2, 3, 4].map(version) };
+const { versions: _versions, ...specHead } = spec;
+const issueSpec = { ...specHead, latest_version: 4, version_count: 4 };
 
 const decisions: IssueDecisions = {
   decisions: [],
@@ -186,7 +188,7 @@ test("the Spec tab marks stale and changed blocks through the editor, names the 
   jest.useFakeTimers();
   const reads = stubReads(2);
   const { editors, sync, view } = renderProofDocument({
-    document: spec,
+    document: issueSpec,
     queryClient: createQueryClient(),
   });
   const screen = within(view.container);

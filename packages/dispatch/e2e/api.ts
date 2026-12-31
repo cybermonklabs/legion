@@ -9,6 +9,7 @@ import {
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
+import type { IssueEventsQuery } from "../web/src/api/client";
 import { everyRow } from "../web/src/api/every-row";
 import {
   type Answer,
@@ -24,14 +25,15 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import type {
-  Actor,
-  AskRewriteAnswer,
-  GatedStep,
-  Issue,
-  StatusChangeAnswer,
-  StatusChangeInput,
-  UpdateIssueInput,
+import {
+  type Actor,
+  type AskRewriteAnswer,
+  type GatedStep,
+  ISSUE_DETAILS,
+  type Issue,
+  type StatusChangeAnswer,
+  type StatusChangeInput,
+  type UpdateIssueInput,
 } from "../web/src/api/types";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
@@ -448,8 +450,13 @@ export async function mintAgentToken(name: string, login: string): Promise<strin
   return minted.token;
 }
 
-export function getIssue(key: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}", { params: { key } }, options);
+export async function getIssue(key: string, options: ApiOptions = {}) {
+  const { reach, ...issue } = await get(
+    "/api/v2/issues/{key}",
+    { params: { key }, query: { include: [...ISSUE_DETAILS] } },
+    options
+  );
+  return { ...issue, ...reach };
 }
 
 export function getIssueAtCut(key: string, asOf: string, options: ApiOptions = {}) {
@@ -464,16 +471,18 @@ export function getIssueLegion(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/legion", { params: { key } }, options);
 }
 
-export function getIssueEvents(
+export async function getIssueEvents(
   key: string,
-  page: Query<"/api/v1/issues/{key}/events", "get"> = {},
+  page: IssueEventsQuery = {},
   options: ApiOptions = {}
 ): Promise<DispatchEvent[]> {
-  return getAnswering<DispatchEvent[], "/api/v1/issues/{key}/events">(
-    "/api/v1/issues/{key}/events",
+  const answer = await send<{ items: DispatchEvent[] | null }>(
+    "/api/v2/issues/{key}/events",
+    "GET",
     { params: { key }, query: page },
     options
   );
+  return answer.items ?? [];
 }
 
 export async function patchIssue(key: string, input: UpdateIssueInput, options: ApiOptions = {}) {
@@ -531,12 +540,10 @@ export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
   return get("/api/v2/issues/{key}/coverage", { params: { key: issue } }, options);
 }
 
-export async function listIssues(project: string, options: ApiOptions = {}) {
-  const answered = await get("/api/v1/issues", { query: { project } }, options);
-  if (!Array.isArray(answered)) {
-    throw new Error("GET /api/v1/issues answered a page where the whole list was asked for");
-  }
-  return answered;
+export function listIssues(project: string, options: ApiOptions = {}) {
+  return everyRow((offset) =>
+    get("/api/v2/issues", { query: { ...EVERY_ROW, offset, project: [project] } }, options)
+  );
 }
 
 const EVERY_ROW = { limit: 200 } as const;

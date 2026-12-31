@@ -247,10 +247,7 @@ export const issueQuery = (key: string | undefined, full = false) =>
     queryKey: full ? ["issue", key, "full"] : ["issue", key],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key, {
-        ...(full ? {} : { artifacts: "documents", versions: "latest" }),
-        referenced_by_count: "none",
-      });
+      return api.getIssue(key);
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
@@ -595,7 +592,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
     queryFn: async (context) => {
       await boardMovesSettled(context, project);
       return api.listIssues({
-        project,
+        project: [project],
         ...(labels.length ? { label: [...labels] } : {}),
         ...(open ? { open: true } : {}),
       });
@@ -638,15 +635,6 @@ const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
 
 export function everyAdvancesIssue(listing: AdvancesListing, open = false) {
   const params = advancesIssuesParams(listing, open);
-  if (
-    listing.advances === "none" ||
-    listing.advances === "any" ||
-    listing.own ||
-    listing.statuses?.length ||
-    listing.moved
-  ) {
-    return api.listIssues(params);
-  }
   return everyIssue((page) => api.listIssuePage({ ...params, ...page }));
 }
 

@@ -6,9 +6,8 @@ import { MemoryRouter } from "react-router-dom";
 
 import { pressHeld } from "../../__tests__/held-press";
 import { statesOf } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type IssueEventsQuery } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
-import type { Query } from "../../api/paths";
 import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { runningAgent } from "../credentials/agent-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -93,7 +92,7 @@ test("ActivityTab lists the issue's events under its own label and writes no rea
 test("ActivityTab's Load older fetches the page before the oldest event it holds", async () => {
   const user = userEvent.setup();
   const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
-  const calls: Query<"/api/v1/issues/{key}/events", "get">[] = [];
+  const calls: IssueEventsQuery[] = [];
   const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
     calls.push(options ?? {});
     return options?.before === undefined ? firstPage : [message(0)];

@@ -24,7 +24,6 @@ export type {
   ArchitectureTreeNoneRead,
   ArchitectureTreeRetired,
   ArchitectureTreeSource,
-  Artifact,
   ArtifactApproval,
   ArtifactApprovalWithTrees,
   ArtifactBlock,
@@ -34,7 +33,6 @@ export type {
   ArtifactUploadResponse,
   ArtifactVersionContent,
   ArtifactVersionText,
-  ArtifactWithTrees,
   Ask,
   AskAnchorArtifact,
   AskAnswer,
@@ -195,7 +193,6 @@ export type {
   IssueComponents,
   IssueComponentsInput,
   IssueDecisions,
-  IssueDetails,
   IssuePriority,
   IssueProgress,
   IssueRankInput,
@@ -204,7 +201,6 @@ export type {
   IssueReferences,
   IssueReferencesAnswer,
   IssueSummary,
-  IssueSummaryPage,
   ItemBlock,
   ItemBlocks,
   KnownSession,
@@ -315,9 +311,61 @@ export type {
   StepTask,
 } from "@legion/contracts/dispatch-api-v2";
 
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { StepTask } from "@legion/contracts/dispatch-api-v2";
+import type {
+  Artifact as ArtifactRead,
+  ArtifactWithTrees as ArtifactReadWithTrees,
+  Issue,
+  IssueChild,
+  IssueCollaboratorAgent,
+  IssueCollaboratorLegion,
+  IssueSummary,
+} from "@legion/contracts";
+import type {
+  ArtifactV2,
+  AskV2,
+  IssueListPageV2,
+  IssueReachV2,
+  IssueReadV2,
+  StepTask,
+} from "@legion/contracts/dispatch-api-v2";
 import type { Body } from "./paths";
+
+type InIssue<Read extends { versions: unknown }> = Omit<Read, "versions"> &
+  Partial<
+    Pick<Read, "versions"> &
+      Pick<
+        ArtifactV2,
+        "latest_version" | "latest_version_at" | "latest_version_size" | "version_count"
+      >
+  >;
+
+export type Artifact = InIssue<ArtifactRead>;
+
+export type ArtifactWithTrees = InIssue<ArtifactReadWithTrees>;
+
+export const ISSUE_DETAILS = [
+  "approval_gate",
+  "children",
+  "conversation_nodes",
+  "open_asks",
+  "progress",
+  "pull_request",
+  "reach",
+] as const;
+
+export type IssueSummaryPage = Omit<IssueListPageV2, "items" | "total"> & {
+  readonly items: IssueSummary[] | null;
+  readonly total: number;
+};
+
+export type IssueDetails = Issue &
+  IssueReachV2 &
+  Omit<IssueReadV2, keyof Issue | "artifacts" | "children" | "open_asks" | "progress" | "reach"> & {
+    artifacts: ArtifactWithTrees[] | null;
+    children: IssueChild[] | null;
+    open_asks: AskV2[] | null;
+    progress: NonNullable<IssueReadV2["progress"]>;
+  };
 
 type IssuePatchBody = Body<"/api/v2/issues/{key}", "patch">;
 

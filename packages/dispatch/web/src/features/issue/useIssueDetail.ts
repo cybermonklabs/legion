@@ -25,7 +25,7 @@ export function useIssueDetail(route: IssueRoute) {
   const byId = listed?.slug === slug ? listed?.id : undefined;
   const readArtifact =
     artifactRoute !== undefined &&
-    issue.data?.artifact_count !== undefined &&
+    issue.data !== undefined &&
     !isPrimaryDocumentArtifactRoute(artifactRoute, listed);
   const artifact = useQuery({
     enabled: readArtifact,

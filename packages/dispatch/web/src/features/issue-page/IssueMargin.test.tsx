@@ -135,6 +135,7 @@ function withNotes(count: number): IssueDetails {
       primary: false,
       ref_key: `CORE-1/${slug}`,
       slug,
+      version_count: index,
     };
   });
   return { ...issue, artifacts: [specArtifact, ...notes] };
@@ -6434,7 +6435,7 @@ test("a pinned history line of an edited post's event says edited after the line
     expect(
       readByIds,
       "Pinned did not read its two pinned events by their ids"
-    ).toHaveBeenCalledWith("CORE-1", { ids: "21,22" });
+    ).toHaveBeenCalledWith("CORE-1", { ids: [21, 22] });
   } finally {
     unmount();
     readByIds.mockRestore();
@@ -6792,7 +6793,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       before: { issue: withNotes(2) },
       focused: async () =>
         within(await screen.findByTestId("issue-files")).findByRole("link", {
-          name: /^notes-02\.md/,
+          name: /^notes-02\.md.* v1$/,
         }),
     },
   ],

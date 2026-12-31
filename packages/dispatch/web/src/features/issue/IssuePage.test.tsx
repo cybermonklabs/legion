@@ -48,6 +48,7 @@ import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/quer
 import type {
   Agent,
   ApprovalGateLine,
+  ArtifactWithTrees,
   Ask,
   IssueAskRow,
   IssueCheckResults,
@@ -225,6 +226,14 @@ function issueWithExternalLink(url: string): IssueDetails {
 }
 
 let stubbedIssue: IssueDetails = issue;
+
+function inIssue({ versions, ...artifact }: ArtifactWithTrees): ArtifactWithTrees {
+  return {
+    ...artifact,
+    latest_version: versions?.at(-1)?.number ?? null,
+    version_count: versions?.length ?? 0,
+  };
+}
 
 function stubIssuePage(
   nextIssue: IssueDetails,
@@ -3098,15 +3107,25 @@ test("IssuePage renders an image artifact in the Artifacts tab", async () => {
       },
     ],
   };
-  const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, imageArtifact] });
+  const restore = stubIssuePage({
+    ...issue,
+    artifacts: [...issue.artifacts, inIssue(imageArtifact)],
+  });
+  const read = Promise.withResolvers<ArtifactWithTrees>();
+  const getArtifact = spyOn(api, "getArtifact").mockReturnValue(read.promise);
   const view = renderIssuePage("/issues/CORE-1/artifacts/diagram-png");
 
   try {
     await screen.findByRole("tab", { name: "Artifacts 2", selected: true });
-    expect(screen.getByRole("img", { name: "diagram.png version 1" })).not.toBeNull();
+    expect(screen.getByText("Loading artifact…")).not.toBeNull();
+    expect(screen.queryByText("No versions have been uploaded.")).toBeNull();
+    read.resolve(imageArtifact);
+    expect(await screen.findByRole("img", { name: "diagram.png version 1" })).not.toBeNull();
+    expect(getArtifact.mock.calls).toEqual([["artifact-image"]]);
     expect(screen.getByTestId("artifact-header").className).toContain("ring-2");
   } finally {
     view.unmount();
+    getArtifact.mockRestore();
     restore();
   }
 });
@@ -3138,7 +3157,11 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
       },
     ],
   };
-  const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, imageArtifact] });
+  const restore = stubIssuePage({
+    ...issue,
+    artifacts: [...issue.artifacts, inIssue(imageArtifact)],
+  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(imageArtifact);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
@@ -3157,6 +3180,7 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
   } finally {
     view.unmount();
     getArtifactText.mockRestore();
+    getArtifact.mockRestore();
     restore();
   }
 });
@@ -3327,21 +3351,31 @@ test("IssuePage shows an unavailable image version instead of the latest image",
       },
     ],
   };
-  const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, imageArtifact] });
+  const restore = stubIssuePage({
+    ...issue,
+    artifacts: [...issue.artifacts, inIssue(imageArtifact)],
+  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(imageArtifact);
   const view = renderIssuePage("/issues/CORE-1/artifacts/diagram-png?v=999");
 
   try {
     await screen.findByRole("tab", { name: "Artifacts 2", selected: true });
-    expect(screen.getByText("Version 999 is not available for this artifact.")).not.toBeNull();
+    expect(
+      await screen.findByText("Version 999 is not available for this artifact.")
+    ).not.toBeNull();
     expect(screen.queryByRole("img", { name: "diagram.png version 1" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    getArtifact.mockRestore();
     restore();
   }
 });
 
 test("IssuePage explains when an artifact slug does not exist", async () => {
   const restore = stubIssuePage(issue);
+  const getIssueArtifact = spyOn(api, "getIssueArtifact").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "artifact not found" })
+  );
   const view = renderIssuePage("/issues/CORE-1/artifacts/missing");
 
   try {
@@ -3353,6 +3387,7 @@ test("IssuePage explains when an artifact slug does not exist", async () => {
     expect(screen.getByRole("tablist", { name: "Issue detail" })).not.toBeNull();
   } finally {
     view.unmount();
+    getIssueArtifact.mockRestore();
     restore();
   }
 });
@@ -3384,7 +3419,9 @@ test("IssuePage opens a document at its current name when its slug kept an earli
     ],
   };
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, documentArtifact] });
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({ ...documentArtifact });
+  const getIssueArtifact = spyOn(api, "getIssueArtifact").mockResolvedValue({
+    ...documentArtifact,
+  });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Notes",
     version: 1,
@@ -3395,12 +3432,13 @@ test("IssuePage opens a document at its current name when its slug kept an earli
 
   try {
     await screen.findByRole("tab", { name: "Artifacts 2", selected: true });
-    expect(screen.getByRole("heading", { name: "launch-notes" })).not.toBeNull();
+    expect(await screen.findByRole("heading", { name: "launch-notes" })).not.toBeNull();
+    expect(getIssueArtifact.mock.calls).toEqual([["CORE-1", "launch-notes"]]);
     expect(screen.queryByText("No artifact launch-notes on CORE-1.")).toBeNull();
     await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith("artifact-notes"));
   } finally {
     view.unmount();
-    getArtifact.mockRestore();
+    getIssueArtifact.mockRestore();
     getArtifactText.mockRestore();
     restore();
   }

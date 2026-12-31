@@ -31,11 +31,7 @@ export function treeDrawn(
 export type TreeViewsDrawn = "tree" | "today" | "wait";
 
 export function holdsSpecDocument(spec: Artifact | undefined): boolean {
-  let newest: NonNullable<Artifact["versions"]>[number] | undefined;
-  for (const version of spec?.versions ?? []) {
-    if (newest === undefined || version.number > newest.number) newest = version;
-  }
-  return newest !== undefined && (newest.size === undefined || newest.size > 0);
+  return spec?.latest_version != null && (spec.latest_version_size ?? 1) > 0;
 }
 
 export function holdsRequirement(read: ConversationPages): boolean {

@@ -61,7 +61,7 @@ function start(): void {
           total: 2,
         });
       }
-      const spec = held.specs[/^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1] ?? ""];
+      const spec = held.specs[/^\/api\/v2\/issues\/([^/]+)$/.exec(url.pathname)?.[1] ?? ""];
       if (request.method === "GET" && spec !== undefined) {
         return Response.json({ key: url.pathname.split("/").at(-1), primary_artifact_id: spec });
       }

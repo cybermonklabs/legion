@@ -1,3 +1,4 @@
+import { ISSUE_DETAILS } from "../web/src/api/types";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   type DashboardSeed,
@@ -118,13 +119,12 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     .join("&");
   const threads = seed.items.filter((item) => item.kind === "thread").map((item) => item.id);
   switch (sent.pathname) {
-    case issue:
-      return query === "referenced_by_count=none";
+    case `/api/v2/issues/${seed.key}`:
+      return query === "" || query === ISSUE_DETAILS.map((part) => `include=${part}`).join("&");
     case `${issue}/handoffs`:
     case `${issue}/legion`:
     case `${issue}/decisions`:
     case `/api/v2/issues/${seed.key}/coverage`:
-    case `${issue}/summary`:
       return query === "";
     case `${issue}/results`:
       return query === "comparisons=none&results=standing";

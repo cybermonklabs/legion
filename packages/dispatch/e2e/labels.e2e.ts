@@ -25,8 +25,7 @@ test("opens the issue label picker without downloading any issue rows @pr", asyn
     const page = await context.newPage();
     const paths: string[] = [];
     const pickerRead = (url: URL) =>
-      ((url.pathname === "/api/v1/issues" || url.pathname === "/api/v2/issues") &&
-        url.searchParams.getAll("project").includes("CORE")) ||
+      (url.pathname === "/api/v2/issues" && url.searchParams.getAll("project").includes("CORE")) ||
       url.pathname === "/api/v2/projects/CORE/issues" ||
       url.pathname === "/api/v2/projects/CORE/labels";
     page.on("request", (request) => {
