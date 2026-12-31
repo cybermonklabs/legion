@@ -75,6 +75,7 @@ import {
   latestVendorBaseRecord,
   ranOnVendorBase,
   readLaunchTrialPrompt,
+  recordedVendorBase,
   systemPromptArmsVariable,
   type TrialPromptLineage,
   trialLineageFor,
@@ -770,6 +771,7 @@ export default function legionExtension(pi: PiApi): void {
     return {
       subagent,
       issueKey,
+      recorded: recordedVendorBase(context.sessionManager.getBranch?.() ?? []),
       model: current && {
         provider: current.provider,
         id: current.id,
@@ -970,12 +972,12 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_provider_request", async (event, context) => {
     if (!vendorBaseTrial.enabled || event.payload === undefined) return undefined;
     const sessionID = context.sessionManager.getSessionId();
-    const { payload, failure } = await vendorBaseTrial.payload({
+    const { payload, exposure } = await vendorBaseTrial.payload({
       ...(await vendorBaseInput(context)),
       payload: event.payload,
     });
     if (context.sessionManager.getSessionId() !== sessionID) return undefined;
-    if (failure) journalVendorBase(context, failure);
+    if (exposure) journalVendorBase(context, exposure);
     return payload;
   });
   pi.on("agent_end", async (event, context) => {

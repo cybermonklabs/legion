@@ -89,9 +89,7 @@ func gateEnvironment(environ []string, providerEnvDir string, block *config.Tmux
 	env := tmux.PaneUserEnvironment(environ, account)
 	if block != nil {
 		maps.Copy(env, block.PaneEnv)
-		if len(block.PiConfigFiles) > 0 {
-			env["PI_CONFIG_FILES"] = strings.Join(block.PiConfigFiles, ":")
-		}
+		env["PI_CONFIG_FILES"] = runtime.SettingsOverlaysValue(block.PiConfigFiles)
 	}
 	if attributes := runtime.SpendResourceAttributes(env[runtime.SpendAttributesVariable], runtime.SpawnSpec{}); attributes != "" {
 		env[runtime.SpendAttributesVariable] = attributes

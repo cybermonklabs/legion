@@ -1159,6 +1159,19 @@ esac
 	}
 }
 
+func TestTheGateReadsTheOverlaysThatAPaneLoads(t *testing.T) {
+	t.Parallel()
+	for _, files := range [][]string{nil, {"/etc/legion/one.yml", "/etc/legion/two.yml"}} {
+		env, err := gateEnvironment([]string{"HOME=" + t.TempDir()}, "", &config.Tmux{PiConfigFiles: files}, paneuser.Account{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := env["PI_CONFIG_FILES"], runtime.SettingsOverlaysValue(files); got != want {
+			t.Errorf("with the overlays %q the gate is told PI_CONFIG_FILES = %q, want %q, as a pane is", files, got, want)
+		}
+	}
+}
+
 func TestTheGateIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 	t.Parallel()
 	const operator = "acme.project=legion,acme.lane=legion-infra,acme.credential=gateway,acme.person=sami@example.com"
