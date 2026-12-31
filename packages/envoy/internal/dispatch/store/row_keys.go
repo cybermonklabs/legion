@@ -451,6 +451,9 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 				thread = read.rows(answered, "unnest(p.parties)", "person", "p.project_key is null", stampPeople)
 			}
 			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + ") thread where person like 'person:%' order by person)"
+			if table.WriterWhen != "" {
+				parties = "case when " + table.WriterWhen + " then " + parties + " else home.parties end"
+			}
 		}
 		selected = append(selected, "case when home.project is null then home.owner end as key_"+table.OwnerColumn(), "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
 	}

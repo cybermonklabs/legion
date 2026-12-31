@@ -241,14 +241,14 @@ func belowDirectPost(id string) []belowPost {
 		{"delivery_intents", `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery)
 			values ('comment', $1::uuid, 'session:direct-unplaced', 1, 'direct-unplaced', 'direct-' || $1, 'direct', 'btw')`, "post_id = $1::uuid"},
 		{"embeddings", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'comment/' || $1 || '#b1', 'words', 'x')`, "id = '" + block + "' and $1::text is not null"},
-		{"embedding_window_states", `insert into embedding_window_states (kind, owner_key, block_state) values ('comment_block', 'comment/' || $1, 'x')`, "owner_key = 'comment/' || $1"},
+		{"embedding_window_states", `insert into embedding_window_states (kind, owner_key, block_state) values ('comment_block', 'comment/' || $1, 'x')`, "owner_key = 'comment/' || $1::text"},
 		{"search_text_versions", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			values ('comment', $1, '', 1, 1, now(), 'words', 'row', ''::tsvector)`, "kind = 'comment' and id = $1"},
+			values ('comment', $1, '', 1, 1, now(), 'words', 'row', ''::tsvector)`, "kind = 'comment' and id = $1::text"},
 	}
-	for kind, id := range map[string]string{"comment.created": "id", "comment.answered": "id", "comment.delivery": "comment_id"} {
+	for kind, id := range map[string]string{"comment.created": "id", "comment.answered": "id", "comment.edited": "id", "comment.deleted": "id", "comment.delivery": "comment_id"} {
 		rows = append(rows, belowPost{"events", `insert into events (type, actor, payload, notify, seq)
 			values ('` + kind + `', '{"kind":"user","id":"carol"}', jsonb_build_object('` + id + `', $1::text, 'attempt', 9, 'target', 'session:none'), false, 1)`,
-			"type = '" + kind + "' and payload ->> '" + id + "' = $1"})
+			"type = '" + kind + "' and payload ->> '" + id + "' = $1::text"})
 	}
 	return rows
 }
@@ -298,6 +298,79 @@ func TestTheRowsBelowADirectPostHaveItsReaders(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, slices.Sorted(maps.Keys(tables)))
 }
 
+// TestAnEditAndADeletionAreForTheReadersOfTheComment: comment.edited and comment.deleted tell of a direct post and of a
+// comment on an issue alike. The first is for the two sides of its conversation, the second for the readers of its issue.
+// Without the two types among those of a direct post, its events are for readers of every project alone.
+func TestAnEditAndADeletionAreForTheReadersOfTheComment(t *testing.T) {
+	t.Parallel()
+	database, request := openDirectPostStore(t)
+	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
+		('DIRPRIV-1', 'DIRPRIV', 1, 'hidden', '0000000000000001', $1), ('DIRPUB-1', 'DIRPUB', 1, 'open', '0000000000000002', $1)`, carolWrites)
+	writer := &Viewer{Person: "carol", Open: true, Sees: everyDirectProject}
+	onIssue := func(issue string) (id string) {
+		t.Helper()
+		if err := request.QueryRow(WithViewer(t.Context(), *writer), `insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'Words.') returning id::text`, issue, carolWrites).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const outsider, limitedOutsider, insider, side, otherSide = "an outsider", "a limited outsider", "an insider", "the writer, limited", "the agent's person, limited"
+	readers := map[string]Viewer{
+		outsider:        {Person: "erin", Open: true, Sees: publicProjectAlone},
+		limitedOutsider: {Person: "erin", Sees: publicProjectAlone},
+		insider:         {Person: "dave", Open: true, Sees: everyDirectProject},
+		side:            {Person: "carol", Sees: publicProjectAlone},
+		otherSide:       {Person: "bob", Sees: publicProjectAlone},
+	}
+	posts := []struct {
+		name, id string
+		issue    any
+		keys     string
+		readBy   []string
+	}{
+		{"a direct post to an agent of the private project", agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.storeAs(t, request, writer, "comments"), nil,
+			`{"subject_project":"DIRPRIV","owner":null,"target_project_keys":[]}`, []string{insider}},
+		{"a direct post without a project", agentPost{author: carolWrites, session: agentUnplaced, body: "Words."}.storeAs(t, request, writer, "comments"), nil,
+			`{"subject_project":null,"owner":"person:carol","target_project_keys":[]}`, []string{outsider, insider, side, otherSide}},
+		{"a comment on an issue of the private project", onIssue("DIRPRIV-1"), "DIRPRIV-1",
+			`{"subject_project":"DIRPRIV","owner":null,"target_project_keys":[]}`, []string{insider}},
+		{"a comment on an issue of the public project", onIssue("DIRPUB-1"), "DIRPUB-1",
+			`{"subject_project":"DIRPUB","owner":null,"target_project_keys":[]}`, []string{outsider, limitedOutsider, insider, side, otherSide}},
+	}
+	seq := 0
+	tell := func(kind string, issue any, id string) (event string) {
+		t.Helper()
+		seq++
+		if err := request.QueryRow(WithViewer(t.Context(), *writer), `insert into events (type, issue_key, actor, payload, notify, seq)
+			values ($1, $2, $3::jsonb, jsonb_build_object('id', $4::text), false, $5) returning id::text`, kind, issue, carolWrites, id, seq).Scan(&event); err != nil {
+			t.Fatalf("store %s: %v", kind, err)
+		}
+		return event
+	}
+	for _, kind := range []string{"comment.edited", "comment.deleted"} {
+		for _, post := range posts {
+			t.Run(kind+"/"+post.name, func(t *testing.T) {
+				event := tell(kind, post.issue, post.id)
+				requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from events t where id::text = $1`, event), post.keys)
+				for name, viewer := range readers {
+					requireRecipientReads(t, request, viewer, "events", event, slices.Contains(post.readBy, name))
+				}
+			})
+		}
+	}
+	requireRowSecurityExpectedKeys(t, database, []string{"events"})
+
+	editStoredFunction(t, database, "control: the two types are not a direct post's", functionEdit{"public.events_row_security_stamp()",
+		"'user_agent_state.updated', 'comment.answered', 'comment.created', 'comment.deleted', 'comment.delivery', 'comment.edited'",
+		"'user_agent_state.updated', 'comment.answered', 'comment.created', 'comment.delivery'"})
+	for _, kind := range []string{"comment.edited", "comment.deleted"} {
+		direct, issues := tell(kind, posts[1].issue, posts[1].id), tell(kind, posts[3].issue, posts[3].id)
+		requireRecipientReads(t, request, readers[side], "events", direct, false)
+		requireRecipientReads(t, request, readers[otherSide], "events", direct, false)
+		requireRecipientReads(t, request, readers[side], "events", issues, true)
+	}
+}
+
 // TestAnOrdinaryCommentNeverReachesTheStampOfADirectPost: a comment of an issue or a document has its home from there. The
 // function that works out a writer and a recipient is not even loaded for it, nor for a change of it.
 func TestAnOrdinaryCommentNeverReachesTheStampOfADirectPost(t *testing.T) {
@@ -305,6 +378,7 @@ func TestAnOrdinaryCommentNeverReachesTheStampOfADirectPost(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	changeRow(t, database, `insert into agent_sessions (id, person) values ('conversation', 'bob')`)
+	beginKeyFills(t, database)
 	const document, file = "d2000000-0000-4000-8000-000000000001", "d2000000-0000-4000-8000-000000000002"
 	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1, 'SEEDA', 'words', 'Words', 'doc', $2)`, document, carolWrites)
 	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1, 'conversation', 'notes', 'Notes', 'file', $2)`, file, carolWrites)
@@ -313,7 +387,7 @@ func TestAnOrdinaryCommentNeverReachesTheStampOfADirectPost(t *testing.T) {
 	for _, comment := range []struct{ name, column, item, want string }{
 		{"on an issue", "issue_key", "KEYCASE-1", `{"project_key":"SEEDA","owner":null,"parties":null}`},
 		{"on a document", "artifact_id", document, `{"project_key":"SEEDA","owner":null,"parties":null}`},
-		{"on a file of a conversation", "artifact_id", file, `{"project_key":null,"owner":"session:conversation"}`},
+		{"on a file of a conversation", "artifact_id", file, `{"project_key":null,"owner":"person:carol","parties":["person:carol"]}`},
 	} {
 		t.Run(comment.name, func(t *testing.T) {
 			var id string
@@ -341,11 +415,10 @@ func TestTheKeyColumnsOfCommentsRewriteNoRow(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	for _, table := range []string{"comments", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions", "comment_thread_follows"} {
-		rows, err := database.Pool.Query(t.Context(), `select a.attname || ' ' || coalesce(pg_get_expr(d.adbin, d.adrelid), 'none') || case when d.adbin is null or p.provolatile = 'i' then '' else ' ' || p.proname end
+		rows, err := database.Pool.Query(t.Context(), `select a.attname || ' ' || coalesce(pg_get_expr(d.adbin, d.adrelid), 'none')
 			from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
-			left join lateral (select proname, provolatile from pg_proc where pg_get_expr(d.adbin, d.adrelid) like proname || '(%' limit 1) p on true
 			where a.attrelid = ('public.' || $1)::regclass and a.attname in ('project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
-				'copied_project_keys', 'copied_owner_required', 'copied_parties') order by a.attname`, table)
+				'copied_project_keys', 'copied_owner_required', 'copied_parties') order by a.attname collate "C"`, table)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -382,18 +455,12 @@ func directPostMigration(t *testing.T, step string) string {
 // alone, and the rows of the table stay where they are.
 func TestADirectPostColumnFileGivesWayToAWriter(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	const beforeTheFile = 20261231090000
+	database := openMigratedTestStore(t, beforeTheFile)
 	ctx := t.Context()
 	seedContentProjects(t, database)
 	changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-1', $1, 'Words.')`, carolWrites)
 	file := directPostMigration(t, "direct_post_columns_comments")
-	var dropped []string
-	for _, column := range rowSecurityStoredColumns(RowSecurityClasses, "comments") {
-		if column.Name != "project_key" {
-			dropped = append(dropped, "drop column "+column.Name+" cascade")
-		}
-	}
-	changeRow(t, database, "alter table comments "+strings.Join(dropped, ", "))
 	place := func() (place string) {
 		if err := database.Pool.QueryRow(context.WithoutCancel(ctx), `select pg_relation_filenode('comments')::text || ' ' || ctid::text || ' ' || xmin::text from comments`).Scan(&place); err != nil {
 			t.Fatal(err)

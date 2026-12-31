@@ -39,6 +39,12 @@ type keyFill struct {
 	waitsFor   func(*Store, context.Context) (string, error)
 }
 
+// walksItsTable says whether the step gives each row of its table the keys that the registry says, rather than running a
+// statement of its own.
+func (fill keyFill) walksItsTable() bool {
+	return fill.statement == "" && fill.places == "" && fill.render == nil
+}
+
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
 
 var errSessionTupleMarkLeft = errors.New("a session tuple mark is left")
@@ -73,6 +79,11 @@ func (l RowSecurityList) keyFills() []keyFill {
 		}
 		if name == "search_opened_hits" {
 			add("search_records")
+		}
+		for _, twin := range []string{table.WriterFactsFrom, table.ErrorAuthorFrom} {
+			if twin != "" {
+				add(twin)
+			}
 		}
 		if receipt, written := errorReceipts[name]; written {
 			fills = append(fills, receipt.authorsIn(name))
@@ -614,7 +625,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	}
 	var follow followerStatements
 	var followed bool
-	ownStatement := fill.statement == "" && fill.places == ""
+	ownStatement := fill.walksItsTable()
 	if ownStatement {
 		var err error
 		if follow, followed, err = classes.followers(fill.table); err != nil {

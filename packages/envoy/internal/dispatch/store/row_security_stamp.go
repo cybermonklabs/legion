@@ -7,8 +7,9 @@ import (
 	"strings"
 )
 
-// stampForm tells the stamps of one table apart. A row belongs to the one whose condition on the new row it meets.
-type stampForm struct{ name, when string }
+// stampForm tells the stamps of one table apart. A row belongs to the one whose condition on the new row it meets. fixed
+// are the assignments of the keys that no source gives such a row.
+type stampForm struct{ name, when, fixed string }
 
 func (form stampForm) suffix() string {
 	if form.name == "" {
@@ -218,7 +219,7 @@ func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error
 	case "going_request_sources":
 		body.WriteString(unnamedHolderStep)
 	}
-	body.WriteString("return new;\n")
+	body.WriteString(form.fixed + "return new;\n")
 	reads, err := cache.readSQL(guardParent)
 	if err != nil {
 		return "", err
@@ -262,6 +263,13 @@ func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error
 	columns, err := columnsRead(plain+rendered[fullWay:], "t", "new", "old")
 	if err != nil {
 		return "", fmt.Errorf("stamp %s: %w", name, err)
+	}
+	if form.when != "" {
+		judged, err := columnsRead(form.when, "new")
+		if err != nil {
+			return "", fmt.Errorf("the condition on a row that %s stamps: %w", name+form.suffix(), err)
+		}
+		columns = slices.Compact(slices.Sorted(slices.Values(slices.Concat(columns, judged))))
 	}
 	body.WriteString("end" + closed + "\n$$;\n")
 	fmt.Fprintf(&body, "revoke all on function public.%s_row_security_stamp() from public;\n", name+form.suffix())

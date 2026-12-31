@@ -45,6 +45,26 @@ var sessionEntries = []sessionEntry{
 			`insert into messages (id, author, body, target) values ('{id}', '` + agentWrites + `', 'An answer.', 'person:carol')`,
 			`insert into events (seq, notify, type, actor, payload) values (1, false, 'message.created', '` + agentWrites + `', '{"id":"{id}"}')`,
 		}},
+	{name: "a direct post to the agent", table: "comments",
+		inserts: []string{`insert into comments (id, author, body, direct_session_id) values ('{id}', '` + carolWrites + `', 'A question.', '{session}')`}},
+	{name: "a direct post to the agent by a recorded writer", table: "comments", viewer: carolSeesAll,
+		inserts: []string{`insert into comments (id, author, body, direct_session_id) values ('{id}', '` + carolWrites + `', 'A question.', '{session}')`}},
+	{name: "a direct post of the agent", table: "comments",
+		inserts: []string{`insert into comments (id, author, body, direct_session_id) values ('{id}', '` + agentWrites + `', 'An answer.', '{session}')`}},
+	{name: "a direct post of the agent to one with a project", table: "comments",
+		inserts: []string{knownAgent, `insert into comments (id, author, body, direct_session_id) values ('{id}', '` + agentWrites + `', 'An answer.', 'known')`}},
+	{name: "a direct post that a person sends through the agent to one with a project", table: "comments",
+		inserts: []string{knownAgent, `insert into comments (id, author, body, direct_session_id) values ('{id}', '{"kind":"user","id":"carol","act":{"session":"{session}"}}', 'Words.', 'known')`}},
+	{name: "the event of a direct post to the agent", table: "events", where: "t.payload ->> 'id' = '{id}'",
+		inserts: []string{
+			`insert into comments (id, author, body, direct_session_id) values ('{id}', '` + carolWrites + `', 'A question.', '{session}')`,
+			`insert into events (seq, notify, type, actor, payload) values (1, false, 'comment.created', '` + carolWrites + `', '{"id":"{id}"}')`,
+		}},
+	{name: "a broadcast that goes to the agent as a direct post", table: "broadcasts",
+		inserts: []string{
+			`insert into broadcasts (id, author, body, delivery) values ('{id}', '` + carolWrites + `', 'For all.', 'btw')`,
+			`insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position) values ('` + carolWrites + `', 'For all.', '{session}', '{id}', 0)`,
+		}},
 	{name: "a broadcast that goes to the agent", table: "broadcasts",
 		inserts: []string{
 			`insert into broadcasts (id, author, body, delivery) values ('{id}', '` + carolWrites + `', 'For all.', 'btw')`,
@@ -177,7 +197,7 @@ func beginKeyFills(t *testing.T, database *Store) {
 func fillEntries(t *testing.T, database *Store) {
 	t.Helper()
 	for range 2 {
-		for _, table := range []string{"artifact_versions", "artifacts", "messages", "broadcasts", "session_titles", "events", "message_deliveries", "comment_deliveries", "definitions"} {
+		for _, table := range []string{"artifact_versions", "artifacts", "messages", "comments", "broadcasts", "session_titles", "events", "message_deliveries", "comment_deliveries", "definitions"} {
 			statement, err := RowSecurityClasses.fillStatement(table)
 			if err != nil {
 				t.Fatal(err)
@@ -311,7 +331,11 @@ func TestEachReadOfASessionsRowIsJudged(t *testing.T) {
 	database := openTestStore(t)
 	judged := maps.Clone(sessionReadsWithoutAnEntry)
 	for _, entry := range sessionEntries {
-		judged[entry.table+"_row_security_stamp"] = entry.name
+		stamp := entry.table
+		if RowSecurityClasses[entry.table].WriterWhen != "" {
+			stamp += "_" + directStamp
+		}
+		judged[stamp+"_row_security_stamp"] = entry.name
 	}
 	rows, err := database.Pool.Query(t.Context(), `select distinct proname::text from pg_proc
 		where pronamespace = 'public'::regnamespace and prosrc ~ '\m(agent_sessions|dispatch_(title_)?writer_keys)\M' order by 1`)

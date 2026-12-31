@@ -54,7 +54,7 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 	rows, err := q.Query(ctx, `
 		select c.relname::text, concat_ws(' ', c.relrowsecurity, c.relforcerowsecurity, c.reloptions,
 			(select string_agg(concat_ws(' ', a.attname, a.atttypid, a.attnotnull, a.atthasdef, a.attisdropped), ', ' order by a.attnum) from pg_attribute a where a.attrelid = c.oid),
-			(select string_agg(p.polname, ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid))
+			(select string_agg(concat_ws(' ', p.polname, md5(p.polqual::text), md5(p.polwithcheck::text)), ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid))
 		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
 	if err != nil {
 		t.Fatal(err)

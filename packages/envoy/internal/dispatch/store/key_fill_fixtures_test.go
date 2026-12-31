@@ -215,6 +215,35 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
 		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
 		fixture.sources = 1
+	case directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep:
+		const nothing = `'{}'::text[]`
+		sent := keyFillID(fill.progress+"-broadcast", "n")
+		fixture.row = map[string]string{"id": keyFillID(fill.progress, "n"), "issue_key": `null`, "artifact_id": `null`, "direct_session_id": `'fill-direct'`,
+			"broadcast_id": sent, "broadcast_position": `0`, "project_key": `'SEEDA'`, "owner": `null`, "parties": `null`}
+		keys := func(projects string) map[string]string {
+			return map[string]string{"copied_project_keys": projects, "target_project_keys": projects, "copied_owner_required": `false`, "target_owner_required": `false`,
+				"copied_parties": nothing, "target_parties": nothing}
+		}
+		broadcast := keys(nothing)
+		broadcast["id"] = sent
+		switch fill.progress {
+		case directPostBroadcastsStep:
+			fixture.beside = []keyFillClone{{relation: "broadcasts", row: broadcast}}
+		case directPostRequestKeysStep:
+			maps.Copy(broadcast, keys(`'{SEEDA}'::text[]`))
+			kept := keys(nothing)
+			kept["idempotency_key"], kept["recovery"] = `'fill-direct-' || n`, `jsonb_build_object('broadcast_id', `+sent+`)`
+			fixture.beside = []keyFillClone{{relation: "broadcasts", row: broadcast}, {relation: "request_keys", row: kept}}
+		case directPostsStep:
+			fixture.row["broadcast_id"], fixture.row["broadcast_position"] = `null`, `null`
+			told := maps.Clone(event)
+			maps.Copy(told, keys(nothing))
+			told["type"], told["issue_key"], told["actor"] = `'comment.created'`, `null`, `'{"kind":"user","id":"carol"}'::jsonb`
+			told["payload"] = `jsonb_build_object('id', ` + fixture.row["id"] + `)`
+			told["subject_project"], told["target_project_keys"] = `null`, `'{*}'::text[]`
+			fixture.beside = []keyFillClone{{relation: "events", row: told}}
+		}
+		fixture.sources = 1
 	case "definitions_answer_author":
 		agent := `'fill-answers-' || n`
 		fixture.row = map[string]string{"writer": agent, "agent_question": `'What is it?'`, "agent_answer": keyFillWords,

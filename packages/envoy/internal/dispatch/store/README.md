@@ -1284,7 +1284,9 @@ No foreign key makes a comment wait for its broadcast yet: `TestABroadcastIsStor
 Three steps of the key fill follow the walks over the tables: `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_posts`.
 Each goes through the direct posts and stamps a row again that took its keys while the post had none, because a walk passes by a row that looks whole.
 `direct_posts` ends last. Its row in `key_fills` says that every direct post, and every row that takes keys from one, has them.
-It waits for the steps of those tables, and for `moved_post_writers_copy.done` while the database holds a direct post. The log says what it waits for.
+It waits for the steps of all tables that take keys from a comment, and for `moved_post_writers_copy.done` while the database holds a direct post. The log says what it waits for.
+A fill that had ended before the direct posts got their keys walks five tables again: `comments` and the tables that copy keys from a comment (`stepsThatBeginAgain`).
+The first keys of a comment pass on to every other row below it, and `direct_posts` finds the events by their comment, so no walk reads all events again.
 
 Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.

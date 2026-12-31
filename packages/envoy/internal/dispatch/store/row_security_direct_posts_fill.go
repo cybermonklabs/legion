@@ -85,7 +85,7 @@ func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
 		select post.id::text as id from public.comments post
 		where post.ctid >= $1::tid and post.ctid < $2::tid and ` + l.finishedDirectPost("post") + `
 	), named as materialized (
-		select event.id from posts join public.events event on event.type in ('comment.created', 'comment.answered') and event.payload ->> 'id' = posts.id
+		select event.id from posts join public.events event on event.type in ('comment.answered', 'comment.created', 'comment.deleted', 'comment.edited') and event.payload ->> 'id' = posts.id
 		union
 		select event.id from posts join public.events event on event.type = 'comment.delivery' and event.payload ->> 'comment_id' = posts.id
 	), owed as materialized (
@@ -113,6 +113,28 @@ func (l RowSecurityList) stepsBeforeDirectPosts() []string {
 		}
 	}
 	return steps
+}
+
+// stepsThatBeginAgain are the steps that a finished key fill runs once more for the direct posts that are stored already.
+// The first keys of a comment pass on to the rows below it by themselves, but not to a row that copies them. The last step
+// of the direct posts finds the events, of which a walk would read every one.
+func (l RowSecurityList) stepsThatBeginAgain() []string {
+	again := []string{"comments"}
+	for grown := true; grown; {
+		grown = false
+		for _, name := range slices.Sorted(maps.Keys(l)) {
+			if name == "events" || slices.Contains(again, name) || !l[name].installed() {
+				continue
+			}
+			if slices.ContainsFunc(l[name].Parents, func(edge RowSecurityParent) bool {
+				return edge.Copy && slices.Contains(again, edge.Table) && !l.changeStamps(edge.Table, name)
+			}) {
+				again, grown = append(again, name), true
+			}
+		}
+	}
+	slices.Sort(again)
+	return again
 }
 
 // directPostsWaitFor says what the last step of the direct posts waits for. Only a database that holds a direct post needs

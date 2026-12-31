@@ -402,6 +402,9 @@ func TestEveryStepMarksItsBeginning(t *testing.T) {
 			continue
 		}
 		changeRow(t, database, `delete from key_fills`)
+		if fill.waitsFor != nil {
+			endStepsBeforeDirectPosts(t, database)
+		}
 		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{fill}); err != nil {
 			t.Fatal(err)
 		}

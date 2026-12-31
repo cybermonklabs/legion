@@ -54,7 +54,7 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce: a call in the transaction of each file would read the whole
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
 // its open policy by then. The release before stands on no file from openRoleMigration
-// to lastOfOpenRole, and on no later one that names the role.
+// to lastOfOpenRole, and on no later one that names the role or, as those of the direct posts, changes what they made.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -68,7 +68,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
-			if migration.Version > lastOfOpenRole && !strings.Contains(migration.SQL, OpenRole) {
+			if migration.Version > lastOfOpenRole && !strings.Contains(migration.SQL, OpenRole) && !strings.Contains(migration.Name, "_direct_post_") {
 				others = append(others, migration.Version)
 			}
 		}

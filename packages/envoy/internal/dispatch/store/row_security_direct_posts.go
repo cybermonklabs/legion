@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"regexp"
@@ -13,7 +14,7 @@ import (
 // A direct post is a comment of a conversation with an agent. It has no issue and no document, so its writer, the agent and
 // the post that it answers say who reads it, as they do for a message.
 const (
-	directPost   = "t.direct_session_id is not null"
+	directPost   = "t.direct_session_id is not null and t.issue_key is null and t.artifact_id is null"
 	answeredPost = "coalesce(t.answers, t.reply_to)"
 )
 
@@ -25,7 +26,7 @@ var tablesOfOneComment = []string{
 	"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions", "comment_thread_follows",
 }
 
-var directPostEventTypes = []string{"comment.answered", "comment.created", "comment.delivery"}
+var directPostEventTypes = []string{"comment.answered", "comment.created", "comment.deleted", "comment.delivery", "comment.edited"}
 
 var entriesBeforeDirectPosts = map[string]RowSecurityTable{}
 
@@ -83,6 +84,7 @@ func placeDirectPosts(classes RowSecurityList) {
 		table.Targets = append(table.Targets, copiedRowOf(post), post)
 	})
 	change("search_text_versions", func(table *RowSecurityTable) {
+		table.Owner = `case when t.project_key = '' then 'deployment' end`
 		table.Targets = append(table.Targets, secondProjectOf(rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")))
 	})
 	change("user_threads", func(table *RowSecurityTable) {
@@ -132,12 +134,22 @@ func (l RowSecurityList) stampsByWriterSQL(name string) (string, error) {
 	parented.Answered = RowSecurityParent{}
 	written := table
 	written.Parents, written.WriterWhen, written.GenericPlanStamp = nil, "", false
+	var fixed strings.Builder
+	for _, column := range rowSecurityStoredColumns(l, name) {
+		switch column.Name {
+		case table.KeyColumn(), table.OwnerColumn(), table.PartiesColumn():
+		case table.TargetColumn():
+			fmt.Fprintf(&fixed, "new.%[1]s := case when new.%[2]s = '%[3]s' then '{%[3]s}' else '{}' end;\n", column.Name, table.KeyColumn(), NobodyTarget)
+		default:
+			fmt.Fprintf(&fixed, "new.%s := %s;\n", column.Name, cmp.Or(defaultsOfAWholeRow[column.Name], "null"))
+		}
+	}
 	var sql strings.Builder
 	for _, stamp := range []struct {
 		table RowSecurityTable
 		form  stampForm
 	}{
-		{parented, stampForm{when: rowAlias.ReplaceAllString("("+table.WriterWhen+") is not true", "new.")}},
+		{parented, stampForm{when: rowAlias.ReplaceAllString("("+table.WriterWhen+") is not true", "new."), fixed: fixed.String()}},
 		{written, stampForm{name: directStamp, when: rowAlias.ReplaceAllString(table.WriterWhen, "new.")}},
 	} {
 		classes := maps.Clone(l)
@@ -229,12 +241,13 @@ select %[5]s
 if not found then
   new.%[7]s := '%[9]s'; new.%[8]s := '{%[9]s}'; new.target_owner_required := false; new.target_parties := '{}';
 end if;
+new.copied_project_keys := '{}'; new.copied_owner_required := false; new.copied_parties := '{}';
 return new;
 end
 $$;
 revoke all on function public.%[1]s_row_security_stamp() from public;
 `, name, changedColumns(names), parent.Table, on, strings.Join(read, ", "), strings.Join(into, ", "), table.KeyColumn(), table.TargetColumn(), NobodyTarget)
-	columns := slices.Concat(names, own)
+	columns := slices.Concat(names, own, []string{"copied_project_keys", "copied_owner_required", "copied_parties"})
 	slices.Sort(columns)
 	form := stampForm{}
 	sql.WriteString(form.triggerSQL(name, columns))

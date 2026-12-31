@@ -673,6 +673,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				`select count(*) = 1 from release_pass_receipts where pass = 'issue-last-event-fill'`:                true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`:                  true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'person-answers-fill'`:                  true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'moved-post-writers-copy'`:              true,
 				`select done from workflow_step_fill where singleton`:                                                true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:                    true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:                 seeded,

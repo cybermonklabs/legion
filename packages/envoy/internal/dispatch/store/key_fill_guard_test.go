@@ -329,7 +329,14 @@ func TestEveryStatementOfTheKeyFillCanBePlanned(t *testing.T) {
 	for _, fill := range rowSecurityKeyFills() {
 		step, own := cmp.Or(fill.progress, fill.table), fill
 		own.over = cmp.Or(fill.over, fill.table)
-		if fill.statement == "" && fill.places == "" {
+		if fill.render != nil {
+			statement, err := fill.render(RowSecurityClasses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan(step, statement)
+		}
+		if fill.walksItsTable() {
 			statement, err := RowSecurityClasses.batchStatement(fill.table)
 			if err != nil {
 				t.Fatal(err)
@@ -505,7 +512,7 @@ func TestEveryStepOfTheKeyFillKnowsTheTriggersThatItRuns(t *testing.T) {
 	database := openTestStore(t)
 	met := map[string]bool{}
 	for _, fill := range rowSecurityKeyFills() {
-		guard := RowSecurityClasses.guardKeyFill(fill.table, fill.statement == "" && fill.places == "", fill.writes...)
+		guard := RowSecurityClasses.guardKeyFill(fill.table, fill.walksItsTable(), fill.writes...)
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			if err := guard.begin(t.Context(), tx); err != nil {
 				return err

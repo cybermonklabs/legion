@@ -1,11 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -174,6 +176,14 @@ func TestThePassBringsWhatMessagesKnowToTheCommentsFromBefore(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, []string{"comments"})
 }
 
+// endStepsBeforeDirectPosts lets the last step of the direct posts run by itself.
+func endStepsBeforeDirectPosts(t *testing.T, database *Store) {
+	t.Helper()
+	changeRow(t, database, `update moved_post_writers_copy set done = true`)
+	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
+		on conflict (table_name) do update set started_at = coalesce(key_fills.started_at, now()), done_at = now()`, RowSecurityClasses.stepsBeforeDirectPosts())
+}
+
 func requireDirectPostsStep(t *testing.T, database *Store, when string, done bool) {
 	t.Helper()
 	var ended bool
@@ -185,68 +195,157 @@ func requireDirectPostsStep(t *testing.T, database *Store, when string, done boo
 	}
 }
 
-// olderDirectPosts stores a broadcast, its copy to an agent of a private project, and rows that name them, as they stand
-// where the messages became comments before comments had these keys.
-func olderDirectPosts(t *testing.T, database *Store) (broadcast, copied string) {
+const (
+	olderBroadcast = "d3000000-0000-4000-8000-000000000001"
+	olderPost      = "d3000000-0000-4000-8000-000000000002"
+	olderRequest   = "d3000000-0000-4000-8000-000000000003"
+)
+
+// writeOlderDirectPosts writes a broadcast, its copy to an agent of a private project, and rows that name the two, through
+// the stamps of the schema before the direct posts.
+func writeOlderDirectPosts(t *testing.T, database *Store) {
 	t.Helper()
-	broadcast, copied = "d3000000-0000-4000-8000-000000000001", "d3000000-0000-4000-8000-000000000002"
-	changeRow(t, database, `insert into broadcasts (id, author, body, delivery) values ($1::uuid, $2, 'For all.', 'btw')`, broadcast, carolWrites)
-	storeWithoutKeys(t, database, `insert into comments (id, author, body, direct_session_id, broadcast_id, broadcast_position) values ($1::uuid, $2, 'For all.', $3, $4::uuid, 0)`,
-		copied, carolWrites, agentOfPrivate, broadcast)
-	changeRow(t, database, `insert into events (type, actor, payload, notify, seq) values ('comment.created', $1, jsonb_build_object('id', $2::text), false, 1)`, carolWrites, copied)
-	storeWithoutKeys(t, database, `update events set subject_project = null, owner = 'person:carol', parties = '{person:carol}', target_project_keys = '{*}', copied_project_keys = '{}',
-		copied_owner_required = false, target_owner_required = false, writer_decides = true, writer_origin = 'owner' where payload ->> 'id' = $1`, copied)
-	changeRow(t, database, `insert into request_keys (login, idempotency_key, request_digest, method, path, recovery)
-		values ('carol', 'older', 'digest', 'POST', '/api/v2/broadcasts', jsonb_build_object('broadcast_id', $1::text))`, broadcast)
-	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at) values ('d3000000-0000-4000-8000-000000000003', $1, 'DIRPUB', 'words', now() + interval '1 hour')`, carolWrites)
-	changeRow(t, database, `insert into going_request_posts (request_id, comment_id) values ('d3000000-0000-4000-8000-000000000003', $1::uuid)`, copied)
-	return broadcast, copied
+	for _, row := range []struct {
+		insert string
+		args   []any
+	}{
+		{`insert into broadcasts (id, author, body, delivery) values ($1::uuid, $2, 'For all.', 'btw')`, []any{olderBroadcast, carolWrites}},
+		{`insert into comments (id, author, body, direct_session_id, broadcast_id, broadcast_position) values ($1::uuid, $2, 'For all.', $3, $4::uuid, 0)`, []any{olderPost, carolWrites, agentOfPrivate, olderBroadcast}},
+		{`insert into events (type, actor, payload, notify, seq) values
+			('comment.created', $1, jsonb_build_object('id', $2::text), false, 1), ('comment.edited', $1, jsonb_build_object('id', $2::text), false, 2)`, []any{carolWrites, olderPost}},
+		{`insert into request_keys (login, idempotency_key, request_digest, method, path, recovery) values
+			('carol', 'broadcast', 'digest', 'POST', '/api/v2/broadcasts', jsonb_build_object('broadcast_id', $1::text)),
+			('carol', 'post', 'digest', 'POST', '/api/v2/comments', jsonb_build_object('comment_id', $2::text))`, []any{olderBroadcast, olderPost}},
+		{`insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1::uuid, 'session:direct-private', 1, 'btw', 'sent')`, []any{olderPost}},
+		{`insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery)
+			values ('comment', $1::uuid, 'session:direct-private', 1, 'direct-private', 'older', 'direct', 'btw')`, []any{olderPost}},
+		{`insert into post_body_history (comment_id, body, edited_by) values ($1::uuid, 'older words', $2)`, []any{olderPost, carolWrites}},
+		{`insert into going_requests (id, author, project, words, ends_at) values ($1::uuid, $2, 'DIRPUB', 'words', now() + interval '1 hour')`, []any{olderRequest, carolWrites}},
+		{`insert into going_request_posts (request_id, comment_id) values ($1::uuid, $2::uuid)`, []any{olderRequest, olderPost}},
+		{`insert into going_events (request_id, sequence, name, data) values ($1::uuid, 1, 'text', '{"text":"made from the post"}')`, []any{olderRequest}},
+	} {
+		changeRow(t, database, row.insert, row.args...)
+	}
 }
 
-var namesDirectPost = []struct{ table, where string }{
-	{"broadcasts", "id = 'd3000000-0000-4000-8000-000000000001'"},
-	{"request_keys", "idempotency_key = 'older'"},
-	{"going_request_posts", "comment_id = 'd3000000-0000-4000-8000-000000000002'"},
-	{"going_requests", "id = 'd3000000-0000-4000-8000-000000000003'"},
+var namesDirectPost = []struct{ name, table, where string }{
+	{"the post", "comments", "id = '" + olderPost + "'"},
+	{"its broadcast", "broadcasts", "id = '" + olderBroadcast + "'"},
+	{"its event", "events", "type = 'comment.created' and payload ->> 'id' = '" + olderPost + "'"},
+	{"the event of its edit", "events", "type = 'comment.edited' and payload ->> 'id' = '" + olderPost + "'"},
+	{"its attempt", "comment_deliveries", "comment_id = '" + olderPost + "'"},
+	{"its intent", "delivery_intents", "post_id = '" + olderPost + "'"},
+	{"its older words", "post_body_history", "comment_id = '" + olderPost + "'"},
+	{"the answer kept for the broadcast", "request_keys", "idempotency_key = 'broadcast'"},
+	{"the answer kept for the post", "request_keys", "idempotency_key = 'post'"},
+	{"the request's post", "going_request_posts", "request_id = '" + olderRequest + "'"},
+	{"the request", "going_requests", "id = '" + olderRequest + "'"},
+	{"the request's event", "going_events", "request_id = '" + olderRequest + "'"},
 }
 
-// TestTheStepOfDirectPostsRepairsWhatLooksFinished: a broadcast, a kept answer and an event that were written while their
-// comment had no project look finished, and each walk of the key fill passes by them. The controls leave one step out.
-func TestTheStepOfDirectPostsRepairsWhatLooksFinished(t *testing.T) {
+// TestTheFillRepairsTheDirectPostsFromBefore: the stamps of the release before give a direct post no keys, and its
+// broadcast looks finished without the project of the agent. The fill had ended by then, or it had not begun. The controls
+// leave out one step of the direct posts and name the rows that keep their gap: the last step waits for the other two.
+func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 	t.Parallel()
-	for _, without := range []string{"", directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep} {
-		t.Run("without "+without, func(t *testing.T) {
-			t.Parallel()
-			database := openTestStore(t)
-			changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
-			changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
-			_, copied := olderDirectPosts(t, database)
-			recordMessagesCopied(t, database, true)
-			copyMovedPostWriters(t, database, 0, true)
-			fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return without != "" && fill.progress == without })
-			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
-				t.Fatal(err)
-			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from comments t where id = $1::uuid`, copied), `{"project_key":"DIRPRIV"}`)
-			lacks := map[string]string{directPostBroadcastsStep: "broadcasts", directPostRequestKeysStep: "request_keys"}[without]
-			for _, row := range namesDirectPost {
-				var targets []string
-				if err := database.Pool.QueryRow(t.Context(), "select target_project_keys from "+row.table+" where "+row.where).Scan(&targets); err != nil {
+	const before = 20261231090000
+	for _, state := range []struct {
+		name  string
+		ended bool
+		lacks map[string][]string
+	}{
+		{"after the fill had ended", true, map[string][]string{
+			directPostBroadcastsStep:  {"its event", "the event of its edit"},
+			directPostRequestKeysStep: {"the answer kept for the broadcast", "its event", "the event of its edit"},
+			directPostsStep:           {"its event", "the event of its edit"},
+		}},
+		{"before the fill had begun", false, map[string][]string{
+			directPostBroadcastsStep:  {"its broadcast", "the answer kept for the broadcast"},
+			directPostRequestKeysStep: {"the answer kept for the broadcast"},
+		}},
+	} {
+		for _, without := range []string{"no step", directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep} {
+			t.Run(state.name+"/without "+without, func(t *testing.T) {
+				t.Parallel()
+				database := openMigratedTestStore(t, before)
+				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
+				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
+				if state.ended {
+					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%'`, keyFillSteps())
+				}
+				writeOlderDirectPosts(t, database)
+				migrateAbove(t, database, before, latestVersion)
+				changeRow(t, database, unpauseKeyFill)
+				recordMessagesCopied(t, database, true)
+				copyMovedPostWriters(t, database, 0, true)
+				fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.progress == without })
+				if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
 					t.Fatal(err)
 				}
-				if held := slices.Contains(targets, directPrivate); held == (row.table == lacks) {
-					t.Errorf("%s has the targets %v, want the private project there %t", row.table, targets, row.table != lacks)
+				for _, row := range namesDirectPost {
+					var held bool
+					if err := database.Pool.QueryRow(t.Context(), `select coalesce(to_jsonb(t) ->> 'subject_project', to_jsonb(t) ->> 'project_key', '') = 'DIRPRIV' or coalesce(to_jsonb(t) -> 'target_project_keys', '[]') ? 'DIRPRIV'
+						from public.`+row.table+` t where `+row.where).Scan(&held); err != nil {
+						t.Fatalf("read %s: %v", row.name, err)
+					}
+					if lacks := slices.Contains(state.lacks[without], row.name); held == lacks {
+						t.Errorf("%s has the private project %t, want %t", row.name, held, !lacks)
+					}
 				}
-			}
-			want := `{"subject_project":"DIRPRIV","target_project_keys":[]}`
-			if without == directPostsStep {
-				want = `{"subject_project":null,"target_project_keys":["*"]}`
-			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from events t where payload ->> 'id' = $1`, copied), want)
-			if without != directPostsStep {
-				requireDirectPostsStep(t, database, "with every step but "+without, without == "")
-			}
-		})
+				if without != directPostsStep {
+					requireDirectPostsStep(t, database, "without "+without, without == "no step")
+				}
+				if without == "no step" {
+					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
+					if written := passAgain(t, database, rowSecurityKeyFills()); written != 0 {
+						t.Errorf("a second pass over every step writes %d rows, want none", written)
+					}
+				}
+			})
+		}
+	}
+}
+
+// passAgain runs the steps from their beginning and answers how many rows they write. The step that places sessions counts
+// those that it looks at. A step that writes a row whose keys are right finds it again in each walk and never ends, so the
+// steps have a minute.
+func passAgain(t *testing.T, database *Store, fills []keyFill) (written int64) {
+	t.Helper()
+	changeRow(t, database, `update key_fills set done_at = null, next_block = 0, stale = 0, filled = 0`)
+	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, fills); err != nil {
+		t.Fatalf("the pass does not end by itself: %v", err)
+	}
+	for _, fill := range fills {
+		if fill.places == "" {
+			written += readKeyFill(t, database, cmp.Or(fill.progress, fill.table)).filled
+		}
+	}
+	return written
+}
+
+// TestAPassLeavesACommentThatWaitsAsItStands: a comment on a file of a conversation has no keys while the file has none,
+// and the keys that the pass works out for it have the same form. In another form, a pass would write it without end. The
+// control stores such a form.
+func TestAPassLeavesACommentThatWaitsAsItStands(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `insert into agent_sessions (id, person) values ('waiting', 'bob')`)
+	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ('d6000000-0000-4000-8000-000000000001', 'waiting', 'notes', 'Notes', 'file', $1)`, carolWrites)
+	changeRow(t, database, `insert into comments (artifact_id, author, body) values ('d6000000-0000-4000-8000-000000000001', $1, 'Words.')`, carolWrites)
+	if waiting := countRowSecurityRows(t, database, "comments", RowSecurityClasses.unfilledRow("comments", "t")); waiting != 1 {
+		t.Fatalf("%d comments wait for their keys, want the one on the file, or the pass has nothing to leave", waiting)
+	}
+	comments := []keyFill{{table: "comments"}}
+	for _, pass := range []string{"first", "second"} {
+		if written := passAgain(t, database, comments); written != 0 {
+			t.Errorf("the %s pass writes %d rows, want none", pass, written)
+		}
+	}
+	storeWithoutKeys(t, database, `update comments set parties = '{}'`)
+	if written := passAgain(t, database, comments); written != 1 {
+		t.Errorf("control: a pass over a comment without parties, stored in another form, writes %d rows, want 1", written)
 	}
 }
 
@@ -295,8 +394,7 @@ func TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished(t *testing.
 			again := readNames(t, database.Pool, `select table_name from key_fills where done_at is null and started_at is not null order by table_name`)
 			var want []string
 			if posts {
-				want = slices.DeleteFunc(RowSecurityClasses.stepsBeforeDirectPosts(), func(step string) bool { return strings.HasPrefix(step, directPostsStep) })
-				slices.Sort(want)
+				want = RowSecurityClasses.stepsThatBeginAgain()
 			}
 			if !slices.Equal(again, want) {
 				t.Errorf("the steps %v begin again, want %v", again, want)
@@ -385,10 +483,9 @@ func TestTheFillFindsTheAuthorOfAnErrorInTheMessagesEvent(t *testing.T) {
 // TestTheMigrationOfDirectPostsBeginsEachStepThatNeedsIt: the file is written once, and the steps follow the registry.
 func TestTheMigrationOfDirectPostsBeginsEachStepThatNeedsIt(t *testing.T) {
 	t.Parallel()
-	sql := directPostMigration(t, "direct_posts_fill")
-	for _, step := range RowSecurityClasses.stepsBeforeDirectPosts() {
-		if !strings.HasPrefix(step, directPostsStep) && !strings.Contains(sql, QuoteLiteral(step)) {
-			t.Errorf("%s takes keys from a comment, and the migration does not begin its step again", step)
-		}
+	_, named, found := strings.Cut(directPostMigration(t, "direct_posts_fill"), "table_name in (")
+	named, _, closed := strings.Cut(named, ")")
+	if want := QuoteLiterals(RowSecurityClasses.stepsThatBeginAgain()); !found || !closed || named != want {
+		t.Errorf("the file begins the steps %s again, want %s", named, want)
 	}
 }

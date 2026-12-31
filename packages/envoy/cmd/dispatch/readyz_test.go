@@ -168,7 +168,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"version-counts-fill", "person-answers-fill", "workflow-step-order-fill",
+	for _, pass := range []string{"version-counts-fill", "person-answers-fill", "moved-post-writers-copy", "workflow-step-order-fill",
 		"workflow-task-attempt-keys-fill", "decisions-phase-1", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
