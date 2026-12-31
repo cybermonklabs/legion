@@ -1583,20 +1583,37 @@ func TestTheStoredPassKeepsVerifiedForkCreditWithAnUnknownProjectRepositoryID(t 
 		payload["merged"], payload["merged_at"], payload["merge_commit_sha"] = true, writerReadAt, p.sha()
 		mustEncode(t, w, payload)
 	})
+	control := p
+	control.number = 1604
+	r.storedPassRow(control, &control.headRepo, seed, &r.issue)
+	r.storedCredits("S1 control before the stored pass with an unknown project repository ID", control, r.issue, r.issue)
+
 	if err := r.refresh(p); err != nil {
 		t.Fatalf("refresh S1 while the project repository ID is unknown: %v", err)
 	}
 	r.storedCredits("S1 after refresh with an unknown project repository ID", p, "", "")
+	var rule int
+	if err := r.pool.QueryRow(r.ctx, `select attribution_rule from pull_request_heads where repo = $1 and number = $2`, p.repo, p.number).Scan(&rule); err != nil {
+		t.Fatalf("read the rule of %s: %v", p.key(), err)
+	}
+	if rule != AttributionRuleVersion {
+		t.Errorf("S1 after refresh with an unknown project repository ID: rule %d, want %d (main's verdict, no wait for the id)", rule, AttributionRuleVersion)
+	}
 
 	r.storedPass()
 	r.storedCredits("S1 after the stored pass with an unknown project repository ID", p, "", "")
-
-	control := p
-	control.number = 1604
-	r.storedPassRow(control, &control.headRepo, seed, &r.issue)
-	r.storedCredits("S1 control before recording a different project repository ID", control, r.issue, r.issue)
+	r.storedCredits("S1 control after the stored pass alone with an unknown project repository ID", control, r.issue, r.issue)
 
 	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, writerOtherID)
+	due, err := ListStalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch)
+	if err != nil {
+		t.Fatalf("list heads after recording a project repository ID: %v", err)
+	}
+	for _, head := range due {
+		if head.Repo == p.repo && head.Number == p.number {
+			t.Errorf("S1: recording a project repository ID offered %s to a read, want none: it waited for no id", p.key())
+		}
+	}
 	if err := r.refresh(p); err != nil {
 		t.Fatalf("refresh S1 after recording a different project repository ID: %v", err)
 	}
