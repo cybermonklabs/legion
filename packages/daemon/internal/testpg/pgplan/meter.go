@@ -387,6 +387,8 @@ func withLiterals(sql string, literals []string) string {
 	})
 }
 
+const plannedAgainRuns = 3
+
 func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string, args []any, form Form, settings map[string]string) (measured Measurement, err error) {
 	measured.Form = form
 	m.mu.Lock()
@@ -508,63 +510,90 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 	if m.afterCacheFilled != nil {
 		m.afterCacheFilled(ctx, q)
 	}
-	first, err := sample(ctx, q, m.relation)
-	if err != nil {
-		return measured, err
+	// A run that PostgreSQL planned again is measured again, after a rollback to this savepoint, so that a write's next
+	// run finds the rows that its first run found.
+	if _, err := q.Exec(ctx, "savepoint pgplan_run", simple); err != nil {
+		return measured, fmt.Errorf("savepoint pgplan_run: %w", err)
 	}
-	if m.betweenSamples != nil {
-		m.betweenSamples(ctx)
-	}
-	var raw []byte
-	if err := asMeasured(func() error {
-		if err := q.QueryRow(ctx, "explain (analyze, buffers, format json) "+execute, simple).Scan(&raw); err != nil {
-			return fmt.Errorf("explain analyze: %w", err)
+	var plannedAgain []string
+	for run := 1; ; run++ {
+		first, err := sample(ctx, q, m.relation)
+		if err != nil {
+			return measured, err
 		}
-		return nil
-	}); err != nil {
-		return measured, err
-	}
-	second, err := sample(ctx, q, m.relation)
-	if err != nil {
-		return measured, err
-	}
-	var top []struct {
-		Plan          json.RawMessage `json:"Plan"`
-		ExecutionTime float64         `json:"Execution Time"`
-	}
-	if err := json.Unmarshal(raw, &top); err != nil || len(top) != 1 {
-		return measured, fmt.Errorf("decode the analyzed plan (%v):\n%s", err, raw)
-	}
-	measured.Plan, measured.ExecutionTime = top[0].Plan, top[0].ExecutionTime
-	nodes, err := nodesOf(measured.Plan)
-	if err != nil {
-		return measured, err
-	}
-	var workers float64
-	for _, node := range nodes {
-		if node.Type == "Gather" || node.Type == "Gather Merge" {
-			workers += node.WorkersLaunched
+		if m.betweenSamples != nil {
+			m.betweenSamples(ctx)
+		}
+		var raw []byte
+		if err := asMeasured(func() error {
+			if err := q.QueryRow(ctx, "explain (analyze, buffers, format json) "+execute, simple).Scan(&raw); err != nil {
+				return fmt.Errorf("explain analyze: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return measured, err
+		}
+		second, err := sample(ctx, q, m.relation)
+		if err != nil {
+			return measured, err
+		}
+		var top []struct {
+			Plan     json.RawMessage `json:"Plan"`
+			Planning struct {
+				SharedHitBlocks  int64 `json:"Shared Hit Blocks"`
+				SharedReadBlocks int64 `json:"Shared Read Blocks"`
+			} `json:"Planning"`
+			ExecutionTime float64 `json:"Execution Time"`
+		}
+		if err := json.Unmarshal(raw, &top); err != nil || len(top) != 1 {
+			return measured, fmt.Errorf("decode the analyzed plan (%v):\n%s", err, raw)
+		}
+		measured.Plan, measured.ExecutionTime = top[0].Plan, top[0].ExecutionTime
+		nodes, err := nodesOf(measured.Plan)
+		if err != nil {
+			return measured, err
+		}
+		var workers float64
+		for _, node := range nodes {
+			if node.Type == "Gather" || node.Type == "Gather Merge" {
+				workers += node.WorkersLaunched
+			}
+		}
+		measured.Workers = int64(workers)
+		rows, fetched, searches := second.returned-first.returned, second.fetched-first.fetched, second.searches-first.searches
+		if measured.Workers > 0 {
+			if !measured.Isolated {
+				return measured, fmt.Errorf("the execution launched %d workers while other backends were connected (%s), so its counts cannot be told from theirs",
+					measured.Workers, strings.Join(others, ", "))
+			}
+			rows += second.sharedReturned - first.sharedReturned
+			fetched += second.sharedFetched - first.sharedFetched
+			searches += second.sharedSearches - first.sharedSearches
+		}
+		indexes, err := indexesOf(ctx, q, m.relation)
+		if err != nil {
+			return measured, fmt.Errorf("read the indexes of %s: %w", m.relation, err)
+		}
+		planned := indexSearchesOf(nodes, m.relation, indexes)
+		if searches == planned {
+			measured.RowsRead, measured.HeapRowsFetched = rows, fetched
+			return measured, nil
+		}
+		planning := top[0].Planning.SharedHitBlocks + top[0].Planning.SharedReadBlocks
+		if planning == 0 {
+			return measured, fmt.Errorf("the run searched the indexes of %s %d times and its plan reports %d, though PostgreSQL did not plan it again in the run (its planning read no block), so its counts and its plan disagree",
+				m.relation, searches, planned)
+		}
+		plannedAgain = append(plannedAgain, fmt.Sprintf("run %d searched them %d times, its plan reports %d, and its planning read %d blocks",
+			run, searches, planned, planning))
+		if run == plannedAgainRuns {
+			return measured, fmt.Errorf("PostgreSQL planned it again with a search of the indexes of %s in each of %d runs, so no run's counts are its execution's alone: %s",
+				m.relation, run, strings.Join(plannedAgain, "; "))
+		}
+		m.t.Logf("pgplan: PostgreSQL planned the %s plan of\n%s\nagain in its measured run %d, which searched the indexes of %s %d times while its plan reports %d and its planning read %d blocks; the run is measured again on the plan that PostgreSQL cached",
+			form, sql, run, m.relation, searches, planned, planning)
+		if _, err := q.Exec(ctx, "rollback to savepoint pgplan_run", simple); err != nil {
+			return measured, fmt.Errorf("rollback to savepoint pgplan_run: %w", err)
 		}
 	}
-	measured.Workers = int64(workers)
-	rows, fetched, searches := second.returned-first.returned, second.fetched-first.fetched, second.searches-first.searches
-	if measured.Workers > 0 {
-		if !measured.Isolated {
-			return measured, fmt.Errorf("the execution launched %d workers while other backends were connected (%s), so its counts cannot be told from theirs",
-				measured.Workers, strings.Join(others, ", "))
-		}
-		rows += second.sharedReturned - first.sharedReturned
-		fetched += second.sharedFetched - first.sharedFetched
-		searches += second.sharedSearches - first.sharedSearches
-	}
-	indexes, err := indexesOf(ctx, q, m.relation)
-	if err != nil {
-		return measured, fmt.Errorf("read the indexes of %s: %w", m.relation, err)
-	}
-	if planned := indexSearchesOf(nodes, m.relation, indexes); searches != planned {
-		return measured, fmt.Errorf("the run searched the indexes of %s %d times and its plan reports %d: PostgreSQL planned it again with a read of %s, so its counts are not its execution's alone",
-			m.relation, searches, planned, m.relation)
-	}
-	measured.RowsRead, measured.HeapRowsFetched = rows, fetched
-	return measured, nil
 }
