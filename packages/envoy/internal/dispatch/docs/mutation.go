@@ -402,24 +402,37 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 			return nil, err
 		}
 	}
-	checks := checkBlockNodes(written.tree)
-	introduced := introducedCIChecks(checks, prior)
-	if err := refuseCICheckText(introduced); err != nil {
-		return nil, err
-	}
-	if err := refuseCheckBranches(checks, prior); err != nil {
-		return nil, err
-	}
-	if err := refuseBlockPointers(ctx, tx, artifactID, written.tree, prior, written.offsets); err != nil {
-		return nil, err
-	}
-	if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
-		return nil, err
-	}
-	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, written.tree, prior); err != nil {
+	if err := refuseWrittenBlocks(ctx, tx, artifactID, written.tree, prior, written.offsets); err != nil {
 		return nil, err
 	}
 	return excused, nil
+}
+
+// refuseWrittenBlocks holds the blocks that a write introduces to each rule for them. An owed index is answered
+// after every other refusal, since that answer asks for the same write again.
+func refuseWrittenBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
+	checks := checkBlockNodes(tree)
+	introduced := introducedCIChecks(checks, prior)
+	if err := refuseCICheckText(introduced); err != nil {
+		return err
+	}
+	if err := refuseCheckBranches(checks, prior); err != nil {
+		return err
+	}
+	owed, err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets)
+	if err != nil {
+		return err
+	}
+	if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
+		return err
+	}
+	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
+		return err
+	}
+	if owed != nil {
+		return owed
+	}
+	return nil
 }
 
 func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*crdt.Doc, error), err error) error {
@@ -670,9 +683,9 @@ func (e *BlockIndexOwedError) Error() string {
 	return fmt.Sprintf("the server cannot check %s: version %d of %s is not in the block index", e.Block, e.Version, e.Document)
 }
 
-// refuseBlockPointers answers a BlockIndexOwedError last: it asks for the same write again, which a tie
-// to another issue would fail again.
-func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
+// refuseBlockPointers refuses each pointer that no index can make valid. owed is a pointer that an owed index can
+// still make valid.
+func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) (owed *BlockIndexOwedError, err error) {
 	refused := pmdoc.CheckBlockPointers(tree, prior, func(pointers []pmdoc.BlockPointer) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
 		if err != nil {
@@ -699,9 +712,8 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		}
 		return writing, again, nil
 	})
-	var owed *BlockIndexOwedError
 	if refused != nil && !errors.As(refused, &owed) {
-		return refused
+		return nil, refused
 	}
 	if err := pmdoc.CheckIssueTies(tree, prior, func() (string, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
@@ -710,9 +722,9 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		}
 		return address.IssueKey, nil
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	return refused
+	return owed, nil
 }
 
 // markOwedTargets marks each target that found does not admit and that an owed index can still give
@@ -862,13 +874,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		if err != nil {
 			return seedWrite{}, err
 		}
-		if err := refuseBlockPointers(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
-			return seedWrite{}, err
-		}
-		if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(checkBlockNodes(seeded.tree), nil)); err != nil {
-			return seedWrite{}, err
-		}
-		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
+		if err := refuseWrittenBlocks(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
 			return seedWrite{}, err
 		}
 		update, err := encodeDocumentTree(seeded.tree)
