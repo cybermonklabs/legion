@@ -27,6 +27,11 @@ var (
 	ErrLiveWritePauseNotArmed = errors.New("no live write pause is armed for this document and point")
 )
 
+// WithVersionedSeedForTest marks a fixture seed whose caller writes its first version.
+func WithVersionedSeedForTest(ctx context.Context) context.Context {
+	return withVersionedSeed(ctx)
+}
+
 type LiveWritePausePoint string
 
 const (

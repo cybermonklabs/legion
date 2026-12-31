@@ -81,12 +81,15 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []t
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
 func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
+	newTour := func(t *testing.T) *testserver.RouteTour {
+		return witnessed(t, testserver.NewRouteTourServingWithGenericPlans(t, apptest.RegisterModules, nil))
+	}
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
 		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
 		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
-			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
+			tour := witnessed(t, testserver.NewRouteTourServingWithGenericPlans(t, apptest.RegisterModules, gates)).Walking(table)
 			contract := testserver.NewTourContract(t)
 			for _, step := range steps {
 				t.Run(step.NameMethod(), func(t *testing.T) {
@@ -110,7 +113,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
 		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
-			tour := witnessedTour(t).Walking(table)
+			tour := newTour(t).Walking(table)
 			testserver.EnsureRelayBeside(t, tour.Database)
 			for _, step := range steps {
 				t.Run(step.NameMethod(), func(t *testing.T) {
@@ -130,7 +133,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 						if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
 							t.Fatalf("stamp the personal tokens' last use: %v", err)
 						}
-						before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
+						before, proofsBefore, ownersBefore = apitest.DatabaseBinaryFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
 						sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
 					}
 					response := tour.Serve(sending)
@@ -142,7 +145,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					if write {
 						testserver.AwaitBackgroundWrites(t, tour.Served)
 						testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-						after := apitest.DatabaseFingerprint(t, tour.Database)
+						after := apitest.DatabaseBinaryFingerprint(t, tour.Database)
 						apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessionsBefore, apitest.AgentSessionRows(t, tour.Database))
 						for _, problem := range apitest.RefusedWriteProblems(before, after,
 							proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
@@ -157,7 +160,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := newTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
@@ -177,7 +180,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				if step.RefusesUndeclared {
 					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
 					testserver.AwaitBackgroundWrites(t, tour.Served)
-					before := apitest.DatabaseFingerprint(t, tour.Database)
+					before := apitest.DatabaseBinaryFingerprint(t, tour.Database)
 					response := tour.Send(t, route, request, "")
 					if code, text := testserver.RefusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
 						!strings.Contains(text, "zz_undeclared") {
@@ -185,7 +188,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 							response.Code, response.Body.String(), want.Status(), want.Name())
 					}
 					testserver.AwaitBackgroundWrites(t, tour.Served)
-					apitest.AssertUnchanged(t, step.NameMethod()+" with an undeclared member", before, apitest.DatabaseFingerprint(t, tour.Database))
+					apitest.AssertUnchanged(t, step.NameMethod()+" with an undeclared member", before, apitest.DatabaseBinaryFingerprint(t, tour.Database))
 					return
 				}
 				if response := tour.Send(t, route, request, ""); response.Code != step.Status {
@@ -198,7 +201,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := newTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			for _, missing := range step.Missing {
@@ -238,7 +241,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t)
+		tour := newTour(t)
 		sent := map[string]bool{}
 		for _, step := range testserver.TourSteps() {
 			for _, missing := range step.Missing {
@@ -275,7 +278,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := newTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
@@ -296,7 +299,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := newTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
@@ -339,7 +342,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := newTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		held := 0
 		for _, step := range steps {
