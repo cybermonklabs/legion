@@ -437,11 +437,23 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		requireKeyKeeps(t, "the other session's repeat", login, key)
 	})
 
-	t.Run("two simultaneous repeats of a refusal that an earlier build kept", func(t *testing.T) {
+	t.Run("two simultaneous repeats of a write whose refusal an earlier build kept", func(t *testing.T) {
 		const key = "repeat-earlier-twice"
 		login := jobKeyLogin(t, "repeat-earlier-twice-login")
 		finding := refuseFinding(t, "Every reader of the project would see this, twice over.")
-		holdFinding(t, login, key, finding, &badRequest, nil)
+		path, body := under+"/lenses", map[string]any{"on": spec, "kind": "botec"}
+		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
+			Login: login, Key: key, Pattern: "/api/v1/issues/{key}/lenses", Status: &badRequest,
+			Request: apitest.JsonRequest(t, http.MethodPost, path, body, map[string]string{"key": own.Issue}),
+		})
+		apitest.SeedExec(t, rig.Database, "the refusal an earlier build kept under the key", `
+			update request_keys set response = $3 where login = $1 and idempotency_key = $2
+		`, login, key, finding.refused.Body.Bytes())
+		before := reasoningRows(t)
+		fresh := other(t, http.MethodPost, path, "", body)
+		apitest.RequireTaken(t, "the other session's fresh lens", fresh, http.StatusCreated)
+		freshLens := apitest.DecodeBody[issues.LensInvokedForTest](t, fresh)
+		oneWrite := reasoningRows(t) - before
 		holder, err := rig.Database.Pool.Begin(context.Background())
 		if err != nil {
 			t.Fatalf("begin the transaction that holds the key: %v", err)
@@ -453,9 +465,10 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 			t.Fatalf("hold the key's row: %v", err)
 		}
 		requests := []*http.Request{
-			otherSends(t, http.MethodPost, finding.path, key, finding.body),
-			otherSends(t, http.MethodPost, finding.path, key, finding.body),
+			otherSends(t, http.MethodPost, path, key, body),
+			otherSends(t, http.MethodPost, path, key, body),
 		}
+		before = reasoningRows(t)
 		answers := make(chan *httptest.ResponseRecorder, len(requests))
 		for _, request := range requests {
 			go func() { answers <- rig.Serve(request) }()
@@ -464,12 +477,36 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		if err := holder.Rollback(context.Background()); err != nil {
 			t.Fatalf("let the repeats read the key: %v", err)
 		}
+		var ran, second *httptest.ResponseRecorder
 		for range requests {
 			repeat := <-answers
-			if apitest.Replayed(repeat) {
-				t.Fatalf("one of two simultaneous repeats is replayed: status=%d body=%s", repeat.Code, repeat.Body.String())
-			}
+			requireNamesKey(t, "one of two simultaneous repeats", repeat, key)
 			requireNamesNoFinding(t, "one of two simultaneous repeats", finding, repeat)
+			if repeat.Code == http.StatusCreated && !apitest.Replayed(repeat) && ran == nil {
+				ran = repeat
+			} else {
+				second = repeat
+			}
+		}
+		if ran == nil {
+			t.Fatalf("neither of two simultaneous repeats ran as a fresh request does (%d): %d %s", fresh.Code, second.Code, second.Body.String())
+		}
+		if lens := apitest.DecodeBody[issues.LensInvokedForTest](t, ran); lens.On != freshLens.On || lens.Kind != freshLens.Kind || lens.Address == freshLens.Address {
+			t.Fatalf("the repeat that ran answers %s, want a new lens as the fresh request's %s", ran.Body.String(), fresh.Body.String())
+		}
+		code, _ := testserver.RefusalOf(t, second)
+		switch {
+		case second.Code == http.StatusCreated && apitest.Replayed(second):
+			if kept, want := lensAddress(t, second), lensAddress(t, ran); kept != want {
+				t.Fatalf("the other repeat replays %s, want the lens the first wrote, %s", kept, want)
+			}
+		case second.Code == http.StatusConflict && code == contracts.IdempotencyKeyInFlight:
+		default:
+			t.Fatalf("the other of two simultaneous repeats: status=%d replayed=%t body=%s, want the first's 201 replayed or 409 %s",
+				second.Code, apitest.Replayed(second), second.Body.String(), contracts.IdempotencyKeyInFlight)
+		}
+		if written := reasoningRows(t) - before; written != oneWrite {
+			t.Fatalf("two simultaneous repeats wrote %d rows of reasoning nodes and tuples, want the %d of one write", written, oneWrite)
 		}
 	})
 
