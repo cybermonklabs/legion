@@ -1,0 +1,318 @@
+package launcher
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// A spaceRig is a launcher that runs its role as in a microVM: in a user namespace, which is all that
+// leads to the processes of the role. The program itself stands in for role-init.
+type spaceRig struct {
+	m   *manager
+	log *lockedBuffer
+}
+
+// newSpaceRig returns nil once the test has run in a process of its own (inAnAdopter), which gets the
+// orphans of the role as the launcher does.
+func newSpaceRig(t *testing.T) *spaceRig {
+	t.Helper()
+	requireRoleNamespaces(t)
+	requireNamespaceParents(t)
+	if !inAnAdopter(t) {
+		return nil
+	}
+	log := &lockedBuffer{}
+	m := &manager{role: "tester", namespaced: true, private: t.TempDir(), guard: &pidGuard{},
+		log: &roleLog{stdout: log, stderr: log}, requests: map[string]request{},
+		cfg: Config{RolesDir: t.TempDir(), MicroVM: true, StopGrace: time.Second,
+			roleInitLaunch: func(cfg RoleInitConfig) ([]string, []string, error) { return cfg.Argv, nil, nil }}}
+	_, m.stderr = m.log.writers("tester")
+	return &spaceRig{m: m, log: log}
+}
+
+func (r *spaceRig) start(generation uint64, argv ...string) shimwire.LauncherStartResult {
+	return r.m.start(context.Background(), shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
+		TaskScope: true, Argv: argv}, startMark{received: time.Now()})
+}
+
+func (r *spaceRig) stop(generation uint64) shimwire.LauncherStopResult {
+	return r.m.stop(shimwire.LauncherStop{ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation, GraceMs: 200, ProveScope: true})
+}
+
+// leaves is a program that starts a process in the background, says its number in file and goes on.
+func leaves(file string) []string {
+	return []string{"/bin/sh", "-c", `sleep 600 </dev/null >/dev/null 2>&1 3>&- &
+echo $! > "$1.new"; mv "$1.new" "$1"; exec sleep 600`, "sh", file}
+}
+
+// left waits for the process that leaves started.
+func left(t *testing.T, file string) pidfdWatch {
+	t.Helper()
+	if !awaitPath(file, nil, time.Now().Add(waitBound(t))) {
+		t.Fatal("the program started no process, so this test shows nothing")
+	}
+	said, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(said)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch, err := watchProcesses(map[string]int{"left": pid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(watch.close)
+	return watch
+}
+
+// passes is a program that leaves a job in which each process starts the next one and exits. It makes a
+// file with the ending .on once it runs, and goes on for as long as the other file is there. A process
+// lives for some milliseconds.
+func passes(file string) []string {
+	return []string{"/bin/sh", "-c", `goes=$1; export goes
+/bin/sh -c ': > "$goes.on"; f() { i=0; while [ $i -lt 1000 ]; do i=$((i+1)); done; [ -e "$goes" ] && f & }; f' </dev/null >/dev/null 2>&1 3>&-
+exec sleep 600`, "sh", file}
+}
+
+// TestAJobThatPassesFromProcessToProcessDoesNotOutliveTheWordThatItEnded has a look at the list of
+// processes find the one it reads gone, and the next one was not there yet when the list was made.
+func TestAJobThatPassesFromProcessToProcessDoesNotOutliveTheWordThatItEnded(t *testing.T) {
+	r := newSpaceRig(t)
+	if r == nil {
+		return
+	}
+	died := make(chan os.Signal, 1)
+	signal.Notify(died, syscall.SIGCHLD)
+	defer signal.Stop(died)
+	go reapOrphans(t.Context(), died, []*manager{r.m}, r.m.guard)
+	goes := filepath.Join(t.TempDir(), "goes")
+	anyLeft := func() bool {
+		listed, err := roleDescendants(os.Getpid())
+		return err != nil || slices.ContainsFunc(listed, func(process descendant) bool { return process.live })
+	}
+	runs := func() error {
+		if !awaitPath(goes+".on", nil, time.Now().Add(waitBound(t))) {
+			return errors.New("the job does not run, so this round shows nothing")
+		}
+		time.Sleep(40 * time.Millisecond)
+		return os.Remove(goes + ".on")
+	}
+	const rounds = 20
+	generation := uint64(0)
+	for whose, start := range map[string]func() error{
+		"the agent": func() error {
+			if started := r.start(generation, passes(goes)...); !started.OK {
+				return errors.New(started.Error)
+			}
+			return runs()
+		},
+		"a command of the run": func() error {
+			if started := r.start(generation, "/bin/sleep", "600"); !started.OK {
+				return errors.New(started.Error)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			ran := make(chan error, 1)
+			go func() {
+				defer cancel()
+				ran <- runs()
+			}()
+			if err := r.m.Run(ctx, roleCommand{Generation: generation, Argv: passes(goes)}); err == nil {
+				return errors.New("the command ended by itself")
+			}
+			return <-ran
+		},
+	} {
+		outlived := 0
+		for range rounds {
+			generation++
+			if err := os.WriteFile(goes, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := start(); err != nil {
+				t.Fatalf("%v; the log:\n%s", err, r.log.String())
+			}
+			// The daemon gives a stop again until it has the proof, as here.
+			if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return r.stop(generation).ScopeEnded }) {
+				t.Fatalf("the stop never got the proof; the log:\n%s", r.log.String())
+			}
+			if testwait.Holds(200*time.Millisecond, time.Millisecond, anyLeft) {
+				outlived++
+			}
+			if err := os.Remove(goes); err != nil {
+				t.Fatal(err)
+			}
+			if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return !anyLeft() }) {
+				t.Fatal("the job does not end by itself")
+			}
+		}
+		t.Logf("a job of %s: %d rounds, it outlived %d", whose, rounds, outlived)
+		if outlived > 0 {
+			t.Errorf("a job of %s went on in %d of %d rounds after the word that nothing is left", whose, outlived, rounds)
+		}
+	}
+}
+
+// TestAFailedLookLosesNothingThatACommandLeft ends a command when the launcher can open no file, so it
+// can list no process. Once it can again, the stop of the run still has to end what the command left.
+func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
+	r := newSpaceRig(t)
+	if r == nil {
+		return
+	}
+	if started := r.start(1, "/bin/sleep", "600"); !started.OK {
+		t.Fatalf("start = %+v; the log:\n%s", started, r.log.String())
+	}
+	agent, err := watchProcesses(map[string]int{"agent": r.m.child.pid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.close()
+	file := filepath.Join(t.TempDir(), "left")
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- r.m.Run(ctx, roleCommand{Generation: 1, Argv: leaves(file)}) }()
+	job := left(t, file)
+	var files syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	err = testwait.Receive(t, "the end of the command", ended)
+	alive, agentAlive := job.alive(), agent.alive()
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
+		t.Fatal(err)
+	}
+	if err == nil || alive != "yes" {
+		t.Fatalf("the command ended with %v and what it left is alive: %s, want an error and yes: the case needs both", err, alive)
+	}
+	if agentAlive != "yes" {
+		t.Errorf("the agent is alive after the end of the command: %s, want yes", agentAlive)
+	}
+	stopped := r.stop(1)
+	if gone := job.gone(); !stopped.OK || !stopped.ScopeEnded || gone != "yes" {
+		t.Errorf("the stop of the run was answered %+v, and what its command left is gone: %s, want the proof and yes", stopped, gone)
+	}
+}
+
+// TestACommandThatRoleInitEndedHoldsNothingWhenTheLookFails has a command whose role-init says with its
+// exit that nothing of it is left. A launcher that cannot look keeps no hold on it: with one, a lasting
+// fault in the look would let no stop be proven and no next start in.
+func TestACommandThatRoleInitEndedHoldsNothingWhenTheLookFails(t *testing.T) {
+	r := newSpaceRig(t)
+	if r == nil {
+		return
+	}
+	if started := r.start(1, "/bin/sleep", "600"); !started.OK {
+		t.Fatalf("start = %+v; the log:\n%s", started, r.log.String())
+	}
+	goes := filepath.Join(t.TempDir(), "goes")
+	ended := make(chan error, 1)
+	go func() {
+		ended <- r.m.Run(t.Context(), roleCommand{Generation: 1, Argv: []string{"/bin/sh", "-c",
+			`: > "$1"; while [ -e "$1" ]; do sleep 0.01; done; echo 0 >&3`, "sh", goes}})
+	}()
+	if !awaitPath(goes, nil, time.Now().Add(waitBound(t))) {
+		t.Fatal("the command does not run, so this test shows nothing")
+	}
+	var files syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}); err != nil {
+		t.Fatal(err)
+	}
+	removed := os.Remove(goes)
+	err := testwait.Receive(t, "the end of the command", ended)
+	_, blind := procPIDs("/proc")
+	r.m.mu.Lock()
+	held := len(r.m.spaces)
+	r.m.mu.Unlock()
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
+		t.Fatal(err)
+	}
+	if removed != nil || blind == nil {
+		t.Fatalf("the command was told to end: %v, and the launcher cannot look: %v, want nil and an error: the case needs both", removed, blind)
+	}
+	if err != nil || held != 1 {
+		t.Errorf("the command ended with %v, and the launcher holds %d namespaces, want no error and that of the agent alone", err, held)
+	}
+	if stopped := r.stop(1); !stopped.ScopeEnded {
+		t.Errorf("the stop of the run was answered %+v, want the proof", stopped)
+	}
+}
+
+// TestACommandWhoseNamespaceIsNotHeldIsNotForgotten has a command of the run in whose namespace the
+// launcher gets no hold until later.
+func TestACommandWhoseNamespaceIsNotHeldIsNotForgotten(t *testing.T) {
+	r := newSpaceRig(t)
+	if r == nil {
+		return
+	}
+	file := filepath.Join(t.TempDir(), "left")
+	var job pidfdWatch
+	open := holdRoleNamespace
+	defer func() { holdRoleNamespace = open }()
+	var refuse atomic.Bool
+	refuse.Store(true)
+	holdRoleNamespace = func(roleInit int) (*os.File, error) {
+		if !refuse.Load() {
+			return open(roleInit)
+		}
+		if job == nil {
+			job = left(t, file)
+		}
+		return nil, syscall.EMFILE
+	}
+	if err := r.m.beginScope(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.Run(t.Context(), roleCommand{Generation: 1, Argv: leaves(file)}); !errors.Is(err, syscall.EMFILE) {
+		t.Errorf("the command ended with %v, want that its namespace was not held", err)
+	}
+	stopped, next := r.stop(1), r.start(2, "/bin/sleep", "600")
+	if alive := job.alive(); alive == "yes" && (stopped.OK || next.OK) {
+		t.Errorf("what the command left still runs, and the stop was answered %+v and the next start %+v, want both refused", stopped, next)
+	}
+	refuse.Store(false)
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return r.stop(1).ScopeEnded }) {
+		t.Errorf("the same stop, given again, never got the proof; the log:\n%s", r.log.String())
+	}
+	if gone := job.gone(); gone != "yes" {
+		t.Errorf("what the command left is gone: %s, want yes", gone)
+	}
+}
+
+// TestTheEndOfAStartThatRanNoProgramIsProven has a start that fails before there is a program, and so
+// before there is an exit that could name its generation.
+func TestTheEndOfAStartThatRanNoProgramIsProven(t *testing.T) {
+	r := newSpaceRig(t)
+	if r == nil {
+		return
+	}
+	r.m.cfg.roleInitLaunch = func(RoleInitConfig) ([]string, []string, error) { return nil, nil, exec.ErrNotFound }
+	if started := r.start(1, "/bin/sleep", "600"); started.OK {
+		t.Fatalf("start = %+v, want it refused", started)
+	}
+	if stopped := r.stop(1); !stopped.OK || !stopped.ScopeEnded {
+		t.Errorf("the stop was answered %+v, want the proof that nothing of the run is left", stopped)
+	}
+}

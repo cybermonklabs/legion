@@ -54,18 +54,24 @@ func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
 	ctx := testwait.Context(t)
+	twoHoursAgo := time.Now().Add(-2 * time.Hour).UTC()
 	for _, c := range []struct {
 		name, suffix string
 		setting      map[string]any
+		startTime    *time.Time
 		changed      bool
 	}{
 		{name: "as the listener creates it", suffix: "AS"},
 		{name: "control: stored with max deliver 5", suffix: "CONTROL", setting: map[string]any{"max_deliver": 5}, changed: true},
+		{name: "started by time, with max deliver 5", suffix: "TIME", setting: map[string]any{"max_deliver": 5}, startTime: &twoHoursAgo, changed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			candidate := r.durable + "-" + c.suffix
 			made := listenerDurableConfig(r.client, candidate)
 			made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
+			if c.startTime != nil {
+				made.DeliverPolicy, made.OptStartSeq, made.OptStartTime = natsgo.DeliverByStartTimePolicy, 0, c.startTime
+			}
 			createRawConsumer(t, r.conn, made, c.setting)
 			info, err := r.client.JS().ConsumerInfo(bus.Stream, candidate, natsgo.Context(ctx))
 			if err != nil {
@@ -79,8 +85,12 @@ func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 				t.Fatalf("the correction of %s as the server stored it = changed %t, read as another build's %t, want %t:\nstored    %+v\ncorrected %+v",
 					candidate, changed, anotherBuildsDurable(info), c.changed, info.Config, corrected.Config)
 			}
-			if corrected.Config.MaxDeliver != durableMaxDeliver {
-				t.Fatalf("the corrected durable has max deliver %d, want the listener's %d", corrected.Config.MaxDeliver, durableMaxDeliver)
+			if corrected.Config.MaxDeliver != -1 {
+				t.Fatalf("the corrected durable has max deliver %d, want -1, no limit", corrected.Config.MaxDeliver)
+			}
+			if at := corrected.Config.OptStartTime; corrected.Config.DeliverPolicy != made.DeliverPolicy || corrected.Config.OptStartSeq != made.OptStartSeq ||
+				(at == nil) != (c.startTime == nil) || at != nil && !at.Equal(*c.startTime) {
+				t.Fatalf("the corrected durable starts at %+v, want the start it was made with, %+v", corrected.Config, made)
 			}
 		})
 	}
@@ -132,8 +142,8 @@ func TestTheHoldersCorrectionKeepsAPauseOnTheFixedDurable(t *testing.T) {
 		t.Fatalf("read %s after its correction: %s, %v", current, reply.Data, err)
 	}
 	after := read.Config
-	if after.MaxDeliver != durableMaxDeliver {
-		t.Fatalf("control: %s's max deliver after the correction = %d, want %d: the correction sent no update", current, after.MaxDeliver, durableMaxDeliver)
+	if after.MaxDeliver != -1 {
+		t.Fatalf("control: %s's max deliver after the correction = %d, want -1: the correction sent no update", current, after.MaxDeliver)
 	}
 	if after.PauseUntil == nil || !after.PauseUntil.Equal(pauseUntil) {
 		t.Fatalf("%s's pause after the correction = %v, want %v: the correction unpaused it", current, after.PauseUntil, pauseUntil)

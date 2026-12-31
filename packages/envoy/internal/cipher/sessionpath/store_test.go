@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -197,6 +198,7 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 	type program struct {
 		runs  []Path
 		actor bool
+		away  bool
 	}
 	programs := map[string]program{
 		"released":        {},
@@ -204,6 +206,8 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 		"both":            {runs: both},
 		"an-unknown-word": {runs: []Path{"example-later", Native}},
 		"actor":           {actor: true},
+		"away":            {runs: both, away: true},
+		"actor-away":      {actor: true, away: true},
 	}
 	settings := map[string]Rules{
 		"unset":                {},
@@ -220,6 +224,9 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 		"offered-new-unset/actor":            true,
 		"offered-new-legacy/actor":           true,
 		"offered-new-native/actor":           true,
+		"offered-new-unset/actor-away":       true,
+		"offered-new-legacy/actor-away":      true,
+		"offered-new-native/actor-away":      true,
 	}
 	for setting, rules := range settings {
 		t.Run(setting, func(t *testing.T) {
@@ -233,7 +240,7 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 					if name == "released" {
 						wantTold = Told{}
 					}
-					request := TokenRequest{Session: row, Holder: owner, Programs: p.runs, Actor: p.actor}
+					request := TokenRequest{Session: row, Holder: owner, Programs: p.runs, Actor: p.actor, AwayFromHub: p.away}
 					told := tell(t, s, rules, request)
 					if told != wantTold {
 						t.Fatalf("Tell = %+v, want %+v", told, wantTold)
@@ -396,8 +403,12 @@ func TestAPathThatCannotBeToldRefusesUntilItCanBeRead(t *testing.T) {
 			} else if err == nil {
 				t.Fatalf("Read = %+v, want an error", state)
 			}
-			if changed, refused, err := s.Change(t.Context(), offered, change("example-program", 1, Legacy, Native)); err == nil {
-				t.Fatalf("Change = %+v, refused %+v; want an error", changed, refused)
+			there := change("example-program", 1, Legacy, Native)
+			there.After = logindb.NewID()
+			for _, r := range []ChangeRequest{there, forANewLink("example-program", Legacy, there.After)} {
+				if changed, refused, err := s.Change(t.Context(), offered, r); err == nil {
+					t.Fatalf("Change(%+v) = %+v, refused %+v; want an error", r, changed, refused)
+				}
 			}
 			exec(t, s, row.mend)
 			told := tell(t, s, rules, request)
@@ -527,14 +538,14 @@ func TestAnActorIsMovedWhateverItsProgramSaid(t *testing.T) {
 	})
 }
 
-func TestALegacyPathLapsesAfter31DaysAndANativeOneNever(t *testing.T) {
+func TestALegacyPathLapsesAfter33DaysAndANativeOneNever(t *testing.T) {
 	opened := Rules{Offer: Offered, NewSessions: Native}
-	t.Run("legacy-away-32-days", func(t *testing.T) {
+	t.Run("legacy-away-34-days", func(t *testing.T) {
 		s := fixture(t)
 		first := connect(t, s, "example-session", Legacy)
-		away(t, s, "example-session", "30 days")
-		stored(t, s, "example-session", "legacy")
 		away(t, s, "example-session", "32 days")
+		stored(t, s, "example-session", "legacy")
+		away(t, s, "example-session", "34 days")
 		stored(t, s, "example-session", StoredNone)
 		if told := tell(t, s, opened, TokenRequest{Session: "example-session", Holder: owner, Programs: both}); told != (Told{Path: Native}) {
 			t.Fatalf("Tell = %+v, want the path of a new session, native", told)
@@ -592,7 +603,7 @@ func TestALegacyPathLapsesAfter31DaysAndANativeOneNever(t *testing.T) {
 		move(t, s, offered, change("example-session", 1, Legacy, Native))
 		move(t, s, offered, change("example-session", 1, Native, Legacy))
 		stored(t, s, "example-session", "legacy")
-		away(t, s, "example-session", "32 days")
+		away(t, s, "example-session", "34 days")
 		stored(t, s, "example-session", StoredNone)
 		if told := tell(t, s, opened, TokenRequest{Session: "example-session", Holder: owner, Programs: both}); told != (Told{Path: Native}) {
 			t.Fatalf("Tell = %+v, want the path of a new session, native", told)
@@ -606,7 +617,7 @@ func TestWhoeverIsToldThePathIsToldThePlaceOfTheNewestChange(t *testing.T) {
 	asks, actor := TokenRequest{Session: session, Holder: owner, Programs: both}, TokenRequest{Session: session, Holder: owner, Actor: true}
 	kept := func(*testing.T, Store) {}
 	gone := func(t *testing.T, s Store) { exec(t, s, `delete from session_paths`) }
-	lapsed := func(t *testing.T, s Store) { away(t, s, session, "32 days") }
+	lapsed := func(t *testing.T, s Store) { away(t, s, session, "34 days") }
 	restored := func(t *testing.T, s Store) { move(t, s, restoring, restore(session, 5, 5, Native)) }
 	for _, row := range []struct {
 		name    string
@@ -662,8 +673,8 @@ func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {
 	for session, path := range map[string]Path{"example-lapsed": Legacy, "example-live": Legacy, "example-native": Native} {
 		connect(t, s, session, path)
 	}
-	away(t, s, "example-lapsed", "32 days")
-	away(t, s, "example-live", "30 days")
+	away(t, s, "example-lapsed", "34 days")
+	away(t, s, "example-live", "32 days")
 	away(t, s, "example-native", "40 days")
 	if err := s.Sweep(t.Context()); err != nil {
 		t.Fatal(err)
@@ -680,7 +691,7 @@ func TestTheOperatorsStepStoresLegacyOnlyWhereNoPathCounts(t *testing.T) {
 	connect(t, s, "example-legacy", Legacy)
 	connect(t, s, "example-native", Native)
 	connect(t, s, "example-lapsed", Legacy)
-	away(t, s, "example-lapsed", "32 days")
+	away(t, s, "example-lapsed", "34 days")
 	connect(t, s, "example-moved", Legacy)
 	move(t, s, offered, change("example-moved", 1, Legacy, Native))
 	exec(t, s, `delete from session_paths where session = 'example-moved'`)

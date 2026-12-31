@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type repo struct {
@@ -331,6 +333,27 @@ func TestParseMergeTreeRefusesAMessageLongerThanTheAnswer(t *testing.T) {
 		out := tree + "\x00f\x00\x00" + count + "\x00CONFLICT (content)\x00text\x00"
 		if m, err := parseMergeTree([]byte(out), true); err == nil {
 			t.Errorf("a message of %s paths read as %+v", count, m)
+		}
+	}
+}
+
+func TestParseMergeTreeTakesATreeOfEitherObjectFormatAlone(t *testing.T) {
+	t.Parallel()
+	for tree, whole := range map[string]bool{
+		strings.Repeat("a", 40): true,
+		strings.Repeat("a", 64): true,
+		"":                      false,
+		strings.Repeat("a", 39): false,
+		strings.Repeat("a", 41): false,
+		strings.Repeat("a", 65): false,
+		strings.Repeat("A", 40): false,
+	} {
+		got, err := parseMergeTree([]byte(tree+"\x00"), false)
+		if whole && (err != nil || got.Tree != tree) {
+			t.Errorf("the tree %q read as %+v, %v", tree, got, err)
+		}
+		if !whole && err == nil {
+			t.Errorf("%q, no whole object id, read as %+v", tree, got)
 		}
 	}
 }
@@ -1997,7 +2020,7 @@ func assertImplicitMergeConflicts(t *testing.T, r *repo, base, head string) {
 	cmd := exec.Command("git", "merge-tree", "--write-tree", "-z", "--name-only", "--", base, head)
 	cmd.Dir, cmd.Env = r.dir, r.env
 	out, err := cmd.Output()
-	if !exitOne(err) {
+	if !conflicts.ExitedOne(err) {
 		t.Fatalf("git merge-tree without an explicit base returned %v, %q; want a conflict", err, out)
 	}
 	merge, err := parseMergeTree(out, true)
