@@ -74,7 +74,7 @@ func (a *operation) judgeAdmissionLine(ctx context.Context, tx pgx.Tx, issues []
 			}
 			var waiting []string
 			if known && read.err == nil {
-				waiting = read.facts.BlockedBy
+				waiting = nil
 				localParent := intake.ParentKey(issue.Parent)
 				root := issue.Key == issue.Tree
 				if read.readyTaskWork && read.facts.Eligible && issue.Status != "todo" &&
