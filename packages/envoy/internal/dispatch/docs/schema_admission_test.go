@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -263,6 +264,12 @@ func TestAdmissionRecheckKeepsAPageBuiltBeforeLinkedImagesOnceThisBuildJoins(t *
 	if socket, authenticated := admission(t, server.URL, artifactID, basePage, basePage.Get("schema_version")); socket || !authenticated {
 		t.Errorf("a page built before linked images that connects beside this build is admitted writable=%t by its socket, want false, and writable=%t by its token, want true", socket, authenticated)
 	}
+	testwait.Until(t, "the server to drop the closed page, which the next re-check would close and count too", func() (string, bool) {
+		service.schemaAdmissions.mu.Lock()
+		defer service.schemaAdmissions.mu.Unlock()
+		registered := len(service.schemaAdmissions.sockets)
+		return fmt.Sprintf("%d sockets are registered", registered), registered == 1
+	})
 
 	fleetProcess(t, service, shippedVersion, shippedVersion, 0)
 	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
