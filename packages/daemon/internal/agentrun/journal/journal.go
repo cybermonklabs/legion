@@ -612,9 +612,10 @@ func (j *Journal) Given(key string) bool {
 }
 
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal
-// keeps at most 1,000 confirmed ends. The oldest go first, but not the ends that NewRun keeps of
-// the present conversation, which are among the 1,000. Confirm returns ErrUnknownTurn for a turn that
-// has not ended, and for one whose confirmed end the journal has dropped.
+// keeps 1,000 confirmed ends, and drops the oldest of the rest. It never drops the ends that NewRun
+// keeps of the present conversation, so it keeps more when those alone are more than 1,000. Confirm
+// returns ErrUnknownTurn for a turn that has not ended, and for one whose confirmed end the journal
+// has dropped.
 func (j *Journal) Confirm(turn string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		i := slices.IndexFunc(s.Ends, func(end End) bool { return end.Turn == turn })
