@@ -218,7 +218,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			requireUnavailable := func(stage string, err error) {
 				t.Helper()
 				var refusal *agentwire.Error
-				if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeSignInUnavailable {
+				if !errors.As(err, &refusal) || refusal.Code != apicode.AgentSignInUnavailable.FrameName() {
 					t.Fatalf("%s: got %v, want temporary sign-in refusal", stage, err)
 				}
 				if got := issuer.Refreshes(); got != refreshes {
@@ -299,8 +299,8 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			result, err := client.Call(ctx, call)
 			if tc.endBeforeCall {
 				var refusal *agentwire.Error
-				if !errors.As(err, &refusal) || (refusal.Code != agentwire.CodeWriteNotApproved &&
-					(refusal.Code != agentwire.CodeGrantEnded || refusal.Reason != "SESSION_ENDED")) {
+				if !errors.As(err, &refusal) || (refusal.Code != apicode.AgentWriteNotApproved.FrameName() &&
+					(refusal.Code != apicode.AgentGrantEnded.FrameName() || refusal.Reason != "SESSION_ENDED")) {
 					t.Fatalf("approved call after the approver signed out: HTTP %d %s, err=%v; want sign-in refusal", result.Status, result.Body, err)
 				}
 				w.Unchanged(t, before)
@@ -450,8 +450,8 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 			}
 			w.Unchanged(t, before)
 			var refusal *agentwire.Error
-			if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeCallFailed {
-				t.Errorf("the call whose read failed: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, agentwire.CodeCallFailed)
+			if !errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName() {
+				t.Errorf("the call whose read failed: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, apicode.AgentCallFailed.FrameName())
 			}
 			again, err := client.Call(t.Context(), call)
 			if err != nil || again.Status != http.StatusOK {
@@ -513,8 +513,8 @@ func TestAnApprovedCallWhoseApproverLapsesAfterItsRenewWaitsForTheSignIn(t *test
 				t.Fatalf("the call read the approval %d times, want the renewal and the check in the write", got)
 			}
 			var refusal *agentwire.Error
-			if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeSignInUnavailable {
-				t.Fatalf("the call whose approver lapsed after its renewal: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, agentwire.CodeSignInUnavailable)
+			if !errors.As(err, &refusal) || refusal.Code != apicode.AgentSignInUnavailable.FrameName() {
+				t.Fatalf("the call whose approver lapsed after its renewal: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, apicode.AgentSignInUnavailable.FrameName())
 			}
 			if got := issuer.Refreshes(); got != refreshes+1 && !tc.outage {
 				t.Fatalf("the issuer was asked %d times after the lapse, want once, by the check of the run's grant after the call", got-refreshes)
@@ -613,8 +613,8 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 			apitest.SeedExec(t, w.Db, "restore the approval generation column",
 				`alter table going_plans rename column approver_generation_unreadable to approver_generation`)
 			var refusal *agentwire.Error
-			if !errors.As(fault, &refusal) || refusal.Code != agentwire.CodeCallFailed {
-				t.Errorf("%s during a PostgreSQL approval read fault: got %v, want %s", stage, fault, agentwire.CodeCallFailed)
+			if !errors.As(fault, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName() {
+				t.Errorf("%s during a PostgreSQL approval read fault: got %v, want %s", stage, fault, apicode.AgentCallFailed.FrameName())
 			}
 			w.Unchanged(t, before)
 			saved := w.ReadPlan(t, path)

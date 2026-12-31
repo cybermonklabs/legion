@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -39,8 +40,9 @@ const (
 // refuses an end that names any other reason.
 var EndCodes = []string{
 	codeModelCallTime, codeModelRefused, codeModelContentFilter, codeModelFailed, codeAgentKilled,
-	agentwire.CodeCallFailed, agentwire.CodeCallRefused, agentwire.CodeCallBudget, codeOutputTokens,
-	agentwire.CodeGrantEnded, agentwire.CodeWriteNotApproved,
+	apicode.AgentCallFailed.FrameName(), apicode.AgentCallRefused.FrameName(),
+	apicode.AgentCallBudget.FrameName(), codeOutputTokens,
+	apicode.AgentGrantEnded.FrameName(), apicode.AgentWriteNotApproved.FrameName(),
 	"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
 }
 
@@ -122,7 +124,7 @@ func (a *Agent) finish(ctx context.Context, end agentwire.EndRequest) {
 	ending, done := context.WithTimeout(context.WithoutCancel(ctx), endTime)
 	defer done()
 	if err := a.Wire.End(ending, end); err != nil {
-		if refusal := refusalOf(err); refusal.Code != agentwire.CodeStaleLease {
+		if refusal := refusalOf(err); refusal.Code != apicode.AgentStaleLease.FrameName() {
 			a.log().Error("dispatch: end a command-bar run", "run", end.Run, "error", refusal)
 		}
 	}
@@ -140,7 +142,7 @@ func (w *Work) call(ctx context.Context, request agentwire.CallRequest) (agentwi
 func (w *Work) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	for try := 1; ; try++ {
 		answer, refusal := w.call(ctx, request)
-		if refusal == nil || refusal.Code != agentwire.CodeCallFailed || try == tries || pauseFor(ctx, retryPause) != nil {
+		if refusal == nil || refusal.Code != apicode.AgentCallFailed.FrameName() || try == tries || pauseFor(ctx, retryPause) != nil {
 			return answer, refusal
 		}
 	}
@@ -150,7 +152,7 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			w.a.log().Error("dispatch: planning a change panicked", "run", w.run.ID, "stack", string(debug.Stack()))
-			err = &agentwire.Error{Code: agentwire.CodeCallPanicked, Message: fmt.Sprint(recovered)}
+			err = &agentwire.Error{Code: apicode.AgentCallPanicked.FrameName(), Message: "planning the change panicked"}
 		}
 	}()
 	if len(w.run.Rows) != 0 {
@@ -192,8 +194,8 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
 		refusal := w.write(ctx, request, len(w.run.Rows)-i)
 		switch {
-		case refusal == nil || refusal.Code == agentwire.CodeRowSkipped:
-		case refusal.Code == agentwire.CodeRowWaits:
+		case refusal == nil || refusal.Code == apicode.AgentRowSkipped.FrameName():
+		case refusal.Code == apicode.AgentRowWaits.FrameName():
 			return "", errWaits
 		case passing(refusal):
 			return "", fmt.Errorf("%w: change %d: %w", errRowsUnwritten, row.Row+1, refusal)
@@ -247,7 +249,7 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, left in
 }
 
 func passing(refusal *agentwire.Error) bool {
-	return refusal.Code == agentwire.CodeCallFailed || refusal.Code == agentwire.CodeSignInUnavailable
+	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
 }
 
 func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
@@ -289,7 +291,7 @@ func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
 		}
 		w.step, w.run.Rows, w.run.RowsWait = request.Step, plan.Run, plan.RowsWait
 		return w.carryOut(ctx)
-	case refusal.Code == agentwire.CodeCallRefused:
+	case refusal.Code == apicode.AgentCallRefused.FrameName():
 		w.a.log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "error", refusal)
 		return agentwire.StateDone, w.Reply(ctx, refusedReply)
 	default:
@@ -347,17 +349,17 @@ func ending(err error) (state, reason string) {
 	case errors.As(err, &fault):
 		return agentwire.StateFailed, faultCode(fault.Fault)
 	case !errors.As(err, &refusal):
-		return agentwire.StateFailed, agentwire.CodeCallFailed
-	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "" && endKnown(refusal.Reason):
+		return agentwire.StateFailed, apicode.AgentCallFailed.FrameName()
+	case refusal.Code == apicode.AgentGrantEnded.FrameName() && refusal.Reason != "" && endKnown(refusal.Reason):
 		return agentwire.StateStopped, refusal.Reason
-	case refusal.Code == agentwire.CodeCallBudget:
+	case refusal.Code == apicode.AgentCallBudget.FrameName():
 		return agentwire.StateStopped, refusal.Code
-	case refusal.Code == agentwire.CodeCallPanicked:
+	case refusal.Code == apicode.AgentCallPanicked.FrameName():
 		return agentwire.StateFailed, codeAgentKilled
 	case refusal.Code != "" && endKnown(refusal.Code):
 		return agentwire.StateFailed, refusal.Code
 	}
-	return agentwire.StateFailed, agentwire.CodeCallFailed
+	return agentwire.StateFailed, apicode.AgentCallFailed.FrameName()
 }
 
 func endKnown(code string) bool {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -32,7 +33,7 @@ type goingLease struct {
 	origin  searchorigin.Origin
 	sources goingSourceList
 	stop    context.CancelFunc
-	refused *agentwire.Error
+	refused *apirefusal.AgentRefusal
 	told    bool
 }
 
@@ -75,7 +76,7 @@ func (l *goingLeases) dropAll() {
 	}
 }
 
-func (l *goingLeases) refuse(run, token string, refusal *agentwire.Error) {
+func (l *goingLeases) refuse(run, token string, refusal *apirefusal.AgentRefusal) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if lease := l.runs[run]; lease != nil && lease.token == token {
@@ -93,7 +94,8 @@ func (l *goingLeases) refusals(named map[string]string) []agentwire.RefusedRun {
 			continue
 		}
 		lease.told = true
-		refused = append(refused, agentwire.RefusedRun{Run: run, Error: lease.refused})
+		said := lease.refused
+		refused = append(refused, agentwire.RefusedRun{Run: run, Error: &agentwire.Error{Code: said.Code, Message: said.Message, Reason: said.Reason}})
 	}
 	slices.SortFunc(refused, func(a, b agentwire.RefusedRun) int { return strings.Compare(a.Run, b.Run) })
 	return refused
@@ -172,10 +174,10 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 	for pauseFor(ctx, goingReaderPause) == nil {
 		caller, refusal := a.authorizeCall(ctx, request)
 		switch {
-		case refusal != nil && refusal.Code == agentwire.CodeStaleLease:
+		case refusal != nil && refusal.Code == apicode.AgentStaleLease.FrameName():
 			a.leases.drop(run, token)
 			return
-		case refusal != nil && refusal.Code == agentwire.CodeGrantEnded:
+		case refusal != nil && refusal.Code == apicode.AgentGrantEnded.FrameName():
 		case refusal != nil:
 			continue
 		default:
@@ -187,7 +189,7 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 				continue
 			}
 			ended := GoingGrantEnded{Reason: goingGrantSourceLost}
-			refusal = &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: ended.Error(), Reason: ended.Reason}
+			refusal = apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
 		}
 		a.leases.refuse(run, token, refusal)
 		a.S.GoingRunEvents.Notify("")
@@ -195,32 +197,32 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 	}
 }
 
-func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	asked, err := url.Parse(request.Read)
 	if err != nil || asked.Scheme != "" || asked.Host != "" || !strings.HasPrefix(asked.Path, "/api/") {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a read names a path of this server")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a read names a path of this server")
 	}
 	path := asked.RequestURI()
 	if a.readPattern(ctx, path) == "" {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeUnknownTool, "%q is no read of this server", asked.Path)
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentUnknownTool, "%q is no read of this server", asked.Path)
 	}
 	lease := a.leases.of(request.Run, request.LeaseToken)
 	var origin searchorigin.Origin
 	if lease != nil {
 		origin = lease.origin
 	} else if origin, err = goingrun.OriginOf(ctx, a.S.Deps.Store.Pool, request.Run); err != nil {
-		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if lease == nil {
 		return a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path), nil
 	}
 	before, err := a.S.ViewerOf(ctx, caller.Actor)
 	if err != nil {
-		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	answer := a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path)
 	if err := a.recordRead(ctx, &lease.sources, caller.Actor, before, path, answer); err != nil {
-		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	answer.Unsaved = lease.sources.wantsSaving()
 	return answer, nil
@@ -241,13 +243,13 @@ func (a *AgentListener) tryOf(ctx context.Context, request agentwire.CallRequest
 	return try
 }
 
-func passingRefusal(refusal *agentwire.Error) bool {
-	return refusal.Code == agentwire.CodeCallFailed || refusal.Code == agentwire.CodeSignInUnavailable
+func passingRefusal(refusal *apirefusal.AgentRefusal) bool {
+	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
 }
 
 // maySeeSources comes before each call of a model, whose input holds words of what the run read
 // and of the earlier answers it follows: a person who lost a source of the run ends it.
-func (a *AgentListener) maySeeSources(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) *agentwire.Error {
+func (a *AgentListener) maySeeSources(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) *apirefusal.AgentRefusal {
 	lease := a.leases.of(request.Run, request.LeaseToken)
 	if lease == nil {
 		return nil
@@ -255,17 +257,17 @@ func (a *AgentListener) maySeeSources(ctx context.Context, request agentwire.Cal
 	hidden, err := a.S.HiddenSources(ctx, caller.Actor, lease.sources.all())
 	switch {
 	case err != nil:
-		return goingWorkerError(agentwire.CallCall, request.Run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	case len(hidden) != 0:
 		ended := GoingGrantEnded{Reason: goingGrantSourceLost}
-		return &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: ended.Error(), Reason: ended.Reason}
+		return apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
 	}
 	return nil
 }
 
 // grantCall answers the agent's check before a model request: the projects the model's words
 // name count as read, and the person must still see all that the run read.
-func (a *AgentListener) grantCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) grantCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if lease := a.leases.of(request.Run, request.LeaseToken); lease != nil && len(request.Projects) != 0 {
 		lease.sources.passOnKeys(request.Projects)
 		if refusal := a.keepLeaseSources(ctx, request.Run, request.LeaseToken, lease); refusal != nil {
@@ -282,18 +284,18 @@ func (a *AgentListener) grantCall(ctx context.Context, request agentwire.CallReq
 }
 
 // keepPlanSources counts the projects a proposal names as read, and keeps them before the plan.
-func (a *AgentListener) keepPlanSources(ctx context.Context, request agentwire.CallRequest) *agentwire.Error {
+func (a *AgentListener) keepPlanSources(ctx context.Context, request agentwire.CallRequest) *apirefusal.AgentRefusal {
 	lease := a.leases.of(request.Run, request.LeaseToken)
 	if lease == nil || request.Proposal == nil {
 		return nil
 	}
 	encoded, err := json.Marshal(request.Proposal)
 	if err != nil {
-		return goingAgentFailed(agentwire.CallCall, err)
+		return a.S.GoingAgentFailed(agentwire.CallCall, err)
 	}
 	words, err := GoingFrameWords(encoded)
 	if err != nil {
-		return goingAgentFailed(agentwire.CallCall, err)
+		return a.S.GoingAgentFailed(agentwire.CallCall, err)
 	}
 	lease.sources.passOn(words.Words)
 	return a.keepLeaseSources(ctx, request.Run, request.LeaseToken, lease)
@@ -301,38 +303,35 @@ func (a *AgentListener) keepPlanSources(ctx context.Context, request agentwire.C
 
 // keepLeaseSources writes what the run read and has not saved into its read record, before the
 // words that came from it are kept.
-func (a *AgentListener) keepLeaseSources(ctx context.Context, run, token string, lease *goingLease) *agentwire.Error {
+func (a *AgentListener) keepLeaseSources(ctx context.Context, run, token string, lease *goingLease) *apirefusal.AgentRefusal {
 	if !lease.sources.pending() {
 		return nil
 	}
 	body, err := lease.sources.take()
 	if err != nil {
-		return goingWorkerError(agentwire.CallCall, run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, run, err)
 	}
 	var taken goingMadeFrom
 	if err := json.Unmarshal(body, &taken); err != nil {
-		return goingWorkerError(agentwire.CallCall, run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, run, err)
 	}
-	return goingWorkerError(agentwire.CallCall, run, a.keepReadRecord(ctx, run, token, taken.MadeFrom, strings.Fields(taken.Mentioned)))
+	return a.S.GoingWorkerError(agentwire.CallCall, run, a.keepReadRecord(ctx, run, token, taken.MadeFrom, strings.Fields(taken.Mentioned)))
 }
 
 // keepFailed keeps an approved change whose final try failed as failed, with the words of the
 // refusal its tries met, so that the last try gives each change a result.
-func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRequest, try goingTry, refusal *agentwire.Error) (agentwire.CallAnswer, *agentwire.Error) {
-	if refusal.Code != agentwire.CodeCallFailed || request.Row == nil || errors.Is(run.Err(), context.Canceled) {
+func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRequest, try goingTry, refusal *apirefusal.AgentRefusal) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+	if refusal.Code != apicode.AgentCallFailed.FrameName() || request.Row == nil || errors.Is(run.Err(), context.Canceled) {
 		return agentwire.CallAnswer{}, refusal
 	}
-	code, told := apicode.InternalError.Name(), goingRowUnwrittenWords
-	if try.named != nil {
-		code, told = try.named.Reason, try.named.Message
-	}
+	code, told := try.refusal()
 	storing, done := context.WithTimeout(context.WithoutCancel(run), goingStoreTime)
 	defer done()
 	landing := goingplan.Landing{Plan: request.Row.Plan, Row: request.Row.Row, Step: request.Step, Call: request.Call,
-		Answer: agentwire.CallAnswer{Status: http.StatusInternalServerError, Body: goingRowRefusal(code, told), ContentType: "application/json"}}
+		Answer: agentwire.CallAnswer{Status: http.StatusInternalServerError, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}}
 	kept, err := a.finishGoingCall(storing, request, landing, "failed")
 	if err != nil {
-		var stopped *agentwire.Error
+		var stopped *apirefusal.AgentRefusal
 		if errors.As(err, &stopped) {
 			return agentwire.CallAnswer{}, stopped
 		}

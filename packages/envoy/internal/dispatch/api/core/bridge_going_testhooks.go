@@ -8,10 +8,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+var AgentFrameCodesForTest = agentFrameCodes
 
 var AgentListenerEndForTest = (*AgentListener).end
 
@@ -168,8 +172,6 @@ var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
-var GoingRowCheckRefusalForTest = goingRowCheckRefusal
-
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
@@ -204,6 +206,8 @@ func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 }
 
 var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
+
+var ServerGoingRowCheckRefusalForTest = (*Server).goingRowCheckRefusal
 
 const GoingWordsHiddenForTest = GoingWordsHidden
 
@@ -280,7 +284,9 @@ const GoingBoundContinueForTest = goingBoundContinue
 
 const GoingGrantIAPForTest = goingGrantIAP
 
-var GoingWorkerErrorForTest = goingWorkerError
+func GoingWorkerErrorForTest(call, run string, err error) *apirefusal.AgentRefusal {
+	return (&Server{}).GoingWorkerError(call, run, err)
+}
 
 func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
 	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}

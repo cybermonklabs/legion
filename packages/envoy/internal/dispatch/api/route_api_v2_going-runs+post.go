@@ -29,10 +29,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, goingWordsBlankRefusal, core.ValuePastBoundRefusal, bodyProjectMalformedRefusal, goingRunMissingRefusal,
 			core.ActingSessionMismatchRefusal,
 			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
+			{Condition: apicode.RunStartWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.GoingRunModeUnknown, Code: apicode.RunModeUnknown},
 			{Condition: apicode.GoingRunPredecessorNotLatest, Code: apicode.GoingRunNotLatest},
 			{Condition: apicode.GoingRunPredecessorNotEnded, Code: apicode.GoingRunNotEnded},
 			{Condition: apicode.GoingRunQueueAtLimit, Code: apicode.GoingRunQueueFull},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

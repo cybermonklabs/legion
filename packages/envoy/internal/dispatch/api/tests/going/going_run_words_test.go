@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -264,7 +265,7 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 		apitest.SeedExec(t, w.Db, "save what the run read", `insert into going_run_steps (run_id, step, kind, body, note)
 			values ($1::uuid, 1, 'model', jsonb_build_object('made_from', jsonb_build_object('project', jsonb_build_array($2::text))), 'Read')`, id, run.readFrom)
 		w.Tell(t, path, calledFrame(t, "Read "+run.named), replyFrame(t, "The ferry work waits for "+run.named+"."))
-		if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed, Reason: agentwire.CodeCallFailed}); err != nil {
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed, Reason: apicode.AgentCallFailed.FrameName()}); err != nil {
 			t.Fatalf("end the run that %s: %v", run.name, err)
 		}
 		apitest.SeedExec(t, w.Db, "let the stored reason name the issue", `update going_runs set stop_reason = $2 where id = $1::uuid`, id, reason)

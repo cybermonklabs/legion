@@ -34,6 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
 		},
-		Going: goingapi.Declared{Own: goingapi.OwnBroadcast},
+		Going:       goingapi.Declared{Own: goingapi.OwnBroadcast},
+		RefusalForm: core.RefusalProblem,
 	}
 })

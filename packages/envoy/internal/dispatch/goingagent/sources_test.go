@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) {
@@ -152,7 +153,7 @@ func TestAReadThePersonMayNotHaveIsNothingThere(t *testing.T) {
 		w := &Work{a: &Agent{Wire: wire}, run: agentwire.ClaimedRun{ID: "run-read", LeaseToken: "lease-read"}}
 		body, found, err := w.Read(t.Context(), "/api/v2/issues/DEMO-1", nil)
 		var refusal *agentwire.Error
-		if found != tc.found || (err != nil) != tc.failed || tc.failed && (!errors.As(err, &refusal) || refusal.Code != agentwire.CodeCallFailed) ||
+		if found != tc.found || (err != nil) != tc.failed || tc.failed && (!errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName()) ||
 			found && string(body) != `{"key":"DEMO-1"}` {
 			t.Errorf("a read answered %d gave %s, found %t, error %v", tc.status, body, found, err)
 		}

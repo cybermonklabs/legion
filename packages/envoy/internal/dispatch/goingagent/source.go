@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -83,7 +84,7 @@ func (w *Work) Read(ctx context.Context, path string, query url.Values) (json.Ra
 }
 
 func readFailed(path string, answer agentwire.CallAnswer) *agentwire.Error {
-	return &agentwire.Error{Code: agentwire.CodeCallFailed,
+	return &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(),
 		Message: fmt.Sprintf("read %s: status %d, cut %t", path, answer.Status, answer.Cut)}
 }
 
@@ -202,7 +203,7 @@ func (w *Work) Issues(ctx context.Context, filter changeplan.Filter) ([]changepl
 		}
 		listed, err := w.read(ctx, path, asked, &got)
 		if err == nil && !listed {
-			err = &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "read " + path + ": no such list"}
+			err = &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "read " + path + ": no such list"}
 		}
 		return got, err
 	}
@@ -219,7 +220,7 @@ func (w *Work) Issues(ctx context.Context, filter changeplan.Filter) ([]changepl
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					w.a.log().Error("dispatch: a read of a project's issues panicked", "run", w.run.ID, "stack", string(debug.Stack()))
-					err = &agentwire.Error{Code: agentwire.CodeCallPanicked, Message: fmt.Sprint(recovered)}
+					err = &agentwire.Error{Code: apicode.AgentCallPanicked.FrameName(), Message: "a read of the project's issues panicked"}
 				}
 			}()
 			pages[at], err = pageAt(reading, at*pageLimit)
@@ -377,7 +378,7 @@ func (w *Work) Decide(ctx context.Context, state json.RawMessage, questions map[
 			return nil, refusal
 		}
 		if answer.Decision == nil {
-			return nil, &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the decision brought no answer"}
+			return nil, &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the decision brought no answer"}
 		}
 		w.tokens.Add(int64(answer.Decision.Tokens))
 		if fault = answer.Decision.Fault; fault == "" {
@@ -402,8 +403,8 @@ func (w *Work) Write(ctx context.Context, system, input string) (string, error) 
 }
 
 var (
-	errNoWriter = &agentwire.Error{Code: agentwire.CodeCallRefused, Message: "no writing model is configured"}
-	errNoBound  = &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the server charged a prose call and sent no bound"}
+	errNoWriter = &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(), Message: "no writing model is configured"}
+	errNoBound  = &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the server charged a prose call and sent no bound"}
 )
 
 func (w *Work) checked(ctx context.Context, input string, write func(context.Context, going.Bound) (changeplan.Written, error)) (string, error) {

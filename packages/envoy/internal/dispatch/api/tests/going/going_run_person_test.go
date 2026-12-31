@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -67,8 +68,8 @@ func TestARunWhosePersonSignedOutReadsAndSaysNothingMore(t *testing.T) {
 		"more text": func() error { return run.Show(ctx, question.FrameText, map[string]string{"text": " timetable"}) },
 	} {
 		var refusal *agentwire.Error
-		if err := use(); !errors.As(err, &refusal) || refusal.Code != agentwire.CodeGrantEnded {
-			t.Errorf("%s after bob signed out answers %v, want %s", name, err, agentwire.CodeGrantEnded)
+		if err := use(); !errors.As(err, &refusal) || refusal.Code != apicode.AgentGrantEnded.FrameName() {
+			t.Errorf("%s after bob signed out answers %v, want %s", name, err, apicode.AgentGrantEnded.FrameName())
 		}
 	}
 	if s, e := kept(); s != steps || e != events {

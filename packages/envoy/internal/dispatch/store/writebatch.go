@@ -14,9 +14,9 @@ type WriteBatch struct {
 	builds []func() ([]any, error)
 	last   []*lastStatement
 	run    string
+	locks  queuedLocks
 	stored func(id int64)
 
-	watched    []Owner
 	ownerRules []OwnerRule
 	switches   []ownerSwitches
 	asOwner    bool
@@ -169,10 +169,7 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
-	if watch := watchedTurns.Load(); watch != nil {
-		watch.locks(tx, b.watched)
-		b.watched = nil
-	}
+	b.locks.sent(tx)
 	last := b.last
 	b.last = nil
 	for _, statement := range last {

@@ -356,8 +356,6 @@ type Store interface {
 	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
 	ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
 
-	OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
-
 	Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 
 	Defect(ctx context.Context, tx pgx.Tx, issue string, id int64) (*Defect, error)

@@ -16,6 +16,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Only the issue's own proven daemon or the receipt's proven worker can read it.",
 		Handler: (&server{Server: s}).getRunReport, Resource: "reports", Kind: core.KindItemForAPI, Key: "{run}/{receipt}",
 		Shape: core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}}, NoCommand: "program-only:run-report",
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+			runReportNoSessionRefusal, runReportMissingRefusal,
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "storetest",
     srcs = [
+        "deletes.go",
         "relay.go",
         "replaced_subjects.go",
         "storetest.go",

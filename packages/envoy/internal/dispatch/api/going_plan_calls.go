@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -75,19 +74,18 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 			call.IfMatch = tag
 		}
 	}
-	answer, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row))
+	answer, code, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row))
 	if err != nil {
 		return line, false, err
 	}
-	code := core.GoingAnswerCode(answer)
 	switch {
-	case answer.Status >= 200 && answer.Status < 300, code == contracts.IdempotencyKeyCommitted, code == contracts.IdempotencyAnswerNotKept:
+	case answer.Status >= 200 && answer.Status < 300, code == apicode.KeyCommitted, code == apicode.AnswerNotKept:
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, undoneGoingField(field))
 		}
-	case httpoutage.Is(answer.Status) || answer.Status >= 500 || answer.Cut || code == contracts.IdempotencyKeyInFlight || core.GoingPassingCodes[code]:
-		return line, false, fmt.Errorf("the write route did not reverse row %d (HTTP %d %s)", l.Row, answer.Status, code)
-	case call.IfMatch != "" && code == apicode.PreconditionFailed.Name():
+	case httpoutage.Is(answer.Status) || answer.Status >= 500 || answer.Cut || code == apicode.KeyInFlight || core.GoingPassingCodes[code]:
+		return line, false, fmt.Errorf("the write route did not reverse row %d (HTTP %d %s)", l.Row, answer.Status, goingCodeWords(code))
+	case call.IfMatch != "" && code == apicode.PreconditionFailed:
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, keptGoingField(field, nil))
 		}

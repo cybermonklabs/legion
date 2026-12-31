@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -259,7 +260,7 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 	end := func(run, lease, reason string) {
 		t.Helper()
 		if err := client.End(t.Context(), agentwire.EndRequest{Run: run, LeaseToken: lease,
-			State: agentwire.StateFailed, Reason: agentwire.CodeCallFailed}); err != nil {
+			State: agentwire.StateFailed, Reason: apicode.AgentCallFailed.FrameName()}); err != nil {
 			t.Fatalf("end the run: %v", err)
 		}
 		apitest.SeedExec(t, w.Db, "let the stored reason name the issue",
@@ -521,7 +522,7 @@ func TestTheEndOfARunTellsItsReaderOnlyWordsDispatchWrote(t *testing.T) {
 	const told = "upstream transport failure: diagnostic-marker-419"
 	for _, row := range []struct{ reason, want string }{
 		{told, unknownEndWords},
-		{agentwire.CodeCallFailed, "CALL_FAILED: the agent could not finish this run"},
+		{apicode.AgentCallFailed.FrameName(), "CALL_FAILED: the agent could not finish this run"},
 	} {
 		path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 		client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))

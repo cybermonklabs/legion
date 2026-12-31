@@ -182,7 +182,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			s.RefuseKeyed(w, r, route, prepared.err, nil)
 			return
 		case prepared.err != nil:
-			s.RefuseKeyed(w, r, route, core.Errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", prepared.err), nil)
+			s.RefuseKeyed(w, r, route, core.UnreadableBody(r, prepared.err), nil)
 			return
 		case prepared.size > mounted.BodyLimit.Bytes:
 			s.RefuseKeyed(w, r, route, core.BodyLimitRefusal(mounted.BodyLimit), nil)
@@ -508,7 +508,7 @@ func (prepared *preparedKeyedRequest) restoreBody(r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("reread a keyed request's body: %w", err)
 	}
-	r.Body = io.NopCloser(body)
+	r.Body = fixedTextFor(core.RequestRefusalForm(r), io.NopCloser(body))
 	return nil
 }
 
@@ -644,6 +644,14 @@ func takeFilePickerUpload(headers http.Header) core.FilePickerUpload {
 		return core.FilePickerUpload{}
 	}
 	return core.FilePickerUpload{ArtifactID: values[0], Version: version}
+}
+
+const storedOwnRefusal = core.StoredSuccessorValue + "own refusal"
+
+func takeOwnRefusal(headers http.Header) bool {
+	_, marked := headers[storedOwnRefusal]
+	delete(headers, storedOwnRefusal)
+	return marked
 }
 
 const storedProblemRepresentation = core.StoredSuccessorValue + "problem representation"
@@ -843,6 +851,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 			return held, false, fmt.Errorf("read a kept problem: %w", err)
 		}
 	}
+	held.OwnRefusal = takeOwnRefusal(held.Headers)
 	held.Recipients = takeStoredWriteRecipients(held.Headers)
 	held.LinkValues = takeSuccessorValues(held.Headers)
 	held.FilePickerUpload = takeFilePickerUpload(held.Headers)
@@ -1045,6 +1054,10 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 	held, ended, err := s.heldAnswerNow(r, held)
 	if err != nil {
 		s.RefuseKeyed(w, r, route, err, nil)
+		return
+	}
+	if route.Replay != nil && held.Recovery == nil && held.Kept && !held.Succeeded() && !ended {
+		route.Replay(w, r, held, nil)
 		return
 	}
 	s.ReplayStoredAnswer(w, r, route, held, ended)
@@ -1280,6 +1293,9 @@ func (s *server) settleRequestKey(
 		}
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
+		}
+		if route, mounted := core.MountedRoute(r.Context()); status/100 != 2 && mounted && s.keepsOwnRefusals(*route) {
+			headers[storedOwnRefusal] = []string{}
 		}
 	}
 	if _, err := s.Deps.Store.Pool.Exec(bookkeeping, `
