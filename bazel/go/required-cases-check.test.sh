@@ -11,6 +11,9 @@ target=//fixture/pkg:pkg_test
 alpha=//fixture/pkg:alpha_test
 printf '{"%s": ["TestAlpha", "TestAlpha/one_case", "TestBravo"], "%s": ["TestAlpha"]}\n' "$target" "$alpha" > "$work/cases.json"
 printf '{' > "$work/brace.json"
+printf '{"%s": ["%s"]}\n' "$alpha" 'TestAlph\ud800' > "$work/surrogate.json"
+printf '{"%s": ["TestAlph\377"]}\n' "$alpha" > "$work/latin1.json"
+printf '{"%s": ["/sub"]}\n' "$alpha" > "$work/no-top.json"
 printf '%s\n' TestAlpha TestBravo TestCharlie TestStore TestStoreTwo > "$work/declared"
 printf '%s\n' TestAlpha TestCharlie TestStore > "$work/shard-0"
 printf '%s\n' TestBravo TestStoreTwo > "$work/shard-1"
@@ -99,6 +102,10 @@ run "a check whose runfiles lack the judge" 2 "no requiredcases judge at $work/a
 
 run "a missing declaration" 1 "fixture-check: cannot read the declaration: open $work/absent.json: no such file or directory" none "$whole" MATCH=line CASES="$work/absent.json" --
 run "a declaration that does not parse" 1 "fixture-check: $work/brace.json is no JSON object of labels: unexpected end of JSON input" none "$whole" MATCH=line CASES="$work/brace.json" --
+fffd='<testsuites><testcase name="TestAlph&#xfffd;"/></testsuites>'
+run "a declaration that escapes an unpaired surrogate" 1 "fixture-check: $work/surrogate.json escapes the unpaired surrogate \\ud800" none "" MATCH=line TEST_TARGET="$alpha" \
+  CASES="$work/surrogate.json" REPORT="$fffd" --
+run "a declaration that is not UTF-8" 1 "fixture-check: $work/latin1.json is not UTF-8" none "" MATCH=line TEST_TARGET="$alpha" CASES="$work/latin1.json" REPORT="$fffd" --
 run "a repeated name with a nonbreaking space" 2 "fixture-check: $work/test.xml has an unnamed or repeated testcase 'Test\\xa0Alpha'" none "" MATCH=line TEST_TARGET="$alpha" \
   REPORT='<testsuites><testcase name="TestAlpha"/><testcase name="Test&#xa0;Alpha"/><testcase name="Test&#xa0;Alpha"/></testsuites>' --
 run "a name whose literal tab reads as a space" 2 "fixture-check: $work/test.xml has an unnamed or repeated testcase 'a b'" none "" MATCH=line TEST_TARGET="$alpha" \
@@ -124,11 +131,17 @@ malformed "a reference to a surrogate" '<testsuites><testcase name="TestAlpha" x
 malformed "a control character in a comment" $'<testsuites><!-- \x01 -->'"$passing</testsuites>" 'the character U+0001 at byte 17 is not allowed in XML'
 malformed "a prefix bound to the xmlns namespace" "<testsuites xmlns:x=\"http://www.w3.org/2000/xmlns/\">$passing</testsuites>" 'xmlns:x="http://www.w3.org/2000/xmlns/" binds the reserved prefix or namespace of xmlns'
 malformed "a prefix undeclared" "<testsuites xmlns:x=\"\">$passing</testsuites>" 'xmlns:x="" undeclares a prefix'
+malformed "a default namespace that holds the separator" '<testsuites><testcase name="TestAlpha"><failure xmlns="}"/></testcase></testsuites>' \
+  'xmlns="}" binds a namespace that holds }, the separator of an expanded name'
+malformed "a prefix bound by reference to a namespace that holds the separator" \
+  '<testsuites><testcase name="TestAlpha"><x:failure xmlns:x="&#x7d;"/></testcase></testsuites>' 'xmlns:x="}" binds a namespace that holds }, the separator of an expanded name'
+malformed "a public id with a character XML refuses there" "<!DOCTYPE testsuites PUBLIC \"^\" \"\"><testsuites>$passing</testsuites>" \
+  'a markup declaration other than one DOCTYPE, with no internal subset, before the document element'
 
 shard_run() {
   printf '%s' "$3" > "$work/shard-alpha"
   printf '%s' "$4" > "$work/declared-alpha"
-  run "$1" "$2" "$5" 0 "TestAlpha" MATCH=line TEST_TARGET="$alpha" GO_TEST_SHARD_TESTS="$work/shard-alpha" GO_TEST_DECLARED_TESTS="$work/declared-alpha" --
+  run "$1" "$2" "$5" 0 "TestAlpha" MATCH=line TEST_TARGET="$alpha" GO_TEST_SHARD_TESTS="$work/shard-alpha" GO_TEST_DECLARED_TESTS="$work/declared-alpha" "${@:6}" --
 }
 shard_run "a shard list whose blank entry the binary's list lacks" 2 $'TestAlpha\n\n' $'TestAlpha\n' \
   "fixture-check: $alpha: the shard's test list is empty or names tests absent from the binary"
@@ -136,5 +149,9 @@ shard_run "a blank entry in both lists" 1 $'TestAlpha\n\n' $'TestAlpha\n\n' \
   "fixture-check: $alpha: test.xml does not match the shard's test list (missing: ['']; unexpected: [])"
 shard_run "lists that each end in one newline" 0 $'TestAlpha\n' $'TestAlpha\n' "fixture-check: $alpha: all 1 required cases passed"
 shard_run "empty lists" 2 '' '' "fixture-check: $alpha: the shard's test list is empty or names tests absent from the binary"
+shard_run "a binary's list that is not UTF-8" 2 $'TestAlpha\n' $'TestAlpha\n\377\n' \
+  "fixture-check: $alpha: cannot read the binary's test inventories: $work/declared-alpha is not UTF-8"
+shard_run "a required case with no top-level test" 1 $'TestAlpha\n' $'TestAlpha\n\n' \
+  "fixture-check: $work/no-top.json: $alpha requires '/sub', which names no top-level test" CASES="$work/no-top.json"
 
 exit "$failed"

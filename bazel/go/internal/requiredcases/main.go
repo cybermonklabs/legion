@@ -149,12 +149,18 @@ func requiredCases(declared, label string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the declaration: %v", err)
 	}
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("%s is not UTF-8", declared)
+	}
 	var declaration map[string]any
 	if err := json.Unmarshal(data, &declaration); err != nil {
 		return nil, fmt.Errorf("%s is no JSON object of labels: %v", declared, err)
 	}
 	if declaration == nil {
 		return nil, fmt.Errorf("%s is no JSON object of labels: it is null", declared)
+	}
+	if escape := unpairedSurrogate(data); escape != "" {
+		return nil, fmt.Errorf("%s escapes the unpaired surrogate %s", declared, escape)
 	}
 	switch v := declaration[label].(type) {
 	case nil:
@@ -182,11 +188,45 @@ func requiredCases(declared, label string) ([]string, error) {
 			if !ok {
 				return nil, fmt.Errorf("%s: the cases of %s are no list of names", declared, label)
 			}
+			if topLevel(name) == "" {
+				return nil, fmt.Errorf("%s: %s requires %s, which names no top-level test", declared, label, pyRepr(name))
+			}
 			cases = append(cases, name)
 		}
 		return cases, nil
 	}
 	return nil, fmt.Errorf("%s: the cases of %s are no list of names", declared, label)
+}
+
+func unpairedSurrogate(data []byte) string {
+	escaped := func(at int) (uint64, bool) {
+		if at+6 > len(data) || data[at] != '\\' || data[at+1] != 'u' {
+			return 0, false
+		}
+		n, err := strconv.ParseUint(string(data[at+2:at+6]), 16, 16)
+		return n, err == nil
+	}
+	for i := 0; i < len(data); i++ {
+		if data[i] != '\\' {
+			continue
+		}
+		n, ok := escaped(i)
+		switch {
+		case !ok:
+			i++
+		case n >= 0xd800 && n <= 0xdbff:
+			if low, ok := escaped(i + 6); ok && low >= 0xdc00 && low <= 0xdfff {
+				i += 11
+				continue
+			}
+			return string(data[i : i+6])
+		case n >= 0xdc00 && n <= 0xdfff:
+			return string(data[i : i+6])
+		default:
+			i += 5
+		}
+	}
+	return ""
 }
 
 const (
@@ -202,7 +242,7 @@ type element struct {
 
 var (
 	xmlDeclaration      = regexp.MustCompile(`^version[ \t\r\n]*=[ \t\r\n]*("1\.[0-9]+"|'1\.[0-9]+')([ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*("[A-Za-z][A-Za-z0-9._-]*"|'[A-Za-z][A-Za-z0-9._-]*'))?([ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*("(yes|no)"|'(yes|no)'))?[ \t\r\n]*$`)
-	documentType        = regexp.MustCompile(`^<!DOCTYPE[ \t\r\n]+[A-Za-z_][A-Za-z0-9._-]*(:[A-Za-z_][A-Za-z0-9._-]*)?([ \t\r\n]+(SYSTEM[ \t\r\n]+("[^"]*"|'[^']*')|PUBLIC[ \t\r\n]+("[^"]*"|'[^']*')[ \t\r\n]+("[^"]*"|'[^']*')))?[ \t\r\n]*>$`)
+	documentType        = regexp.MustCompile(`^<!DOCTYPE[ \t\r\n]+[A-Za-z_][A-Za-z0-9._-]*(:[A-Za-z_][A-Za-z0-9._-]*)?([ \t\r\n]+(SYSTEM[ \t\r\n]+("[^"]*"|'[^']*')|PUBLIC[ \t\r\n]+("[- \r\na-zA-Z0-9'()+,./:=?;!*#@$_%]*"|'[- \r\na-zA-Z0-9()+,./:=?;!*#@$_%]*')[ \t\r\n]+("[^"]*"|'[^']*')))?[ \t\r\n]*>$`)
 	characterReference  = regexp.MustCompile(`&#(x[0-9A-Fa-f]+|[0-9]+);`)
 	attributeWhitespace = regexp.MustCompile("\r\n|[\t\n\r]")
 )
@@ -394,6 +434,9 @@ func resolve(t xml.StartElement, parent map[string]string) (xml.Name, map[string
 			return xml.Name{}, nil, nil, fmt.Errorf("duplicate attribute %s in <%s>", rawName(a.Name), rawName(t.Name))
 		}
 		seen[a.Name] = true
+		if (a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns") && strings.Contains(a.Value, "}") {
+			return xml.Name{}, nil, nil, fmt.Errorf("%s=%q binds a namespace that holds }, the separator of an expanded name", rawName(a.Name), a.Value)
+		}
 		switch {
 		case a.Name.Space == "xmlns":
 			prefix := a.Name.Local
@@ -482,6 +525,9 @@ func inventory(path string) (map[string]bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
+	}
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("%s is not UTF-8", path)
 	}
 	set := map[string]bool{}
 	for _, line := range splitLines(string(data)) {
