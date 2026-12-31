@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -196,8 +197,12 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 		apitest.SeedExec(t, f.Rig.Database, "place the third session in the public project",
 			`insert into session_projects (session_id, project_key) values ($1, $2)`, public, apitest.SightSeen)
 	})
-	const ownersAgent = "the owner's agent for another project"
+	const (
+		ownersAgent = "the owner's agent for another project"
+		ownersToken = "the owner's personal token"
+	)
 	asOwnersAgent := f.Rig.AgentOf(t, apitest.SightControl, apitest.SightSeen)
+	token := testserver.PersonalTokenOwnedBy(t, f.Rig.Database, apitest.SightControl, model.ScopePerson)
 	check := func(t *testing.T, everyones ...string) {
 		t.Helper()
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -209,10 +214,15 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 				for _, viewer := range []struct {
 					login string
 					want  []string
-				}{{apitest.SightControl, []string{byOwnerLabel, byStoredOwner}}, {apitest.SightOutsider, nil}, {foreignOwner, nil}, {ownersAgent, nil}} {
-					response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, viewer.login)
-					if viewer.login == ownersAgent {
+				}{{apitest.SightControl, []string{byOwnerLabel, byStoredOwner}}, {apitest.SightOutsider, nil}, {foreignOwner, nil}, {ownersAgent, nil}, {ownersToken, nil}} {
+					var response *httptest.ResponseRecorder
+					switch viewer.login {
+					case ownersAgent:
 						response = asOwnersAgent(http.MethodGet, target, nil)
+					case ownersToken:
+						response = apitest.BearerTokenRequest(t, f.Rig.Handler, http.MethodGet, target, token, nil)
+					default:
+						response = apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, viewer.login)
 					}
 					if response.Code != http.StatusOK {
 						t.Fatalf("GET %s as %s: %d %s", target, viewer.login, response.Code, response.Body.String())
