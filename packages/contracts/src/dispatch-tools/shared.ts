@@ -5,6 +5,7 @@ import {
   RESULT_CARRY_REASON_MAX,
 } from "../dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "../dispatch-api-core";
+import { underAsk, underMessage } from "../dispatch-api-under";
 import {
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
@@ -390,9 +391,72 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const commentOwner = documentOwnerValidation(true);
 const COMMENT_OWNER_RULE =
   "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+const COMMENT_UNDER_RULE =
+  "under places the comment in its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const COMMENT_UNDER_EXCLUDES = [
+  "project",
+  "artifact",
+  "quote",
+  "occurrence",
+  "reply_to",
+  "reply_to_ask",
+] as const;
+const askOwner = documentOwnerValidation(true);
+const ASK_UNDER_RULE =
+  "under places the ask in its issue's conversation tree: name no project, artifact or anchor with it.";
+const ASK_UNDER_EXCLUDES = ["project", "artifact", "anchor"] as const;
+const ASK_RESPONDS_TO_RULE =
+  "responds_to places the ask beside an earlier ask or comment of its issue's conversation tree: name no project, artifact or anchor with it.";
+const COMMENT_RESPONDS_TO_RULE =
+  "responds_to places the comment beside an earlier ask or comment of its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const AFTER_RULE =
+  "after goes with under: it names the node right above the new place among the nodes right under under's node, or the under address itself for the first place.";
+
+function afterHasUnder(input: Readonly<Record<string, unknown>>): boolean {
+  return input["after"] === undefined || input["under"] !== undefined;
+}
+
+function standsUnderAlone(
+  input: Readonly<Record<string, unknown>>,
+  excludes: readonly string[],
+  field: "under" | "responds_to" = "under"
+): boolean {
+  return input[field] === undefined || excludes.every((name) => input[name] === undefined);
+}
+
+function askProblem(value: unknown): string | undefined {
+  return brokenParts([
+    [askOwner.check(value), askOwner.message],
+    [
+      standsUnderAlone(value as Readonly<Record<string, unknown>>, ASK_UNDER_EXCLUDES),
+      ASK_UNDER_RULE,
+    ],
+    [
+      standsUnderAlone(
+        value as Readonly<Record<string, unknown>>,
+        ASK_UNDER_EXCLUDES,
+        "responds_to"
+      ),
+      ASK_RESPONDS_TO_RULE,
+    ],
+    [afterHasUnder(value as Readonly<Record<string, unknown>>), AFTER_RULE],
+  ]);
+}
+
+const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE}`;
+
+const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => askProblem(value) === undefined,
+  message: ASK_RULE,
+  refusal: (value) => askProblem(value) ?? ASK_RULE,
+};
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 const COMMENT_TURN_RULE =
-  "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
+  "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn. With responds_to, add under with the address of the ask that the row responds_to names stands under.";
+const COMMENT_UNDER_MESSAGE_RULE =
+  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions: drop mentions, and reach another party with a comment on the issue.";
+const COMMENT_AFTER_MESSAGE_RULE =
+  "an under that names a message makes the comment a reply in that message's thread, which takes no after or responds_to: drop them.";
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -436,16 +500,40 @@ function commentProblem(value: unknown): string | undefined {
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
+    readonly under?: unknown;
+    readonly after?: unknown;
+    readonly responds_to?: unknown;
   };
   const mention = mentionProblem(input.mentions);
   return brokenParts([
     [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
-    [input.turn === undefined || typeof input.reply_to_ask === "string", COMMENT_TURN_RULE],
+    [
+      input.turn === undefined ||
+        typeof input.reply_to_ask === "string" ||
+        (typeof input.under === "string" && underAsk(input.under)),
+      COMMENT_TURN_RULE,
+    ],
+    [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES), COMMENT_UNDER_RULE],
+    [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES, "responds_to"), COMMENT_RESPONDS_TO_RULE],
+    [
+      typeof input.under !== "string" ||
+        underMessage(input.under) === undefined ||
+        !Array.isArray(input.mentions) ||
+        input.mentions.length === 0,
+      COMMENT_UNDER_MESSAGE_RULE,
+    ],
+    [afterHasUnder(input), AFTER_RULE],
+    [
+      (input.after === undefined && input.responds_to === undefined) ||
+        typeof input.under !== "string" ||
+        underMessage(input.under) === undefined,
+      COMMENT_AFTER_MESSAGE_RULE,
+    ],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -635,9 +723,9 @@ const READ_MESSAGE_RULE =
 const READ_COMMENT_RULE =
   "Use comment without issue, project, artifact, ref or message to read a conversation.";
 const READ_HISTORY_RULE = "For history, use ref to name one comment or issue message.";
-const READ_VIEWS = ["plan"] as const;
+const READ_VIEWS = ["plan", "conversation"] as const;
 const READ_VIEW_RULE =
-  "Use view plan with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
+  "Use view plan or conversation with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
 const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
@@ -1285,6 +1373,114 @@ function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: str
     .optional();
 }
 
+const CONVERSATION_SOURCES =
+  "an ask a person answered (dispatch://KEY/ask/<id>), a comment or message a person wrote, " +
+  "an agent's comment or message a person replied to (dispatch://KEY/comment/<id>, dispatch://KEY/message/<id>), " +
+  "or a constraint (dispatch://constraint/<uuid>)";
+
+const CONVERSATION_NODE_ANSWER =
+  "The answer gives the node's address, state and revision. " +
+  "A session's write starts proposed and waits for a person to accept it in the issue's Conversation tab; a session's change of a settled node makes it proposed again. " +
+  "A stale --revision is refused with 409 NODE_CHANGED, and so is a change of words or a field a person wrote when the write names no --revision. A done or canceled issue takes no write.";
+
+const CHECK_WHENS = ["before_merge", "after_merge", "default_branch"] as const;
+
+const CHECK_SURFACES = ["browser", "cli", "api"] as const;
+
+const CHECK_SUBJECTS = ["code", "production", "graph"] as const;
+
+const CHECK_PROCEDURES = ["program", "query", "agent"] as const;
+
+function conversationNodeRevision<E extends SchemaNode<E>>(z: SchemaApi<E>, alsoNeeded = ""): E {
+  return z
+    .string({ min: 1 })
+    .describe(
+      "With --node: the node's revision, as `dispatch read --issue KEY --view conversation` or the last write of the node printed it. " +
+        "Dispatch refuses the write with 409 NODE_CHANGED when the node changed since. " +
+        `Give it when you change the words or a field a person wrote${alsoNeeded}: without it the change is refused. It may be left out otherwise.`
+    )
+    .optional();
+}
+
+function checkArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<string, E> {
+  return {
+    text: z
+      .string({ min: 1 })
+      .describe("What the check does and what it shows. Required to create.")
+      .optional(),
+    negative_control: z
+      .string({ min: 1 })
+      .describe("The change to the code or data that must make the check fail.")
+      .optional(),
+    when: z
+      .enum(CHECK_WHENS)
+      .describe("When the check must pass; before_merge when absent.")
+      .optional(),
+    surface: z.enum(CHECK_SURFACES).describe("Where the check looks.").optional(),
+    run: z.string({ min: 1 }).describe("The command or steps that run the check.").optional(),
+    ci_check: z.string({ min: 1 }).describe("The CI job whose result proves the check.").optional(),
+    ci_repo: z
+      .string({ min: 1 })
+      .describe("The owner/repo whose pull requests the check applies to.")
+      .optional(),
+    branches: z
+      .string({ min: 1 })
+      .describe("The branches whose pull requests the check applies to.")
+      .optional(),
+    subject: z
+      .enum(CHECK_SUBJECTS)
+      .describe("What the check looks at: the code, or the live deploy for production and graph.")
+      .optional(),
+    procedure: z
+      .enum(CHECK_PROCEDURES)
+      .describe(
+        "What decides the check: a program runs a test; a query or an agent decides one with no test."
+      )
+      .optional(),
+    program: z
+      .string({ min: 1 })
+      .describe(
+        "For a production or graph check: the program, as dispatch deploy names it, whose live deploy the check reads."
+      )
+      .optional(),
+    runner: z.string({ min: 1 }).describe("The test runner, such as go or bun.").optional(),
+    selector: z.string({ min: 1 }).describe("The test the runner runs.").optional(),
+    job: z.string({ min: 1 }).describe("The CI job that runs the test.").optional(),
+    time_limit: z
+      .string({ min: 1 })
+      .describe(
+        "How long a result of the check counts, as a Go duration such as 720h. With none, a result does not expire."
+      )
+      .optional(),
+    statement: z
+      .string({ min: 1 })
+      .describe(
+        "Only for a check in a change request of The Spec: the statement field that request gives the check. Leave it unset otherwise."
+      )
+      .optional(),
+    base: z
+      .string({ min: 1 })
+      .describe(
+        "Only for a check in a change request of The Spec: the version of The Spec the change was written against. Leave it unset otherwise."
+      )
+      .optional(),
+    removes: z
+      .boolean()
+      .describe(
+        "Only for a check in a change request of The Spec: the removes field that request gives the check. Leave it unset otherwise."
+      )
+      .optional(),
+  };
+}
+
+export const FIRST_CHECK_PREFIX = "check_";
+
+function firstCheckArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<string, E> {
+  return Object.fromEntries(
+    Object.entries(checkArguments(z)).map(([name, schema]) => [FIRST_CHECK_PREFIX + name, schema])
+  );
+}
+
 const POINTER_FROM_RULE =
   "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
 
@@ -1384,6 +1580,7 @@ export {
   answerValidation,
   apiCallProblem,
   artifactProblem,
+  askValidation,
   asOfArgument,
   BLOCK_INDEX_OWED_RULE,
   BOARD_NEIGHBOUR_REFUSAL,
@@ -1392,9 +1589,13 @@ export {
   CHECK_WRITE_RULES,
   CLI_ASK_QUESTION_BOUND,
   COMMENT_ARGUMENT,
+  CONVERSATION_NODE_ANSWER,
+  CONVERSATION_SOURCES,
+  checkArguments,
   commentValidation,
   componentsArgument,
   configProblem,
+  conversationNodeRevision,
   DELIVERY_RANK_INPUT_RULE,
   DOC_EDIT_ANCHOR_PLACEMENT_RULE,
   deleteCountArgument,
@@ -1403,6 +1604,7 @@ export {
   documentEditValidation,
   documentOwnerValidation,
   FOLLOW_TARGET_RULE,
+  firstCheckArguments,
   followersTargetValidation,
   followTargetArguments,
   followTargetValidation,

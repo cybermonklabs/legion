@@ -79,7 +79,13 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
   repository through each, one repository at a time, logs `merge bot profile served` or `merge
   bot profile refused` for each repository and profile, and refuses to start when a profile a
-  repository's mode needs failed for that repository, or when no broker is configured: stage
+  repository's mode needs is refused for that repository, or when no broker is configured. While
+  the broker, its proxy, Google's identity service or GitHub does not answer for such a profile,
+  startup waits: it logs `the secrets broker does not answer` with the profile and the error, asks
+  again after a second and then at growing waits of up to a minute. Meanwhile `/readyz` answers 503
+  with `DISPATCH_MIGRATE_STEP=on`, and without it the server does not listen yet. The broker
+  answers 502 `MINT_FAILED` for each failed mint, also when its GitHub App is not installed for the
+  repository's owner, so read the logged error of a wait that does not end. Stage
   needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
   `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
 - `DISPATCH_MERGE_WINDOW_CI_GATE` names repositories of `DISPATCH_MERGE_WINDOW_REPOS`, comma
@@ -90,8 +96,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   session the bot's writes use; a write GitHub refused is sent again by the next pass. The window
   leaves a pull request's label alone until its peer-read deadline has passed. A pass
   spends at most 20 seconds on label writes, because it holds the merge-window lease meanwhile; a write left over then is sent by the next pass. A gated
-  start with no broker, or whose broker does not serve that profile with a token that reads each
-  gated repository, refuses startup. When a repository that the window still serves leaves the setting, the window removes the
+  start with no broker, or whose broker refuses that profile or serves it with a token that does
+  not read each gated repository, refuses startup; one whose broker does not answer waits, as the
+  bot's does. When a repository that the window still serves leaves the setting, the window removes the
   label of each open pull request whose last counted write (one GitHub took, or an add of unknown
   outcome) was its own add, and no other. Keep the broker settings until then: without a label
   writer the labels stay.
@@ -349,7 +356,7 @@ The store admits one in-flight staging per repository. Its inputs are an explici
 ordered sequence of pull-request numbers and immutable heads. The worker creates one squash
 commit per member in that order, each with one parent, the commit before it, and returns each
 commit, the final commit and its tree. Each commit's subject is
-`merge bot staging: <head> (#<number>)`, with the member's whole 40-hex head: the chain has one
+`merge bot staging: <head> (#<number>)`, with the member's whole head: the chain has one
 parent per commit, so its subjects are where a reader of it finds which head each commit staged,
 and `merge-group-entries.sh` reads the number at the subject's end. For a stacked member it first
 checks that the upper head contains its recorded lower head, then merges using that lower head as

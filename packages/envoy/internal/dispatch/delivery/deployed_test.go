@@ -83,7 +83,7 @@ type deployedEvent struct {
 
 func deployedEvents(t *testing.T, ctx context.Context, pool *store.Pool, issue string) []deployedEvent {
 	t.Helper()
-	rows, err := pool.Query(ctx, `select seq, actor, notify, payload from events where issue_key = $1 and type = $2 order by id`, issue, DeployedEventType)
+	rows, err := pool.Query(ctx, `select seq, actor, notify, payload from events where issue_key = $1 and type = $2 order by id`, issue, model.IssueDeployed.Type())
 	if err != nil {
 		t.Fatalf("read the events of %s: %v", issue, err)
 	}

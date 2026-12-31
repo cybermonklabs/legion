@@ -45,22 +45,14 @@ type Mux interface {
 	HandleFunc(string, func(http.ResponseWriter, *http.Request))
 }
 
-type MountRecorder interface {
-	RecordMount(row Row, mounterPackage string)
-}
-
 func (p Path) Handle(mux Mux, handler http.Handler) {
 	mux.Handle(p.row.muxPattern(), handler)
-	if recorder, ok := mux.(MountRecorder); ok {
-		recorder.RecordMount(p.row, callerPackage(2))
-	}
+	afterMount(mux, p.row)
 }
 
 func (p Path) HandleFunc(mux Mux, handler func(http.ResponseWriter, *http.Request)) {
 	mux.HandleFunc(p.row.muxPattern(), handler)
-	if recorder, ok := mux.(MountRecorder); ok {
-		recorder.RecordMount(p.row, callerPackage(2))
-	}
+	afterMount(mux, p.row)
 }
 
 type table struct {

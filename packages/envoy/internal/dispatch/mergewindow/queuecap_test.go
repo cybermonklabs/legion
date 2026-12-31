@@ -525,7 +525,7 @@ func TestQueueCapReplayRelevance(t *testing.T) {
 		s := capped(1, nil, prs...)
 		requireKind(t, evaluate(s).Heads, 1, mergewindow.Free, freeTitle(1))
 		s.PullRequests[5].Rank = issueAt("ACME", 0)
-		requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: #1 waits for the code owners of #6")
+		requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: #1 waits for changed files or CODEOWNERS data for #6")
 	})
 	t.Run("room does not authorize a request with its own rank or approval unread", func(t *testing.T) {
 		for _, p := range []mergewindow.PullRequest{
@@ -605,7 +605,7 @@ func TestQueueCapCompletesUnreadFacts(t *testing.T) {
 			pull(3, issueAt("ACME", 20)),
 		)
 		x := edge{headOf(2), headOf(3)}
-		requireKind(t, evaluate(s, x).Heads, 2, mergewindow.NotJudged, "Not judged: #2 waits for its code owners")
+		requireKind(t, evaluate(s, x).Heads, 2, mergewindow.NotJudged, "Not judged: #2 waits for changed files or CODEOWNERS data for it")
 		s.PullRequests[1].Unread = nil
 		requireKind(t, evaluate(s, x).Heads, 2, mergewindow.Free, freeTitle(2))
 		changesRequested(&s.PullRequests[1])
@@ -627,7 +627,7 @@ func TestQueueCapCompletesUnreadFacts(t *testing.T) {
 			pull(10, noIssue),
 			pull(11, noIssue, approvedAt(time.Unix(1, 0)), codeOwnersUnread),
 		)
-		requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: #10 waits for the code owners of #11")
+		requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: #10 waits for changed files or CODEOWNERS data for #11")
 		s.PullRequests[1].Unread = nil
 		requireKind(t, evaluate(s).Heads, 10, mergewindow.WaitsForCap, "")
 		changesRequested(&s.PullRequests[1])
@@ -639,7 +639,7 @@ func TestQueueCapCompletesUnreadFacts(t *testing.T) {
 			pull(10, noIssue, approvedAt(early.Add(time.Hour))),
 			pull(11, noIssue, approvedAt(early), codeOwnersUnread),
 		)
-		requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: #10 waits for the code owners of #11")
+		requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: #10 waits for changed files or CODEOWNERS data for #11")
 		s.PullRequests[1].Unread = nil
 		requireKind(t, evaluate(s).Heads, 10, mergewindow.WaitsForCap, "")
 		changesRequested(&s.PullRequests[1])
@@ -749,7 +749,7 @@ func TestQueueCapAccountsForHeadsNotJudged(t *testing.T) {
 			pull(1, issueAt("ACME", 5), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }),
 			pull(2, issueAt("ACME", 10)),
 		)
-		requireKind(t, evaluate(s).Heads, 2, mergewindow.NotJudged, "Not judged: #2 waits for the code owners of #1")
+		requireKind(t, evaluate(s).Heads, 2, mergewindow.NotJudged, "Not judged: #2 waits for changed files or CODEOWNERS data for #1")
 		s.QueueCap = 2
 		requireKind(t, evaluate(s).Heads, 2, mergewindow.Free, freeTitle(2))
 	})
@@ -760,7 +760,7 @@ func TestQueueCapAccountsForHeadsNotJudged(t *testing.T) {
 			pull(2, issueAt("ACME", 3), layerOf(5, "b1")),
 			pull(3, issueAt("ACME", 1), unread),
 		)
-		requireKind(t, evaluate(s).Heads, 2, mergewindow.NotJudged, "Not judged: #2 waits for the code owners of #1")
+		requireKind(t, evaluate(s).Heads, 2, mergewindow.NotJudged, "Not judged: #2 waits for changed files or CODEOWNERS data for #1")
 		s.PullRequests[0].Unread, s.PullRequests[2].Unread = nil, nil
 		requireKind(t, evaluate(s).Heads, 2, mergewindow.WaitsForCap, "")
 		changesRequested(&s.PullRequests[2])
@@ -773,7 +773,7 @@ func TestQueueCapAccountsForHeadsNotJudged(t *testing.T) {
 		var want []string
 		for _, n := range []int{1, 2, 3, 5, 6} {
 			prs = append(prs, pull(n, issueAt("ACME", n), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }))
-			want = append(want, fmt.Sprintf("the code owners of #%d", n))
+			want = append(want, fmt.Sprintf("changed files or CODEOWNERS data for #%d", n))
 		}
 		prs = append(prs, pull(4, issueAt("ACME", 10)))
 		s := capped(1, nil, prs...)
@@ -799,7 +799,7 @@ func TestQueueCapAccountsForHeadsNotJudged(t *testing.T) {
 		)
 		edge := edge{headOf(2), headOf(6)}
 		_, v := verdictOf(t, evaluate(s, edge).Heads, 3)
-		want := []string{"the code owners of #2", "the code owners of #5"}
+		want := []string{"changed files or CODEOWNERS data for #2", "changed files or CODEOWNERS data for #5"}
 		if v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) {
 			t.Errorf("#3 = kind %d on %q; want Not judged on %q", v.Kind, v.Unread, want)
 		}
@@ -810,7 +810,7 @@ func TestQueueCapAccountsForHeadsNotJudged(t *testing.T) {
 				bounded.PullRequests = append(bounded.PullRequests, pull(n, issueAt("ACME", n), unread))
 			}
 			_, v := verdictOf(t, evaluate(bounded, edge).Heads, 3)
-			allFacts := []string{"the code owners of #2", "the code owners of #5", "the code owners of #7", "the code owners of #8", "the code owners of #9"}
+			allFacts := []string{"changed files or CODEOWNERS data for #2", "changed files or CODEOWNERS data for #5", "changed files or CODEOWNERS data for #7", "changed files or CODEOWNERS data for #8", "changed files or CODEOWNERS data for #9"}
 			if v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, allFacts) {
 				t.Errorf("#3 with four possible heads and a loan = kind %d on %q; want Not judged on %q", v.Kind, v.Unread, allFacts)
 			}
