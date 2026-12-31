@@ -293,7 +293,7 @@ func forwardExpiredKeptAttempt(t *testing.T, deps core.Deps, client *envoybustes
 // settles the attempts the copy carried, so an attempt queued before the notice is settled once the
 // record shows; an attempt still pending is left to the relay's settle. It answers the keep time
 // the outbox recorded with the end, "<null>" for none.
-func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, client *envoybustest.Client, database *store.Store,
+func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, s *api.ServerForTest, client *envoybustest.Client, database *store.Store,
 	post listenerwire.DispatchPost, role, envelope string, notice envoybustest.KeptCopyExpiry,
 ) string {
 	t.Helper()
@@ -326,9 +326,12 @@ func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, client *env
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
+		// QueueUndelivered is the server's, as Dispatch wires it (api/server.go): the outbox calls it
+		// for the attempts it settles, which an attempt queued before the notice is.
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: client, Broker: deps.Events,
 			Listen: deps.Store.Pool.Listener, KeptLanes: client,
+			QueueUndelivered: api.ServerBackgroundForTest(s).QueueUndelivered,
 		}).Run(ctx)
 	}()
 	defer func() {
@@ -424,7 +427,7 @@ func TestAKeptDeliverysErrorNamesTheNoticesKeepTimeInEitherOrder(t *testing.T) {
 					}
 					expire := func() {
 						t.Helper()
-						if recorded := expireKeptAttemptThroughTheOutbox(t, deps, copies, database, attempt.Post, role, envelope, tc.notice); recorded != tc.recorded {
+						if recorded := expireKeptAttemptThroughTheOutbox(t, deps, s, copies, database, attempt.Post, role, envelope, tc.notice); recorded != tc.recorded {
 							t.Fatalf("the outbox recorded the keep time %q with the copy's end, want %q", recorded, tc.recorded)
 						}
 					}
