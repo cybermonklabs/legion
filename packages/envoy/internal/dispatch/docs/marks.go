@@ -86,9 +86,13 @@ func (m MarkSpec) pmMark() pmdoc.Mark {
 	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
+// Anchored is what an anchor stores of a mark. VerifyMark's answer also names, for JoinMark, the room that it read the mark
+// in, and no room where it read the store.
 type Anchored struct {
 	Quote   string
 	BlockID string
+
+	room *roomCursor
 }
 
 func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error) {
@@ -190,12 +194,13 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	defer stop()
 	final := false
 	for {
-		tree, err := s.anchorTree(ctx, artifactID, fromStore)
+		tree, room, err := s.anchorTree(ctx, artifactID, fromStore)
 		if err != nil {
 			return Anchored{}, err
 		}
 		anchored, err := readAnchored(tree, kind, id)
 		if err == nil {
+			anchored.room = room
 			return anchored, nil
 		}
 		if !errors.Is(err, ErrAnchorMissing) {
@@ -218,6 +223,36 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	}
 }
 
+// JoinMark joins the transaction to the document's write and answers what the anchor of a mark that VerifyMark found
+// stores. That is VerifyMark's own answer where it read the store or the room that the write copies: a later refresh
+// then records each move of the mark since. A room can fail to save and close between the two calls, and then nothing
+// stores what VerifyMark read there, so JoinMark reads the mark again from the write's copy. A mark that the copy lacks is
+// refused at once, since a wait would hold the document's writer.
+func (s *Service) JoinMark(ctx context.Context, artifactID string, kind MarkKind, id string, verified Anchored) (Anchored, error) {
+	if err := s.JoinWrite(ctx, artifactID); err != nil {
+		return Anchored{}, err
+	}
+	if verified.room == nil {
+		return verified, nil
+	}
+	ctx = commentMarkOperation(ctx)
+	if _, err := s.joinRead(ctx, artifactID); err != nil {
+		return Anchored{}, err
+	}
+	if joinedLiveWrite(ctx, artifactID).point.cursor == verified.room {
+		return verified, nil
+	}
+	tree, err := s.docTree(ctx, artifactID)
+	if err != nil {
+		return Anchored{}, err
+	}
+	anchored, err := readAnchored(tree, kind, id)
+	if errors.Is(err, ErrAnchorMissing) {
+		return Anchored{}, fmt.Errorf("%w: mark %q is not in the document that the write joined", ErrServiceUnavailable, id)
+	}
+	return anchored, err
+}
+
 func wallMarkTimer(d time.Duration) (<-chan time.Time, func() bool) {
 	timer := time.NewTimer(d)
 	return timer.C, timer.Stop
@@ -233,11 +268,12 @@ func markTimerOn(c clock.Clock) func(time.Duration) (<-chan time.Time, func() bo
 	}
 }
 
-func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore bool) (*pmdoc.Node, error) {
+func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore bool) (*pmdoc.Node, *roomCursor, error) {
 	if fromStore {
-		return s.storedTree(ctx, artifactID)
+		tree, err := s.storedTree(ctx, artifactID)
+		return tree, nil, err
 	}
-	return s.docTree(ctx, artifactID)
+	return s.docTreeAndRoom(ctx, artifactID)
 }
 
 func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (string, error) {

@@ -858,6 +858,32 @@ func TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic(t *testing.T) {
 	}
 }
 
+func TestNoRoleBindsTheFencesTriggerFunctions(t *testing.T) {
+	t.Parallel()
+	const version, down = 20261230111500, "20261230111500_fence_trigger_functions_closed.down.sql"
+	ctx := t.Context()
+	database := openMigratedTestStore(t, migrationBefore(t, version))
+	execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
+	requireBindable := func(when string, want bool) {
+		t.Helper()
+		bindable := functionsTheReaderCanBind(t, database)
+		for _, function := range []string{"issue_role_holders_revise()", "legion_fence_activation()"} {
+			if slices.Contains(bindable, function) != want {
+				t.Errorf("%s, the reader can bind %s: %t, want %t", when, function, !want, want)
+			}
+		}
+	}
+	requireBindable("before the migration", true)
+	if err := database.MigrateThrough(ctx, version); err != nil {
+		t.Fatal(err)
+	}
+	requireBindable("after the migration", false)
+	if err := runDownFile(ctx, connectForTest(t, ctx, database), down, readMigrationText(t, down)); err != nil {
+		t.Fatal(err)
+	}
+	requireBindable("after its down file", true)
+}
+
 func TestTheReaderBindsNoTriggerFunctionOfSearchUpkeep(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
