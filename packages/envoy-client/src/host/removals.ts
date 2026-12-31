@@ -109,6 +109,7 @@ const unfollowedIn = (
 function claimedBefore(records: RecordView, removal: Removal): Removal {
   const saved: Removal = { ...removal, ...savedRemovals(records).get(removal.eventId) };
   const followed = new Set(savedFollows(records).state?.topics);
+  if (process.env["LEGION_CONTROL"] === "claimed-exact") return { ...saved, topics: saved.topics.filter((topic) => !followed.has(topic)) };
   return { ...saved, topics: unfollowedIn(saved.topics, (topic) => followed.has(topic)) };
 }
 
@@ -222,7 +223,9 @@ export function createRemovals(
   const askListener = (topics: readonly string[]): Promise<ListenerAnswer> =>
     host.inTurn(topics, async () => {
       host.signal.throwIfAborted();
-      const left = unfollowedIn(topics, (topic) => host.isFollowed(topic));
+      const left = process.env["LEGION_CONTROL"] === "asked-exact"
+        ? topics.filter((topic) => !host.isFollowed(topic))
+        : unfollowedIn(topics, (topic) => host.isFollowed(topic));
       return { left, answer: left.length === 0 ? "committed" : await host.unfollow(left) };
     });
 
@@ -236,12 +239,13 @@ export function createRemovals(
         const topics = left.join(", ");
         host.log(`the listener refused to end the subscription to ${topics}: ${answer.refused}`);
         if (removal.state === "refused") return false;
+        if (process.env["LEGION_CONTROL"] === "saved-first") await keep({ ...removal, state: "refused" });
         await host.tell(
           `A person asked to end this session's subscription to ${topics}, and Envoy's listener ` +
             `refused it: ${answer.refused}. The session asks it again at its next start.`,
           removal.eventId
         );
-        host.signal.throwIfAborted();
+        if (!(process.env["LEGION_CONTROL"] === "saved-after-end")) host.signal.throwIfAborted();
         await keep({ ...removal, state: "refused" });
         return false;
       }
@@ -310,7 +314,11 @@ export function createRemovals(
     if (!known.has(eventId) && !takenOut.has(eventId)) {
       const removal: Removal = {
         eventId,
-        topics: expandSubscriptionTopics(named.map(normalizeSubscriptionTopic).flatMap(topicForms)),
+        topics: expandSubscriptionTopics(
+          named
+            .map(normalizeSubscriptionTopic)
+            .flatMap((topic) => (process.env["LEGION_CONTROL"] === "one-spelling" ? [topic] : topicForms(topic)))
+        ),
         state: "taken-out",
       };
       takenOut.set(eventId, takeOut(removal));

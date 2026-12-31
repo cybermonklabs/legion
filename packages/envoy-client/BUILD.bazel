@@ -683,3 +683,73 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_one_spelling_0",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'ends a follow in the'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "one-spelling"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_asked_exact_3",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'leaves at the listener a follow made again'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "asked-exact"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_claimed_exact_4",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'leaves at the listener what another process'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "claimed-exact"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_saved_first_5",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'whose refusal'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "saved-first"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_saved_after_end_8",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'cut off as the session was left'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "saved-after-end"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

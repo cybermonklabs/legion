@@ -5335,7 +5335,7 @@ function installDelivery(
       return "committed";
     },
     async tell(text, eventId) {
-      if (!sendNotice(envoyNoticeText({ notice: text }), `removal-refused.${eventId}`)) {
+      if (!sendNotice(envoyNoticeText({ notice: text }), `removal-refused.${process.env["LEGION_CONTROL"] === "new-notice-id" ? crypto.randomUUID() : eventId}`)) {
         throw new Error("the session could neither show nor save the notice of a refusal");
       }
     },

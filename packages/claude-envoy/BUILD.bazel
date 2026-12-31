@@ -894,3 +894,29 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_one_spelling_1",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'an unsubscribe ends a follow in the other spelling'"],
+    env = {"LEGION_CONTROL": "one-spelling", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_saved_first_6",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'a refused unsubscribe whose notice'"],
+    env = {"LEGION_CONTROL": "saved-first", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)

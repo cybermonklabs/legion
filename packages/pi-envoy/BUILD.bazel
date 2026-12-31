@@ -506,3 +506,42 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_one_spelling_2",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'ends a follow in the other spelling'"],
+    env = {"LEGION_CONTROL": "one-spelling"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_saved_first_7",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'that the listener refuses is told once'"],
+    env = {"LEGION_CONTROL": "saved-first"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_new_notice_id_9",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'that the listener refuses is told once'"],
+    env = {"LEGION_CONTROL": "new-notice-id"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
