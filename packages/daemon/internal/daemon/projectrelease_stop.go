@@ -506,20 +506,16 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 		}
 		line.BootStarts, line.BootStartUnknown = starts, unknown != ""
 		if unknown != "" {
-			// The line keeps what explains how the claim ended, and adds what the forecast could not tell.
 			line.Detail = storetext.FarSideError(strings.Join(slices.DeleteFunc([]string{detail, unknown}, func(s string) bool { return s == "" }), "; "))
 		}
 	}
 }
 
-// bootForecast is the release's forecast of the next boot: the claims it stopped that the boot leaves stopped, and
-// the claims whose start the boot cannot tell before Dispatch decides it, with the reason.
 type bootForecast struct {
 	leaves  map[claim.Token]bool
 	unknown map[claim.Token]string
 }
 
-// starts says whether the forecast has the next boot start the claim, or why it cannot tell.
 func (f bootForecast) starts(token claim.Token) (bool, string) {
 	if why, ok := f.unknown[token]; ok {
 		return false, why
@@ -645,8 +641,6 @@ func (r *outbox) taskImportHoldsStart(ctx context.Context, token claim.Token) (s
 		token, c.Issue), nil
 }
 
-// releasedAsTheReleaseLeavesIt is the claim as the release's stop leaves it for the next boot: queued, marked stopped
-// by the release, with its session kept. A forecast made before the stop decides on it as the boot will.
 func releasedAsTheReleaseLeavesIt(c *record.RoleClaim) *record.RoleClaim {
 	if c == nil {
 		return nil
@@ -681,8 +675,6 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 	if err != nil {
 		return false, "", err
 	}
-	// The roster launches the tasks of an issue that holds an admission slot (taskgraph.Decide). An issue that waits
-	// for one launches them once admission gives it a slot, which the release cannot foresee.
 	var admission string
 	if local.stoppedBy == "" && taskIssueWaitsForAdmission(snapshot, local) {
 		local.admitted = true
@@ -756,7 +748,6 @@ func takenTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatc
 		return false, ""
 	}
 	task := opened.Definition
-	// An attested result the architect reported hands the task to a fresh worker.
 	attested := make([]string, 0, len(task.Attests))
 	for _, s := range snapshot.Tasks {
 		if slices.Contains(task.Attests, s.ID) {
