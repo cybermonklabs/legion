@@ -438,6 +438,7 @@ go_library(
         "v2_projects.go",
         "v2_refusals.go",
         "v2_threads.go",
+        "visible_sessions.go",
         "workflow_people.go",
         "workflow_reports.go",
         "workflow_snapshot_facts.go",

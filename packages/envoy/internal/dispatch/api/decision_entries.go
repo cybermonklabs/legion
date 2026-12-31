@@ -314,7 +314,7 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := decisionDeciderTitles(ctx, tx, entries); err != nil {
+	if err := s.decisionDeciderTitles(ctx, tx, entries); err != nil {
 		return nil, nil, fmt.Errorf("name the deciders of the decisions of %s: %w", key, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -491,7 +491,7 @@ func (entry *decisionEntry) readFacts(encoded []byte) error {
 	return nil
 }
 
-func decisionDeciderTitles(ctx context.Context, tx pgx.Tx, entries []decisionEntry) error {
+func (s *server) decisionDeciderTitles(ctx context.Context, tx pgx.Tx, entries []decisionEntry) error {
 	sessions := []string{}
 	for _, entry := range entries {
 		if entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindSession {
@@ -499,7 +499,7 @@ func decisionDeciderTitles(ctx context.Context, tx pgx.Tx, entries []decisionEnt
 		}
 	}
 	slices.Sort(sessions)
-	titles, err := seenSessionTitles(ctx, tx, slices.Compact(sessions))
+	titles, err := s.seenSessionTitles(ctx, tx, slices.Compact(sessions))
 	if err != nil {
 		return err
 	}

@@ -323,7 +323,7 @@ func (s *server) collaboratorAgents(
 	for index, agent := range agents {
 		ids[index] = agent.SessionID
 	}
-	titles, err := seenSessionTitles(ctx, s.Deps.Store.Pool, ids)
+	titles, err := s.seenSessionTitles(ctx, s.Deps.Store.Pool, ids)
 	if err != nil {
 		return nil, fmt.Errorf("resolve collaborator titles: %w", err)
 	}
