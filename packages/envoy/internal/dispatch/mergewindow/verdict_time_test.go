@@ -277,6 +277,14 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 	}
 	reads, work := 0, eventWork{passes: float64(passes)}
 	var plans []string
+	// Scratch for PR #18658's readings (not for merge): each read is replayed with timing and
+	// without, in turn, the first of the two alternating from read to read.
+	type replayTotals struct {
+		reads        int
+		blocks, rows float64
+		took         time.Duration
+	}
+	var timed, untimed replayTotals
 	for _, statement := range sent[:len(sent)-1] {
 		words := strings.Fields(statement.SQL)
 		sql := strings.Join(words, " ")
@@ -287,15 +295,56 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 		default:
 			t.Fatalf("%s: the deciding pass sent a statement that is no known read or write: %s", what, sql)
 		}
-		plan := json.RawMessage(explaintest.ExplainBufferedUntimed(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
+		var plan, timedPlan json.RawMessage
+		var untimedTook, timedTook time.Duration
+		replayUntimed := func() {
+			began := time.Now()
+			plan = json.RawMessage(explaintest.ExplainBufferedUntimed(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
+			untimedTook = time.Since(began)
+		}
+		replayTimed := func() {
+			began := time.Now()
+			timedPlan = json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
+			timedTook = time.Since(began)
+		}
+		first := "timed"
+		if reads%2 == 0 {
+			replayTimed()
+			replayUntimed()
+		} else {
+			first = "untimed"
+			replayUntimed()
+			replayTimed()
+		}
+		timedNodes := explaintest.Nodes(t, timedPlan)
+		timedHandled := explaintest.RowsHandled(timedNodes)
+		timedTouched := timedNodes[0].SharedHitBlocks + timedNodes[0].SharedReadBlocks
+		timed.reads, timed.blocks, timed.rows, timed.took = timed.reads+1, timed.blocks+timedTouched, timed.rows+timedHandled, timed.took+timedTook
 		nodes := explaintest.Nodes(t, plan)
 		handled := explaintest.RowsHandled(nodes)
 		touched := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		reads, work.blocks, work.rows = reads+1, work.blocks+touched, work.rows+handled
+		untimed.reads, untimed.blocks, untimed.rows, untimed.took = untimed.reads+1, untimed.blocks+touched, untimed.rows+handled, untimed.took+untimedTook
+		var scans []string
+		for _, node := range nodes {
+			if node.Relation != "" && !slices.Contains(scans, node.String()) {
+				scans = append(scans, node.String())
+			}
+		}
+		head := sql
+		if len(head) > 90 {
+			head = head[:90]
+		}
+		t.Logf("%s: read %d (%s first): with timing %.0f blocks, %.0f rows in %s; without timing %.0f blocks, %.0f rows in %s; scans %s; %s",
+			what, reads, first, timedTouched, timedHandled, timedTook.Round(time.Millisecond), touched, handled, untimedTook.Round(time.Millisecond), strings.Join(scans, ", "), head)
 		plans = append(plans, fmt.Sprintf("%.0f blocks, %.0f rows: %s\n%s", touched, handled, sql, explaintest.Outline(t, plan)))
 	}
 	t.Logf("%s: the deciding pass, judged pass %.0f since it, sent %d statements up to its decision; their %d reads touch %.0f blocks and handle %.0f rows",
 		what, work.passes, len(sent), reads, work.blocks, work.rows)
+	t.Logf("%s: with timing, their %d reads touch %.0f blocks and handle %.0f rows, replayed in %s",
+		what, timed.reads, timed.blocks, timed.rows, timed.took.Round(time.Millisecond))
+	t.Logf("%s: without timing, their %d reads touch %.0f blocks and handle %.0f rows, replayed in %s",
+		what, untimed.reads, untimed.blocks, untimed.rows, untimed.took.Round(time.Millisecond))
 	if work.passes > most.passes {
 		t.Errorf("%s: the window judged %.0f passes up to its decision, want at most %.0f", what, work.passes, most.passes)
 	}
