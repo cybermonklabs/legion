@@ -25,6 +25,9 @@ runtime:
     pod:                        # the operator's: env, volumes, mounts, ServiceAccount (docs/kubernetes/operator-configuration.md)
       service_account: <the ServiceAccount this deployment's pods run as>
       controller_service_account: <optional, controller: daemon only: the ServiceAccount the controller's pod runs as instead>
+      recorded_controller_sandbox:   # optional, controller: daemon only: the controller's launcher starts through agent-start
+        sandbox: <the controller's Sandbox, legion-<project>-controller>
+        reader_service_account: <the Google service account whose Cloud SQL IAM login reads its transcripts>
       env: { PI_CONFIG_FILES: /etc/legion-operator/overlay.yml }
       volumes: [...]
       volume_mounts: [...]
@@ -312,6 +315,8 @@ an operator who knows the root volume raises `ephemeral_storage_request` so the 
   drop the key`);
 
 - `pod.controller_service_account` unless `controller: daemon`, as `resources.controller` (`runtime.kubernetes.pod.controller_service_account names the ServiceAccount of the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key`);
+
+- `pod.recorded_controller_sandbox` unless `controller: daemon` (`runtime.kubernetes.pod.recorded_controller_sandbox names the Sandbox of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key`), or other than a mapping of exactly `sandbox` (a Sandbox's name) and `reader_service_account` (a Google service account's email), neither holding a `${…}` placeholder ([Operator configuration](operator-configuration.md#operator-configuration));
 
 - the earlier shape inside an entry: `runtime.kubernetes.resources.issue.requests is gone: a
   reservation is its cpu and memory limits, with cpu_request and memory_request below them

@@ -63,6 +63,10 @@ It is the `legion-daemon` service's own pod because `BROKER_SERVICES` maps the a
 A service may name several accounts, so a controller given an account of its own keeps that service's secrets only when `BROKER_SERVICES` also names that account for `legion-daemon`.
 With `agent_secrets.exchange_audience` set, the controller's pod also projects an exchange token of its own account and trades it as an issue pod does (`exchangeTokenProjection`, `manifest.go`), and the broker refuses a pod-sessions registration of an account that none of `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_READ_ACCOUNTS` lists (`403 POD_ACCOUNT_NOT_LISTED`, `packages/envoy/internal/cipher/api/handlers_pod_sessions.go`), and, for an entry that fixes its session (every read entry, and a job entry that names one or more), with `409 SESSION_FIXED`.
 So a controller given an account of its own loses that trade unless `BROKER_EXCHANGE_ACCOUNTS`, or `BROKER_EXCHANGE_JOB_ACCOUNTS` for an entry that fixes no session, names its account too.
+Where `runtime.kubernetes.pod.recorded_controller_sandbox` names the controller's Sandbox and a reader account, the controller's launcher starts through the Sessions recorder's `agent-start` instead of directly ([Operator configuration](operator-configuration.md#operator-configuration)):
+`agent-start` reads the session ID the recorder bound to the pod, looks it up in the session database through a Cloud SQL Auth Proxy in the pod that signs in as the reader account, and execs the launcher with that ID; the daemon binds the same ID to the claim, the pod, the role and the generation, and the launcher checks the two agree before it starts Oh My Pi.
+The controller's account must be allowed to act as the reader account.
+No issue pod changes, and the daemon refuses the key without `controller: daemon`, for a controller in a microVM, and on any session store but `cloudsql-iam`.
 Its `slack_post` posts with the broker secret that `SLACK_POST_SECRET_NAME` names, which the operator sets under `runtime.kubernetes.pod.env` to `LEGION_SLACK_BOT_TOKEN`, the Slack app's bot token; without it, or with a value that is not an uppercase secret name, `slack_post` asks the broker nothing and posts nothing.
 The variable travels in each role's start command (`launchEnvironment`), the controller's among them, so a change reaches a running agent when that agent next starts.
 The operator stores that token as a shared agent secret (owner `shared`, tier `agent`) whose `requesters` tag names the service Legion's pods prove, such as `legion-daemon`, so the broker grants it with no person asked to that service's sessions, the controller's and every issue pod's among them, and to no other; without that tag, the broker grants a shared agent secret to any session that asks.
@@ -133,7 +137,7 @@ A Send from the Agents page is answered in the conversation that page shows.
 Wakes reach it as they reach the operator's controller: the daemon publishes each to the controller's role topic, `notifications.role.legion-<project>-controller`, once the controller's registered session holds that role live, and holds it until then.
 
 **Switching back.**
-To hand the controller back to a person, set `controller: operator` (or drop the key), drop `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account`, which the daemon refuses at boot unless `controller: daemon`, and restart the daemon.
+To hand the controller back to a person, set `controller: operator` (or drop the key), drop `runtime.kubernetes.resources.controller`, `runtime.kubernetes.pod.controller_service_account` and `runtime.kubernetes.pod.recorded_controller_sandbox`, which the daemon refuses at boot unless `controller: daemon`, and restart the daemon.
 At boot, before it re-adopts or relaunches anything, that daemon stops the controller's claim the earlier boot left, unless it stands queued already:
 its Sandbox is released and the claim stands queued with its session kept, logged as `controller: stopping the controller an earlier boot under controller: daemon launched; this daemon
 leaves the controller to its operator`.
@@ -172,7 +176,7 @@ With the row present, every agent's `read_record` fails, and the operator's cont
 So the fallback from `controller: daemon` is `controller: operator` on this release, never the previous image.
 A revert that cannot be avoided goes in this order:
 
-1. Remove `controller`, `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account` from `legion.yaml`:
+1. Remove `controller`, `runtime.kubernetes.resources.controller`, `runtime.kubernetes.pod.controller_service_account` and `runtime.kubernetes.pod.recorded_controller_sandbox` from `legion.yaml`:
    the earlier release refuses each as an unknown key, and without them this release runs `controller: operator`.
    Restart this release with that file and let it boot once.
    Do not skip this boot: only this release ends the stopped controller's registration.
