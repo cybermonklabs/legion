@@ -1436,3 +1436,69 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 		})
 	}
 }
+
+// Two runs carry one agent name and two sessions. The Steps read names each run's own session as one
+// a reader can open only while the reader may see where that conversation began, never the agent
+// name and never a session with no conversation.
+func TestStepsNameEachRunsOwnReadableConversation(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateTestProject(t, handler, "VAULT")
+	const reader = "steps-reader@example.com"
+	testserver.SeedMember(t, database, deps, reader, "full", "")
+	issue := testserver.CreateTestIssue(t, handler, "LEG", "Runs that share an agent name")
+	source := testserver.CreateProjectIssue(t, handler, "VAULT", "Where a private conversation began", "")
+	const agent = "parser-worker"
+	runs := map[string]string{
+		uuid.NewString(): "ses-first-run",
+		uuid.NewString(): "ses-second-run",
+		uuid.NewString(): "ses-missing-run",
+		uuid.NewString(): "ses-private-run",
+	}
+	minute := 0
+	for id, session := range runs {
+		apitest.PutStepOK(t, handler, issue, id, apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")),
+			map[string]any{"agent": agent, "session": session, "started_at": apitest.StepStart.Add(time.Duration(minute) * time.Minute)}))
+		minute++
+	}
+	for session, began := range map[string]string{"ses-first-run": issue, "ses-second-run": issue, "ses-private-run": source} {
+		apitest.SeedExec(t, database, "begin the conversation of "+session, `
+			insert into messages (issue_key, author, body, target)
+			values ($1, '{"kind":"user","id":"alice"}', 'Take the run.', 'session:' || $2)`, began, session)
+	}
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+
+	read := func(login string, want ...string) {
+		t.Helper()
+		response := apitest.WantStatus(t, "the steps of "+issue+" as "+login,
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, login), http.StatusOK)
+		steps := apitest.DecodeBody[model.IssueSteps](t, response)
+		if !slices.Equal(steps.ConversationSessions, want) {
+			t.Errorf("%s reads conversation_sessions %q, want %q", login, steps.ConversationSessions, want)
+		}
+		recorded := map[string]string{}
+		for _, task := range steps.Tasks {
+			for _, run := range task.Steps {
+				if run.Agent != agent {
+					t.Errorf("run %s reads agent %q, want %q", run.ID, run.Agent, agent)
+				}
+				recorded[run.ID] = run.Session
+			}
+		}
+		if !maps.Equal(recorded, runs) {
+			t.Errorf("%s reads the runs' sessions %v, want %v", login, recorded, runs)
+		}
+		if !slices.Contains(want, "ses-private-run") && strings.Contains(response.Body.String(), source) {
+			t.Errorf("%s, who may not see %s, reads it in %s", login, source, response.Body.String())
+		}
+	}
+	read("alice", "ses-first-run", "ses-private-run", "ses-second-run")
+	read(reader, "ses-first-run", "ses-second-run")
+	testserver.SeedMember(t, database, deps, reader, "full", "VAULT")
+	read(reader, "ses-first-run", "ses-private-run", "ses-second-run")
+	apitest.AccessWrite(t, database, "take the reader off VAULT's access list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "VAULT", access.PrincipalPerson, reader, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	read(reader, "ses-first-run", "ses-second-run")
+}
