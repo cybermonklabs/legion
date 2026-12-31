@@ -52,6 +52,7 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { expectView } from "./issue-views";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
 import { sqlLiteral } from "./seed";
@@ -244,10 +245,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     await page.setViewportSize({ height: 900, width: 1440 });
 
     await page.goto(buildIssuePath({ key: seeded.key, kind: "conversation" }));
-    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    await expectView(page, "All");
     await expect(threadsTab(page)).toHaveCount(0);
     await page.goto(buildIssuePath({ key: seeded.key, kind: "threads" }));
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();

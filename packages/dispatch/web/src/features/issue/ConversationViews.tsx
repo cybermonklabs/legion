@@ -23,6 +23,7 @@ export function ConversationViews({
             key={value}
             onClick={() => {
               if (value !== view) onChange(value);
+              else if (value !== "conversation") onChange("conversation");
             }}
             selected={value === view}
             size="compact"

@@ -16,6 +16,10 @@ export function viewButton(page: Page, view: IssueView): Locator {
     .getByRole("button", { exact: true, name: view });
 }
 
+export function viewRow(page: Page): Locator {
+  return page.getByRole("group", { exact: true, name: "View" }).locator("xpath=..");
+}
+
 export function viewPanel(page: Page, view: IssueView): Locator {
   return page.locator(PANELS[view]);
 }
@@ -31,5 +35,6 @@ export async function expectView(page: Page, view: IssueView): Promise<void> {
 export async function openView(page: Page, view: IssueView): Promise<void> {
   const tab = page.getByRole("tab", { exact: true, name: "Conversation" });
   if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
-  await viewButton(page, view).click();
+  const button = viewButton(page, view);
+  if ((await button.getAttribute("aria-pressed")) !== "true") await button.click();
 }

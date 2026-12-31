@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { createIssue, createIssueArtifact, createProject, putStep } from "./api";
 import { putPlan } from "./issue-page-m";
+import { expectView, viewPanel } from "./issue-views";
 import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
 
@@ -17,7 +18,7 @@ const planCorpus = readFileSync(
   "utf8"
 );
 
-// SLOW(>=2s): four writes of three runs through the daemon's route, two issues' tabs read, and one
+// SLOW(>=2s): four writes of three runs through the daemon's route, two issues' Plan views read, and one
 test("Plan opens only the addressed task and lists each run of its steps @phone", async ({
   page,
 }, testInfo) => {
@@ -73,12 +74,17 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await putStep(issue.key, crypto.randomUUID(), { ...implementer, started_at: at("10:31") });
 
   await page.goto(`/issues/${issue.key}/plan`);
-  const plan = page.getByRole("tabpanel", { name: "Plan" });
+  const plan = viewPanel(page, "Plan");
   const task = plan.locator('[data-plan-task="t2"]');
   const docs = plan.locator('[data-plan-task="t1"]');
   await expect(task).toContainText("Sort the drawn asks by urgency");
   await expect(docs).toContainText("Read the issue's open asks");
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("group", { exact: true, name: "View" })
+      .getByRole("button", { exact: true, name: "Steps" })
+  ).toHaveCount(0);
   await expect(task.getByRole("table")).toBeHidden();
   const disclosure = task.getByText("Steps and runs", { exact: true });
   await disclosure.evaluate((element) => element.scrollIntoView({ block: "end" }));
@@ -112,8 +118,13 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   });
 
   await page.goto(`/issues/${issue.key}/steps?task=t2#runs`);
-  await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
+  await expectView(page, "Plan");
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("group", { exact: true, name: "View" })
+      .getByRole("button", { exact: true, name: "Steps" })
+  ).toHaveCount(0);
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
   await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
   await expect(docs.locator("details")).not.toHaveAttribute("open", "");
@@ -212,7 +223,7 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
   page,
 }) => {
   const { issue, run } = await historicalTask();
-  const plan = page.getByRole("tabpanel", { name: "Plan" });
+  const plan = viewPanel(page, "Plan");
   const old = plan.getByRole("table", { name: "Steps of task old-task" });
   const current = plan.getByRole("table", { name: "Steps of task t1" });
   await page.goto(`/issues/${issue.key}/steps`);
@@ -236,7 +247,7 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
     text.release();
   }
   await expect(page).toHaveURL(/\/plan\?task=old-task$/);
-  await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
+  await expectView(page, "Plan");
   await expect(plan.locator('[data-plan-task="old-task"]')).toHaveCount(0);
   await expect(plan.getByText("Other task runs", { exact: true })).toBeVisible();
   await expect(old).toBeVisible();
@@ -262,7 +273,7 @@ for (const action of ["scrolls away", "goes Back to Plan"]) {
     const { issue } = await historicalTask();
     const width = page.viewportSize()?.width ?? 1280;
     await page.setViewportSize({ width, height: 480 });
-    const plan = page.getByRole("tabpanel", { name: "Plan" });
+    const plan = viewPanel(page, "Plan");
     const title = page.getByRole("heading", { name: issue.title, exact: true });
     const old = plan.getByRole("table", { name: "Steps of task old-task" });
     const text = await holdPlanText(page);
@@ -321,7 +332,7 @@ async function delayedCurrentSteps(page: Page, action: "back" | "scroll" | "stay
     await steps.promise;
     await route.continue();
   });
-  const plan = page.getByRole("tabpanel", { name: "Plan" });
+  const plan = viewPanel(page, "Plan");
   const task = plan.locator('[data-plan-task="t2"]');
   const loading = task.getByText("Loading steps…", { exact: true });
   const title = page.getByRole("heading", { name: issue.title, exact: true });

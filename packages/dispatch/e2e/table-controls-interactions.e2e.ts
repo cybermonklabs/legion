@@ -2272,7 +2272,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Documents",
-      name: "the Spec tab's Version",
+      name: "the Spec view's Version",
       reach: async () => {
         await navigateInApp(page, `/issues/${seed.documented}/spec`);
       },

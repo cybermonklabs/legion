@@ -46,6 +46,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { expectView, viewPanel } from "./issue-views";
 import { pressOnceTheShellListens } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -916,7 +917,7 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
     await expect(owner).toHaveAttribute("href", (await head.getAttribute("href")) ?? "");
     await owner.click();
     await expect(page).toHaveURL(specPath);
-    await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+    await expectView(page, "Spec");
     await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
 
     await navigateInApp(page, "/agents");
@@ -936,13 +937,10 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
 
     await page.goto(`/issues/${issue.key}/asks/${unanchoredAsk.id}`);
     await expect(page).toHaveURL(`/issues/${issue.key}/asks/${unanchoredAsk.id}`);
-    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-      "aria-selected",
-      "true"
+    await expectView(page, "All");
+    await expect(viewPanel(page, "All").getByTestId(`ask-${unanchoredAsk.id}`)).toContainText(
+      "Ship it?"
     );
-    await expect(
-      page.locator("#issue-conversation-panel").getByTestId(`ask-${unanchoredAsk.id}`)
-    ).toContainText("Ship it?");
   } finally {
     await alice.close();
   }
@@ -972,9 +970,7 @@ test("an open approval ask's document link reaches the issue's Conversation, and
 
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = page
-      .locator("#issue-conversation-panel")
-      .getByTestId(`ask-${requested.ask.id}`);
+    const conversationCard = viewPanel(page, "All").getByTestId(`ask-${requested.ask.id}`);
     const conversationLink = conversationCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(conversationLink).toBeVisible();
     await conversationLink.click();
@@ -1029,9 +1025,7 @@ test("an approval ask keeps its document link and the version it asked about onc
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = page
-      .locator("#issue-conversation-panel")
-      .getByTestId(`ask-${requested.ask.id}`);
+    const conversationCard = viewPanel(page, "All").getByTestId(`ask-${requested.ask.id}`);
     await expect(conversationCard).toContainText("Answered by");
     const link = conversationCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(link).toBeVisible();

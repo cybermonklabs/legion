@@ -26,6 +26,7 @@ import {
   selectEditorText,
 } from "./editor";
 import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
+import { expectView, viewPanel } from "./issue-views";
 import { issueReferenceName } from "./reference-surfaces";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
@@ -479,10 +480,7 @@ for (const state of crossDocumentLandingStates) {
       await (await searchHit(page, "must show its quote")).click();
       await expect(page).toHaveURL(`/issues/${issue.key}/spec?comment=${comment.id}`);
       if (!state.holdIssuePageCode) {
-        await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute(
-          "aria-selected",
-          "true"
-        );
+        await expectView(page, "Spec");
       }
 
       const sheet = page.getByTestId("margin-sheet");
@@ -511,11 +509,11 @@ const hiddenEditorJourneys = [
     namedVersion: false,
     async hide(page: Page): Promise<() => Promise<void>> {
       await page.getByRole("tab", { name: "Conversation" }).click();
-      const conversation = page.getByRole("tabpanel", { name: "Conversation" });
+      const conversation = viewPanel(page, "All");
       await expect(conversation).toBeVisible();
       return async () => {
         await conversation.getByRole("link", { name: "Open in document" }).click();
-        await expect(page.getByRole("tabpanel", { name: "Spec" })).toBeVisible();
+        await expect(viewPanel(page, "Spec")).toBeVisible();
       };
     },
   },

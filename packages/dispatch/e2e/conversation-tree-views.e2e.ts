@@ -1,10 +1,12 @@
-/** @stack real with ?conversation=tree the Spec and Verification tabs draw the views of the
- *  conversation tree where the tree holds a requirement or the issue has no spec document, and the
- *  spec document otherwise; a node's link opens its row in the outline, selected, Back returns to
- *  the same place in the view by the page's own restore, with the browser's restore off, and a tab
- *  press keeps the switch to the tree */
+/** @stack real with ?conversation=tree the Spec and Verification views draw the views of the
+ *  conversation tree where the tree holds a requirement, above the spec document when the issue
+ *  has one, or where the tree is drawn and the issue has no spec document, and the spec document
+ *  otherwise; a node's link opens its row in the outline, selected, Back returns to the same place
+ *  in the view by the page's own restore, with the browser's restore off, and a view or tab press
+ *  keeps the switch to the tree */
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { openView, viewPanel } from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -52,7 +54,7 @@ function at(key: string, tab: string, row?: string): (url: URL) => boolean {
     (row === undefined || url.searchParams.get("row") === row);
 }
 
-// SLOW(>=2s): one issue with two dozen proposals, a page load, a link, Back and two tab presses.
+// SLOW(>=2s): one issue with two dozen proposals, a page load, a link, Back, a view press and a tab press.
 test("a view's link opens its row in the outline, Back returns to the same place, and a tab keeps the tree", async ({
   page,
 }) => {
@@ -98,8 +100,8 @@ test("a view's link opens its row in the outline, Back returns to the same place
     })
     .toBeLessThanOrEqual(2);
 
-  await page.locator("#issue-verification-tab").click();
-  await soft(page, "a tab press keeps the switch to the tree").toHaveURL(at(key, "verification"));
+  await openView(page, "Verification");
+  await soft(page, "a view press keeps the switch to the tree").toHaveURL(at(key, "verification"));
   await soft(page.locator('[data-tree-view="verification"]')).toBeVisible();
   await page.locator("#issue-conversation-tab").click();
   await soft(page).toHaveURL(at(key, "conversation"));
@@ -115,7 +117,7 @@ async function specTab(page: Page, key: string): Promise<void> {
 }
 
 async function expectTodaysSpec(page: Page): Promise<void> {
-  await expect(page.locator("#issue-spec-panel")).toContainText(SPEC);
+  await expect(viewPanel(page, "Spec")).toContainText(SPEC);
   await expect(page.locator('[data-tree-view="spec"]')).toHaveCount(0);
 }
 
@@ -141,7 +143,7 @@ test("tree-views-switch: with the switch on, a post alone in the tree of an issu
 });
 
 // SLOW(>=2s): one issue, one post, one proposal and a page load.
-test("tree-views-switch: with the switch on, a requirement in the tree shows the tree's view under Spec, though the issue has a spec document", async ({
+test("tree-views-switch: with the switch on, a requirement in the tree shows the tree's view under Spec, and the issue's spec document below it", async ({
   page,
 }) => {
   await createProject({ key: "VWSC", name: "A spec and a requirement" });
@@ -151,16 +153,21 @@ test("tree-views-switch: with the switch on, a requirement in the tree shows the
   await specTab(page, key);
   const view = page.locator('[data-tree-view="spec"]');
   await expect(view.locator("[data-view-requirement]")).toHaveCount(1);
-  await expect(page.locator("#issue-spec-panel")).not.toContainText(SPEC);
+  const spec = viewPanel(page, "Spec").locator('article[aria-label="Document"]');
+  await expect(spec).toContainText(SPEC);
+  expect(await topOf(spec), "the spec document stands below the tree's view").toBeGreaterThan(
+    await topOf(view)
+  );
 });
 
 // SLOW(>=2s): two issues and a page load.
-test("tree-views-switch: with the switch on, a child issue with no spec document and an empty tree shows the tree's view under Spec", async ({
+test("tree-views-switch: with the switch on, a child issue with no spec document and an empty tree shows today's document under Spec, not the tree's view", async ({
   page,
 }) => {
   await createProject({ key: "VWSD", name: "No spec and no tree" });
   const parent = await createIssue({ project: "VWSD", spec: SPEC, title: "Keep the log" });
   const { key } = await createIssue({ parent: parent.key, project: "VWSD", title: "Read it back" });
   await specTab(page, key);
-  await expect(page.locator('[data-tree-view="spec"]')).toBeVisible();
+  await expect(viewPanel(page, "Spec").locator('article[aria-label="Document"]')).toHaveCount(1);
+  await expect(page.locator('[data-tree-view="spec"]')).toHaveCount(0);
 });

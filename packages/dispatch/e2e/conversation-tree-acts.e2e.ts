@@ -165,9 +165,10 @@ function tabWrap(bar: Locator): Promise<TabWrap> {
     const last = first.at(-1);
     const next = second[0];
     const gap = (first[1]?.box.left ?? 0) - (first[0]?.box.right ?? 0);
-    const style = getComputedStyle(list);
+    const holder = list.parentElement ?? list;
+    const style = getComputedStyle(holder);
     const right =
-      list.getBoundingClientRect().right -
+      holder.getBoundingClientRect().right -
       Number.parseFloat(style.paddingRight) -
       Number.parseFloat(style.borderRightWidth);
     const threads = tabs.find(({ name }) => /^Threads \d+$/.test(name))?.tab;
@@ -180,9 +181,11 @@ function tabWrap(bar: Locator): Promise<TabWrap> {
       secondHeight: next?.box.height ?? 0,
       secondTop: (next?.box.top ?? 0) + window.scrollY,
       short:
-        last === undefined || next === undefined
+        last === undefined
           ? 0
-          : last.box.right + gap + next.box.width - right,
+          : next === undefined
+            ? last.box.right - right
+            : last.box.right + gap + next.box.width - right,
     };
   });
 }
@@ -436,9 +439,14 @@ test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab 
   expect(loaded.rows[0], "the Threads tab stands in the tab bar's first row").toContain(
     "Threads 1"
   );
-  const width = 800 + Math.round(loaded.short - loaded.pill / 2);
+  let width = 800 + Math.round(loaded.short - loaded.pill / 2);
   await page.setViewportSize({ height: 600, width });
-  const set = await tabWrap(bar);
+  let set = await tabWrap(bar);
+  for (let step = 0; step < 3 && !(set.short > 0 && set.short < set.pill); step += 1) {
+    width += Math.round(set.short - set.pill / 2);
+    await page.setViewportSize({ height: 600, width });
+    set = await tabWrap(bar);
+  }
   const pulled = set.rows[1]?.[0] ?? "";
   expect(set.rows[0], `at ${width} px the Threads tab stands in the first row`).toContain(
     "Threads 1"

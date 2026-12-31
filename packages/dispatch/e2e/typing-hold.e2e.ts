@@ -62,6 +62,7 @@ import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
+import { openView } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -268,7 +269,7 @@ test("no key that acts on an issue page acts while the document is gone for ten 
   await page.keyboard.type("A post.");
   await page.keyboard.press("Escape");
   await expect.poll(() => postsOf(page, issue.key)).toEqual(["live"]);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(connectedDot(page)).toHaveText("connected");
   await typeInTheText(page, issue.primary_artifact_id, "Last line.");
 
@@ -1140,7 +1141,7 @@ for (const { lose, name, words } of [
 
 for (const { leave, name } of [
   {
-    leave: (page: Page) => page.getByRole("tab", { name: "Spec" }).click(),
+    leave: (page: Page) => openView(page, "Spec"),
     name: "a click beside the document",
   },
   {
@@ -1289,7 +1290,7 @@ for (const { lose, name } of [
       for (const pressed of ["s", "d", "2"]) await page.keyboard.press(pressed);
     });
 
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await page.keyboard.press("2");
     await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
   });
@@ -1376,7 +1377,7 @@ test("the page's keys act while a document in which nobody has the cursor is gon
   page,
 }) => {
   const { key, transport } = await openWithCaret(page);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await loseTheEditor(page, transport);
   await page.keyboard.press("2");
   await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });

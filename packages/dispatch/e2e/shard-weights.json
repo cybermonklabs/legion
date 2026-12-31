@@ -1115,8 +1115,8 @@
         "the first line stands above the question on every surface @phone": 34.02,
         "the first line's shape holds when the Conversation marks the issue read between its reads": 9.76,
         "the reading pane keeps its approval view, and a decision's block in its document draws the question and no button": 13.41,
-        "today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone": 16.21,
-        "today's Decisions tab and the margin draw every decision with the one card": 16.15
+        "today's Decisions view and Spec margin draw every statement's first line from the Decisions read alone": 16.21,
+        "today's Decisions view and the margin draw every decision with the one card": 16.15
       },
       "ask-card-define.e2e.ts": {
         "Define answers beside words of a rewritten question's original wording, which the badge shows in place": 3.96,
@@ -1408,10 +1408,10 @@
       },
       "coverage.e2e.ts": {
         "a check written under the open page takes the gap it fills off its requirement's block, and leaves every other mark": 3.01,
-        "a coverage read that fails is said once on the Spec tab, and each requirement's words are still drawn once": 2.86,
+        "a coverage read that fails is said once on the Spec view, and each requirement's words are still drawn once": 2.86,
         "a plan task that goes leaves its requirement's Referenced by list after a reload, and the check that serves it stays": 2.92,
         "a requirement's Referenced by toggle opens and closes from the keyboard and writes nothing into the spec, and the requirement's words still take typing": 2.74,
-        "the Spec tab draws each requirement's words once, each block with its own gaps, and a served block's Referenced by list": 2.74
+        "the Spec view draws each requirement's words once, each block with its own gaps, and a served block's Referenced by list": 2.74
       },
       "create-document-refusals.e2e.ts": {
         "a closed issue refuses both ways to add a document, in one sentence": 2.28,
@@ -1525,10 +1525,10 @@
         "named versions, the version picker, and the diff stay current across users": 5.08,
         "reading a document gives its headings ids without versioning it or crediting the reader, however the headings got there": 4.77,
         "reloading mid-edit reopens the same content": 5.95,
-        "tab round-trips keep one document connection, the typed text, and the Conversation scroll position": 5.39,
-        "the Conversation tab downloads no editor transport; the Spec tab loads it on demand": 3.67,
+        "the Conversation tab downloads no editor transport; the Spec view loads it on demand": 3.67,
         "the spec opens as a formatted, editable document with no source pane": 3,
-        "two users edit the same spec, see each other's text and cursor, and settle one version attributed to both": 5.33
+        "two users edit the same spec, see each other's text and cursor, and settle one version attributed to both": 5.33,
+        "view round-trips keep one document connection, the typed text, and the Conversation scroll position": 5.39
       },
       "document-and-comment-read-alike.e2e.ts": {
         "a NUL reads as the replacement character in the spec editor and in a past version, and a raw one is refused": 3.94,
@@ -1543,9 +1543,9 @@
       "document-picture.e2e.ts": {
         "adds a picture: drops a JPEG at the pointer and a PDF as a link": 4.04,
         "adds a picture: ignores clipboard HTML with a file, pins versions, and moves a picture without uploading": 5.51,
-        "adds a picture: pastes between words on the Plan tab": 4.24,
-        "adds a picture: pastes between words on the Spec tab": 4.55,
-        "adds a picture: pastes between words on the Verification tab": 4.19,
+        "adds a picture: pastes between words on the Plan view": 4.24,
+        "adds a picture: pastes between words on the Spec view": 4.55,
+        "adds a picture: pastes between words on the Verification view": 4.19,
         "adds a picture: pastes between words on the issue document": 4.39,
         "adds a picture: pastes between words on the project document": 4.17,
         "adds a picture: picks a GIF and a WebP on empty lines": 4.7,
@@ -1565,9 +1565,9 @@
       "document-table-edit.e2e.ts": {
         "insert: Escape and unmatched queries keep their text and leave the reference picker usable": 2.88,
         "insert: Table is offered in a callout but not in a cell or a requirement": 2.98,
-        "insert: pointer adds and undoes a table on the Plan tab": 5.29,
-        "insert: pointer adds and undoes a table on the Spec tab": 5.47,
-        "insert: pointer adds and undoes a table on the Verification tab": 4.91,
+        "insert: pointer adds and undoes a table on the Plan view": 5.29,
+        "insert: pointer adds and undoes a table on the Spec view": 5.47,
+        "insert: pointer adds and undoes a table on the Verification view": 4.91,
         "insert: pointer adds and undoes a table on the issue document": 4.91,
         "insert: pointer adds and undoes a table on the project document": 4.98,
         "insert: slash filters to Table and typing starts in its first header cell": 3.53,
@@ -3430,7 +3430,7 @@
         "a pasted check block whose ci_check breaks a rule loses it, and the Activity names the rule": 4.28,
         "a result at a linked pull request's head stands at it, and one at another commit of that repository names it": 2.33,
         "a result the pull request has moved past stands at no commit the check compared with": 2.46,
-        "the Verification tab lists every check of the document, each with the results recorded against it": 2.23
+        "the Verification view lists every check of the document, each with the results recorded against it": 2.23
       },
       "workspace.e2e.ts": {
         "the seeded workspace fills every surface the person scope opens": 7.29
@@ -4300,7 +4300,7 @@
         "the rail's New issue button opens the create dialog, preselecting the page's project": 1.88
       },
       "plan-tab.stub.e2e.ts": {
-        "the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval": 2.14
+        "the Plan view shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval": 2.14
       },
       "project.stub.e2e.ts": {
         "a 1,000-character table search stays inside the page @phone": 1.61,
