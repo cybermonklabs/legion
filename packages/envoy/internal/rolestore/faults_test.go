@@ -224,7 +224,7 @@ func TestTheStoresDoNotOpenOnAMemberThatIsStillStarting(t *testing.T) {
 	r := start(t)
 	member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), bus.Stream)
 	member.Answers(func(bool) bool { return true })
-	stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, member.URL()), rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+	stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, member.URL()), r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
 	if err == nil {
 		end()
 	}
@@ -487,7 +487,7 @@ func TestACrossedAnswerOpensNoStore(t *testing.T) {
 				relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+row.stream)
 				relay.Misdirect(row.pass, others, "$JS.API.STREAM.INFO."+row.other)
 				client := testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1))
-				_, end, err := rolestore.Open(testwait.Context(t), client, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+				_, end, err := rolestore.Open(testwait.Context(t), client, r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
 				if err == nil {
 					end()
 				}
