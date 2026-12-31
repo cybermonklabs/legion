@@ -94,6 +94,8 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "shape-round-trip",
     "shape-start-by",
     "shape-start-by-passed",
+    "shape-targets",
+    "shape-targets-refused",
     "shape-start-by-walkable",
     "shape-start-by-deadline",
     "shape-window",
