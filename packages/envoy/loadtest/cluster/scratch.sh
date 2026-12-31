@@ -972,12 +972,19 @@ copy_ready_owed() {
   copy_ready_optional owed-indexes index_build_declarations "$COPY_READY_OWED_SQL" "$1" "$2"
 }
 
-copy_ready_all() {
+# What a seed's copy waits for too. A seed goes on without the search index whose build failed, which its prepare.json
+# records, so only an image-migrated copy waits for the search work as well.
+copy_ready_meaning() {
   local seconds=$1 context=$2
   copy_ready_optional fill meaning_vectors_fill "select case when coalesce(bool_and(done and not paused), false) then 'ready' else 'pending:public.meaning_vectors_fill is unfinished or paused' end from public.meaning_vectors_fill where singleton" "$seconds" "$context"
   copy_ready_owed "$seconds" "$context"
   copy_ready_optional graphs meaning_vectors "$COPY_READY_GRAPHS_SQL" "$seconds" "$context"
   copy_ready_optional residency "meaning_vectors_residency meaning_vectors_residency_epochs" "$COPY_READY_RESIDENCY_SQL" "$seconds" "$context"
+}
+
+copy_ready_all() {
+  local seconds=$1 context=$2
+  copy_ready_meaning "$seconds" "$context"
   copy_ready_optional search search_items "$COPY_READY_SEARCH_SQL" "$seconds" "$context"
   copy_ready_optional search-items search_items_fill "select case when coalesce(bool_and(done), false) then 'ready' else 'pending:public.search_items_fill is unfinished; this server may have no search items fill loop' end from public.search_items_fill" "$seconds" "$context"
   copy_ready_optional word-counts search_word_projects "select case when exists (select from public.search_word_projects where listed) then 'pending:search word counts are listed; waiting for dispatch: the search word counts walk finished' else 'ready' end" "$seconds" "$context"
