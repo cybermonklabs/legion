@@ -23,28 +23,44 @@ func (b *gcBoard) eventReads(key string) int {
 	return b.reads[key]
 }
 
-func (b *gcBoard) unprove(actor dispatch.Actor) {
+type gcProof int
+
+const (
+	gcProven gcProof = iota
+	gcProofMissing
+	gcProofFalse
+)
+
+func (b *gcBoard) setProof(actor dispatch.Actor, proof gcProof) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.unproven == nil {
-		b.unproven = map[string]bool{}
+	if b.proofs == nil {
+		b.proofs = map[string]gcProof{}
 	}
-	b.unproven[actor.ID] = true
+	b.proofs[actor.ID] = proof
 }
 
-func (r *gcRig) localEdit(changed []string, actor dispatch.Actor, statusRole string, statusRights bool) intake.IssueHint {
+func (r *gcRig) localEdit(write gcLaterWrite) intake.IssueHint {
 	r.board.mu.Lock()
-	status := r.board.issues[gcStopped].status
+	issue := r.board.issues[gcStopped]
+	if write.labelRemoved {
+		issue.labeled = false
+	}
+	status := issue.status
 	r.board.mu.Unlock()
+	changed := write.changed
 	if changed == nil {
 		changed = []string{}
 	}
 	payload := map[string]any{"key": gcStopped, "title": gcStopped, "status": status, "rank": "V", "labels": []string{},
-		"resolved_repo": gcRepo, "changed": changed, "parent": gcParent, "status_rights": statusRights}
-	if statusRole != "" {
-		payload["status_role"] = statusRole
+		"resolved_repo": gcRepo, "changed": changed, "parent": gcParent, "status_rights": write.statusRights}
+	if write.role != "" {
+		payload["status_role"] = write.role
 	}
-	return r.board.store(gcStopped, "issue.updated", actor, payload)
+	if write.labelRemoved {
+		payload["legion_label_change"] = "removed"
+	}
+	return r.board.store(gcStopped, "issue.updated", write.actor, payload)
 }
 
 func (r *gcRig) readFirstBy(route string) {
@@ -233,6 +249,7 @@ type gcLaterWrite struct {
 	actor        dispatch.Actor
 	role         string
 	statusRights bool
+	labelRemoved bool
 }
 
 func TestAnExplicitBacklogAfterAManagingParentsParkDecidesTheChildsMark(t *testing.T) {
@@ -248,6 +265,8 @@ func TestAnExplicitBacklogAfterAManagingParentsParkDecidesTheChildsMark(t *testi
 		{name: "the controller's explicit backlog", want: gcStopped, actorWant: record.StopActorController,
 			later: []gcLaterWrite{{actor: gcController, role: "controller", statusRights: true}}},
 		{name: "a person's title edit", later: []gcLaterWrite{{changed: []string{"title"}, actor: gcPerson}}},
+		{name: "a person's removal of the legion label", want: gcStopped, actorWant: "user:" + gcPerson.ID,
+			later: []gcLaterWrite{{changed: []string{"labels"}, actor: gcPerson, labelRemoved: true}}},
 		{name: "a person's explicit backlog, then the person's todo and the managing parent's park again",
 			later: []gcLaterWrite{{actor: gcPerson, statusRights: true}, {status: "todo", actor: gcPerson},
 				{status: "backlog", actor: gcManager, role: "managing_parent"}}},
@@ -265,7 +284,7 @@ func TestAnExplicitBacklogAfterAManagingParentsParkDecidesTheChildsMark(t *testi
 					writer := gcLaterWrite{actor: gcManager, role: "managing_parent"}
 					for _, write := range tc.later {
 						if write.status == "" {
-							r.localEdit(write.changed, write.actor, write.role, write.statusRights)
+							r.localEdit(write)
 							continue
 						}
 						last, writer = r.localMove(write.status, write.actor, write.role), write
@@ -276,7 +295,7 @@ func TestAnExplicitBacklogAfterAManagingParentsParkDecidesTheChildsMark(t *testi
 					r.readFirstBy(route)
 					stage := fmt.Sprintf("after the managing parent's park, %s, with %s, read first by %s", tc.name, source, route)
 					r.requireStoppedBy(stage, gcStopped, tc.want)
-					if tc.want != "" {
+					if tc.actorWant != "" {
 						if got := backlogStopActor(t, r.pool, gcStopped); got != tc.actorWant {
 							t.Errorf("%s: the stop of %s keeps the actor %q, want %q", stage, gcStopped, got, tc.actorWant)
 						}
@@ -289,37 +308,63 @@ func TestAnExplicitBacklogAfterAManagingParentsParkDecidesTheChildsMark(t *testi
 	}
 }
 
-func TestAManagingParentsParkAReadShowsNeedsItsProofAndItsNamedWriter(t *testing.T) {
+func TestAManagingParentsParkCountsOnlyWithItsProofHoweverItIsRead(t *testing.T) {
 	t.Parallel()
 	gcOther := dispatch.Actor{Kind: "session", ID: "ses-gc-other-architect"}
-	for _, tc := range []struct {
-		name     string
-		unproven bool
-		named    *dispatch.Actor
-		want     string
+	for _, proof := range []struct {
+		name  string
+		proof gcProof
+		marks bool
 	}{
-		{name: "the proven park, no named writer"},
-		{name: "the proven park, its own session named", named: &gcManager},
-		{name: "the park without proof, no named writer", unproven: true, want: gcStopped},
-		{name: "the park without proof, its own session named", unproven: true, named: &gcManager, want: gcStopped},
-		{name: "the proven park, another session named", named: &gcOther, want: gcStopped},
+		{name: "the proven park", proof: gcProven},
+		{name: "the park without proof", proof: gcProofMissing, marks: true},
+		{name: "the park its proof denies", proof: gcProofFalse, marks: true},
 	} {
-		for _, route := range []string{"the daemon's walk", "the listing"} {
-			t.Run(tc.name+"/"+route, func(t *testing.T) {
+		for _, way := range []struct {
+			name  string
+			named *dispatch.Actor
+			route string
+			marks bool
+		}{
+			{name: "delivered"},
+			{name: "read by its id, its own session named", named: &gcManager, route: "the daemon's walk"},
+			{name: "read by its id, its own session named", named: &gcManager, route: "the listing"},
+			{name: "read from the history, no writer named", route: "the daemon's walk"},
+			{name: "read from the history, no writer named", route: "the listing"},
+			{name: "read with another session named", named: &gcOther, route: "the daemon's walk", marks: true},
+			{name: "read with another session named", named: &gcOther, route: "the listing", marks: true},
+		} {
+			name := proof.name + "/" + way.name
+			if way.route != "" {
+				name += "/" + way.route
+			}
+			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
-				if tc.unproven {
-					r.board.unprove(gcManager)
+				r.board.setProof(gcManager, proof.proof)
+				move, notices := r.localStop(gcLocalPark)
+				if way.route == "" {
+					r.read(move)
+					r.readAll(notices)
+				} else {
+					if way.named != nil {
+						r.board.nameStatusWriter(gcStopped, move, *way.named, "managing_parent")
+					}
+					r.readFirstBy(way.route)
 				}
-				move, _ := r.localStop(gcLocalPark)
-				if tc.named != nil {
-					r.board.nameStatusWriter(gcStopped, move, *tc.named, "managing_parent")
+				want := ""
+				if proof.marks || way.marks {
+					want = gcStopped
 				}
-				r.readFirstBy(route)
-				stage := fmt.Sprintf("after %s, read first by %s", tc.name, route)
-				r.requireStoppedBy(stage, gcStopped, tc.want)
-				r.requireStoppedBy(stage, gcGrandchild, gcStopped)
-				r.requireBystandersUntouched(stage)
+				first := "after " + name
+				for _, stage := range []string{first, first + ", then the daemon's walk"} {
+					if stage != first {
+						r.walk()
+					}
+					r.requireStoppedBy(stage, gcStopped, want)
+					r.requireStoppedBy(stage, gcGrandchild, gcStopped)
+					r.requireBystandersUntouched(stage)
+				}
 			})
 		}
 	}
