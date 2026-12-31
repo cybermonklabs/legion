@@ -66,7 +66,8 @@ type SavedStep struct {
 // instance's live leases. Every takeover gives the run a new token, even for the same instance.
 // A lease that ran out counts against its run as a crash does, and the third ends the run instead.
 // So a server that dies counts against each run it held, unlike ReleaseInstance, which counts a
-// crash only against a run its process held alone. A run that HoldClaim set aside waits out its hold.
+// crash only against a run its process held alone. A run that HoldClaim set aside waits out its hold,
+// and Claim then takes it after every other ready run.
 func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
 	if instance == "" {
 		return nil, errors.New("a claim must name its instance")
@@ -95,7 +96,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 		select r.id::text, r.author_login from going_runs r
 		where r.state in ('queued', 'working') and r.shape <= $1
 		  and ((r.state = 'queued' and `+notHeld+`) or (r.lease_ends_at <= statement_timestamp() and `+abandonedUntil+` > statement_timestamp()))
-		order by r.created_at, r.id
+		order by r.state = 'queued' and r.lease_ends_at is not null, r.created_at, r.id
 		limit $2 for no key update skip locked
 	`, Shape, claimBatch)
 	if err != nil {
@@ -152,7 +153,11 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 			return nil, fmt.Errorf("lease run %s: %w", c.id, err)
 		}
 		if kills >= 3 {
-			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: killedUnended})
+			reason, err := withUnmadeChanges(ctx, tx, c.id, killedUnended)
+			if err != nil {
+				return nil, err
+			}
+			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: reason})
 		}
 		if err := ensureGoingRunInteraction(ctx, tx, c.id); err != nil {
 			return nil, err
@@ -493,14 +498,7 @@ func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) 
 		return err
 	}
 	if kills >= unfinishedTries {
-		rows, err := tx.Query(ctx, `select r.row from going_plan_rows r
-			where r.run_id = $1::uuid and r.state = 'approved'
-			  and r.plan = (select max(p.plan) from going_plans p where p.run_id = $1::uuid)
-			order by r.row`, id)
-		if err != nil {
-			return err
-		}
-		unmade, err := pgx.CollectRows(rows, pgx.RowTo[int])
+		unmade, err := unmadeRows(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -510,6 +508,25 @@ func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) 
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func unmadeRows(ctx context.Context, tx pgx.Tx, id string) ([]int, error) {
+	rows, err := tx.Query(ctx, `select r.row from going_plan_rows r
+		where r.run_id = $1::uuid and r.state = 'approved'
+		  and r.plan = (select max(p.plan) from going_plans p where p.run_id = $1::uuid)
+		order by r.row`, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int])
+}
+
+func withUnmadeChanges(ctx context.Context, tx pgx.Tx, id, reason string) (string, error) {
+	unmade, err := unmadeRows(ctx, tx, id)
+	if err != nil || len(unmade) == 0 {
+		return reason, err
+	}
+	return reason + "; " + unmadeChanges(unmade), nil
 }
 
 func unmadeChanges(rows []int) string {
@@ -559,9 +576,11 @@ func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, cra
 			return 0, alone, err
 		}
 		if kills >= 3 {
-			return 1, alone, commitEnd(ctx, tx, runs[0], End{
-				State: "failed", Reason: killedAlone,
-			})
+			reason, err := withUnmadeChanges(ctx, tx, runs[0], killedAlone)
+			if err != nil {
+				return 0, alone, err
+			}
+			return 1, alone, commitEnd(ctx, tx, runs[0], End{State: "failed", Reason: reason})
 		}
 	}
 	if err := requeueRuns(ctx, tx, runs); err != nil {

@@ -18,13 +18,17 @@ import (
 const (
 	offerContinue   = "continue"
 	planRejected    = "PLAN_REJECTED"
-	timeBudgetWords = "TIME_BUDGET: this run's agent stopped, and no agent took it up within the %s a %s run may work; Continue starts a follow-up with a new budget"
+	timeBudgetWords = "TIME_BUDGET: this run's agent stopped, and no agent took it up within the %s a %s run may work"
+	timeBudgetNext  = "; Continue starts a follow-up with a new budget"
+	unmadeWords     = `approved change [0-9]+ was not made|approved changes [0-9]+(?:, [0-9]+)* and [0-9]+ were not made`
 )
 
 var dispatchReasons = regexp.MustCompile(`^(?:` + strings.Join([]string{
-	regexp.QuoteMeta(planRejected), regexp.QuoteMeta(historyTooLarge), regexp.QuoteMeta(killedUnended), regexp.QuoteMeta(killedAlone),
-	`CALL_FAILED: (?:the work on this run stopped three times|approved change [0-9]+ was not made|approved changes [0-9]+(?:, [0-9]+)* and [0-9]+ were not made)`,
-	strings.Replace(regexp.QuoteMeta(timeBudgetWords), "%s a %s", `[0-9hms.]+ a (?:fast|standard|deep)`, 1),
+	regexp.QuoteMeta(planRejected), regexp.QuoteMeta(historyTooLarge),
+	`(?:` + regexp.QuoteMeta(killedUnended) + `|` + regexp.QuoteMeta(killedAlone) + `)(?:; (?:` + unmadeWords + `))?`,
+	`CALL_FAILED: (?:the work on this run stopped three times|` + unmadeWords + `)`,
+	strings.Replace(regexp.QuoteMeta(timeBudgetWords), "%s a %s", `[0-9hms.]+ a (?:fast|standard|deep)`, 1) +
+		`(?:; (?:` + unmadeWords + `))?` + regexp.QuoteMeta(timeBudgetNext),
 }, "|") + `)$`)
 
 // DispatchReason is true where reason is one that this package writes when it ends a run itself.
@@ -192,8 +196,11 @@ func Recover(ctx context.Context, pool *store.Pool) error {
 	}
 	records := make([]modelrun.Record, 0, len(runs))
 	for _, r := range runs {
-		reason := fmt.Sprintf(timeBudgetWords, time.Duration(r.budgetMS)*time.Millisecond, r.level)
-		record, err := endRun(ctx, tx, r.id, End{State: "stopped", Reason: reason, Offers: []string{offerContinue}})
+		reason, err := withUnmadeChanges(ctx, tx, r.id, fmt.Sprintf(timeBudgetWords, time.Duration(r.budgetMS)*time.Millisecond, r.level))
+		if err != nil {
+			return err
+		}
+		record, err := endRun(ctx, tx, r.id, End{State: "stopped", Reason: reason + timeBudgetNext, Offers: []string{offerContinue}})
 		if err != nil {
 			return err
 		}

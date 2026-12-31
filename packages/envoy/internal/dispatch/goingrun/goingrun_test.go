@@ -422,6 +422,68 @@ func TestARunThatEndsUnfinishedNamesEachApprovedChangeItDidNotMake(t *testing.T)
 	}
 }
 
+func TestARunThatEndsForItsWorkerNamesTheApprovedChangesItDidNotMake(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	const unmade = "approved changes 2 and 3 were not made"
+	for _, tc := range []struct {
+		name, login string
+		end         func(t *testing.T, id string)
+		want        func(reason string) bool
+	}{
+		{"its lease ran out a third time", "alice", func(t *testing.T, id string) {
+			execTest(t, pool, `update going_runs set state = 'working', lease_owner = 'gone', lease_token = gen_random_uuid(),
+				lease_ends_at = statement_timestamp() - interval '1 second', kills = 2 where id = $1`, id)
+			if claimed, err := Claim(ctx, pool, "planner", 1); err != nil || claimed != nil {
+				t.Fatalf("claim the run whose lease ran out a third time: %+v, %v; want it ended", claimed, err)
+			}
+		}, func(reason string) bool { return reason == killedUnended+"; "+unmade }},
+		{"its worker died a third time", "bob", func(t *testing.T, id string) {
+			claimTestRun(t, pool, "planner", id)
+			execTest(t, pool, `update going_runs set kills = 2 where id = $1`, id)
+			if _, _, err := ReleaseInstance(ctx, pool, "planner", true); err != nil {
+				t.Fatal(err)
+			}
+		}, func(reason string) bool { return reason == killedAlone+"; "+unmade }},
+		{"no worker took it up within its budget", "carol", func(t *testing.T, id string) {
+			execTest(t, pool, `update going_runs set state = 'working', lease_owner = 'gone', lease_token = gen_random_uuid(),
+				lease_ends_at = statement_timestamp() - interval '1 hour' where id = $1`, id)
+			if err := Recover(ctx, pool); err != nil {
+				t.Fatal(err)
+			}
+		}, func(reason string) bool {
+			return strings.HasPrefix(reason, "TIME_BUDGET: ") && strings.Contains(reason, "; "+unmade+"; Continue starts")
+		}},
+	} {
+		run := createTestRun(t, pool, tc.login)
+		execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values ($1, 1, 'approved', 1, 's', 'v', '{}')`, run.ID)
+		execTest(t, pool, `insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+			values ($1, 1, 0, '{}', '{}', 'done', '{}'), ($1, 1, 1, '{}', '{}', 'approved', '{}'), ($1, 1, 2, '{}', '{}', 'approved', '{}')`, run.ID)
+		tc.end(t, run.ID)
+		var reason string
+		if err := pool.QueryRow(ctx, `select coalesce(stop_reason, '') from going_runs where id = $1`, run.ID).Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		if !tc.want(reason) || !DispatchReason(reason) {
+			t.Errorf("%s: the run ends with %q (known %t), want a reason Dispatch knows that names %q", tc.name, reason, DispatchReason(reason), unmade)
+		}
+	}
+}
+
+func TestAClaimTakesARunThatWasSetAsideAfterEveryOtherReadyRun(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	aside := createTestRun(t, pool, "alice")
+	held := claimTestRun(t, pool, "planner", aside.ID)
+	if err := HoldClaim(ctx, pool, aside.ID, held.LeaseToken, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	execTest(t, pool, `update going_runs set lease_ends_at = statement_timestamp() - interval '1 second' where id = $1`, aside.ID)
+	ready := createTestRun(t, pool, "bob")
+	claimTestRun(t, pool, "planner", ready.ID)
+	claimTestRun(t, pool, "another-planner", aside.ID)
+}
+
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) {
@@ -430,8 +492,10 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 		planRejected, historyTooLarge, killedUnended, killedAlone,
 		"CALL_FAILED: " + unmadeChanges(nil), "CALL_FAILED: " + unmadeChanges([]int{0}),
 		"CALL_FAILED: " + unmadeChanges([]int{0, 1}), "CALL_FAILED: " + unmadeChanges([]int{0, 4, 11}),
-		fmt.Sprintf(timeBudgetWords, 90*time.Second, "fast"), fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard"),
-		fmt.Sprintf(timeBudgetWords, 20*time.Minute, "deep"),
+		fmt.Sprintf(timeBudgetWords, 90*time.Second, "fast") + timeBudgetNext, fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + timeBudgetNext,
+		fmt.Sprintf(timeBudgetWords, 20*time.Minute, "deep") + timeBudgetNext,
+		killedUnended + "; " + unmadeChanges([]int{1}), killedAlone + "; " + unmadeChanges([]int{0, 2}),
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + "; " + unmadeChanges([]int{0, 1, 2}) + timeBudgetNext,
 	} {
 		if !DispatchReason(reason) {
 			t.Errorf("DispatchReason(%q) = false, want true", reason)
@@ -440,7 +504,9 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 	for _, reason := range []string{
 		"", "CALL_FAILED: could not read vault", "PLAN_REJECTED: by VAULT-1", "upstream transport failure",
 		"CALL_FAILED: approved changes 1 and VAULT-1 were not made",
-		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "the vault"),
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "the vault") + timeBudgetNext,
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard"),
+		killedUnended + "; " + unmadeChanges(nil), killedAlone + "; approved changes 1 and VAULT-1 were not made",
 	} {
 		if DispatchReason(reason) {
 			t.Errorf("DispatchReason(%q) = true, want false", reason)
