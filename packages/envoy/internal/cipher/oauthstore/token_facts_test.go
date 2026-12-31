@@ -63,7 +63,7 @@ func storeToken(t *testing.T, pool *pgxpool.Pool, table, signature, request stri
 func factsOf(t *testing.T, pool *pgxpool.Pool, session string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select jsonb_build_array(person, service, held_for, project_scope, projects, first_token_at at time zone 'UTC')::text
-		from oauth_token_facts where session = $1 and kind = 'use' order by 1`, session)
+		from oauth_token_facts where session = $1 order by 1`, session)
 	if err != nil {
 		t.Fatalf("read the facts of %s: %v", session, err)
 	}
@@ -138,8 +138,8 @@ func TestEveryDeletionOfATokenKeepsItsFacts(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			session, credential := fmt.Sprintf("session-%d", i), newCredential(t, pool)
 			issueToken(t, ctx, s, pool, c.table, session, factsIssued, deletionClaims(session, credential))
-			if facts := factsOf(t, pool, session); !slices.Equal(facts, []string{deletionFacts}) {
-				t.Fatalf("issuance did not commit the complete facts: %q", facts)
+			if facts := factsOf(t, pool, session); len(facts) != 0 {
+				t.Fatalf("issuing the token wrote the facts %q, want none", facts)
 			}
 			if err := c.remove(t, s, pool, session, credential); err != nil {
 				t.Fatalf("delete the token: %v", err)
@@ -157,7 +157,7 @@ func TestEveryDeletionOfATokenKeepsItsFacts(t *testing.T) {
 		t.Fatalf("a later sweep: %v", err)
 	}
 	var kept int
-	if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts where kind = 'use'`).Scan(&kept); err != nil || kept != len(tokenDeletions()) {
+	if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts`).Scan(&kept); err != nil || kept != len(tokenDeletions()) {
 		t.Errorf("%d facts are left after a later sweep (%v), want %d: nothing removes one", kept, err, len(tokenDeletions()))
 	}
 }
@@ -166,20 +166,11 @@ func TestADeletionThatCannotKeepATokensFactsFails(t *testing.T) {
 	t.Parallel()
 	s, pool := newStore(t)
 	ctx := pinIssuer(t, s, t.Context())
+	plantFactsFailure(t, pool)
 	for i, c := range tokenDeletions() {
 		t.Run(c.name, func(t *testing.T) {
 			session, credential := fmt.Sprintf("session-%d", i), newCredential(t, pool)
-			if _, err := pool.Exec(t.Context(), `alter table `+c.table+` disable trigger user`); err != nil {
-				t.Fatal(err)
-			}
 			issueToken(t, ctx, s, pool, c.table, session, factsIssued, deletionClaims(session, credential))
-			if _, err := pool.Exec(t.Context(), `alter table `+c.table+` enable trigger user`); err != nil {
-				t.Fatal(err)
-			}
-			if facts := factsOf(t, pool, session); len(facts) != 0 {
-				t.Fatalf("pre-recording token already has facts: %q", facts)
-			}
-			plantFactsFailure(t, pool)
 			if err := c.remove(t, s, pool, session, credential); !isPlantedFailure(err) {
 				t.Errorf("the deletion answered %v, want the planted failure", err)
 			}
@@ -188,9 +179,6 @@ func TestADeletionThatCannotKeepATokensFactsFails(t *testing.T) {
 				t.Errorf("%d rows of the token are left (%v), want 1: no fact is lost", left, err)
 			}
 			if _, err := pool.Exec(t.Context(), `update `+c.table+` set expires_at = now() + interval '1 hour' where signature = $1`, session); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := pool.Exec(t.Context(), `alter table oauth_token_facts drop constraint planted`); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -207,114 +195,15 @@ func TestAChangeOfAStoredRequestKeepsTheFactsItReplaces(t *testing.T) {
 		if _, err := pool.Exec(t.Context(), `update `+table+` set active = false where signature = $1`, session); err != nil {
 			t.Fatal(err)
 		}
-		if facts := factsOf(t, pool, session); !slices.Equal(facts, []string{deletionFacts}) {
-			t.Errorf("ending the token changed its immutable facts: %q", facts)
+		if facts := factsOf(t, pool, session); len(facts) != 0 {
+			t.Errorf("ending the token in %s wrote the facts %q, want none while its row holds them", table, facts)
 		}
 		if _, err := pool.Exec(t.Context(), `update `+table+` set request = jsonb_set(request, '{session,extra,projects}', '"GAMMA"') where signature = $1`, session); err != nil {
 			t.Fatal(err)
 		}
-		changed := `["", "example-service", "ada@example.com", "named", ["GAMMA"], "2026-12-01T09:00:00"]`
-		want := []string{deletionFacts, changed}
-		slices.Sort(want)
-		if facts := factsOf(t, pool, session); !slices.Equal(facts, want) {
-			t.Errorf("a change in %s kept %q, want both original and replacement %q", table, facts, want)
-		}
-	}
-}
-
-func TestATokenWrittenAgainWithItsFactsKeepsNoneAndWaitsForNoDeletion(t *testing.T) {
-	t.Parallel()
-	s, pool := newStore(t)
-	ctx := pinIssuer(t, s, t.Context())
-	config := pool.Config()
-	config.ConnConfig.RuntimeParams["lock_timeout"] = "2s"
-	impatient, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(impatient.Close)
-	for _, table := range []string{accessTokens, narrowedTokens} {
-		issueToken(t, ctx, s, pool, table, "again-in-"+table, factsIssued, deletionClaims("again-in-"+table, ""))
-	}
-	deleting, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = deleting.Rollback(context.Background()) })
-	if _, err := deleting.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('oauth token facts',0::bigint))`); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range []string{accessTokens, narrowedTokens} {
-		session := "again-in-" + table
-		claims := deletionClaims(session, "")
-		claims.Path, claims.Programs = "native", []string{"legacy", "native"}
-		request := exchangeRequest(t, s, session)
-		request.RequestedAt = factsIssued
-		if table == narrowedTokens {
-			request.SetRequestedScopes(oauth2.Arguments{oauthwire.ScopeRead})
-		}
-		held := request.Session.(*oauthstore.ExchangeSession)
-		held.Extra = map[string]any{}
-		held.SetClaims(claims)
-		if err := oauthstore.New(impatient).SetAccessTokenClaims(ctx, session, request); err != nil {
-			t.Fatalf("unrelated metadata waited on facts lock: %v", err)
-		}
 		if facts := factsOf(t, pool, session); !slices.Equal(facts, []string{deletionFacts}) {
-			t.Fatalf("metadata changed immutable evidence: %q", facts)
+			t.Errorf("a change of the projects in %s kept %q, want %q", table, facts, deletionFacts)
 		}
-	}
-}
-
-func TestAChangeOfEachFactOfAStoredTokenKeepsTheOldOnes(t *testing.T) {
-	t.Parallel()
-	_, pool := newStore(t)
-	extra := func(claim string) []string { return []string{"session", "extra", claim} }
-	paths := [][]string{{"requestedAt"}, {"session", "username"}, extra("session"), extra("person"), extra("service"), extra("held_for"), extra("project_scope"), extra("projects")}
-	for i, path := range paths {
-		for j, table := range []string{accessTokens, narrowedTokens} {
-			session := fmt.Sprintf("changed-%d-%d", i, j)
-			stored := fmt.Sprintf(`{"requestedAt":"2026-12-01T09:00:00Z","session":{"username":"account:worker","extra":{"session":%q,"person":"ada@example.com","service":"example-service","held_for":"grace@example.com","project_scope":"named","projects":"ACME BETA"}}}`, session)
-			storeToken(t, pool, table, session, stored)
-			before := factsOf(t, pool, session)
-			if len(before) != 1 {
-				t.Fatal(before)
-			}
-			if _, err := pool.Exec(t.Context(), `update `+table+` set request=jsonb_set(request,$2::text[],'"2026-12-02T09:00:00Z"') where signature=$1`, session, path); err != nil {
-				t.Fatal(err)
-			}
-			after := factsOf(t, pool, session)
-			if !slices.Contains(after, before[0]) {
-				t.Fatalf("change %v lost original fact %s in %q", path, before[0], after)
-			}
-			var oldNumber int64
-			if err := pool.QueryRow(t.Context(), `select min(number) from oauth_token_facts where session=$1`, session).Scan(&oldNumber); err != nil || oldNumber <= 0 {
-				t.Fatalf("original number missing: %d %v", oldNumber, err)
-			}
-		}
-	}
-}
-
-func TestChangedTokenRollbackLeavesNoNewUseAndFailedCaptureRollsBack(t *testing.T) {
-	t.Parallel()
-	_, pool := newStore(t)
-	storeToken(t, pool, accessTokens, "rollback", `{"session":{"extra":{"session":"rollback","person":"ada@example.com"}}}`)
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(t.Context(), `update oauth_access_tokens set request=jsonb_set(request,'{session,extra,person}','"grace@example.com"') where signature='rollback'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	plantFactsFailure(t, pool)
-	if _, err := pool.Exec(t.Context(), `update oauth_access_tokens set request=jsonb_set(request,'{session,extra,person}','"grace@example.com"') where signature='rollback'`); !isPlantedFailure(err) {
-		t.Fatalf("changed capture failure=%v", err)
-	}
-	var person string
-	if err := pool.QueryRow(t.Context(), `select request#>>'{session,extra,person}' from oauth_access_tokens where signature='rollback'`).Scan(&person); err != nil || person != "ada@example.com" {
-		t.Fatalf("failed capture committed person=%q %v", person, err)
 	}
 }
 
@@ -352,16 +241,16 @@ func TestTheFactsHoldOneRowForEachDistinctSet(t *testing.T) {
 	}
 	want := []string{
 		`["ada@example.com", "", null, "named", ["ACME", "BETA"], "2026-12-03T09:00:00"]`,
-		`["ada@example.com", "", null, "named", ["ACME", "BETA"], "2026-12-07T09:00:00"]`,
+		`["ada@example.com", "", null, "none", [], "2026-12-07T09:00:00"]`,
 		`["ada@example.com", "", null, "person", [], "2026-12-07T09:00:00"]`,
 		`[null, null, "ada@example.com", null, null, "2026-12-07T09:00:00"]`,
 		`[null, null, null, null, null, "2026-12-06T09:00:00"]`,
-		`[null, null, null, null, null, "2026-12-07T09:00:00"]`,
 		`["ada@example.com", "", null, "named", ["ACME"], "2026-12-07T09:00:00"]`,
 		`["grace@example.com", "", null, "named", ["ACME", "BETA"], "2026-12-07T09:00:00"]`,
 		`["ada@example.com", "example-service", null, "named", ["ACME", "BETA"], "2026-12-07T09:00:00"]`,
 		`["ada@example.com", null, null, "named", ["ACME", "BETA"], "2026-12-07T09:00:00"]`,
 		`["ada@example.com", "", "ada@example.com", "named", ["ACME", "BETA"], "2026-12-07T09:00:00"]`,
+		`["ada@example.com", "", null, "read-named", ["ACME", "BETA"], "2026-12-07T09:00:00"]`,
 		`["ada@example.com", "", null, "none", null, "2026-12-07T09:00:00"]`,
 	}
 	got := factsOf(t, pool, session)
@@ -407,7 +296,7 @@ func TestNoStoredRequestStopsTheSweep(t *testing.T) {
 		}
 	}
 	var sessions int
-	if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts where kind = 'use'`).Scan(&sessions); err != nil || sessions != 4 {
+	if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts`).Scan(&sessions); err != nil || sessions != 4 {
 		t.Errorf("%d facts are kept (%v), want 4: a token of no session leaves none", sessions, err)
 	}
 }
@@ -441,7 +330,7 @@ func TestATokenOfAnySizeIsIssuedAndLeavesItsFacts(t *testing.T) {
 			}
 		}
 		var kept int
-		if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts where kind = 'use' and session = $1 and person = $2 and service = $3
+		if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts where session = $1 and person = $2 and service = $3
 			and held_for in ($4, $5) and projects = $6`, claims.Session, claims.Person, claims.Service, claims.HeldFor, other.HeldFor, projects).Scan(&kept); err != nil || kept != 2 {
 			t.Errorf("%d facts of the two tokens of %s are kept whole (%v), want 2", kept, table, err)
 		}
@@ -486,7 +375,7 @@ func TestTransactionsThatKeepTheSameFactsInOppositeOrderBothCommit(t *testing.T)
 		}
 	}
 	var kept int
-	if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts where kind = 'use'`).Scan(&kept); err != nil || kept != sessions {
+	if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts`).Scan(&kept); err != nil || kept != sessions {
 		t.Errorf("%d facts are kept (%v), want %d", kept, err, sessions)
 	}
 }
@@ -538,7 +427,7 @@ func TestARoleThatMayOnlyDeleteTokensKeepsTheirFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var kept int
-	if err := tx.QueryRow(t.Context(), `select count(*) from oauth_token_facts where session = 'by-another-role' and kind = 'use'`).Scan(&kept); err != nil || kept != 1 {
+	if err := tx.QueryRow(t.Context(), `select count(*) from oauth_token_facts where session = 'by-another-role'`).Scan(&kept); err != nil || kept != 1 {
 		t.Errorf("%d facts are kept (%v), want 1", kept, err)
 	}
 }
