@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `dispatch artifact --path` refuses a file larger than the server stores before it uploads it.
+  For a file that Dispatch stores as its bytes (not a Markdown document) and that is larger than
+  25 MiB, the command first reads the server's cap from `GET /api/v2/limit-set`. If the file is
+  larger than that cap, the command prints `CAP_EXCEEDED: <the server's words>` and exits 1, as
+  the upload's own refusal does, and sends nothing. The server's words can name the deployment's
+  place for larger files. `--dry-run` refuses such a file in the same way. If the server names no
+  cap (a server without the route answers `404 NO_ROUTE`) or the read fails, the file is uploaded
+  as before and the server decides. A file of 25 MiB or less causes no extra request.
+time: 2026-12-21T15:20:23Z
+custom:
+    Issue: INFRA-7350

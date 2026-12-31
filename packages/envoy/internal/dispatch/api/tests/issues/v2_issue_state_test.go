@@ -20,7 +20,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -610,7 +611,7 @@ func TestIssueStateIsJudgedByTheProvenSessionsSettingItWaitsFor(t *testing.T) {
 				t.Fatal(err)
 			}
 			testcleanup.Add(t, func() { _ = setting.Rollback(context.Background()) })
-			if err := api.LockProvenSessionsForTest(t.Context(), setting, apitest.BrokerTestProject); err != nil {
+			if err := access.LockProvenSessionsForTest(t.Context(), setting, apitest.BrokerTestProject); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := setting.Exec(t.Context(), `update projects set proven_sessions = true where key = $1`, apitest.BrokerTestProject); err != nil {
@@ -652,7 +653,7 @@ func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 		apitest.RequireTaken(t, put.name, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(put.issue),
 			map[string]any{"state": "done"}, "alice"), put.status)
 		if taken := statements.Containing(since, "dispatch-issue-dependencies-deployment"); taken != 1 {
-			t.Errorf("%s took the lock that closes of every project wait on %d times, want once", put.name, taken)
+			t.Errorf("%s took the deployment's dependency lock %d times, want once", put.name, taken)
 		}
 	}
 }
