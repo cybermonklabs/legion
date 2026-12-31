@@ -13,7 +13,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { usePageRead } from "../../api/page-error";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
 import type {
   Actor,
@@ -35,6 +35,7 @@ import { usePaintMark } from "../../components/list/paint-mark";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -102,7 +103,7 @@ import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
-import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+import { newestAskWrite, type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft } from "./answer-drafts";
@@ -428,35 +429,48 @@ function ThreadEarlierReplies({
   );
 }
 
-function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): ReactNode {
-  const message = `Could not load this ${noun}.`;
+function ReadNote({ children }: { children: ReactNode }): ReactNode {
   const framed = useContext(FramedThread);
   return (
     <div className={framed ? "grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2" : undefined}>
-      <div className={framed ? "col-start-2" : undefined}>
-        {!read.failed ? null : read.reads.some(({ replaced }) => replaced) ? (
-          <PageError message={message} reads={read.reads} />
-        ) : (
-          <QueryError
-            message={message}
-            onRetry={() => {
-              for (const one of read.reads) void one.refetch();
-            }}
-            reads={read.reads}
-          />
-        )}
-        {read.failed ? null : <LoadingSkeleton label={`Opening the ${noun}`} />}
-      </div>
+      <div className={framed ? "col-start-2" : undefined}>{children}</div>
     </div>
   );
+}
+
+function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): ReactNode {
+  const message = `Could not load this ${noun}.`;
+  return (
+    <ReadNote>
+      {!read.failed ? (
+        <LoadingSkeleton label={`Opening the ${noun}`} />
+      ) : read.reads.some(({ replaced }) => replaced) ? (
+        <PageError message={message} reads={read.reads} />
+      ) : (
+        <QueryError
+          message={message}
+          onRetry={() => {
+            for (const one of read.reads) void one.refetch();
+          }}
+          reads={read.reads}
+        />
+      )}
+    </ReadNote>
+  );
+}
+
+interface StaleRead {
+  readonly reads: readonly PageRead[];
+  readonly what: string;
 }
 
 const REPLY_BOX_ROOM = "h-36 touch-floor:h-38";
 
 function ThreadTurns({
   composer,
+  marked,
   opening,
-  markNewest,
+  stale,
   openAtFirstUnread,
   replies,
   root,
@@ -465,8 +479,9 @@ function ThreadTurns({
   unread,
 }: {
   composer: ReactNode;
+  marked: { readonly id: string | undefined; readonly ref: DwellRef };
   opening: FirstRead | undefined;
-  markNewest: DwellRef;
+  stale?: StaleRead | undefined;
   openAtFirstUnread: boolean;
   replies: readonly ThreadTurn[];
   root: RootTurn;
@@ -481,6 +496,10 @@ function ThreadTurns({
   const held = usePaneHoldsFoot() && (framed || columnThread);
   const [order, setOrder] = useThreadOrder();
   const mark = usePaintMark();
+  const turns = useRef<HTMLDivElement>(null);
+  const readNoteLeft = useFocusHandOff((left) =>
+    stopUnlessPressed(left, turns.current?.querySelector<HTMLElement>("[data-inbox-thread-turn]"))
+  );
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
     collapse: true,
@@ -500,14 +519,13 @@ function ThreadTurns({
     if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
   }, [openAt]);
   const firstUnreadId = [root, ...shown].find((turn) => unread.has(turn.id))?.id;
-  const newestId = (replies.at(-1) ?? (isRead(root) ? root : undefined))?.id;
   const turnView = (turn: RootTurn): ReactNode => (
     <div
       data-inbox-reply={turn.id}
       key={turn.id}
       ref={turn.id === firstUnreadId ? firstUnread : undefined}
     >
-      <div ref={turn.id === newestId ? markNewest : undefined}>
+      <div ref={turn.id === marked.id ? marked.ref : undefined}>
         <ThreadTurnView
           elementTiming={turn === root ? mark : undefined}
           first={turn.id === firstUnreadId}
@@ -526,15 +544,34 @@ function ThreadTurns({
   const inFlow = held ? null : composer;
   const awaitsReplyBox = columnThread && opening?.failed === false && root.deleted === null;
   return (
-    <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
+    <div
+      className={framed ? "space-y-4" : "mt-2 space-y-2"}
+      data-inbox-thread={threadId}
+      ref={turns}
+    >
       {framed && thread.kind !== "ask" && (replies.length > 0 || thread.reply.id !== threadId) ? (
         <div className={`flex items-center ${dsMinHeight}`}>
           <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
         </div>
       ) : null}
+      {stale === undefined ? null : (
+        <RefreshFailed
+          {...(framed ? { className: "pl-7" } : {})}
+          drawn={opening === undefined}
+          reads={stale.reads}
+          ref={readNoteLeft}
+          retryName={`Retry loading ${stale.what}`}
+          what={stale.what}
+        />
+      )}
       {turnView(root)}
       {opening === undefined ? null : (
-        <FirstReadNote noun={thread.kind === "agent" ? "conversation" : "thread"} read={opening} />
+        <div ref={readNoteLeft}>
+          <FirstReadNote
+            noun={thread.kind === "agent" ? "conversation" : "thread"}
+            read={opening}
+          />
+        </div>
       )}
       {composerFirst ? inFlow : fold}
       {shown.length === 0 ? null : (
@@ -580,11 +617,13 @@ export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boo
 function useThreadRead(
   thread: MyReplyThreadRow,
   owner: RepliesOwner | undefined,
-  newestShownAt: string | undefined
+  newestDrawnAt: string | undefined
 ): DwellRef {
+  const drawnUnread =
+    newestDrawnAt !== undefined && compareTimestamps(newestDrawnAt, thread.read_through) > 0;
   return useMarkThreadRead({
-    enabled: thread.unread,
-    newestShownAt,
+    enabled: thread.unread && drawnUnread,
+    newestShownAt: newestDrawnAt,
     owner,
     threadId: thread.thread_id,
   }).ref;
@@ -614,24 +653,36 @@ function useAgentThreadRead(
 function QuotableReplyThread({
   composer,
   opening,
-  markNewest,
   openAtFirstUnread,
+  owner,
   replies,
   root,
   sending,
+  stale,
   thread,
   turnActions,
 }: {
   composer: ReactNode;
   opening: FirstRead | undefined;
-  markNewest: DwellRef;
   openAtFirstUnread: boolean;
+  owner: ThreadOwner | undefined;
   replies: readonly ThreadTurn[];
   root: ThreadTurn | undefined;
   sending: boolean;
+  stale?: StaleRead | undefined;
   thread: MyReplyThreadRow;
   turnActions: TurnActions | undefined;
 }): ReactNode {
+  const newest = replies.at(-1) ?? root;
+  const markNewest = useThreadRead(
+    thread,
+    owner === undefined
+      ? undefined
+      : owner.kind === "issue"
+        ? { issue: owner.issueKey }
+        : { artifact: owner.artifactId },
+    newest?.created_at
+  );
   return (
     <QuotableText
       onQuote={
@@ -642,8 +693,9 @@ function QuotableReplyThread({
     >
       <ThreadTurns
         composer={composer}
+        marked={{ id: newest?.id, ref: markNewest }}
         opening={opening}
-        markNewest={markNewest}
+        stale={stale}
         openAtFirstUnread={openAtFirstUnread}
         replies={replies}
         root={root ?? subjectTurn(thread)}
@@ -685,71 +737,55 @@ function CommentThreadBody({
   const opening = owner === undefined ? firstRead(shown, documentRead) : firstRead(shown);
   const read = opening === undefined ? comments.data : undefined;
   useInboxOpenResult(timing.open, read, thread.thread_id);
-  const markNewest = useThreadRead(
-    thread,
-    owner === undefined
-      ? undefined
-      : owner.kind === "issue"
-        ? { issue: owner.issueKey }
-        : { artifact: owner.artifactId },
-    (read?.replies?.at(-1) ?? read?.comment)?.created_at
-  );
   const replies = useMemo(
     () => (read?.replies ?? []).map((reply) => commentTurn(reply, thread.thread_id)),
     [read?.replies, thread.thread_id]
   );
   const root = read?.comment;
   return (
-    <>
-      <RefreshFailed
-        className="mt-2"
-        drawn={opening === undefined}
-        reads={[shown]}
-        what="this thread"
-      />
-      <QuotableReplyThread
-        composer={
-          root === undefined || owner === undefined ? null : postDeletion(root) !== null ? (
-            <KeptReplyToDeleted
-              actor={root.author}
-              landing={PANE_SCROLLER_SELECTOR}
-              mutationKey={threadSendKey(thread.thread_id)}
-              parentKind="comment"
-            />
-          ) : (
-            <MentionComposer
-              box="inbox-thread-reply"
-              closed={issue.data !== undefined && issue.data.closed_at !== null}
-              frame="mt-2"
-              inline
-              kind="comment"
-              key={`composer:${thread.thread_id}`}
-              mutationKey={threadSendKey(thread.thread_id)}
-              onClose={noReturn}
-              onSent={noReturn}
-              owner={owner}
-              replyParent={root}
-              replyTo={{
-                actor: root.author,
-                excerpt: "",
-                id: root.id,
-                parentKind: "comment",
-                questionDocument: root.question_document,
-              }}
-              standing
-            />
-          )
-        }
-        opening={opening}
-        markNewest={markNewest}
-        openAtFirstUnread={openAtFirstUnread}
-        replies={replies}
-        root={root === undefined ? undefined : commentTurn(root, thread.thread_id)}
-        sending={sending}
-        thread={thread}
-        turnActions={turnActions}
-      />
-    </>
+    <QuotableReplyThread
+      composer={
+        root === undefined || owner === undefined ? null : postDeletion(root) !== null ? (
+          <KeptReplyToDeleted
+            actor={root.author}
+            landing={PANE_SCROLLER_SELECTOR}
+            mutationKey={threadSendKey(thread.thread_id)}
+            parentKind="comment"
+          />
+        ) : (
+          <MentionComposer
+            box="inbox-thread-reply"
+            closed={issue.data !== undefined && issue.data.closed_at !== null}
+            frame="mt-2"
+            inline
+            kind="comment"
+            key={`composer:${thread.thread_id}`}
+            mutationKey={threadSendKey(thread.thread_id)}
+            onClose={noReturn}
+            onSent={noReturn}
+            owner={owner}
+            replyParent={root}
+            replyTo={{
+              actor: root.author,
+              excerpt: "",
+              id: root.id,
+              parentKind: "comment",
+              questionDocument: root.question_document,
+            }}
+            standing
+          />
+        )
+      }
+      opening={opening}
+      openAtFirstUnread={openAtFirstUnread}
+      owner={owner}
+      replies={replies}
+      root={root === undefined ? undefined : commentTurn(root, thread.thread_id)}
+      sending={sending}
+      stale={{ reads: [shown], what: "this thread" }}
+      thread={thread}
+      turnActions={turnActions}
+    />
   );
 }
 
@@ -824,66 +860,59 @@ function MessageThreadBody({
   const read = opening === undefined ? messages.data : undefined;
   const root = read?.message;
   const replies = read?.replies ?? NO_REPLIES;
-  const markNewest = useThreadRead(
-    thread,
-    { issue: issueKey },
-    (replies.at(-1) ?? root)?.created_at
-  );
   const last = root === undefined ? undefined : newestAttempt([root, ...replies]);
   return (
-    <>
-      <RefreshFailed className="mt-2" reads={[shown]} what="this thread" />
-      <QuotableReplyThread
-        composer={
-          root === undefined ? null : postDeletion(root) !== null ? (
-            <KeptReplyToDeleted
-              actor={root.author}
-              landing={PANE_SCROLLER_SELECTOR}
+    <QuotableReplyThread
+      composer={
+        root === undefined ? null : postDeletion(root) !== null ? (
+          <KeptReplyToDeleted
+            actor={root.author}
+            landing={PANE_SCROLLER_SELECTOR}
+            mutationKey={threadSendKey(thread.thread_id)}
+            parentKind="message"
+          />
+        ) : (
+          <StoredReplies key={`composer:${thread.thread_id}`} value={replies}>
+            <MentionComposer
+              box="inbox-thread-reply"
+              closed={issue.data !== undefined && issue.data.closed_at !== null}
+              frame="mt-2"
+              inline
               mutationKey={threadSendKey(thread.thread_id)}
-              parentKind="message"
+              onClose={noReturn}
+              onSent={noReturn}
+              owner={{ issueKey, kind: "issue" }}
+              replyParent={root}
+              replyTo={{
+                actor: root.author,
+                excerpt: "",
+                id: root.id,
+                parentKind: "message",
+                questionDocument: root.question_document,
+                ...(root.target === null
+                  ? {}
+                  : {
+                      thread: {
+                        delivery: deliveryMode(last?.delivery ?? "") ?? "steer",
+                        target: root.target,
+                      },
+                    }),
+              }}
+              standing
             />
-          ) : (
-            <StoredReplies key={`composer:${thread.thread_id}`} value={replies}>
-              <MentionComposer
-                box="inbox-thread-reply"
-                closed={issue.data !== undefined && issue.data.closed_at !== null}
-                frame="mt-2"
-                inline
-                mutationKey={threadSendKey(thread.thread_id)}
-                onClose={noReturn}
-                onSent={noReturn}
-                owner={{ issueKey, kind: "issue" }}
-                replyParent={root}
-                replyTo={{
-                  actor: root.author,
-                  excerpt: "",
-                  id: root.id,
-                  parentKind: "message",
-                  questionDocument: root.question_document,
-                  ...(root.target === null
-                    ? {}
-                    : {
-                        thread: {
-                          delivery: deliveryMode(last?.delivery ?? "") ?? "steer",
-                          target: root.target,
-                        },
-                      }),
-                }}
-                standing
-              />
-            </StoredReplies>
-          )
-        }
-        opening={opening}
-        markNewest={markNewest}
-        openAtFirstUnread={openAtFirstUnread}
-        replies={replies.map((message) => messageTurn(message))}
-        root={root === undefined ? undefined : messageTurn(root)}
-        sending={sending}
-        thread={thread}
-        turnActions={turnActions}
-      />
-    </>
+          </StoredReplies>
+        )
+      }
+      opening={opening}
+      openAtFirstUnread={openAtFirstUnread}
+      owner={{ issueKey, kind: "issue" }}
+      replies={replies.map((message) => messageTurn(message))}
+      root={root === undefined ? undefined : messageTurn(root)}
+      sending={sending}
+      stale={{ reads: [shown], what: "this thread" }}
+      thread={thread}
+      turnActions={turnActions}
+    />
   );
 }
 
@@ -924,10 +953,7 @@ function AskThreadBody({
         : { artifact: artifactId },
     read.data === undefined
       ? undefined
-      : [read.data.ask.answer?.at, read.data.replies?.at(-1)?.created_at].reduce<string>(
-          (newest, at) => (at !== undefined && compareTimestamps(at, newest) > 0 ? at : newest),
-          read.data.ask.created_at
-        )
+      : (newestAskWrite(read.data.ask, read.data.replies ?? [])?.at ?? read.data.ask.created_at)
   );
   const shown = usePageRead(askThreadQuery(thread.thread_id).queryKey, read);
   const document = threadDocument(thread);
@@ -944,7 +970,7 @@ function AskThreadBody({
       <ThreadTurns
         composer={null}
         opening={opening}
-        markNewest={markNewest}
+        marked={{ id: undefined, ref: markNewest }}
         openAtFirstUnread={false}
         replies={NO_TURNS}
         root={subjectTurn(thread)}
@@ -1107,12 +1133,6 @@ function AgentThreadBody({
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   return (
     <>
-      <RefreshFailed
-        className="mt-2"
-        drawn={opening === undefined}
-        reads={[shown]}
-        what="this conversation"
-      />
       <QuotableText
         onQuote={
           agent === undefined ||
@@ -1159,11 +1179,12 @@ function AgentThreadBody({
               </div>
             )
           }
+          marked={{ id: newest?.id, ref: markNewest }}
           opening={opening}
-          markNewest={markNewest}
           openAtFirstUnread={openAtFirstUnread}
           replies={turns.slice(1)}
           root={turns[0] ?? subjectTurn(thread)}
+          stale={{ reads: [shown], what: "this conversation" }}
           thread={thread}
           turnActions={turnActions}
           unread={unreadWrites(thread, turns)}
