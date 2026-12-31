@@ -114,8 +114,8 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 			switch alias, _, _ := strings.Cut(node.Alias, "_"); alias {
 			case "v":
 				read += node.Loops * (node.Rows + node.RowsRemovedByFilter)
-				if strings.Contains(node.IndexCond, "kind") {
-					byKind = append(byKind, node.IndexCond)
+				if found := node.IndexCond + node.RecheckCond; strings.Contains(found, "kind") {
+					byKind = append(byKind, found)
 				}
 			case "l":
 				lookedUp += node.Loops
@@ -165,6 +165,146 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	parameters := searched(core.SearchCommentKindForTest)
 	if _, _, byKind := planned(core.SearchAsOfWordsQueryForTest(at, parameters.Kinds), parameters); len(byKind) == 0 {
 		t.Error("the control, a search that leaves out comments, finds no version by its kind: this plan could show no index condition")
+	}
+}
+
+type cutIssueSearch struct {
+	name, text, status string
+	ranksFirst         bool
+	legs               []string
+}
+
+func cutIssueSearches() []cutIssueSearch {
+	_, vocabulary := asOfSyntheticItems()
+	return []cutIssueSearch{
+		{"an exclusion alone", "-absentword", "", false, []string{"c", "k", "m"}},
+		{"words with a status", strings.Join(vocabulary[:100], " OR "), model.IssueStatusTriage, false, []string{"c", "k", "m"}},
+		{"words with no filter, where each text has one rank", "absentword OR -otherabsentword", "", true, []string{"c", "k", "m", "d"}},
+	}
+}
+
+func (s cutIssueSearch) statement(t *testing.T, built cutReadsCorpus, change func(sql string) string) explaintest.Statement {
+	t.Helper()
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: s.text, Status: s.status,
+		Limit: contracts.SearchKindDepth * len(core.SearchIndexedKindsForTest), Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+	if got := core.SearchParametersRanksFirstAtACutForTest(parameters); got != s.ranksFirst {
+		t.Fatalf("a search of %s ranks first %t, want %t", s.name, got, s.ranksFirst)
+	}
+	sql, err := asof.Bind(change(core.SearchAsOfQueryForTest(store.TextVersions{Cut: built.cut.Time()}, s.ranksFirst, 0)), built.cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return explaintest.Statement{SQL: sql, Args: core.SearchQueryArgumentsForTest(t.Context(), parameters)}
+}
+
+func (s cutIssueSearch) joining(t *testing.T, legs ...string) func(sql string) string {
+	t.Helper()
+	return func(sql string) string {
+		for _, leg := range legs {
+			lookup := core.SearchAsOfIssueOfForTest(leg)
+			if !strings.Contains(sql, lookup) {
+				t.Fatalf("a search of %s does not look up the issue of its leg %s", s.name, leg)
+			}
+			sql = strings.ReplaceAll(sql, lookup, `
+    left join lateral (select x.*, x.key as at_cut from text_issues x where x.key = `+leg+`.issue_key) held on true
+    cross join lateral (select held.project_key, held.title, held.status, held.updated_at) i`)
+		}
+		return sql
+	}
+}
+
+func asItStands(sql string) string { return sql }
+
+// PostgreSQL expects a few texts and a few issues whatever a search matches. Where it can join the
+// two, it may so compare each text that the search keeps with each issue.
+func TestASearchAtACutComparesNoTextWithEachIssue(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	for _, search := range cutIssueSearches() {
+		planned := func(change func(sql string) string) (texts map[string]float64, passes float64) {
+			t.Helper()
+			texts = map[string]float64{}
+			for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, built.database, search.statement(t, built, change),
+				[]string{"set local enable_hashjoin = off", "set local enable_mergejoin = off"}, "analyze")) {
+				switch node.CTE {
+				case "text_posts", "document_matched":
+					alias, _, _ := strings.Cut(node.Alias, "_")
+					texts[alias] = max(texts[alias], node.Rows)
+					passes = max(passes, node.Loops)
+				case "text_issues":
+					passes = max(passes, node.Loops)
+				}
+			}
+			return texts, passes
+		}
+		const few = 4
+		texts, passes := planned(asItStands)
+		for _, leg := range search.legs {
+			if texts[leg] < 100*few {
+				t.Fatalf("a search of %s keeps %v texts of its leg %s, too few to tell a pass for each of them", search.name, texts[leg], leg)
+			}
+		}
+		if passes > few {
+			t.Errorf("a search of %s goes through its issues or its texts %v times, want at most %d times however many texts it keeps: %v", search.name, passes, few, texts)
+		}
+		for _, leg := range search.legs {
+			if texts, passes := planned(search.joining(t, leg)); passes <= few {
+				t.Errorf("the control, a search of %s whose leg %s joins the issues, goes through them %v times for %v texts: this plan could show no such join", search.name, leg, passes, texts[leg])
+			}
+		}
+	}
+}
+
+// Texts of one rank stand in the order of their issues' last change, which PostgreSQL keeps to the
+// microsecond.
+func TestASearchAtACutGivesEachTextItsIssueAsAJoinDoes(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	ctx := t.Context()
+	tx, err := built.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, statement := range []string{`set local session_replication_role = replica`, `
+		update public.issues i set updated_at = '2001-01-01'::timestamptz + n.place * interval '1 microsecond', title = case when n.place % 3 = 0 then '' else i.title end
+		from (select key, row_number() over (order by md5(key)) as place from public.issues where updated_at <= '` + built.cut.String() + `'::timestamptz) n where n.key = i.key`} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, search := range cutIssueSearches() {
+		read := func(change func(sql string) string) apitest.StatementAnswer {
+			t.Helper()
+			statement := search.statement(t, built, change)
+			return apitest.ReadStatementAnswer(t, ctx, built.database, statement.SQL, statement.Args, nil)
+		}
+		got, want := read(asItStands), read(search.joining(t, search.legs...))
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("a search of %s answers\n%s\nwant what it answers where its texts join their issues\n%s", search.name, strings.Join(got.Rows, "\n"), strings.Join(want.Rows, "\n"))
+		}
+		var alone, untitled int
+		if err := built.database.Pool.QueryRow(ctx, `
+			select count(*) filter (where c.issue_key is null), count(*) filter (where i.title = '')
+			from public.comments c left join public.issues i on i.key = c.issue_key where 'comment/' || c.id = any($1)`, got.Items).Scan(&alone, &untitled); err != nil {
+			t.Fatal(err)
+		}
+		if search.status == "" && (alone == 0 || untitled == 0) {
+			t.Errorf("a search of %s finds %d comments with no issue and %d whose issue has an empty title, want some of both", search.name, alone, untitled)
+		}
+		rounded := read(func(sql string) string {
+			const time = `(held.at_cut ->> 3)::timestamptz`
+			if !strings.Contains(sql, time) {
+				t.Fatalf("a search of %s takes no last change from the object", search.name)
+			}
+			return strings.ReplaceAll(sql, time, `date_trunc('milliseconds', `+time+`)`)
+		})
+		if search.status == "" && slices.Equal(rounded.Items, want.Items) {
+			t.Errorf("the control, a search of %s that reads the last change to the millisecond, answers in the same order: no order here hangs on a microsecond", search.name)
+		}
 	}
 }
 
