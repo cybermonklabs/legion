@@ -671,6 +671,7 @@ The four share one module, which pins their dependency versions, and one image; 
   For a converted merger or a retro, it checks the repository name, the number and the head.
   A retro moves to a new head only when that head holds the approved report or the work it serves is delivered.
   A converted merger moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report: the merge gate sends that producer back to an ordinary new commit, and two writers must not work on one branch.
+  At that launch a converted merger keeps the ended launch's workspace and place key, so it stays in an imported worktree, and takes only the pull request's present head.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
