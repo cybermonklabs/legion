@@ -1,9 +1,8 @@
 kind: Changed
 body: |-
   `legion tree-waits` reads each issue with `referenced_by_count=none`, so Dispatch no longer counts
-  the issue's backlinks for a command that never showed them. The daemon's own read of
-  `GET /api/v1/issues/{key}`, which it makes only where Dispatch refuses the `/api/v2` read, asks for
-  no count too. A Dispatch older than the parameter ignores it and counts.
+  the issue's backlinks for a command that never showed them. A Dispatch older than the parameter
+  ignores it and counts.
   The help and the refusal of `legion issue status`, and the `ISSUE_CHANGED` refusal of
   `set_status`, name that read. Its path is in quotes, because a shell expands the `?`.
 time: 2026-12-27T17:00:00Z
