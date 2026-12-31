@@ -6,7 +6,7 @@
   "private": true,
   "scripts": {
     "dev": "bun --bun vite --config web/vite.config.ts",
-    "build:web": "bun --bun vite build --config web/vite.config.ts",
+    "build:web": "bun --cpu-prof-md --cpu-prof-dir=\"$TEST_UNDECLARED_OUTPUTS_DIR\" --bun vite build --config web/vite.config.ts",
     "build:web:test": "DISPATCH_TEST_HOOKS=1 bun run build:web",
     "check:bundle-budget": "bun web/scripts/bundle-budget.ts dist",
     "measure:page-weight": "bun web/scripts/page-weight.ts",
