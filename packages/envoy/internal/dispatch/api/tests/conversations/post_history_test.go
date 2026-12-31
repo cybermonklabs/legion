@@ -214,8 +214,8 @@ func TestDeletedPostHistoryGivesTheMarkAndNoBody(t *testing.T) {
 
 const (
 	seedPendingCommentAttempt = `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state)
-		values ($1, 'role:reviewer', 1, 'steer', 'pending')
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, resolve_error)
+		values ($1, 'role:reviewer', 1, 'steer', 'pending', 'session s0 (the title of an agent) does not advertise steer')
 	`
 	movePendingCommentAttempt = `update comment_deliveries set session_id = coalesce(session_id, 's1') where comment_id = $1`
 	seedPendingMessageAttempt = `
@@ -230,7 +230,8 @@ const (
 // its send resolved to (recordCommentIntentResolution), a message's the session its renewed
 // try goes to (renewMessageIntentClaimTx). The settle therefore holds each row it settles to that
 // read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
-// unresolved comment attempt's null session and resolve error included. One whose session moved
+// unresolved comment attempt's null session included, and one whose resolve error holds an agent's
+// title, which the read leaves out (core.ScanCommentDelivery). One whose session moved
 // after the read refuses the settle, as one the read never found does, with nothing settled.
 func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 	t.Parallel()

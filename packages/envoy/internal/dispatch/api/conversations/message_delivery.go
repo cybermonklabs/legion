@@ -925,12 +925,12 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			status = http.StatusCreated
 		}
 	case input.Error != nil && attempt.State == "failed":
-		timed, err := core.TimedMessageAttempt(r.Context(), tx, attempt)
+		failed, err := core.LoadShownMessageDeliveryAttempt(r.Context(), tx, message.ID, input.Attempt)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		response = timed
+		response = failed
 	case input.Error != nil:
 		errorAuthor, err := json.Marshal(actor)
 		if err != nil {
@@ -1052,11 +1052,11 @@ const DeliveryAttemptSelect = `select ` + core.MessageDeliveryColumns + ` from m
 var errAttemptMissing = core.Errorf(apicode.MessageNotFound, "message delivery not found")
 
 func showsAttempt(ctx context.Context, q core.Queryer, messageID string, attempt int) (bool, error) {
-	if attempt == 1 {
-		return true, nil
+	_, err := core.LoadShownMessageDeliveryAttempt(ctx, q, messageID, attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	withheld, err := core.AttemptsWithheld(ctx, q, messageID)
-	return !withheld, err
+	return err == nil, err
 }
 
 func DeliveryAttemptOf(ctx context.Context, q core.Queryer, statement, messageID string, attempt int) (model.MessageDelivery, error) {

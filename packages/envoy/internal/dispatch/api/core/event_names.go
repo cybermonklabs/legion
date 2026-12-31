@@ -73,6 +73,9 @@ func (s *Server) sessionsBesideAuthors(ctx context.Context, viewer model.Viewer,
 		}); err != nil {
 			return nil, fmt.Errorf("read the agents that event %d names: %w", cut.event.ID, err)
 		}
+		if session := cut.gaveReason(); session != "" {
+			named[session] = true
+		}
 	}
 	return s.ProjectVisibleSessions(ctx, s.Database(), slices.Collect(maps.Keys(named)), viewer)
 }
@@ -91,7 +94,8 @@ func (cut eventCut) apply(sees, seesSession func(string) bool, seesEveryProject 
 	if err != nil {
 		return err
 	}
-	if resultsHidden || sessionsHidden {
+	reasonHidden := cut.hideReason(seesSession)
+	if resultsHidden || sessionsHidden || reasonHidden {
 		if shown, err = contracts.EncodeInStoredOrder(cut.stored, cut.payload); err != nil {
 			return err
 		}
@@ -106,6 +110,25 @@ func (cut eventCut) apply(sees, seesSession func(string) bool, seesEveryProject 
 	}
 	cut.event.Payload = json.RawMessage(shown)
 	return nil
+}
+
+// gaveReason is the session that said in the event of a direct message why its delivery failed. It need not be the one that the
+// delivery names: another agent that took its place reports for it.
+func (cut eventCut) gaveReason() (session string) {
+	if cut.event.Type != model.MessageDeliveryEvent.Type() || cut.event.IssueKey != nil || cut.event.Actor.Kind != "session" || cut.text("error") == "" {
+		return ""
+	}
+	return cut.event.Actor.ID
+}
+
+func (cut eventCut) hideReason(seesSession func(string) bool) bool {
+	session := cut.gaveReason()
+	if session == "" || seesSession(session) {
+		return false
+	}
+	reason, _ := json.Marshal(frameprojects.HiddenDeliveryError)
+	cut.payload["error"] = reason
+	return true
 }
 
 func (cut eventCut) hideResults(sees func(project string) bool, results map[string]string) (bool, error) {

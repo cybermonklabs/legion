@@ -400,7 +400,10 @@ func (r Reader) hideHolders(payload map[string]json.RawMessage, member string, o
 	return true, nil
 }
 
-const hiddenDeliveryErrorJSON = `"the delivery failed"`
+// HiddenDeliveryError stands for the reason of a failed delivery that a session gave which the reader may not see.
+const HiddenDeliveryError = "the delivery failed"
+
+const hiddenDeliveryErrorJSON = `"` + HiddenDeliveryError + `"`
 
 var errListEntry = errors.New("an entry of a list is no object")
 

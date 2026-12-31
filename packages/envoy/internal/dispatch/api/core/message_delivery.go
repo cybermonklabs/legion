@@ -3,16 +3,18 @@ package core
 import (
 	"context"
 	"encoding/json"
-
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 var ErrMessageMissing = Errorf(apicode.MessageNotFound, "message not found")
@@ -75,39 +77,92 @@ var withheldAttemptsSQL = `
 var hiddenAnswerSQL = `(reply_id is not null and ` + access.ViewerFlag(attemptVisibility, "private") + ` and not exists (
 			select 1 from messages answer where answer.id = reply_id and ` + access.MessageClause("answer", attemptVisibility) + `))`
 
-// LoadShownMessageDeliveryAttempt is LoadMessageDeliveryAttempt for an answer to the caller. One who may not read what became of the
-// attempts gets the first as it was committed (AttemptsAsCommitted), and no other: that there is a second tells that something
-// became of the first. It leaves out the id of an answer that they may not read, which another agent than the one that they wrote
-// to can have given in its place.
-func LoadShownMessageDeliveryAttempt(ctx context.Context, q Queryer, messageID string, attempt int) (model.MessageDelivery, error) {
-	read, err := LoadMessageDeliveryAttempt(ctx, q, messageID, attempt)
-	if _, _, admitted := AdmittedCallerIn(ctx); err != nil || !admitted || seesEveryRow(ctx) {
-		return read, err
+var hiddenReasonSQL = `(error is not null and error_author->>'kind' = 'session' and ` + access.ViewerFlag(attemptVisibility, "private") + `
+			and not ` + access.SessionClause(`error_author->>'id'`, attemptVisibility) + ` and exists (
+			select 1 from messages failed where failed.id = message_id and failed.issue_key is null))`
+
+// attemptSight is what a caller may not read of an attempt: what became of it (access.AttemptClause), and the answer to it or the
+// reason of its failure, which another agent than the one that they wrote to can have given in its place. What an agent says of a
+// message on an issue goes by the issue.
+type attemptSight struct{ withheld, answerHidden, reasonHidden bool }
+
+var attemptSightSQL = `message_id in (select id from withheld), ` + hiddenAnswerSQL + `, ` + hiddenReasonSQL
+
+func (sight *attemptSight) columns() []any {
+	return []any{&sight.withheld, &sight.answerHidden, &sight.reasonHidden}
+}
+
+// shown is the attempt as its caller may read it. One who may not read what became of the attempts gets the first as it was committed
+// (attemptAsCommitted), and no other: that there is a second tells that something became of the first.
+func (sight attemptSight) shown(attempt model.MessageDelivery) (model.MessageDelivery, bool) {
+	if sight.withheld {
+		return attemptAsCommitted(attempt), attempt.Attempt == 1
+	}
+	if sight.answerHidden {
+		attempt.ReplyID = nil
+	}
+	if sight.reasonHidden {
+		reason := frameprojects.HiddenDeliveryError
+		attempt.Error = &reason
+	}
+	return attempt, true
+}
+
+// kept is the stored answer of an attempt whose caller may read what became of it, without what this sight hides.
+func (sight attemptSight) kept(stored []byte) ([]byte, error) {
+	if !sight.answerHidden && !sight.reasonHidden {
+		return stored, nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, fmt.Errorf("decode a kept attempt: %w", err)
+	}
+	hide := func(hidden bool, member string, shape any) (err error) {
+		if raw := members[member]; hidden && raw != nil && string(raw) != "null" {
+			members[member], err = json.Marshal(shape)
+		}
+		return err
+	}
+	if err := errors.Join(hide(sight.answerHidden, "reply_id", nil), hide(sight.reasonHidden, "error", frameprojects.HiddenDeliveryError)); err != nil {
+		return nil, err
+	}
+	return contracts.EncodeInStoredOrder(stored, members)
+}
+
+func sightOfAttempt(ctx context.Context, q Queryer, messageID string, attempt int) (attemptSight, error) {
+	if _, _, admitted := AdmittedCallerIn(ctx); !admitted || seesEveryRow(ctx) {
+		return attemptSight{}, nil
 	}
 	credential, err := callerCredential(ctx)
 	if err != nil {
+		return attemptSight{}, err
+	}
+	var sight attemptSight
+	err = q.QueryRow(ctx, withheldAttemptsSQL+`
+		select `+attemptSightSQL+` from message_deliveries where message_id = any($1::uuid[]) and attempt = $3
+	`, []string{messageID}, credential, attempt).Scan(sight.columns()...)
+	return sight, err
+}
+
+// LoadShownMessageDeliveryAttempt is LoadMessageDeliveryAttempt for an answer to the caller (attemptSight).
+func LoadShownMessageDeliveryAttempt(ctx context.Context, q Queryer, messageID string, attempt int) (model.MessageDelivery, error) {
+	read, err := LoadMessageDeliveryAttempt(ctx, q, messageID, attempt)
+	if err != nil {
 		return model.MessageDelivery{}, err
 	}
-	var withheld, answerHidden bool
-	if err := q.QueryRow(ctx, withheldAttemptsSQL+`
-		select exists (select 1 from withheld), `+hiddenAnswerSQL+` from message_deliveries where message_id = any($1::uuid[]) and attempt = $3
-	`, []string{messageID}, credential, attempt).Scan(&withheld, &answerHidden); err != nil {
+	sight, err := sightOfAttempt(ctx, q, messageID, attempt)
+	if err != nil {
 		return model.MessageDelivery{}, err
 	}
-	if withheld && attempt != 1 {
+	shown, held := sight.shown(read)
+	if !held {
 		return model.MessageDelivery{}, pgx.ErrNoRows
 	}
-	if withheld {
-		return AttemptsAsCommitted([]model.MessageDelivery{read})[0], nil
-	}
-	if answerHidden {
-		read.ReplyID = nil
-	}
-	return read, nil
+	return shown, nil
 }
 
 var messageDeliveriesQuery = withheldAttemptsSQL + `
-		select ` + MessageDeliveryColumns + `, message_id in (select id from withheld), ` + hiddenAnswerSQL + `
+		select ` + MessageDeliveryColumns + `, ` + attemptSightSQL + `
 		from message_deliveries where message_id = any($1::uuid[]) order by message_id, attempt
 	`
 
@@ -131,29 +186,30 @@ func AttemptsWithheld(ctx context.Context, q Queryer, ids ...string) (bool, erro
 	return withheld, err
 }
 
-// AttemptsAsCommitted is what the writer of a message knew of its attempts when the message was stored. It tells nothing of the
+// attemptAsCommitted is what the writer of a message knew of its first attempt when the message was stored. It tells nothing of the
 // agent that it went to, not even whether there is one.
-func AttemptsAsCommitted(deliveries []model.MessageDelivery) []model.MessageDelivery {
-	if len(deliveries) == 0 {
-		return deliveries
-	}
-	first := deliveries[0]
-	return []model.MessageDelivery{{
+func attemptAsCommitted(first model.MessageDelivery) model.MessageDelivery {
+	return model.MessageDelivery{
 		MessageID: first.MessageID, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending,
 		CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy,
-	}}
+	}
 }
 
 // ProjectKeptAttempt is the kept answer of one more attempt. A caller who may not read what became of it (AttemptsWithheld) gets
 // what their first answer would be now: the message's first attempt as it was committed, with no recipient. An agent goes on reading
-// the message that it wrote once the one that it wrote to is hidden, so its repeat reaches the answer that was kept before.
+// the message that it wrote once the one that it wrote to is hidden, so its repeat reaches the answer that was kept before. What an
+// attempt leaves out for its caller (attemptSight), its kept answer leaves out too.
 func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) ([]byte, error) {
 	var attempt model.MessageDelivery
 	if err := json.Unmarshal(stored, &attempt); err != nil {
 		return nil, fmt.Errorf("decode a kept attempt: %w", err)
 	}
-	if withheld, err := AttemptsWithheld(ctx, q, attempt.MessageID); err != nil || !withheld {
-		return stored, err
+	sight, err := sightOfAttempt(ctx, q, attempt.MessageID, attempt.Attempt)
+	if err != nil {
+		return nil, err
+	}
+	if !sight.withheld {
+		return sight.kept(stored)
 	}
 	first, err := LoadShownMessageDeliveryAttempt(ctx, q, attempt.MessageID, 1)
 	if err != nil {
@@ -166,9 +222,8 @@ func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) ([]byte, 
 	return json.Marshal(RecipientJSON{Body: committed, Recipients: &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}})
 }
 
-// LoadMessageDeliveries reads the attempts of each message. A caller who may not read what became of them (access.AttemptClause)
-// gets them as they were committed, and one who may not read the answer to an attempt gets the attempt without the answer's id. At a
-// past time an attempt has its mode and its requester only from the moment when something became of it, so that caller gets neither.
+// LoadMessageDeliveries reads the attempts of each message as the caller may read them (attemptSight). At a past time an attempt has
+// its mode and its requester only from the moment when something became of it, so a caller who may not read what became of it gets neither.
 func (s *Server) LoadMessageDeliveries(ctx context.Context, q Queryer, messageIDs []string) (map[string][]model.MessageDelivery, error) {
 	deliveries := make(map[string][]model.MessageDelivery, len(messageIDs))
 	for _, id := range messageIDs {
@@ -186,31 +241,26 @@ func (s *Server) LoadMessageDeliveries(ctx context.Context, q Queryer, messageID
 		return nil, err
 	}
 	defer rows.Close()
-	withheld := map[string]bool{}
+	_, past := asof.CutFrom(ctx)
 	for rows.Next() {
-		var hidden, answerHidden bool
-		delivery, err := ScanMessageDelivery(rows, &hidden, &answerHidden)
+		var sight attemptSight
+		read, err := ScanMessageDelivery(rows, sight.columns()...)
 		if err != nil {
 			return nil, err
 		}
-		if answerHidden {
-			delivery.ReplyID = nil
+		delivery, held := sight.shown(read)
+		if !held {
+			continue
+		}
+		if sight.withheld && past {
+			delivery.Delivery, delivery.RequestedBy = "", nil
 		}
 		deliveries[delivery.MessageID] = append(deliveries[delivery.MessageID], delivery)
-		withheld[delivery.MessageID] = hidden
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	rows.Close()
-	for id, hidden := range withheld {
-		if hidden {
-			deliveries[id] = AttemptsAsCommitted(deliveries[id])
-			if _, past := asof.CutFrom(ctx); past {
-				deliveries[id][0].Delivery, deliveries[id][0].RequestedBy = "", nil
-			}
-		}
-	}
 	var failed []FailedAttempt
 	for _, attempts := range deliveries {
 		failed = appendFailedMessageAttempts(failed, attempts)

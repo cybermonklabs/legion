@@ -141,10 +141,10 @@ var (
 		target:       "d.target",
 		laterRelease: model.LaterReleaseCommentAttemptSQL("d"),
 		matches: `exists (
-			select from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[])
-				as seen(target, attempt, delivery, session_id, resolve_error)
-			where (seen.target, seen.attempt, seen.delivery, seen.session_id, seen.resolve_error)
-				is not distinct from (d.target, d.attempt, d.delivery, d.session_id, d.resolve_error)
+			select from unnest($3::text[], $4::int[], $5::text[], $6::text[])
+				as seen(target, attempt, delivery, session_id)
+			where (seen.target, seen.attempt, seen.delivery, seen.session_id)
+				is not distinct from (d.target, d.attempt, d.delivery, d.session_id)
 		)`,
 		key: func(attempt model.CommentDelivery) pendingAttemptKey {
 			return pendingAttemptKey{attempt.Target, attempt.Attempt}
@@ -154,12 +154,10 @@ var (
 			attempts := make([]int32, len(pending))
 			modes := make([]string, len(pending))
 			sessions := make([]*string, len(pending))
-			resolveErrors := make([]*string, len(pending))
 			for i, attempt := range pending {
-				targets[i], attempts[i], modes[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery
-				sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
+				targets[i], attempts[i], modes[i], sessions[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery, attempt.SessionID
 			}
-			return []any{targets, attempts, modes, sessions, resolveErrors}
+			return []any{targets, attempts, modes, sessions}
 		},
 	}
 	MessagePostAttempts = postAttempts[model.MessageDelivery]{
