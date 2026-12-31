@@ -71,9 +71,9 @@ const (
 // toHorizon and a serving fill's passes under its hold (runner.fillUnder) read it.
 var rereadBackoff = retry.Backoff{Base: rereadFirst, Cap: rereadMax}
 
-// fillHoldName is the name of the duty hold the fill runs under in a serving process, one process
+// HoldName is the name of the duty hold the fill runs under in a serving process, one process
 // at a time (duty.TryHold): each batch of a holder checks that duty_holds still names it.
-const fillHoldName = "search-text-versions-fill"
+const HoldName = "search-text-versions-fill"
 
 // The lines of the fill's batches that tests and measurements read: each batch's (filler.record),
 // each re-read batch's, and that of a batch that found the event log reset under the cursor.
@@ -132,7 +132,7 @@ type filler struct {
 	// clock is what the fill's re-reads of the horizon (toHorizon) and its rest after a batch
 	// wait on, and what a batch's time, which the rest waits out, is read from.
 	clock clock.Clock
-	// holder is the holder of the hold fillHoldName the fill's batches run under: each batch
+	// holder is the holder of the hold HoldName the fill's batches run under: each batch
 	// checks that duty_holds still names holder for it, and writes holder into the cursor row.
 	// uuid.Nil runs with no hold.
 	holder uuid.UUID
@@ -706,11 +706,11 @@ func (f *filler) lockCursor(ctx context.Context, tx pgx.Tx) (lockedCursor, error
 func (f *filler) checkHoldAndLog(ctx context.Context, tx pgx.Tx, row lockedCursor, what string) (newest int64, reset bool, err error) {
 	if f.holder != uuid.Nil {
 		var holds bool
-		if err := tx.QueryRow(ctx, holdCheckQuery, fillHoldName, f.holder).Scan(&holds); err != nil {
-			return 0, false, fmt.Errorf("%s: check the hold %q: %w", what, fillHoldName, err)
+		if err := tx.QueryRow(ctx, holdCheckQuery, HoldName, f.holder).Scan(&holds); err != nil {
+			return 0, false, fmt.Errorf("%s: check the hold %q: %w", what, HoldName, err)
 		}
 		if !holds {
-			return 0, false, fmt.Errorf("%s: write a batch under the hold %q: %w", what, fillHoldName, duty.ErrHoldLost)
+			return 0, false, fmt.Errorf("%s: write a batch under the hold %q: %w", what, HoldName, duty.ErrHoldLost)
 		}
 	}
 	newest, atCursor, err := events.EventCursorCheck(ctx, tx, row.event)

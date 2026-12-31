@@ -290,7 +290,7 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 	bounded, cancel := r.fill.clock.WithTimeout(ctx, opts.Renew)
 	defer cancel()
 	opts.Clock = r.fill.clock
-	return duty.TryHold(bounded, r.cfg.Leases, fillHoldName, r.fill.holder, opts)
+	return duty.TryHold(bounded, r.cfg.Leases, HoldName, r.fill.holder, opts)
 }
 
 // fillUnder runs the fill's passes under hold until ctx ends or the hold is lost: a pass at once,

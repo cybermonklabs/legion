@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +45,7 @@ func DurableDuties(durable string) []string {
 }
 
 func IntakeDuties() []string {
-	return append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchJobDurable)...)
+	return slices.Concat(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchJobDurable), []string{ciRecordWatchHoldName})
 }
 
 func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {

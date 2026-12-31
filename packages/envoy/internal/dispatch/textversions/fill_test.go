@@ -297,7 +297,7 @@ func TestAFillThatLostItsHoldWritesNothing(t *testing.T) {
 	}
 	ctx := t.Context()
 	holder := uuid.New()
-	hold, err := duty.TryHold(ctx, database.Pool, fillHoldName, holder, holdOptions)
+	hold, err := duty.TryHold(ctx, database.Pool, HoldName, holder, holdOptions)
 	if err != nil || hold == nil {
 		t.Fatalf("take the fill's hold: %v, %v", hold, err)
 	}
@@ -313,7 +313,7 @@ func TestAFillThatLostItsHoldWritesNothing(t *testing.T) {
 		if err := hold.Lapse(ctx); err != nil {
 			t.Fatalf("let the fill's hold lapse: %v", err)
 		}
-		taken, err := duty.TryHold(ctx, database.Pool, fillHoldName, uuid.New(), holdOptions)
+		taken, err := duty.TryHold(ctx, database.Pool, HoldName, uuid.New(), holdOptions)
 		if err != nil || taken == nil {
 			t.Fatalf("another holder takes the lapsed hold: %v, %v", taken, err)
 		}
@@ -829,7 +829,7 @@ func writeSpecVersion(t *testing.T, database *store.Store, broker *events.Broker
 func takeFillHold(t *testing.T, database *store.Store) uuid.UUID {
 	t.Helper()
 	holder := uuid.New()
-	hold, err := duty.TryHold(t.Context(), database.Pool, fillHoldName, holder, holdOptions)
+	hold, err := duty.TryHold(t.Context(), database.Pool, HoldName, holder, holdOptions)
 	if err != nil || hold == nil {
 		t.Fatalf("take the fill's hold: %v, %v", hold, err)
 	}

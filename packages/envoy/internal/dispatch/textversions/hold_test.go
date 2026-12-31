@@ -464,7 +464,7 @@ func requireNothingWritten(t testing.TB, database *store.Store, when string) {
 	if err := database.Pool.QueryRow(t.Context(), `
 		select (select count(*) from search_text_versions), (select count(*) from search_text_versions_fill),
 		       (select count(*) from duty_holds where name = $1)
-	`, fillHoldName).Scan(&rows, &cursors, &holds); err != nil {
+	`, HoldName).Scan(&rows, &cursors, &holds); err != nil {
 		t.Fatalf("read the keyword rows, the cursor row and the hold: %v", err)
 	}
 	if rows != 0 || cursors != 0 || holds != 0 {
@@ -848,7 +848,7 @@ func releasedWake(t *testing.T, db *store.Store) <-chan struct{} {
 	hub := &pglisten.Hub{Owner: "textversions test", Dial: db.Pool.Listener}
 	wake := make(chan struct{}, 1)
 	hub.Handle(duty.HoldReleasedChannel, func(payload string) {
-		if payload != fillHoldName {
+		if payload != HoldName {
 			return
 		}
 		select {
@@ -879,7 +879,7 @@ func liveHolder(t testing.TB, database *store.Store) string {
 	var holder string
 	if err := database.Pool.QueryRow(t.Context(), `
 		select coalesce((select holder::text from duty_holds where name = $1 and expires_at > now()), '')
-	`, fillHoldName).Scan(&holder); err != nil {
+	`, HoldName).Scan(&holder); err != nil {
 		t.Fatalf("read the fill's hold: %v", err)
 	}
 	return holder
@@ -899,7 +899,7 @@ func takeOverHolder(t testing.TB, database *store.Store, firstHolder string, bef
 	var holder string
 	var expires, read time.Time
 	err := database.Pool.QueryRow(t.Context(),
-		`select holder::text, expires_at, clock_timestamp() from duty_holds where name = $1`, fillHoldName).Scan(&holder, &expires, &read)
+		`select holder::text, expires_at, clock_timestamp() from duty_holds where name = $1`, HoldName).Scan(&holder, &expires, &read)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return ""
@@ -978,7 +978,7 @@ func holdRow(t testing.TB, database *store.Store) string {
 	if err := database.Pool.QueryRow(t.Context(), `
 		select coalesce((select format('duty_holds names holder %s, expiring %s after now()', holder, expires_at - now())
 			from duty_holds where name = $1), format('duty_holds has no row for %s', $1::text))
-	`, fillHoldName).Scan(&row); err != nil {
+	`, HoldName).Scan(&row); err != nil {
 		t.Fatalf("read the fill's hold row: %v", err)
 	}
 	return row
@@ -992,7 +992,7 @@ func plantHoldExpiry(t testing.TB, database *store.Store, holder string, left ti
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(),
 		`update duty_holds set expires_at = now() + make_interval(secs => $3) where name = $1 and holder::text = $2`,
-		fillHoldName, holder, left.Seconds())
+		HoldName, holder, left.Seconds())
 	if err != nil {
 		t.Fatalf("plant the fill's hold's expiry %v after now() for holder %s: %v", left, holder, err)
 	}

@@ -825,7 +825,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill and the search word counts' walk one more, the meaning vector fill
 // one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the four sequential boot repairs one more, the three CI intake holds and
+// delivery resume one more, the three sequential boot repairs one more, the three CI intake holds and
 // renewals six more, the push sender's hold and renewal two more, and the search coverage report one
 // more. The search upkeep (upkeep.LeaseCallers) and the embedding queue (embedqueue.LeaseCallers)
 // hold one hold each and renew it: four more, all of the worker role.
