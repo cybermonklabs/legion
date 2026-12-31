@@ -432,24 +432,24 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("controller-registration", "the daemon records %s's session as %s, which the listener lists, not %s, the session that held its role",
 			token, registered, session)
 	}
-	row := mustOutboxRow(r.t, r.cfg.Project+"-1", record.ControllerNotice{Kind: record.SlotFreeNotice}, time.Now())
+	row := mustOutboxRow(r.t, r.cfg.Project+"-1", record.ControllerNotice{Kind: record.TickNotice}, time.Now())
 	var queued int64
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		id, err := r.records.EnqueueID(ctx, tx, row)
 		queued = id
 		return err
 	}); err != nil {
-		r.fails("controller-notice", "queue a slot-free wake for %s: %v", token, err)
+		r.fails("controller-notice", "queue a tick wake for %s: %v", token, err)
 	}
 	var wakes []rigNotice
 	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
-		wakes = slices.DeleteFunc(r.noticesFor(session, string(record.SlotFreeNotice)), func(wake rigNotice) bool {
+		wakes = slices.DeleteFunc(r.noticesFor(session, string(record.TickNotice)), func(wake rigNotice) bool {
 			id, _, _, ok := record.ParseOutboxKey(wake.key)
 			return !ok || id != queued
 		})
 		return len(wakes) > 0
 	}) {
-		r.fails("controller-notice", "the listener stored no %s notice of outbox row %d for %s's session %s within 5m", record.SlotFreeNotice, queued, token, session)
+		r.fails("controller-notice", "the listener stored no %s notice of outbox row %d for %s's session %s within 5m", record.TickNotice, queued, token, session)
 	}
 	first := rigEventID(wakes[0].data)
 	if first == "" {

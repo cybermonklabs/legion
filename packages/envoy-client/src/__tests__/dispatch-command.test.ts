@@ -6,7 +6,8 @@ import {
   zodSchemaApi,
 } from "@legion/contracts";
 import { z } from "zod";
-import { fakeDispatchFetch } from "../../test/fake-dispatch";
+import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
+import { pageOf } from "../../test/page-answer";
 import { bearerCredential } from "../bearer";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
@@ -637,11 +638,19 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("search refuses a word that follows a flag, and a short flag", () => {
+  test("search's help shows the words alone and the --query form", () => {
+    expect(commandHelp("dispatch_search")).toStartWith(
+      "Usage: dispatch search <words> [flags]\n       dispatch search --query <text> [flags]\n\n"
+    );
+  });
+
+  test("search refuses a word that follows a flag, a short flag, and a flag's name after one dash", () => {
     for (const [argv, refused] of [
       [["search", "broker", "--project", "ACME", "token"], "token"],
       [["search", "broker", "-h"], "-h"],
       [["search", "broker", "-"], "-"],
+      [["search", "broker", "-project"], "-project"],
+      [["search", "broker", "-limit=5"], "-limit=5"],
     ] as const) {
       expect(parseCommand(argv, noFiles)).toEqual({
         kind: "refused",
@@ -1481,7 +1490,11 @@ const config = {
   error: null,
 };
 
-function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
+function run(
+  tool: string,
+  args: Record<string, unknown>,
+  answer: (call: FakeDispatchCall) => Response
+) {
   const dispatch = fakeDispatchFetch({ handler: answer });
   const result = executeDispatchTool({
     tool,
@@ -1552,8 +1565,10 @@ describe("proven sessions in config and project listings", () => {
   });
 
   test("dispatch projects prints proven sessions on only for a project whose row has it", async () => {
-    const { result } = run("dispatch_projects", {}, () =>
-      Response.json([projectBody(true), { ...projectBody(false), key: "OPS", name: "Ops" }])
+    const { result } = run("dispatch_projects", {}, ({ url }) =>
+      Response.json(
+        pageOf([projectBody(true), { ...projectBody(false), key: "OPS", name: "Ops" }], url)
+      )
     );
 
     const answered = await result;
@@ -1623,6 +1638,65 @@ describe("spec source listing and config removal", () => {
   });
 });
 
+describe("lists longer than one page", () => {
+  const served = (path: string, rows: readonly unknown[]) => (call: FakeDispatchCall) =>
+    call.url.pathname === path
+      ? Response.json(pageOf(rows, call.url))
+      : Response.json(
+          { code: "NO_ROUTE", error: `no route for ${call.url.pathname}` },
+          { status: 404 }
+        );
+
+  test("projects prints each of 201 projects once, in Dispatch's order", async () => {
+    const keys = Array.from({ length: 201 }, (_, at) => `P${1000 - at}`);
+    const { result, requests } = run(
+      "dispatch_projects",
+      {},
+      served(
+        "/api/v2/projects",
+        keys.map((key) => ({
+          ...projectBody(false),
+          key,
+          name: `Project ${key}`,
+        }))
+      )
+    );
+
+    const answered = await result;
+
+    expect(answered.text.split("\n")).toEqual(keys.map((key) => `${key} Project ${key}`));
+    expect(answered.details).toEqual({
+      projects: keys.map((key) => ({ key, name: `Project ${key}` })),
+    });
+    expect(requests.map((call) => call.url.search)).toEqual([
+      "?limit=200&offset=0",
+      "?limit=200&offset=199",
+    ]);
+  });
+
+  test("architecture-source prints each of 201 sources once, in Dispatch's order", async () => {
+    const repos = Array.from({ length: 201 }, (_, at) => `acme/repo-${1000 - at}`);
+    const { result, requests } = run(
+      "dispatch_architecture_source",
+      { action: "list", project: "CORE" },
+      served(
+        "/api/v2/projects/CORE/architecture-sources",
+        repos.map((repo) => architectureSource({ repo }))
+      )
+    );
+
+    const answered = await result;
+
+    expect(answered.text.split("\n").slice(1)).toEqual(
+      repos.map((repo) => `- ${repo}@main: commit abc1234, 3 components`)
+    );
+    expect(requests.map((call) => call.url.search)).toEqual([
+      "?limit=200&offset=0",
+      "?limit=200&offset=199",
+    ]);
+  });
+});
+
 describe("architecture source listing and config writes", () => {
   test("config set sends the source branch with the acting session", async () => {
     const source = architectureSource({ last_sync_at: null, last_commit: null, components: 0 });
@@ -1646,13 +1720,13 @@ describe("architecture source listing and config writes", () => {
     const { result, requests } = run(
       "dispatch_architecture_source",
       { action: "list", project: "CORE" },
-      () => Response.json([])
+      ({ url }) => Response.json(pageOf([], url))
     );
 
     const answered = await result;
 
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "GET /api/v1/projects/CORE/architecture-sources",
+      "GET /api/v2/projects/CORE/architecture-sources",
     ]);
     expect(answered.text).toBe("CORE has no architecture source.");
     expect(answered.details).toEqual({ project: "CORE", sources: [] });
@@ -1663,23 +1737,28 @@ describe("architecture source listing and config writes", () => {
     const { result } = run(
       "dispatch_architecture_source",
       { action: "list", project: "CORE" },
-      () =>
-        Response.json([
-          architectureSource(),
-          architectureSource({
-            repo: "acme/app",
-            branch: "release",
-            last_commit: "c0ffee",
-            last_error: "api.md: duplicate component id",
-            components: 1,
-          }),
-          architectureSource({
-            repo: "acme/new",
-            last_sync_at: null,
-            last_commit: null,
-            components: 0,
-          }),
-        ])
+      ({ url }) =>
+        Response.json(
+          pageOf(
+            [
+              architectureSource(),
+              architectureSource({
+                repo: "acme/app",
+                branch: "release",
+                last_commit: "c0ffee",
+                last_error: "api.md: duplicate component id",
+                components: 1,
+              }),
+              architectureSource({
+                repo: "acme/new",
+                last_sync_at: null,
+                last_commit: null,
+                components: 0,
+              }),
+            ],
+            url
+          )
+        )
     );
 
     const answered = await result;
