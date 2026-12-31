@@ -70,6 +70,7 @@ type taskwayNotices struct {
 	mu    sync.Mutex
 	told  map[claim.Token]map[claim.TaskLaunch]*taskNoticeState
 	rests map[claim.Token]restSince
+	waits map[claim.Token]waitLook
 	pace  time.Duration
 	taken chan struct{}
 }
@@ -80,7 +81,7 @@ func newTaskwayNotices(registry *taskway.Registry, agents *taskway.Agents, launc
 ) *taskwayNotices {
 	return &taskwayNotices{registry: registry, agents: agents, launches: launches, authority: authority, hold: hold, send: send, idle: idle,
 		project: project, now: now, log: log, told: map[claim.Token]map[claim.TaskLaunch]*taskNoticeState{},
-		rests: map[claim.Token]restSince{}, refusals: &taskCustodyRefusals{},
+		rests: map[claim.Token]restSince{}, waits: map[claim.Token]waitLook{}, refusals: &taskCustodyRefusals{},
 		pace: taskNoticePace, taken: make(chan struct{}, 1)}
 }
 
@@ -126,6 +127,7 @@ func (n *taskwayNotices) pass(ctx context.Context) {
 }
 
 func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskway.Run) error {
+	seen := n.now()
 	rows, err := n.launches.TaskProcessLaunches(ctx, token, run.Generation)
 	if err != nil {
 		return err
@@ -136,11 +138,12 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 			open = append(open, row)
 		}
 	}
+	rest, sendErrors := n.restOf(ctx, token, run)
+	sendErrors = errors.Join(sendErrors, n.lookAtWaits(ctx, token, open, rest, seen))
 	if len(open) == 0 {
 		n.dueOf(token, nil, agentRest{})
-		return nil
+		return sendErrors
 	}
-	rest, sendErrors := n.restOf(ctx, token, run)
 	for _, row := range n.dueOf(token, open, rest) {
 		hold, err := n.hold(ctx, row.Issue)
 		if err != nil {
