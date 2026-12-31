@@ -822,7 +822,7 @@ for (const width of [360, 1280]) {
       const ada = agents.getByRole("checkbox", { name: "Select Ada for broadcast" });
       const bea = agents.getByRole("checkbox", { name: `Select ${long} for broadcast` });
       const tapBeside = (box: Locator, side: -1 | 1) =>
-        box.tap({ position: { x: 7 + side * 21, y: 7 + side * 21 } });
+        box.tap({ position: { x: 7 + side * 20, y: 7 + side * 20 } });
       await expect(ada).toBeVisible();
       for (const box of [ada, bea, every]) {
         expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
