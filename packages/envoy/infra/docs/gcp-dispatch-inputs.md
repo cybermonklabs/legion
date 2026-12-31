@@ -744,7 +744,7 @@ An example deployment, whose instance has `max_connections` 800 with 3 reserved 
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time.
 Budget each process at the larger of `dispatchConnectionsPerPod` and the most connections that a compatible bridge release opens, so both a roll and a rollback fit.
-The bridge releases 65.7.0 to 65.9.0 open 145 connections and the others 144, so 145 sets the larger bound in this example: five processes need `roles.server: 725`.
+The bridge releases 65.7.0 to 65.9.0 open 145 connections and no other opens more than 144, so 145 sets the larger bound in this example: five processes need `roles.server: 725`.
 This account assumes `migrateStep` off.
 With it on, the two migrate Jobs are a sixth and a seventh process: budget seven times that larger bound, `roles.server: 1015` with the bridge, and raise `maxConnections` by twice that bound, from 900 to 1190 in the block below.
 The app pods and the migrate Job then render `DISPATCH_CONNECTION_PROCESSES=7`.
