@@ -1286,10 +1286,14 @@ func TestContinuedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t 
 }
 
 func TestRevisionlessImportedTaskCheckoutRetirement(t *testing.T) {
-	for _, source := range []string{"import", "continuation", "native"} {
+	for _, source := range []string{"import", "import_no_pull_request", "continuation", "native"} {
 		t.Run(source, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
-			const task, repo, pull = "default", "acme/widgets", 41
+			const task, repo = "default", "acme/widgets"
+			pull := 41
+			if source == "import_no_pull_request" {
+				pull = 0
+			}
 			issue := rig.Issue.Key
 			want := report.Placement{Workspace: "worktree", PlaceKey: "legion/" + issue + "." + task,
 				Repository: repo, PullRequest: pull}
@@ -1317,7 +1321,7 @@ func TestRevisionlessImportedTaskCheckoutRetirement(t *testing.T) {
 				imported := map[string]any{"id": attempt, "task": task, "team_run": team, "current": true,
 					"legacy_task": task, "legacy_place": legacyPlace, "launches": []map[string]any{legacy}}
 				var attempts []map[string]any
-				if source == "import" {
+				if source != "continuation" {
 					legacy["retired"] = true
 					attempts = append(attempts, imported)
 				} else {
@@ -1372,20 +1376,26 @@ func TestRevisionlessImportedTaskCheckoutRetirement(t *testing.T) {
 				}
 				setPlacement(want)
 				apitest.RequireRefused(t, retire(binding.BindingID), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				withoutPull := want
+				withoutPull.PullRequest = 0
+				setPlacement(withoutPull)
+				apitest.RequireRefused(t, retire(binding.BindingID), http.StatusConflict, "RUN_REPORT_CONFLICT")
 				return
 			}
 			if got.Placement == nil || *got.Placement != want {
 				t.Fatalf("launch %d confirmed %+v, want its exact revisionless imported worktree %+v", number, got.Placement, want)
 			}
 			apitest.RequireRefused(t, retire(uuid.NewString()), http.StatusConflict, "RUN_REPORT_CONFLICT")
-			for _, other := range []report.Placement{
-				{Workspace: "worktree", PlaceKey: want.PlaceKey + ".another", Repository: repo, PullRequest: pull},
-				{Workspace: "worktree", PlaceKey: want.PlaceKey, Repository: repo, PullRequest: pull + 1},
-			} {
-				setPlacement(other)
-				apitest.RequireRefused(t, retire(binding.BindingID), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			if source != "import_no_pull_request" {
+				for _, other := range []report.Placement{
+					{Workspace: "worktree", PlaceKey: want.PlaceKey + ".another", Repository: repo, PullRequest: pull},
+					{Workspace: "worktree", PlaceKey: want.PlaceKey, Repository: repo, PullRequest: pull + 1},
+				} {
+					setPlacement(other)
+					apitest.RequireRefused(t, retire(binding.BindingID), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				}
+				setPlacement(want)
 			}
-			setPlacement(want)
 
 			for _, stage := range []string{"record the revisionless checkout failure", "replay the exact checkout failure"} {
 				ended := apitest.DecodeBody[report.Retirement](t, apitest.WantStatus(t, stage, retire(binding.BindingID), http.StatusOK))

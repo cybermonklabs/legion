@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -55,6 +56,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var issueLocks *issuelock.Locks
 	var claimTasks api.ClaimTaskReader
 	var claimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
+	var taskDeliveryCheck func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	var completions workflowcore.CompletionRunner
 	var workingCopyArg func(record.Issue, string) string
 	var takeTask api.TaskTaker
@@ -86,6 +88,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
 		claimTasks = workflow.engine
 		claimTaskWorkingCopy = workflow.taskWorkingCopy
+		taskDeliveryCheck = workflow.verifyTaskDeliveryPlacement
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
 		takeTask = s.taskTaker(workflow)
@@ -175,6 +178,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Acceptance:           acceptance,
 		ClaimTasks:           claimTasks,
 		ClaimTaskWorkingCopy: claimTaskWorkingCopy,
+		TaskDeliveryCheck:    taskDeliveryCheck,
 		Completions:          completions,
 		IssueLocks:           issueLocks,
 		Pause:                pauses,

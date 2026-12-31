@@ -652,7 +652,7 @@ func (s *server) retireReportLaunch(write *runReportWrite) (any, error) {
 		}
 		placement := launch.Placement
 		if !commitid.Valid(placement.Revision) {
-			if placement.Revision != "" || placement.PullRequest <= 0 || launch.ReadinessRevision <= 0 {
+			if placement.Revision != "" || placement.PullRequest < 0 || launch.ReadinessRevision <= 0 {
 				return nil, core.ErrReportStale
 			}
 			imported, err := importedTaskWorktreePlacement(ctx, write.tx, write.Issue, write.Run, placement)

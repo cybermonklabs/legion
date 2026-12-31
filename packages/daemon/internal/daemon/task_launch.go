@@ -1003,17 +1003,55 @@ func (w *workflowRuntime) importedMergerFailed(ctx context.Context, issue, attem
 	return false, nil
 }
 
+func (w *workflowRuntime) verifyTaskDeliveryPlacement(ctx context.Context, client dispatch.TaskWorkflowClient,
+	worker supervise.Claim, key claim.TaskLaunch,
+) error {
+	rt, ok := w.outbox.supervisor.deps.Runtime.(*tmux.Runtime)
+	if !ok {
+		return nil
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, key.Issue)
+	if err != nil {
+		return fmt.Errorf("read the task delivery's placement: %w", err)
+	}
+	attempt, found := taskAttemptOf(snapshot, key.Attempt)
+	proof := worker.Pending.TaskLaunchProof
+	if snapshot.Issue != key.Issue || !found || !attempt.Current || attempt.Report != nil ||
+		attempt.TaskKey != key.Task || attempt.TeamRun != proof.TeamRun ||
+		cmp.Or(attempt.TeamIssue, snapshot.Issue) != worker.Issue || len(attempt.Launches) == 0 {
+		return store.ErrTaskCustodyChanged
+	}
+	current := attempt.Launches[len(attempt.Launches)-1]
+	if current.Number != key.Launch || current.Session != worker.Session || current.Retired ||
+		current.ScopeEndedAt != nil || current.Placement == nil ||
+		current.BindingID != "" && current.BindingID != proof.BindingID {
+		return store.ErrTaskCustodyChanged
+	}
+	switch current.Placement.Workspace {
+	case "issue":
+		return nil
+	case "worktree":
+		return w.verifyTaskPane(ctx, rt, snapshot, attempt, worker, *current.Placement)
+	default:
+		return fmt.Errorf("tmux cannot deliver a task in workspace %q", current.Placement.Workspace)
+	}
+}
+
 func (w *workflowRuntime) verifyTaskPane(ctx context.Context, rt *tmux.Runtime, snapshot dispatch.WorkflowSnapshot,
 	attempt dispatch.WorkflowAttempt, worker supervise.Claim, placement report.Placement,
 ) error {
+	if worker.Locator == nil {
+		return store.ErrTaskCustodyChanged
+	}
 	repo, err := ghrepo.Parse("task placement repository", placement.Repository)
 	if err != nil {
 		return err
 	}
-	launch, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, worker.Issue, placement)
+	name, err := w.importedTaskWorktree(ctx, snapshot, attempt, worker.Issue, placement, nil)
 	if err != nil {
 		return err
 	}
+	launch := taskLaunchSpec{Placement: placement, ImportedWorktree: name}
 	return rt.VerifyTaskWorktree(ctx, *worker.Locator, repo, worker.Issue, launch.taskWorktree(worker.Issue).Name)
 }
 

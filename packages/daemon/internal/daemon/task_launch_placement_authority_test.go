@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -22,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -291,6 +295,39 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 			}
 		})
 	}
+	moved := readStart("reconnect-moved", claim.RoleImplementer, &worktree, headA)
+	broken := readStart("reconnect-layout", claim.RoleImplementer, &worktree, headA)
+	for _, row := range []struct {
+		name, key, dir, physical string
+		displace                 func(string) error
+	}{
+		{name: "moved", key: "reconnect-moved", dir: moved.dir, physical: moved.dir + ".aside", displace: func(dir string) error {
+			if err := os.Rename(dir, dir+".aside"); err != nil {
+				return err
+			}
+			return os.Mkdir(dir, 0o700)
+		}},
+		{name: "layout", key: "reconnect-layout", dir: broken.dir, physical: broken.dir, displace: func(dir string) error {
+			dotGit := filepath.Join(dir, ".git")
+			return os.Rename(dotGit, dotGit+".aside")
+		}},
+		{name: "valid", key: "isolated-b", dir: b.dir, physical: b.dir},
+	} {
+		t.Run("reconnect-"+row.name, func(t *testing.T) {
+			loc := startedProcesses[row.key]
+			held, err := st.TaskClaimLaunches(ctx, loc.Claim)
+			if err != nil || len(held) != 1 {
+				t.Fatalf("read the pane's launch: %+v, %v", held, err)
+			}
+			placement := client.placements[held[0].Attempt]
+			checkReconnectedTaskPane(t, w, r, loc, held[0], placement, stateDir, row.dir, row.physical, row.displace)
+		})
+	}
+	writerProcess := startedProcesses[writer]
+	writerObserved, err := processes.Probe(ctx, writerProcess)
+	if err != nil || writerObserved.Kind != runtime.Alive || writerObserved.Locator.Incarnation != writerProcess.Incarnation {
+		t.Errorf("the original writer %s changed during delayed delivery: %+v (%v)", writerProcess.Incarnation, writerObserved, err)
+	}
 	bProcess := startedProcesses["isolated-b"]
 	observed, err := processes.Probe(ctx, bProcess)
 	if err != nil || observed.Kind != runtime.Alive || observed.Locator.Incarnation != bProcess.Incarnation {
@@ -309,6 +346,115 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 		layout.Do(layout.Issue, "git", "rev-parse", "HEAD") != sharedHead || err != nil || string(data) != dirty {
 		t.Errorf("shared checkout changed: branch %q, base.txt %q (%v), want operator-branch at %s with %q", branch, data, err, sharedHead, dirty)
 	}
+}
+
+func checkReconnectedTaskPane(t *testing.T, w *workflowRuntime, r *issueRig, loc runtime.Locator,
+	initial store.SavedTaskLaunch, placement report.Placement, stateDir, dir, wantPhysical string, displace func(string) error,
+) {
+	t.Helper()
+	ctx, st := t.Context(), w.bootStore
+	m, unpin, found, err := r.sup.MachineOf(ctx, loc.Claim)
+	if err != nil || !found {
+		t.Fatalf("load the live pane's claim: found=%t, %v", found, err)
+	}
+	defer unpin()
+	session, generation := "delayed-"+initial.Task, m.Claim().Generation
+	if err := m.Handle(ctx, supervise.RequestRegister{Claim: loc.Claim, Generation: generation, Session: session,
+		SessionFile: filepath.Join(t.TempDir(), session+".jsonl"), PluginContract: api.DaemonAPIVersion()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Handle(ctx, supervise.RequestReady{Claim: loc.Claim, Generation: generation, Session: session}); err != nil {
+		t.Fatal(err)
+	}
+	pid, _, _ := strings.Cut(loc.Incarnation, ":")
+	cwd := filepath.Join("/proc", pid, "cwd")
+	physical, err := os.Readlink(cwd)
+	if err != nil || physical != dir {
+		t.Fatalf("pane %s starts at %q (%v), want its assigned checkout %q", loc.Tmux.Pane, physical, err, dir)
+	}
+	attempt := dispatch.WorkflowAttempt{ID: initial.Attempt, TaskKey: initial.Task, TeamRun: initial.TeamRun, Current: true,
+		Definition: dispatch.WorkflowTask{ID: initial.Task, Agent: initial.Task, Role: "implementer", Repository: placement.Repository, Workspace: &placement.Workspace},
+		Launches:   []dispatch.WorkflowLaunch{{Number: initial.Launch, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute}}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: initial.Issue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
+	slot := dispatch.WorkflowTaskSlot{Key: initial.Task, TeamRun: initial.TeamRun, Attempt: initial.Attempt, LaunchReady: true, ReadinessRevision: 6}
+	if _, connected := r.conns.Conn(loc.Claim); connected {
+		t.Fatal("the pane already has a connection before the first send")
+	}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatalf("bind the pane's task while it has no connection: %v", err)
+	}
+	before := m.Claim()
+	held, err := st.ReadTaskLaunch(ctx, initial.TaskLaunch, initial.TeamRun)
+	if err != nil || held.Session != session || held.ProcessGeneration != generation ||
+		held.ProcessLocator == nil || held.ProcessLocator.Incarnation != loc.Incarnation ||
+		before.Pending == nil || before.Pending.TaskLaunch == nil || *before.Pending.TaskLaunch != held.TaskLaunch ||
+		before.Pending.ID != held.BindingID || before.Pending.TaskLaunchProof != held.TaskLaunchProof || before.Pending.Prompted {
+		t.Fatalf("the first delivery was not held unsent under the exact process and binding: launch=%+v pending=%+v error=%v", held, before.Pending, err)
+	}
+	snapshot.Attempts[0].Launches[0].Session = session
+	authority := reconnectTaskAuthority{snapshot: snapshot, held: held}
+	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{Supervisor: r.sup, BootTokens: api.NewBootTokens(st), Project: r.project,
+		DispatchProject: "LEGION", Pool: st.Pool(), Record: record.NewStore(), Trees: st, Dispatch: authority,
+		Pause: retroLaunchPause{store: st}, TaskDeliveryCheck: w.verifyTaskDeliveryPlacement, Log: quietLogger()}).Handler)
+	t.Cleanup(server.Close)
+	boot, err := os.ReadFile(filepath.Join(runtime.SecretsDir(stateDir), string(loc.Claim)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &deliveryCheckedConn{Conn: fake.NewConn(), mayRun: func(ctx context.Context, send runtime.Send) error {
+		if send.TaskLaunch == nil {
+			return errors.New("the reconnect did not send a task launch")
+		}
+		return (claim.TaskDeliveryRequest{BootCaller: claim.BootCaller{BootToken: strings.TrimSpace(string(boot))},
+			Generation: generation, DeliveryID: send.Delivery, TaskLaunch: *send.TaskLaunch}).Check(ctx, http.DefaultClient, server.URL)
+	}}
+	wantPrompts := 1
+	if displace != nil {
+		wantPrompts = 0
+		if err := displace(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	physical, err = os.Readlink(cwd)
+	if err != nil || physical != wantPhysical {
+		t.Fatalf("pane %s before reconnect is at %q (%v), want %q", loc.Tmux.Pane, physical, err, wantPhysical)
+	}
+	r.conns.Register(loc.Claim, conn)
+	if err := m.Handle(ctx, supervise.StreamHello{Claim: loc.Claim, Generation: generation, TurnEnds: true}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "the reconnected pane's first delivery", m.Wait)
+	prompts, refused := conn.Prompts(), int(conn.refused.Load())
+	after := m.Claim()
+	observed, err := r.sup.deps.Runtime.Probe(ctx, loc)
+	if err != nil || observed.Kind != runtime.Alive || after.Locator == nil || after.Locator.Incarnation != loc.Incarnation ||
+		after.Generation != before.Generation || after.Session != before.Session || after.Budgets != before.Budgets {
+		t.Errorf("reconnect disturbed the original pane, session, generation or budgets: observation=%+v (%v), claim=%+v", observed, err, after)
+	}
+	if len(prompts) != wantPrompts || refused != 1-wantPrompts {
+		t.Errorf("first reconnect delivery sent %d prompts and got %d refusals, want %d and %d", len(prompts), refused, wantPrompts, 1-wantPrompts)
+	}
+	if len(prompts) == 1 && prompts[0].DeliveryID != held.BindingID {
+		t.Errorf("the reconnect sent %q, want binding %q", prompts[0].DeliveryID, held.BindingID)
+	}
+}
+
+type reconnectTaskAuthority struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	snapshot dispatch.WorkflowSnapshot
+	held     store.SavedTaskLaunch
+}
+
+func (a reconnectTaskAuthority) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if issue != a.snapshot.Issue {
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("unexpected workflow read of %s", issue)
+	}
+	return a.snapshot, nil
+}
+
+func (a reconnectTaskAuthority) TaskLaunchEligible(_ context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
+	return launch == a.held.TaskLaunch && session == a.held.Session && proof == a.held.TaskLaunchProof, nil
 }
 
 func nativeTaskPlacementTmux(t *testing.T, st *store.Store, r *issueRig, layout *fixturegit.IssueLayout, writer string) runtime.Runtime {

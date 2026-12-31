@@ -128,6 +128,16 @@ func TestAnImportedTaskCopyKeepsItsWorkWithoutARecordedStart(t *testing.T) {
 
 func TestTaskCopyRejectsSiblingGitPointer(t *testing.T) {
 	t.Parallel()
+	testTaskCopyRejectsSiblingGitPointer(t, false)
+}
+
+func TestTaskCopyRejectsSiblingGitPointerWithBacklinkAlias(t *testing.T) {
+	t.Parallel()
+	testTaskCopyRejectsSiblingGitPointer(t, true)
+}
+
+func testTaskCopyRejectsSiblingGitPointer(t *testing.T, aliasBacklink bool) {
+	t.Helper()
 	ctx := t.Context()
 	run, req := newLocalRunner(t), provisionRequest(t)
 	issue, err := Provision(ctx, run, req)
@@ -173,17 +183,42 @@ func TestTaskCopyRejectsSiblingGitPointer(t *testing.T) {
 	}
 	pointer := filepath.Join(target.Dir, ".git")
 	original := read(pointer)
-	foreign := read(filepath.Join(sibling.Dir, ".git"))
+	siblingPointer := filepath.Join(sibling.Dir, ".git")
+	foreign := read(siblingPointer)
 	if err := os.WriteFile(pointer, []byte(foreign), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	savedSiblingPointer := siblingPointer + ".saved"
+	if aliasBacklink {
+		if err := os.Rename(siblingPointer, savedSiblingPointer); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(pointer, siblingPointer); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got := strings.TrimSpace(runSetup(t, target.Dir, "git", "rev-parse", "HEAD")); got != heads["sibling"] {
 		t.Fatalf("injected git pointer sees %s, want sibling's %s", got, heads["sibling"])
 	}
+	if got := runSetup(t, target.Dir, "git", "show", ":kept"); got != "staged sibling" {
+		t.Fatalf("injected git pointer reads staged content %q, want the sibling's index", got)
+	}
+	beforeCalls := len(run.Calls())
 	got, err := ProvisionTaskAt(ctx, run, issue, target.Bookmark, head, req.Log, nil, ReviewOrigin{})
 	var mismatch *TaskCheckoutUnavailable
 	if got.Dir != "" || !errors.As(err, &mismatch) || mismatch.Revision != head {
 		t.Errorf("foreign pointer %q opened checkout %q with %v, want refusal before running Git or Jujutsu there", strings.TrimSpace(foreign), got.Dir, err)
+	}
+	if calls := run.Calls()[beforeCalls:]; len(calls) != 0 {
+		t.Errorf("provisioning ran commands in the corrupted checkout: %+v", calls)
+	}
+	if aliasBacklink {
+		if got, err := os.Readlink(siblingPointer); err != nil || got != pointer {
+			t.Errorf("refusal changed the sibling's .git symlink: %q, %v", got, err)
+		}
+		if err := os.Rename(savedSiblingPointer, siblingPointer); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if read(pointer) != foreign {
 		t.Error("refusal changed the Git pointer")
@@ -196,13 +231,18 @@ func TestTaskCopyRejectsSiblingGitPointer(t *testing.T) {
 	if err := os.WriteFile(pointer, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if opened, err := ProvisionTaskAt(ctx, run, issue, target.Bookmark, head, req.Log, nil, ReviewOrigin{}); err != nil || opened.Dir != target.Dir {
+		t.Fatalf("own pointer did not reopen the copy: %q, %v", opened.Dir, err)
+	}
 	for i, part := range []string{"target", "sibling"} {
 		if got := strings.TrimSpace(runSetup(t, copies[i].Dir, "git", "rev-parse", "HEAD")); got != heads[part] {
 			t.Errorf("%s unpushed head changed from %s to %s", part, heads[part], got)
 		}
 	}
-	if opened, err := ProvisionTaskAt(ctx, run, issue, target.Bookmark, head, req.Log, nil, ReviewOrigin{}); err != nil || opened.Dir != target.Dir {
-		t.Fatalf("own pointer did not reopen the copy: %q, %v", opened.Dir, err)
+	for path, before := range files {
+		if read(path) != before {
+			t.Errorf("reopen changed %s", path)
+		}
 	}
 }
 
@@ -238,6 +278,66 @@ func TestRevisionlessTaskCopyCannotOpenMissingOrObstructedPath(t *testing.T) {
 	refuses()
 	if got, err := os.ReadFile(task.Dir); err != nil || string(got) != contents {
 		t.Fatalf("the refusal changed the obstruction at %s: %q, %v", task.Dir, got, err)
+	}
+}
+
+// Not parallel: replaces the metadata reader during provisioning.
+func TestRevisionlessTaskCopyMetadataReadFailureStaysInfrastructure(t *testing.T) {
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "legion/WIDGETS-42.legacy-io"
+	head := commitOf(t, issue.Clone, "main@origin")
+	task, err := ProvisionTaskAt(ctx, run, issue, name, head, req.Log, nil, ReviewOrigin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(gitWorktreeAdmin(t, task.Dir), "commondir")
+	open := func() (Workspace, error) {
+		return ProvisionTaskAt(ctx, run, issue, name, "", req.Log, nil, ReviewOrigin{})
+	}
+	t.Run("read_EIO", func(t *testing.T) {
+		read := readTaskGitWorktreeMetadata
+		t.Cleanup(func() { readTaskGitWorktreeMetadata = read })
+		injections := 0
+		readTaskGitWorktreeMetadata = func(path string) (string, error) {
+			if path != common {
+				return read(path)
+			}
+			injections++
+			return "", &fs.PathError{Op: "read", Path: path, Err: unix.EIO}
+		}
+		beforeCalls := len(run.Calls())
+		got, err := open()
+		var mismatch *TaskCheckoutUnavailable
+		if got.Dir != "" || !errors.Is(err, unix.EIO) || errors.As(err, &mismatch) {
+			t.Errorf("revisionless checkout returned %q, %v (typed mismatch %t), want infrastructure EIO", got.Dir, err, mismatch != nil)
+		}
+		if injections != 1 || len(run.Calls()) != beforeCalls {
+			t.Errorf("metadata EIO injections = %d, commands = %d, want one read fault before any command", injections, len(run.Calls())-beforeCalls)
+		}
+	})
+	t.Run("missing_commondir", func(t *testing.T) {
+		saved := common + ".saved"
+		if err := os.Rename(common, saved); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Rename(saved, common); err != nil {
+				t.Error(err)
+			}
+		})
+		got, err := open()
+		var mismatch *TaskCheckoutUnavailable
+		if got.Dir != "" || !errors.Is(err, fs.ErrNotExist) || !errors.As(err, &mismatch) || mismatch.Revision != "" {
+			t.Errorf("revisionless checkout with missing commondir returned %q, %v, want typed checkout refusal", got.Dir, err)
+		}
+	})
+	if got, err := open(); err != nil || got.Dir != task.Dir {
+		t.Fatalf("revisionless reopen after the I/O fault returned %q, %v, want %s", got.Dir, err, task.Dir)
 	}
 }
 

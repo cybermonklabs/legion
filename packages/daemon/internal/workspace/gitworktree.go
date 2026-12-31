@@ -293,8 +293,10 @@ func CheckTaskWorktree(workspace Workspace) error {
 	return nil
 }
 
+var readTaskGitWorktreeMetadata = readGitdir
+
 func taskGitWorktreeTarget(workspace Workspace) (target, dir string, present bool, err error) {
-	pointer, err := readGitdir(filepath.Join(workspace.Dir, ".git"))
+	pointer, err := readTaskGitWorktreeMetadata(filepath.Join(workspace.Dir, ".git"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", "", false, nil
 	}
@@ -318,7 +320,7 @@ func taskGitWorktreeTarget(workspace Workspace) (target, dir string, present boo
 	if err != nil || !present {
 		return target, dir, present, err
 	}
-	backlink, err := readGitdir(filepath.Join(target, "gitdir"))
+	backlink, err := readTaskGitWorktreeMetadata(filepath.Join(target, "gitdir"))
 	if err != nil {
 		return "", "", false, workspaceLayoutError{fmt.Errorf("read the git worktree's backlink in %s: %w", target, err)}
 	}
@@ -327,14 +329,16 @@ func taskGitWorktreeTarget(workspace Workspace) (target, dir string, present boo
 		backlink = filepath.Join(target, backlink)
 	}
 	pointerPath := filepath.Join(dir, ".git")
-	backlink, err = resolvedPath(backlink)
+	backlinkDir, backlinkName := filepath.Split(filepath.Clean(backlink))
+	backlinkDir, err = resolvedPath(backlinkDir)
 	if err != nil {
 		return "", "", false, workspaceLayoutError{err}
 	}
+	backlink = filepath.Join(backlinkDir, backlinkName)
 	if backlink != pointerPath {
 		return "", "", false, workspaceLayoutError{fmt.Errorf("git worktree %s belongs to %s, but %s names it", target, backlink, pointerPath)}
 	}
-	common, err := readGitdir(filepath.Join(target, "commondir"))
+	common, err := readTaskGitWorktreeMetadata(filepath.Join(target, "commondir"))
 	if err != nil {
 		return "", "", false, workspaceLayoutError{fmt.Errorf("read the git worktree's common directory in %s: %w", target, err)}
 	}

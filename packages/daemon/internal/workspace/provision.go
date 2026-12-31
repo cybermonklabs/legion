@@ -577,12 +577,22 @@ func (start taskCheckout) openError(ctx context.Context, err error) error {
 	if start.revision == "" && !start.existingOnly || ctx.Err() != nil {
 		return err
 	}
-	var layout workspaceLayoutError
 	var exit workspaceCommandExit
-	if errors.As(err, &layout) || start.revision != "" && errors.As(err, &exit) {
+	if taskCheckoutLayoutMismatch(err) || start.revision != "" && errors.As(err, &exit) {
 		return &TaskCheckoutUnavailable{Revision: start.revision, Err: err}
 	}
 	return err
+}
+
+func taskCheckoutLayoutMismatch(err error) bool {
+	var layout workspaceLayoutError
+	if !errors.As(err, &layout) {
+		return false
+	}
+	var pathErr *fs.PathError
+	return !errors.As(layout, &pathErr) || errors.Is(pathErr, fs.ErrNotExist) ||
+		errors.Is(pathErr, unix.ENOTDIR) || errors.Is(pathErr, unix.ELOOP) ||
+		errors.Is(pathErr, unix.ENAMETOOLONG) || errors.Is(pathErr, unix.EINVAL)
 }
 
 func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, branch string, log func(string), restore bool) (Workspace, error) {
