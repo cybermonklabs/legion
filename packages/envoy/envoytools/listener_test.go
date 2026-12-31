@@ -674,13 +674,13 @@ func TestAnIncompleteBroadcastNamesItsInvocationIDForTheResend(t *testing.T) {
 
 func TestSessionAndRoleResultsKeepEveryMemberTheListenerSent(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `","machine_id":"m-2","host":"","machine_label":"","dir":"/work","port":4100,"title":"peer",` +
-		`"topics":[],"roles":[],"capabilities":[],"self_subscribed":false,"last_seen":0,"plugin":"","plugin_version":"0.9.1","delivery":""}]`})
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `","machine_id":"m-2","host":"","dir":"/work","port":4100,"title":"peer",` +
+		`"topics":[],"roles":[],"capabilities":[],"self_subscribed":false,"last_seen":0,"plugin_version":"0.9.1","delivery":""}]`})
 	r.Listener.Script(http.MethodGet, "/v1/roles/lead", listenerclienttest.Answer{Body: `{"role":"lead","holder":"` + sessionB + `","host":"","last_seen":1762000000000,"state":"live","holder_state":"live"}`})
 	session := open(t, r)
 	sameJSON(t, "envoy_sessions", succeed(t, session, "envoy_sessions", map[string]any{}),
-		`[{"session_id":"`+sessionB+`","machine_id":"m-2","host":"","machine_label":"","dir":"/work","port":4100,"title":"peer","topics":[],"roles":[],"capabilities":[],`+
-			`"self_subscribed":false,"last_seen":0,"state":"live","plugin":"","plugin_version":"0.9.1","delivery":""}]`)
+		`[{"session_id":"`+sessionB+`","machine_id":"m-2","host":"","dir":"/work","port":4100,"title":"peer","topics":[],"roles":[],"capabilities":[],`+
+			`"self_subscribed":false,"last_seen":0,"state":"live","plugin_version":"0.9.1","delivery":""}]`)
 	sameJSON(t, "envoy_role_get", succeed(t, session, "envoy_role_get", map[string]any{"role": "lead"}),
 		`{"role":"lead","holder":"`+sessionB+`","host":"","last_seen":1762000000000,"state":"live","holder_state":"live"}`)
 }
