@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -326,16 +327,34 @@ func windowStatusCreated(status cistore.StatusRef) time.Time {
 	return at
 }
 
+// windowStatusOrder compares a and b, two statuses of one context, by the time GitHub created
+// them, and within one second by GitHub's id where both keep it, as GitHub orders them. It
+// answers 0 where it cannot order them.
+func windowStatusOrder(a, b cistore.StatusRef) int {
+	if order := windowStatusCreated(a).Compare(windowStatusCreated(b)); order != 0 {
+		return order
+	}
+	aID, aErr := strconv.ParseUint(a.ID, 10, 64)
+	bID, bErr := strconv.ParseUint(b.ID, 10, 64)
+	if aErr != nil || bErr != nil {
+		return 0
+	}
+	return cmp.Compare(aID, bID)
+}
+
 func windowStatusNews(held, incoming []cistore.StatusRef) bool {
 	for _, status := range incoming {
 		i := slices.IndexFunc(held, func(h cistore.StatusRef) bool { return h.Context == status.Context })
-		if i < 0 || windowStatusCreated(status).After(windowStatusCreated(held[i])) {
+		if i < 0 || windowStatusOrder(status, held[i]) > 0 {
 			return true
 		}
 	}
 	return false
 }
 
+// mergeWindowStatuses merges incoming into held by context, keeping each context's newer status
+// (windowStatusOrder). Where the two cannot be ordered, a delivery of statuses alone keeps the held
+// one and a whole settlement replaces it.
 func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) []cistore.StatusRef {
 	byContext := make(map[string]cistore.StatusRef, len(held)+len(incoming))
 	for _, status := range held {
@@ -343,8 +362,8 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 	}
 	for _, status := range incoming {
 		if kept, found := byContext[status.Context]; found {
-			created, keptCreated := windowStatusCreated(status), windowStatusCreated(kept)
-			if keptCreated.After(created) || (statusesOnly && keptCreated.Equal(created)) {
+			order := windowStatusOrder(status, kept)
+			if order < 0 || (statusesOnly && order == 0) {
 				continue
 			}
 		}
