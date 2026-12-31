@@ -20,11 +20,13 @@ export const DELIVERY_LEDGER_TTL_MS = DELIVERY_DUPLICATE_WINDOW_MS;
 
 export const DELIVERY_LEDGER_LIMIT = 20_000;
 
-export const LedgerEntrySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  at: z.number(),
-});
+export const LedgerEntrySchema = /* @__PURE__ */ lazySchema("LedgerEntrySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    at: z.number(),
+  })
+);
 
 export type LedgerEntry = z.infer<typeof LedgerEntrySchema>;
 
@@ -99,7 +101,7 @@ export interface DeliveryLedgerHost {
   ): Promise<FailureNoticeOutcome> | Promise<void>;
   failureNoticeFailed(notice: FailureNotice, error: unknown): void;
   log(message: string, error?: unknown): void;
-  write(change: LedgerChange): void | Promise<void>;
+  write(change: LedgerChange): void | Promise<void> | Promise<LedgerState | undefined>;
 }
 
 export interface DeliveryLedgerOptions {
@@ -197,12 +199,13 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       unwritten = [];
       const state = json === writtenState ? undefined : (JSON.parse(json) as LedgerState);
       try {
-        await host.write({
+        const saved = await host.write({
           delivered,
           state,
           snapshot: () => ({ state: JSON.parse(json) as LedgerState, ledger: ledger.list() }),
         });
-        if (state !== undefined) writtenState = json;
+        if (saved !== undefined) writtenState = JSON.stringify(saved);
+        else if (state !== undefined) writtenState = json;
         return true;
       } catch (error) {
         unwritten = [...delivered, ...unwritten];
