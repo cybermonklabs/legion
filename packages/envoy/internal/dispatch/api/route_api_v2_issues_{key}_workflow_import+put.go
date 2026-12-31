@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		NoCommand: "program-only:workflow-import",
-		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+		Refusals: core.DocumentRefusals(core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportConflictRefusal, graphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
 	}
 })
@@ -39,6 +39,7 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	var lock func(context.Context, pgx.Tx, core.IssueWriter, string) error
 	if len(input.Plan.Tasks) != 0 {
 		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project string) error {
+			dependencies = planDependencies{}
 			if !writer.ProvesProjectDaemon(project) {
 				return nil
 			}
@@ -53,6 +54,7 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mutateTaskGraph(w, r, false, lock, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+		s.CountTreeLocks(dependencies.trees)
 		if !writer.ProvesProjectDaemon(workflow.Project) {
 			return nil, false, errReportDaemon
 		}
