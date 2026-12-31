@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -27,21 +26,20 @@ const (
 	keptProject
 	keptQuestion
 	keptNoProject
-	keptAgent
 	keptBroadcast
 	keptCheck
 	keptDryRun
 	keptRun
+	keptAgent
 )
 
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. keptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
-// member reads. keptAgent is one of these that asks the agent of the path: who no longer sees that agent gets the answer
-// for one that nobody knows. keptBroadcast is one of these whose refusal names sessions by their titles. keptRun is the caller's own
+// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. keptRun is the caller's own
 // command run, which can be about a project that they no longer see. The path of a result names the issue alone, and its
 // check can stand on the issue's parent, in another project: keptCheck names that issue, and keptDryRun is the dry run,
-// which doesn't say where its check stands.
+// which doesn't say where its check stands. keptAgent holds what the agent of the path said.
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         keptIssue,
 	"POST /projects":       keptProject,
@@ -140,10 +138,6 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		return false
 	}
 	names, refused := keptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
-	ofForm := held.Status != nil && *held.Status == http.StatusBadRequest
-	if names == keptAgent && !ofForm && (&conversations.Server{Server: s.Server}).RefusesRepeat(w, r) {
-		return false
-	}
 	ofResult := names == keptCheck || names == keptDryRun
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
@@ -186,11 +180,17 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	if refused && names == keptBroadcast {
 		return s.refuseTitles(r)
 	}
-	if names == keptNoProject || names == keptAgent || names == keptBroadcast || names == keptRun || refused {
-		if err := s.refuseOtherWriter(r, held); err != nil || names != keptRun || held.StoredSuccess() == nil {
+	if names == keptNoProject || names == keptBroadcast || names == keptRun || names == keptAgent || refused {
+		if err := s.refuseOtherWriter(r, held); err != nil || refused {
 			return err
 		}
-		return (&apigoing.Server{Server: s.Server}).RequireStartedRun(r, held.Response)
+		switch {
+		case names == keptRun && held.StoredSuccess() != nil:
+			return (&apigoing.Server{Server: s.Server}).RequireStartedRun(r, held.Response)
+		case names == keptAgent:
+			return s.refuseUnseenAgent(r)
+		}
+		return nil
 	}
 	ctx := r.Context()
 	if !core.ViewerHidesRows(ctx) {
@@ -241,6 +241,18 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 		return core.ErrProjectNotFound()
 	}
 	return nil
+}
+
+func (s *server) refuseUnseenAgent(r *http.Request) error {
+	session, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
+	if problem != "" {
+		return errKeptUnjudged
+	}
+	seen, err := s.SeesAgent(r.Context(), session)
+	if err == nil && !seen {
+		err = errKeptUnjudged
+	}
+	return err
 }
 
 // The code of a refused result alone tells what kind of check its request named, and the answer of a dry run tells that
