@@ -93,7 +93,7 @@ func (*stalledKeeper) KeptMemberKind(context.Context, string) (store.MemberKind,
 	return store.MemberKind{}, false, nil
 }
 
-func (*stalledKeeper) KeepProjectStanding(context.Context, string, string, store.ProjectStanding) error {
+func (*stalledKeeper) KeepProjectStanding(context.Context, string, string, store.ProjectStanding, accesscount.Counts) error {
 	return nil
 }
 

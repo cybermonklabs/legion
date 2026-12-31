@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -101,7 +100,7 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 				openedBefore[ask] = apitest.AskEventCount(t, f.Database, ask, "ask.opened")
 				recordsBefore[ask] = testserver.ReadBlockAsk(t, f.Handler, ask)
 			}
-			if inbox := apitest.InboxAskIDs(t, f.Handler); !containsAll(inbox, f.Open()) {
+			if inbox := apitest.InboxAskIDs(t, f.Handler); !apitest.ContainsAll(inbox, f.Open()) {
 				t.Fatalf("inbox before the close = %v, want every open ask %v", inbox, f.Open())
 			}
 
@@ -229,7 +228,7 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 			}
 			apitest.RequireLiveText(t, f.Handler, f.Spec, `#close-decision state="open"`)
 			apitest.RequireLiveText(t, f.Handler, f.Copy, `#close-decision state="open" copied_from="`+f.BlockAsk+`"`)
-			if inbox := apitest.InboxAskIDs(t, f.Handler); !containsAll(inbox, f.Open()) {
+			if inbox := apitest.InboxAskIDs(t, f.Handler); !apitest.ContainsAll(inbox, f.Open()) {
 				t.Fatalf("inbox after the reopen = %v, want every restored ask %v", inbox, f.Open())
 			}
 			if err := f.Documents.SettleIssueDocuments(ctx, f.Issue); err != nil {
@@ -682,15 +681,6 @@ func TestEachCloseAndReopenWithdrawsAndRestoresOnce(t *testing.T) {
 		}
 		apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="open"`)
 	}
-}
-
-func containsAll(have, want []string) bool {
-	for _, value := range want {
-		if !slices.Contains(have, value) {
-			return false
-		}
-	}
-	return true
 }
 
 func requireLiveTree(t *testing.T, documents *docs.Service, document string, parts ...string) {

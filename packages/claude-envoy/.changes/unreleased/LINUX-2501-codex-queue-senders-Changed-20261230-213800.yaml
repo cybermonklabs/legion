@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  In the live view of a Codex session, a line that `codex queue` put in with no record of who sent
+  it shows as a person's words only when it was queued while the plugin followed the session. Any
+  other such line shows under "sender not recorded: a person, another session, Dispatch or a
+  notice". Before, all of these showed as a person's words. A reminder that Legion queues while the
+  plugin follows the session still does.
+time: 2026-12-30T21:38:00Z
+custom:
+  Issue: LINUX-2501
