@@ -249,7 +249,6 @@ func (r *outbox) fenceReleaseStart(ctx context.Context, id int64, issue record.I
 		if !runs {
 			r.log.Info("outbox release restart of an architect whose tree no longer runs in the workflow; finished without acting",
 				"row", id, "issue", issue.Key, "claim", held.Token, "release_generation", generation)
-			return nil, false, nil
 		}
 	}
 	return start, true, nil
