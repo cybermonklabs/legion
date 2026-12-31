@@ -34,6 +34,9 @@ type dependencyTreesOf struct {
 func (of dependencyTreesOf) count(series *metrics.FixedHistogram, trees int) {
 	of.mu.Lock()
 	defer of.mu.Unlock()
+	if of.writes == nil {
+		of.writes = map[string]int{}
+	}
 	of.series, of.writes[of.issue] = series, max(of.writes[of.issue], trees)
 }
 
@@ -50,7 +53,7 @@ func (t *dependencyTrees) end() {
 // runs ended when they are over: the series of trees then gets one count for each write, the largest of
 // its attempts. A request counts its writes here, outside its attempts, since each attempt runs them again.
 func CountDependencyTrees(ctx context.Context) (counted context.Context, ended func()) {
-	trees := &dependencyTrees{writes: map[string]int{}}
+	trees := new(dependencyTrees)
 	return context.WithValue(ctx, dependencyTreesKey{}, dependencyTreesOf{dependencyTrees: trees}), trees.end
 }
 
