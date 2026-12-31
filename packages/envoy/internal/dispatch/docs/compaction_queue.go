@@ -174,12 +174,11 @@ func (s *Service) warnCompaction(ctx context.Context, message, room string, err 
 }
 
 type compactionQueue struct {
-	step      func(ctx context.Context, room string, retrying bool) compactionNext
-	cancel    context.CancelFunc
-	clock     clock.Clock
-	wake      chan struct{}
-	done      chan struct{}
-	afterStep func(room string, retry time.Duration, next compactionNext)
+	step   func(ctx context.Context, room string, retrying bool) compactionNext
+	cancel context.CancelFunc
+	clock  clock.Clock
+	wake   chan struct{}
+	done   chan struct{}
 
 	mu      sync.Mutex
 	timing  compactionTiming
@@ -278,9 +277,7 @@ func (q *compactionQueue) run(ctx context.Context) {
 			continue
 		}
 		next := q.step(ctx, entry.room, entry.retry > 0)
-		if q.afterStep != nil {
-			q.afterStep(entry.room, entry.retry, next)
-		}
+		q.stepReturned(entry.room, entry.retry, next)
 		q.settle(entry, next)
 	}
 }
