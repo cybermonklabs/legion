@@ -864,7 +864,7 @@ const deliveredPosts = apitest.DeliveredPosts
 // its key whether or not the statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
+	recorder := &testserver.EventReads{ForbiddenRelations: slices.Concat(unindexedWriteRelations, postWriteRelations)}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
@@ -899,7 +899,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
 					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
 				from generate_series(1, $2::int) g`, world.Issue, added, from)
-			apitest.RunCutBulk(t, database, "write the posts of another agent", unindexedWrites([]string{"comments", "messages"},
+			apitest.RunCutBulk(t, database, "write the posts of another agent", unindexedWrites([]string{"comments", "messages", "comment_deliveries", "events"},
 				apitest.CutBulkStatement{Text: deliveredPosts, Arguments: []any{other, added, from, "another-agent", true}}))
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
@@ -1040,10 +1040,19 @@ const askedOnEachIssue = `
 
 var unindexedWriteRelations = []string{"search_items_queue", "search_term_queue", "user_threads", "meaning_vectors_owner_repairs"}
 
+// postWriteRelations are the relations that the triggers unindexedWriteTriggers adds for the posts
+// alone write: the comment lists' marks and watermarks, the blocks and references a post owes, and
+// the sessions of an issue.
+var postWriteRelations = []string{"comment_list_marks", "comment_watermarks", "comment_block_state", "message_block_state", "refs_forms_owed", "refs_grammar_owed", "issue_sessions"}
+
 var unindexedWriteTriggers = map[string][]string{
-	"asks":     {"asks_search_items_queue", "asks_search_term_queue", "meaning_vectors_ask_insert", "user_threads_ask"},
-	"comments": {"comments_search_items_queue", "comments_search_term_queue", "meaning_vectors_comment_insert", "user_threads_comment"},
-	"messages": {"messages_search_items_queue", "messages_search_term_queue", "meaning_vectors_message_insert", "user_threads_message"},
+	"asks": {"asks_search_items_queue", "asks_search_term_queue", "meaning_vectors_ask_insert", "user_threads_ask"},
+	"comments": {"comments_search_items_queue", "comments_search_term_queue", "meaning_vectors_comment_insert", "user_threads_comment",
+		"comments_item_blocks_owed", "comments_refs_forms_owed_insert", "comments_refs_grammar_owed_insert", "comments_scope_marks", "comments_watermark"},
+	"messages": {"messages_search_items_queue", "messages_search_term_queue", "meaning_vectors_message_insert", "user_threads_message",
+		"messages_item_blocks_owed", "messages_refs_forms_owed", "messages_refs_grammar_owed", "messages_scope_marks"},
+	"comment_deliveries": {"comment_deliveries_watermark"},
+	"events":             {"events_issue_sessions_inserted"},
 }
 
 // unindexedWrites runs writes, a lengthen's rows that no read is built from, between turning
