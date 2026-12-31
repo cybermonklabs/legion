@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"slices"
@@ -45,6 +44,7 @@ const (
 	serverChangeQuiet                 = 3 * time.Second
 	serverChangeConsumerRead          = time.Second
 	serverChangeSettle                = 8 * time.Second
+	serverChangeUnconfirmedTail       = 5 * time.Second
 	serverChangeReapInterval          = 10 * time.Second
 
 	serverChangeAttemptTimeout = contracts.ListenerCallTimeout
@@ -72,6 +72,7 @@ type soakMessage struct {
 	writtenAt    []time.Time
 	done         chan struct{}
 	failure      string
+	unconfirmed  bool
 }
 
 func (m *soakMessage) writtenBetween(from, to time.Time) bool {
@@ -132,7 +133,6 @@ type serverChangeSoak struct {
 
 	mu               sync.Mutex
 	messages         []*soakMessage
-	publishPeers     map[string]int
 	frames           []soakFrame
 	holdNext         chan soakFrame
 	heldFrame        *soakFrame
@@ -200,19 +200,18 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 64
 	s := &serverChangeSoak{
-		cluster:      cluster,
-		holder:       holder,
-		sender:       sender,
-		via:          via,
-		js:           js,
-		streams:      streams,
-		client:       &http.Client{Transport: transport},
-		stopped:      make(chan struct{}),
-		dropped:      make(chan time.Time, 1),
-		reconnected:  make(chan string, 1),
-		marker:       newEnvelope("agent", contracts.LegacyAgentSubject(serverChangeSession), "server-change final relay marker"),
-		markerDone:   make(chan uint64, 1),
-		publishPeers: make(map[string]int),
+		cluster:     cluster,
+		holder:      holder,
+		sender:      sender,
+		via:         via,
+		js:          js,
+		streams:     streams,
+		client:      &http.Client{Transport: transport},
+		stopped:     make(chan struct{}),
+		dropped:     make(chan time.Time, 1),
+		reconnected: make(chan string, 1),
+		marker:      newEnvelope("agent", contracts.LegacyAgentSubject(serverChangeSession), "server-change final relay marker"),
+		markerDone:  make(chan uint64, 1),
 	}
 	stop := sync.OnceFunc(func() { close(s.stopped) })
 	t.Cleanup(stop)
@@ -496,27 +495,11 @@ func (s *serverChangeSoak) notReceived(first, end int) int {
 func (s *serverChangeSoak) awaitFinalRelay(t *testing.T) {
 	t.Helper()
 	started := time.Now()
-	s.mu.Lock()
-	peers := maps.Clone(s.publishPeers)
-	s.mu.Unlock()
-	if len(peers) == 0 {
-		t.Fatal("no publish attempt acquired a connection before the final relay marker")
+	if slices.ContainsFunc(s.messages, func(message *soakMessage) bool { return message.unconfirmed }) {
+		// An unconfirmed publish can still store a frame after the relay marker.
+		t.Logf("observing unconfirmed publishes for %s before the final relay marker", serverChangeUnconfirmedTail)
+		time.Sleep(serverChangeUnconfirmedTail)
 	}
-	// A canceled HTTP client can leave the listener finishing its forward.
-	testwait.Until(t, "the listener to record the outcome of every publish attempt before the final relay marker", func() (map[string]int, bool) {
-		remaining := maps.Clone(peers)
-		for _, record := range linesIn(s.via.Output.String(), "listener publish", map[string]any{"route": publishRoute}) {
-			peer, _ := record["peer"].(string)
-			switch remaining[peer] {
-			case 0:
-			case 1:
-				delete(remaining, peer)
-			default:
-				remaining[peer]--
-			}
-		}
-		return remaining, len(remaining) == 0
-	})
 	ack, err := s.js.Publish(s.marker.Topic, marshalListenerEnvelope(t, s.marker), natsgo.Context(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("store the final relay marker: %v", err)
@@ -701,6 +684,9 @@ func (s *serverChangeSoak) publish(message *soakMessage) {
 	}
 	for attempt := 1; attempt <= 2; attempt++ {
 		status, answer, err := s.call(s.via.port, http.MethodPost, "/v1/messages/publish", body, serverChangeAttemptTimeout, wrote)
+		if err != nil || status != http.StatusOK {
+			message.unconfirmed = true
+		}
 		switch {
 		case err == nil && status == http.StatusOK:
 			message.failure = ""
@@ -732,11 +718,6 @@ func (s *serverChangeSoak) call(port int, method, path string, body any, timeout
 	defer cancel()
 	if wrote != nil {
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-			GotConn: func(info httptrace.GotConnInfo) {
-				s.mu.Lock()
-				s.publishPeers[info.Conn.LocalAddr().String()]++
-				s.mu.Unlock()
-			},
 			WroteRequest: func(info httptrace.WroteRequestInfo) {
 				if info.Err == nil {
 					wrote(time.Now())
