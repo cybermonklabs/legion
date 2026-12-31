@@ -102,7 +102,6 @@ func stores() []store {
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
-	bucket(native.MarksBucket, StoreAccount, noCalls)
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)

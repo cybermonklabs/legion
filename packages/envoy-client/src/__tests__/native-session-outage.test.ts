@@ -122,7 +122,8 @@ test("HB3: after ten minutes without the service the receipt and the follow go o
   expect(rig.calls("receipt")).toHaveLength(calls.receipt);
   expect(rig.state.follows.changes.size).toBe(0);
   const told = rig.acts.flatMap((act) => (act.kind === "tell" ? [act.notice.kind] : []));
-  expect(told.filter((kind) => kind === "mail-silent")).toHaveLength(1);
+  expect(told.filter((kind) => kind === "receipts-silent")).toHaveLength(1);
+  expect(told).not.toContain("mail-silent");
   expect(told.filter((kind) => kind === "changes-silent")).toHaveLength(1);
 });
 

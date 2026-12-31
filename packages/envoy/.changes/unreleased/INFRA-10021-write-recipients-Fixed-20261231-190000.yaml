@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, the answer to a write lists no agent and no role of that project among its recipients to people who do not see the project. An agent or a role that their own comment or message is addressed to stays in the list, with the state of its delivery and without a `session_id`.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-10021
