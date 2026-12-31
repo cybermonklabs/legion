@@ -194,6 +194,14 @@ func stories() []story {
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.github.example.app.ci.>") })
 			}},
+		{name: "a topic that only the old path serves comes in, and is gone once the way back is asked for", side: legacy, says: []string{"went back: "},
+			set: func(w *world) {
+				w.on(w.step(native.TransferStepLogins), func() {
+					before := w.topics
+					w.topics = append(slices.Clone(before), "notifications.github.example.app.ci.>")
+					w.before("ask for legacy", func() { w.topics = before })
+				})
+			}},
 		{name: "a role comes in", side: legacy, says: []string{"went back: ", "holds_role: reviewer"},
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.role.reviewer") })
