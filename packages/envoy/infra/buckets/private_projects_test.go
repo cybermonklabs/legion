@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func privateProjectKeys(t *testing.T, js natsgo.JetStreamContext) []string {
@@ -151,4 +153,72 @@ func TestCreateFinishesAnEmptyPrivateProjectsListOnlyInAnEmptyBucket(t *testing.
 			t.Fatalf("a run refused as a usage error made KV_%s: %v", bus.PrivateProjectsBucket, err)
 		}
 	})
+}
+
+// TestAListenerTakesTheListThatCreateWritesForFinished: the list that create --empty-private-projects
+// writes, its completion marker alone published into a stream that has never held a message, is read as a
+// listener reads envoy_private_projects (privateProjects.read in cmd/listener): its completion marker
+// counts (bus.PrivateProjectsMarker), and it names no project. Controls: the same read refuses a marker
+// written by hand that holds no time, and each form of a marker that the NATS server wrote, and counts a
+// marker by hand that holds a time again.
+func TestAListenerTakesTheListThatCreateWritesForFinished(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	_, uri := testnats.Start(t)
+	conn, js := jetStream(t, uri)
+	const wrote = "wrote in " + bus.PrivateProjectsBucket + " its completion marker alone"
+	if code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.KnownSessionBucket, "--empty-private-projects"); code != 0 || stderr != "" || !strings.Contains(stdout, wrote) {
+		t.Fatalf("create with --empty-private-projects = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, wrote, stdout, stderr)
+	}
+	read := func(what string) (found, counts bool, projects []string) {
+		t.Helper()
+		ctx := testwait.Context(t)
+		kv, err := bus.OpenKeyValue(ctx, conn, js, bus.PrivateProjectsBucket)
+		if err != nil {
+			t.Fatalf("%s: open %s: %v", what, bus.PrivateProjectsBucket, err)
+		}
+		state, err := kv.ReadLeadersState(ctx)
+		if err != nil {
+			t.Fatalf("%s: read the state of %s from its stream's leader: %v", what, bus.PrivateProjectsBucket, err)
+		}
+		held, err := kv.HeldEntriesFrom(ctx, ">", state)
+		if err != nil {
+			t.Fatalf("%s: list %s: %v", what, bus.PrivateProjectsBucket, err)
+		}
+		found, counts = bus.PrivateProjectsMarker(held)
+		for _, entry := range held.Entries {
+			if entry.Key() != bus.PrivateProjectsSyncedKey {
+				projects = append(projects, entry.Key())
+			}
+		}
+		return found, counts, projects
+	}
+	requireCounts := func(what string) {
+		t.Helper()
+		if found, counts, projects := read(what); !found || !counts || len(projects) != 0 {
+			t.Errorf("%s: the completion marker is found %t and counts %t, and the list names %v; want a marker that counts and no project", what, found, counts, projects)
+		}
+	}
+	requireRefused := func(what string) {
+		t.Helper()
+		if found, counts, _ := read(what); !found || counts {
+			t.Errorf("%s: the completion marker is found %t and counts %t, want found and refused", what, found, counts)
+		}
+	}
+	requireCounts("the list that create wrote")
+	bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("by hand")); err != nil {
+		t.Fatal(err)
+	}
+	requireRefused("control: a marker by hand that holds no time")
+	for _, written := range testnats.ServerWrites() {
+		written.Write(t, conn, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, time.Now().UTC().Format(time.RFC3339Nano))
+		requireRefused("control: a marker that the server wrote as " + written.Name)
+	}
+	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+		t.Fatal(err)
+	}
+	requireCounts("control: a marker by hand that holds a time")
 }
