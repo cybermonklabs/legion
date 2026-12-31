@@ -4,6 +4,7 @@ package asks_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -671,6 +672,84 @@ func TestDelegatedPlanTaskUsesExistingChild(t *testing.T) {
 	}
 	if len(ready) != 3 || ready["delegate"] || ready["wait"] || !ready["work"] {
 		t.Fatalf("readiness with the original child open = %v; want only independent work ready", ready)
+	}
+}
+
+func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	api.ServerDepsForTest(tour.Served).IssueCreateScope = true
+	child := testserver.NewDependencyPlanIssue(t, tour, "work")
+	parentIssue := tour.Issue(t)
+	project := core.LegionProjectOfForTest(parentIssue.Key)
+	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: parentIssue, Daemon: testserver.OutageByItsDaemon(t, tour, project, nil).As}
+	testserver.SetDefaultRepository(t, tour.Handler, project, "acme/source")
+	parent.SetPlan(t, apitest.GraphTask("work"))
+	apitest.WantStatus(t, "a person attaches the existing child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]string{"parent": parentIssue.Key}), http.StatusOK)
+	childTeam := uuid.NewString()
+	childAttempt := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the child's own work", child.Call(t, http.MethodPost,
+		"/tasks/"+testserver.SelectedDependencyTaskPath(t, child, "work")+"/take", child.Daemon,
+		apitest.TakeTaskBody(childTeam, uuid.NewString(), child.Revision(t, "work"))), http.StatusOK)).Attempt
+	child.Confirm(t, childAttempt, childTeam, child.Worker(t, "session-child-worker"))
+
+	holder, holding := testserver.ActiveTaskTeam(t, tour)
+	apitest.WantStatus(t, "the holding team takes the parent's plan", parent.Call(t, http.MethodPost, "/tasks/@plan/take", holder.Daemon,
+		apitest.OutsideTaskTakeBody(holder.Issue.Key, holding, testserver.ReadDependencyWorkflow(t, parent).PlanCustody.ReadinessRevision,
+			"acme/source", "planner")), http.StatusOK)
+	architect := holder.Worker(t, "session-architect")
+	counts := apitest.IssueCreateRowCounts(t, tour.Database)
+	testserver.RequireIssueCreateRefused(t, tour.Database, tour.Send(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{
+		RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues"},
+	}), testserver.TourRequest{As: architect, Body: map[string]any{"project": project, "title": "A child the architect files", "parent": parentIssue.Key}}, ""), counts)
+
+	selectPlan := func(tasks ...map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return parent.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), architect, map[string]any{"source": "default", "generation": 2, "tasks": tasks})
+	}
+	type footprint struct{ issues, attempts, launches int }
+	measure := func() footprint {
+		t.Helper()
+		var f footprint
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select (select count(*) from issues),
+			(select count(*) from workflow_task_attempts), (select count(*) from workflow_run_launches)`).Scan(&f.issues, &f.attempts, &f.launches); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	before, selected, childBefore := measure(), testserver.ReadDependencyWorkflow(t, parent), testserver.ReadDependencyWorkflow(t, child.TaskWorkflowRig)
+	unfiled := project + "-9999"
+	newChild := apitest.GraphTask("delegate")
+	newChild["child_issue"] = unfiled
+	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, apitest.GraphTask("wait", "delegate")), unfiled)
+	if kept := testserver.ReadDependencyWorkflow(t, parent); kept.Plan == nil || kept.Plan.ID != selected.Plan.ID ||
+		len(kept.Plan.Tasks) != 1 || kept.Plan.Tasks[0].ID != "work" {
+		t.Fatalf("the refused new-child selection changed the selected plan from %+v to %+v", selected.Plan, kept.Plan)
+	}
+	if after := measure(); after != before || !maps.Equal(apitest.IssueCreateRowCounts(t, tour.Database), counts) {
+		t.Fatalf("the refused new-child selection wrote %+v over %+v", after, before)
+	}
+
+	delegate := apitest.GraphTask("delegate")
+	delegate["child_issue"] = child.Issue.Key
+	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, apitest.GraphTask("wait", "delegate")), http.StatusOK)
+	bound := testserver.ReadDependencyWorkflow(t, parent)
+	if bound.Plan == nil || len(bound.Plan.Tasks) != 2 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
+		t.Fatalf("the selected plan does not bind the original child %s: %+v", child.Issue.Key, bound.Plan)
+	}
+	if slot := apitest.TaskSlotIn(t, *bound.TaskWorkflow, "delegate"); slot.Child == nil || slot.Child.Issue != child.Issue.Key || slot.Attempt != "" {
+		t.Fatalf("the delegating task is not the original child's, or holds a grant: %+v", slot)
+	}
+	childAfter := testserver.ReadDependencyWorkflow(t, child.TaskWorkflowRig)
+	work, kept := apitest.TaskSlotIn(t, *childBefore.TaskWorkflow, "work"), apitest.TaskSlotIn(t, *childAfter.TaskWorkflow, "work")
+	if kept.Key != work.Key || kept.Attempt != childAttempt || len(childAfter.Attempts) != len(childBefore.Attempts) {
+		t.Fatalf("binding changed the child's work from %+v to %+v", work, kept)
+	}
+	rows, want := apitest.IssueCreateRowCounts(t, tour.Database), maps.Clone(counts)
+	delete(rows, "events")
+	delete(want, "events")
+	if after := measure(); after != before || !maps.Equal(rows, want) {
+		t.Fatalf("binding the existing child wrote %+v over %+v, issue rows %v over %v", after, before, rows, want)
 	}
 }
 

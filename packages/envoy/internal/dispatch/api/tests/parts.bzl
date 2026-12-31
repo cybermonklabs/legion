@@ -231,6 +231,10 @@ _PARTS = {
             "git",
         ],
     ),
+    "issue_create_scope_test": _part(
+        ["issue_create_scope"],
+        check = _SKIPS_CHECK,
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
@@ -315,6 +319,10 @@ _PARTS = {
     ),
     "task_take_races_test": _part(
         ["task_take_races"],
+        check = _SKIPS_CHECK,
+    ),
+    "task_custody_test": _part(
+        ["task_custody"],
         check = _SKIPS_CHECK,
     ),
     "unreadable_rows_test": _part(
