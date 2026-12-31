@@ -6376,7 +6376,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		session, ok := f.session(sessionID)
-		if !ok || phase == takeOverUnknown {
+		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + sessionID})
 			return
@@ -6390,7 +6390,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 		f.sessionLists++
 		sessions := f.sessions
 		f.mu.Unlock()
-		if phase == takeOverUnknown || sessions == nil {
+		if sessions == nil {
 			sessions = []listenerSession{}
 		}
 		_ = json.NewEncoder(w).Encode(sessions)
@@ -6518,7 +6518,7 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 		}
 		waited := time.Since(began)
 		if !slices.Equal(states, []string{"1:sent"}) {
-			t.Errorf("%s reads %v %v after the row began waiting; want attempt 1 alone, sent", delivery.what, states, within)
+			t.Errorf("%s reads %v %v after the row began waiting; want attempt 1 alone, sent", delivery.what, states, waited.Round(time.Millisecond))
 			unsettled = true
 			continue
 		}
@@ -6549,8 +6549,8 @@ func recordChosenWaits(t *testing.T, database *store.Store) {
 		end $$;
 		create function record_event_wait() returns trigger language plpgsql as $$
 		begin
-			insert into chosen_waits select d.post_id, new.next_attempt_at - now()
-			from delivery_intents d where d.event_id = new.id;
+			insert into chosen_waits select d.post_id, greatest(new.next_attempt_at - now(), '0')
+			from delivery_intents d where d.event_id = new.id and d.state = 'pending';
 			return new;
 		end $$;
 		create trigger intent_wait after update of next_attempt_at on delivery_intents for each row

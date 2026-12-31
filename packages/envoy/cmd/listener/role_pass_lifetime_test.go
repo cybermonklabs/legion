@@ -434,6 +434,9 @@ func TestAReconnectClearsTheSubscriptionGaugeUntilTheHandOversOwnHookRuns(t *tes
 		t.Fatalf("while an earlier reconnect hook still runs the listener shows %q and answers /readyz with %+v, want %q and %+v", gauge, ready, passNotSubscribed, passServing)
 	}
 	rig.requireRefused(t, "a valid hand-over while an earlier reconnect hook still runs", listenerwire.CodeRolePassUnavailable)
+	if lines := passLines(t, logs.String(), map[string]any{"msg": "listener publish", "outcome": listenerwire.CodeRolePassUnavailable}); len(lines) != 1 {
+		t.Fatalf("the refused hand-over has %d lines with the outcome %s, want one:\n%s", len(lines), listenerwire.CodeRolePassUnavailable, logs.String())
+	}
 	testwait.Eventually(t, "the listener to log why it takes no role send while an earlier reconnect hook still runs", func() bool {
 		return len(logLines(logs.String(), passInterrupted)) > 0
 	})
