@@ -42,6 +42,7 @@ export function recordsOutage({
 }: RecordsOutageOptions): RecordsOutage {
   const waiting = new Set<{ readonly since: number }>();
   let began: number | undefined;
+  let endedAt = Number.NEGATIVE_INFINITY;
   let isTold = false;
   let closed = false;
   let opening = false;
@@ -74,7 +75,8 @@ export function recordsOutage({
     show(outageText(last.answer, last.place));
   };
   const note = (answer: Unavailable, place: string, askedAt = now()): void => {
-    began = Math.min(began ?? askedAt, askedAt);
+    const since = Math.max(askedAt, endedAt);
+    began = Math.min(began ?? since, since);
     last = { answer, place };
     check();
   };
@@ -99,17 +101,19 @@ export function recordsOutage({
     answered() {
       closed = false;
       cancel();
+      endedAt = now();
       began = undefined;
       last = undefined;
       opening = false;
-      if (!isTold) return;
+      if (!isTold || stopping()) return;
       isTold = false;
-      if (!closed && !stopping()) show(RESTORED);
+      show(RESTORED);
     },
     close() {
+      waiting.clear();
+      if (opening && !stopping()) return;
       closed = true;
       cancel();
-      waiting.clear();
     },
   };
 }
