@@ -170,7 +170,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 			t.Error("the stopped agent does not hear of the gap")
 		}
 	})
-	t.Run("the links and the keys of suspended roles", func(t *testing.T) {
+	t.Run("the links", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
 		l.other.holds()
@@ -181,7 +181,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		l.takesOver("ses_last", "ses_next")
 		l.handlesAll(true)
 	})
-	t.Run("the links and the keys of suspended roles, set back to an hour ago", func(t *testing.T) {
+	t.Run("the links, set back to an hour ago", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
 		l.other.holds()

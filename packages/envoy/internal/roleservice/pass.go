@@ -37,17 +37,16 @@ func (e *Engine) Run(ctx context.Context) {
 }
 
 // Pass does the work of one minute for the roles that this service serves. It ends the messages that
-// are 72 hours old, tells whoever can take the others, keeps the keys of suspended roles in step with
-// the leases, and cleans up once an hour. An error at one role stops nothing at another, and is returned
-// at the end: the pass was not whole then. An engine runs one pass at a time.
+// are 72 hours old, tells whoever can take the others, and cleans up once an hour. An error at one role
+// stops nothing at another, and is returned at the end: the pass was not whole then. An engine runs one
+// pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
 	if err := e.passGroups(ctx); err != nil {
 		return err
 	}
 	mailErr := e.passMail(ctx)
-	standing, marksErr := e.standingMarks(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err := errors.Join(mailErr, marksErr, heldErr, e.passSuspended(ctx, standing, held))
+	err := errors.Join(mailErr, heldErr)
 	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
 		e.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))
@@ -80,7 +79,6 @@ func (e *Engine) passGroups(ctx context.Context) error {
 type mailSight struct {
 	unreadable int
 	first      time.Time
-	suspended  bool
 	seen       time.Time
 }
 
@@ -118,23 +116,18 @@ func (e *Engine) passMail(ctx context.Context) error {
 		})
 	})
 	now := e.now()
-	var oldest, suspended, live time.Duration
+	var oldest, live time.Duration
 	for _, sight := range sights {
 		unreadable += sight.unreadable
 		if !sight.seen.IsZero() {
 			live = max(live, now.Sub(sight.seen))
 		}
-		if sight.first.IsZero() {
-			continue
-		}
-		oldest = max(oldest, now.Sub(sight.first))
-		if sight.suspended {
-			suspended = max(suspended, now.Sub(sight.first))
+		if !sight.first.IsZero() {
+			oldest = max(oldest, now.Sub(sight.first))
 		}
 	}
 	e.signals.unreadable.Set(float64(unreadable))
 	e.signals.oldest.Set(oldest.Seconds())
-	e.signals.suspended.Set(suspended.Seconds())
 	e.signals.live.Set(live.Seconds())
 	return err
 }
@@ -165,18 +158,17 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 			sight.first = c.First
 		}
 	}
-	f, err := e.read(ctx, group, role, false)
+	f, _, err := e.read(ctx, group, role)
 	if err != nil {
 		return sight, errors.Join(expired, err)
 	}
 	held, public := f.Held(), e.public(ctx)
-	sight.suspended = held.Suspended == rolelease.Yes
 	for i, c := range box.Copies {
 		if (sight.seen.IsZero() || c.First.Before(sight.seen)) && held.LiveSees(mail[i].Mentions, public) == rolelease.Yes {
 			sight.seen = c.First
 		}
 	}
-	return sight, errors.Join(expired, e.nudge(ctx, f.Facts, mail))
+	return sight, errors.Join(expired, e.nudge(ctx, f, mail))
 }
 
 func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbox.Mailbox, error) {

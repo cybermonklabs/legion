@@ -39,8 +39,8 @@ type Nudge struct {
 const roleWakePrefix = "legion.wake.role."
 
 // NudgeFor says whom to tell of the mail of one role, in stored order: of the one message that a send has
-// stored, or of all that waits in a minute pass. It is nil if nothing waits that somebody could see, if it
-// is unknown whom to tell, and for a suspended holder that does not run.
+// stored, or of all that waits in a minute pass. It is nil if nothing waits that somebody could see, and for a
+// holder that runs where its context is unknown.
 //
 // A wake's id changes with the hour, with the first message and with the time at which the agent was last
 // seen. So a wake that led to nothing is repeated each hour, and an agent that woke and crashed is woken
@@ -54,16 +54,12 @@ func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	if i < 0 {
 		return nil
 	}
-	switch running := held.State == native.HolderLive || held.State == ""; {
-	case held.Holds == Unknown, held.ByKey && running:
-	case held.Holds == Yes && running:
-		if held.Holder.Context != "" {
-			return &Nudge{Kind: NudgePush, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context}
-		}
-	case held.Holds == Yes && held.Suspended != No:
-	default:
+	if running := held.State == native.HolderLive || held.State == ""; !held.Holds || !running {
 		return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,
 			strconv.FormatInt(orZero(millis(f.Presence.Seen)), 10), strconv.FormatInt(f.Now.Unix()/3600, 10))}
 	}
-	return nil
+	if held.Holder.Context == "" {
+		return nil
+	}
+	return &Nudge{Kind: NudgePush, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context}
 }

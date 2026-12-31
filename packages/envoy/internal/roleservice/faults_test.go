@@ -21,8 +21,6 @@ type actRow struct {
 	want           string
 	repeat, unsure []string
 	after          func(s *scene)
-	ofSuspended    bool
-	givesUp        bool
 }
 
 func (row actRow) scene(t *testing.T, what string) *scene {
@@ -35,15 +33,6 @@ func (row actRow) scene(t *testing.T, what string) *scene {
 
 func theActs() []actRow {
 	holds := func(session string) func(*scene) { return func(s *scene) { s.holds(agent(session)) } }
-	suspended := func(lost bool) func(*scene) {
-		return func(s *scene) {
-			s.holds(agent(sessionS))
-			s.suspend(agent(sessionS))
-			if lost {
-				s.world.Leases.Lose()
-			}
-		}
-	}
 	claims := func(session, mode, previous string) func(*scene) any {
 		return func(s *scene) any { return s.claim(agent(session), mode, previous) }
 	}
@@ -65,11 +54,6 @@ func theActs() []actRow {
 			if !slices.ContainsFunc(s.world.Notices(), func(n storetest.Notice) bool { return n.Subject == subject && strings.HasPrefix(n.ID, id) }) {
 				s.fails("no message %s… on %s after the pass", id, subject)
 			}
-		}
-	}
-	storesNothing := func(s *scene) {
-		if stored := s.world.Notices(); len(stored) != 0 {
-			s.fails("%+v is stored while the holder is suspended", stored)
 		}
 	}
 	ends := func(s *scene) any {
@@ -97,12 +81,8 @@ func theActs() []actRow {
 					s.fails("the replaced session is not linked: %+v (%v)", record, err)
 				}
 			}},
-		{name: "a hard claim of a suspended role", before: suspended(false), act: claims(sessionB, hard, ""), want: "held"},
-		{name: "a hard claim of a suspended role without a lease", before: suspended(true), act: claims(sessionB, hard, ""), want: "held", ofSuspended: true},
-		{name: "a suspended session's own claim without a lease", before: suspended(true), act: claims(sessionS, soft, ""), want: "held", ofSuspended: true},
 		{name: "a release", before: holds(sessionA), act: releases(sessionA, native.RoleReleaseModeRelease), want: "done", repeat: []string{"superseded"}, after: free},
 		{name: "a hand-back", before: holds(sessionA), act: releases(sessionA, native.RoleReleaseModeHandBack), want: "done"},
-		{name: "a release of a suspended role", before: suspended(false), act: releases(sessionS, native.RoleReleaseModeRelease), want: "done", repeat: []string{"superseded"}, after: free, givesUp: true},
 		{name: "a send to a holder that runs", before: holds(sessionA), act: sends(sender, nil), want: "delivered", unsure: []string{"stored"},
 			after: func(s *scene) {
 				if len(s.world.Pushes()) == 0 {
@@ -110,11 +90,8 @@ func theActs() []actRow {
 				}
 			}},
 		{name: "a send to a role that nobody holds", act: sends(sender, nil), want: "stored", after: stored("notifications.legion.wake", "legion.wake.role.")},
-		{name: "a send to a suspended holder", before: suspended(false), act: sends(sender, nil), want: "stored", after: storesNothing},
 		{name: "a send of Dispatch", before: holds(sessionA), act: sends(dispatch, nil), want: "delivered", unsure: []string{"stored"}},
 		{name: "a daemon's send to a role that nobody holds", act: sends(daemon, nil), want: "refused"},
-		{name: "a daemon's send to a suspended holder", before: suspended(false),
-			act: sends(daemon, func(ask *roleservice.SendRequest) { ask.KnowsStored = true }), want: "stored", after: storesNothing},
 		{name: "a page", before: mailFor(sessionA), act: func(s *scene) any { return s.page(agent(sessionA), 0) }, want: "page", unsure: []string{"page"}},
 		{name: "a receipt", before: mailFor(sessionA), act: func(s *scene) any { return s.receipt(agent(sessionA)) }, want: "done"},
 		{name: "a refusal", before: mailFor(sessionA), act: func(s *scene) any { return s.refuse(agent(sessionA)) }, want: "done",
@@ -133,15 +110,6 @@ func theActs() []actRow {
 				s.world.Seen(sessionA, "p")
 				if got := s.page(agent(sessionA), 0); got.GapAt == 0 || len(got.Copies) != 0 {
 					s.fails("the holder's page after the end = %+v, want a gap and no copy", got)
-				}
-			}},
-		{name: "the pass that writes the key of a suspended role", before: func(s *scene) {
-			s.holds(agent(sessionS))
-			s.mark(agent(sessionS))
-		}, act: ends, want: "done", ofSuspended: true,
-			after: func(s *scene) {
-				if !keyStands(s.T, s.world) {
-					s.fails("the suspended role has no key after the pass")
 				}
 			}},
 		{name: "who holds the role", before: holds(sessionA), act: func(s *scene) any {
@@ -173,31 +141,6 @@ func TestEveryStoreFaultOfEveryAct(t *testing.T) {
 					what := fmt.Sprintf("call %d of %d, %s %s, %s", nth+1, len(made), call.Name, call.Key, fault)
 					if breakCall(row.scene(t, what), row, want, nth, call, fault, true) {
 						breakCall(row.scene(t, what+", and no repeat"), row, want, nth, call, fault, false)
-					}
-					if row.ofSuspended {
-						s := row.scene(t, what+", and no repeat")
-						s.breaks(nth, fault)
-						row.act(s)
-						s.revive()
-						if holderOf(t, s.world).Session == sessionS && keyStands(t, s.world) {
-							s.world.Leases.Lose()
-						}
-						if got := s.claim(agent("ses_third"), native.RoleClaimModeSoft, ""); got.Result == native.RoleClaimResultHeld {
-							s.fails("a third session's soft claim got the suspended role: %+v", got)
-						}
-					}
-					if row.givesUp {
-						s := row.scene(t, what+", and the leases are lost")
-						s.breaks(nth, fault)
-						row.act(s)
-						s.revive()
-						landed := holderOf(t, s.world).Session != sessionS
-						s.world.Leases.Lose()
-						// Without a record the next epoch is the clock's, and the clock of a scene stands still.
-						s.world.Pass(time.Second)
-						if got := s.claim(agent("ses_third"), native.RoleClaimModeSoft, ""); landed && got.Result != native.RoleClaimResultHeld {
-							s.fails("the release landed, and a third session's soft claim = %+v, want held", got)
-						}
 					}
 				}
 			}
@@ -239,11 +182,6 @@ func (s *scene) goOn(row actRow, want, first any, again bool) {
 		row.after(s)
 	}
 	s.formerHoldersAreRefused()
-	if n := len(s.holders); n > 0 && s.marked != "" && s.holders[n-1].by.Session == s.marked {
-		if got := s.claim(agent("ses_third"), native.RoleClaimModeSoft, ""); got.Result != native.RoleClaimResultRefused {
-			s.fails("a soft claim of the suspended role = %+v, want refused", got)
-		}
-	}
 	last := agent("ses_last")
 	last.Projects = []string{"ACME", "SECRET"}
 	if got := s.claim(last, native.RoleClaimModeHard, ""); got.Result != native.RoleClaimResultHeld {

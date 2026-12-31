@@ -80,11 +80,6 @@ func (s *passScene) releases(role, session, mode string, epoch uint64) {
 	}
 }
 
-func (s *passScene) marks(session string) {
-	s.world.Gone(session, "p")
-	s.world.Mark(session, standing)
-}
-
 func randomID(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:16])
@@ -167,17 +162,6 @@ func record(t *testing.T, bucket roleservice.Bucket, key string) roleservice.Rec
 	return got
 }
 
-// A wake would start a second agent beside the suspended one.
-func TestAPassWakesNobodyForARoleThatOnlyAKeyKeeps(t *testing.T) {
-	s := newPassScene(t)
-	suspendedByKey(s)
-	s.stores("reviewer", "m1")
-	s.pass()
-	if stored := s.world.Notices(); len(stored) != 0 {
-		t.Errorf("%+v is stored, want no wake", stored)
-	}
-}
-
 func TestThePassesReadEachCopyOnce(t *testing.T) {
 	s := newPassScene(t)
 	s.world.Private("OTHER", rolelease.No)
@@ -240,7 +224,6 @@ func TestAMessageWhoseSenderCannotBeToldStaysAndStopsNoPush(t *testing.T) {
 func busy(t *testing.T) (*passScene, []work) {
 	s := newPassScene(t)
 	var all []work
-	epochs := map[string]uint64{}
 	for i := range 3 {
 		mail, released := fmt.Sprint("mail", i), fmt.Sprint("released", i)
 		s.stores(mail, "old")
@@ -252,15 +235,6 @@ func busy(t *testing.T) (*passScene, []work) {
 	s.world.Pass(72 * time.Hour)
 	for i := range 3 {
 		s.stores(fmt.Sprint("mail", i), "young")
-		role, session := fmt.Sprint("suspended", i), fmt.Sprint("ses_s", i)
-		epochs[role] = s.claims(role, session, native.RoleClaimModeSoft)
-		s.marks(session)
-		all = append(all, work{role, func() bool { return record(t, &s.world.Links, "suspended.ACME."+role).Found }})
-	}
-	suspend(t, s.world, agent("ses_s0"), "suspended0", epochs["suspended0"])
-	lease := record(t, &s.world.Leases, "ACME.suspended0")
-	if landed, err := s.world.Leases.Delete(t.Context(), "ACME.suspended0", lease.Revision); err != nil || !landed {
-		t.Fatalf("lose a lease: %t (%v)", landed, err)
 	}
 	return s, all
 }

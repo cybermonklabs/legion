@@ -57,34 +57,20 @@ func New(stores Stores, options Options) *Engine {
 	}
 }
 
-type facts struct {
-	rolelease.Facts
-	lease, key uint64
-}
-
-func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, endsKey bool) (facts, error) {
+func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role) (rolelease.Facts, uint64, error) {
 	lease, revision, err := e.lease(ctx, role)
 	if err != nil {
-		return facts{}, err
+		return rolelease.Facts{}, 0, err
 	}
-	f := facts{Facts: rolelease.Facts{Lease: lease, LeasesLostAt: group.LeasesLostAt}, lease: revision}
-	if endsKey || lease.None() {
-		if f.Key, f.key, err = e.suspendedRole(ctx, role); err != nil {
-			return facts{}, err
-		}
-	}
-	if holder := f.Named(); holder != nil {
-		if f.Mark, err = e.stores.Marks.Read(ctx, holder.Session); err != nil {
-			f.Mark = rolelease.Mark{}
-			e.logger.WarnContext(ctx, "a suspend mark cannot be read", "role", role.Key(), "session", holder.Session, "error", err)
-		}
+	f := rolelease.Facts{Lease: lease, LeasesLostAt: group.LeasesLostAt}
+	if holder := lease.Holder; holder != nil {
 		if f.Presence, err = e.stores.Presence.Read(ctx, holder.Session, holder.Process); err != nil {
 			f.Presence = rolelease.Presence{}
 			e.logger.WarnContext(ctx, "a presence cannot be read", "role", role.Key(), "session", holder.Session, "error", err)
 		}
 	}
 	f.Now = e.now()
-	return f, nil
+	return f, revision, nil
 }
 
 func (e *Engine) public(ctx context.Context) rolelease.Public {

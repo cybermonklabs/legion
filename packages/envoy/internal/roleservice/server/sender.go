@@ -38,7 +38,7 @@ func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendReq
 	}
 	answer, err := engine.Send(ctx, callerOf(caller.Verified, caller.Subject.ContextID), roleservice.SendRequest{
 		Role: request.Role, Project: request.Project, ID: request.PublicationID, Origin: origin, Mode: request.DeliveryMode,
-		Envelope: request.Envelope, KnowsStored: caller.Subject.Kind == native.RoleCallerDaemon,
+		Envelope: request.Envelope,
 	})
 	switch {
 	case errors.Is(err, roleservice.ErrListenerServes):

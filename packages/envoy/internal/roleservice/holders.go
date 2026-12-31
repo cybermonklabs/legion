@@ -1,9 +1,11 @@
 package roleservice
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -49,8 +51,8 @@ func (e *Engine) holders(ctx context.Context, after string) (native.RoleHoldersA
 		return native.RoleHoldersAnswer{}, err
 	}
 	leases = slices.DeleteFunc(leases, func(l rolelease.Lease) bool {
-		held := rolelease.Facts{Lease: l, Mark: rolelease.Mark{Stands: rolelease.No}, Now: e.now()}.Held()
-		return held.Holds != rolelease.Yes || !known[Process{held.Holder.Session, held.Holder.Process}] ||
+		held := rolelease.Facts{Lease: l, Now: e.now()}.Held()
+		return !held.Holds || !known[Process{held.Holder.Session, held.Holder.Process}] ||
 			groups.Of(l.Role).Side != SideService || after != "" && byProject(l.Role, last) <= 0
 	})
 	slices.SortFunc(leases, func(a, b rolelease.Lease) int { return byProject(a.Role, b.Role) })
@@ -58,6 +60,10 @@ func (e *Engine) holders(ctx context.Context, after string) (native.RoleHoldersA
 		Result: native.RoleHoldersResultPage, ListenerServesAll: groups.Small.Side == SideListener && groups.Rest.Side == SideListener,
 	}
 	return e.fillPage(page, leases)
+}
+
+func byProject(a, b rolelease.Role) int {
+	return cmp.Or(strings.Compare(a.Project, b.Project), strings.Compare(a.Name, b.Name))
 }
 
 func (e *Engine) fillPage(page native.RoleHoldersAnswer, leases []rolelease.Lease) (native.RoleHoldersAnswer, error) {
