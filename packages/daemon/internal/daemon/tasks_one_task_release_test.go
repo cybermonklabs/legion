@@ -86,15 +86,15 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 
 func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	t.Parallel()
-	ofTwoSteps := []string{"implementer", "reviewer"}
+	heldAtTesting := defaultStepsAtTesting
+	heldAtTesting.held = true
 	for _, tc := range []struct {
 		name string
 		left leftIssue
 	}{
-		{"left at its step 1 of implementer reviewer", leftIssue{source: record.PlanSourceOwner, task: "a", steps: ofTwoSteps, place: 1}},
-		{"left at its step 2 of implementer reviewer", leftIssue{source: record.PlanSourceOwner, task: "a", steps: ofTwoSteps, place: 2}},
-		{"held at testing", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task, steps: defaultStepsAtTesting.steps,
-			place: defaultStepsAtTesting.place, held: true}},
+		{"left at its step 1 of implementer reviewer", leftInImplementing},
+		{"left at its step 2 of implementer reviewer", leftInReviewing},
+		{"held at testing", heldAtTesting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -238,23 +238,21 @@ const heldRetryQuiet = 10 * time.Second
 
 func (r *leftIssueRig) retriedByOneNewWorker(kept workspaceState) {
 	r.t.Helper()
-	worker, failed := r.walked[0].token, r.token(r.left.role())
+	worker, failed, architect := r.walked[0].token, r.token(r.left.role()), r.token(claim.RoleArchitect)
 	starts := func() []string {
 		var got []string
 		for _, call := range r.rt.Calls() {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim != r.token(claim.RoleArchitect) {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim != architect {
 				got = append(got, strings.TrimSpace(call.Method+" "+string(call.Spec.Claim)+" "+call.Spec.ResumeSessionFile))
 			}
 		}
 		return got
 	}
 	want := []string{"Spawn " + string(worker)}
-	if got := starts(); !slices.Equal(got, want) {
-		r.t.Fatalf("the daemon started %v for %s, whose %s's claim %s failed before the release: want %v alone, one new worker in a new session, and no start of the failed claim or of its session %s",
-			got, r.key, r.left.role(), failed, want, r.sessions[r.left.role()])
-	}
 	if testwait.Holds(heldRetryQuiet, 100*time.Millisecond, func() bool { return !slices.Equal(starts(), want) }) {
-		r.t.Fatalf("after %s's step began, the daemon started %v for %s: want %v alone, no second start", worker, starts(), r.key, want)
+		r.t.Fatalf("within %s of %s's step beginning, the daemon started %v for %s, whose %s's claim %s failed before the release: want %v alone, "+
+			"one new worker in a new session, no second start, and no start of the failed claim or of its session %s",
+			heldRetryQuiet, worker, starts(), r.key, r.left.role(), failed, want, r.sessions[r.left.role()])
 	}
 	var spec runtime.SpawnSpec
 	for _, call := range r.rt.Calls() {
