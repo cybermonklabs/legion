@@ -134,22 +134,13 @@ func typeGapParagraph(t *testing.T, rig *refusedWriteRig, peer *apitest.SyncedPe
 func holdGapPersistence(t *testing.T, rig *refusedWriteRig, artifact string) func() {
 	t.Helper()
 	apitest.RunDocumentRoomSync(t, rig.Database, rig.documents)
-	if err := rig.documents.HoldRoomPersistenceUntilFlush(artifact, time.Hour); err != nil {
+	if err := rig.documents.HoldRoomPersistence(artifact, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	release := sync.OnceFunc(func() {
-		payload, err := json.Marshal(map[string]string{"id": artifact, "s": "gap-test", "room": artifact, "kind": "flush"})
-		if err != nil {
-			t.Fatal(err)
+		if err := rig.documents.ReleaseRoomPersistenceHold(artifact); err != nil {
+			t.Error(err)
 		}
-		apitest.SeedExec(t, rig.Database, "release the held browser append", `select pg_notify('dispatch_doc_query', $1)`, string(payload))
-		testwait.Eventually(t, "the room query to release the browser append", func() bool {
-			counters, err := rig.documents.RoomCounters(artifact)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return counters.FlushReleasedHolds > 0
-		})
 	})
 	testcleanup.Add(t, release)
 	return release
@@ -834,7 +825,7 @@ func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadSucceedOnceTheRoomCatche
 			artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
 			testcleanup.Add(t, peer.Close)
-			if err := rig.documents.HoldRoomPersistenceUntilFlush(artifact, time.Hour); err != nil {
+			if err := rig.documents.HoldRoomPersistence(artifact, time.Hour); err != nil {
 				t.Fatal(err)
 			}
 			typeGapParagraph(t, rig, peer, true)

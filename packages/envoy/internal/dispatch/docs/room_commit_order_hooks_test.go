@@ -75,10 +75,10 @@ func beginRefusedStamp(t *testing.T, service *Service, artifactID string) (commi
 
 func holdBrowserParagraph(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	typeMarkedParagraph(t, service, artifactID, pmdoc.Some("bobs-paragraph"))
 	testwait.Eventually(t, "the browser's edit to be handed to the room's persistence and held there", func() bool {
 		return !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
@@ -290,7 +290,7 @@ func TestARequestThatReadItsRoomBeforeTheRoomFailedIsRefused(t *testing.T) {
 			}()
 			testwait.Receive(t, "the request to read the document", read)
 			service.safeDeleteHooks.Set(safedeletehooks.Settings{FailNextAppend: artifactID})
-			service.hooks.releaseFlushHold(artifactID)
+			service.hooks.releasePersistenceHold(artifactID)
 			testwait.Eventually(t, "the browser's append to fail and leave the queue", func() bool { return !service.hasDurableAppend(artifactID) })
 			if service.roomFailure(artifactID) == nil {
 				t.Fatal("the failed append left the room open, so nothing here is tested")
@@ -338,10 +338,10 @@ func TestACloseThatCopiedADocumentBeforeItsSaveFailedStoresNoLostText(t *testing
 	if repairs := pmdoc.BlockIDRepairCount(storedProofTree(t, service, copied)); repairs != 0 {
 		t.Fatalf("%d blocks of the document have no id, so the close changes the document and nothing here is tested", repairs)
 	}
-	if err := service.HoldRoomPersistenceUntilFlush(copied, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(copied, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(copied) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(copied) })
 	const lost = "Second, lost with its save."
 	typeInRoom(t, service, copied, 1, model.Actor{Kind: "user", ID: "bob"}, replaceRun("Second.", lost))
 	testwait.Eventually(t, "the browser's edit to be handed to the room's persistence and held there", func() bool {
@@ -366,7 +366,7 @@ func TestACloseThatCopiedADocumentBeforeItsSaveFailedStoresNoLostText(t *testing
 	}()
 	waitForLockWait(t, ctx, service.store, "%pg_advisory_xact_lock(hashtext%", closed)
 
-	service.hooks.releaseFlushHold(copied)
+	service.hooks.releasePersistenceHold(copied)
 	testwait.Until(t, "the save to wait for the document's lock and lose its connection there", func() (int, bool) {
 		var ended int
 		if err := service.store.Pool.QueryRow(ctx, `

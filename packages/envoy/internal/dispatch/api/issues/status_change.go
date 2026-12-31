@@ -176,7 +176,7 @@ func (s *Server) PlanStatusChangeOn(
 func (s *Server) LoadStatusChangeIssue(
 	ctx context.Context, q core.Queryer, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (model.Issue, error) {
-	if writer.CallerProject != "" {
+	if writer.CallerProject.Tied() {
 		project, private, err := core.IssueProject(ctx, q, key)
 		if err != nil {
 			return model.Issue{}, err
@@ -206,7 +206,7 @@ func VisibleStatusChangeSteps(
 	viewer, _ := core.ViewerFrom(ctx)
 	hides := core.ViewerHidesRows(ctx)
 	var keys []string
-	if callerProject != "" || hides {
+	if callerProject.Tied() || hides {
 		keys = read.Walked()
 	} else {
 		keys = make([]string, 0, len(steps))
@@ -219,10 +219,10 @@ func VisibleStatusChangeSteps(
 		return nil, core.IssueWritePlan{}, err
 	}
 	var leftOut map[string]bool
-	if callerProject != "" || hides {
+	if callerProject.Tied() || hides {
 		leftOut = read.LeftOut(func(key string) bool {
 			row := rows[key]
-			return callerProject != "" && !access.CredentialCovers(credential, row.Project, row.Private) ||
+			return callerProject.Tied() && !access.CredentialCovers(credential, row.Project, row.Private) ||
 				hides && !slices.Contains(viewer.Sees, row.Project)
 		})
 	}

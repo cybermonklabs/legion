@@ -118,8 +118,21 @@ func (s *Server) HoldJudgeToQueries(admission *JudgeAdmission, decode func(*http
 type BrokerSocketKeptKey struct{}
 
 type BrokerSocketKept struct {
-	mu    sync.Mutex
-	until time.Time
+	mu       sync.Mutex
+	until    time.Time
+	admitted model.Actor
+}
+
+func (k *BrokerSocketKept) Admit(actor model.Actor, until time.Time) {
+	k.mu.Lock()
+	k.admitted, k.until = actor, until
+	k.mu.Unlock()
+}
+
+func (k *BrokerSocketKept) Admitted() model.Actor {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.admitted
 }
 
 func (k *BrokerSocketKept) Get() time.Time {
@@ -195,10 +208,10 @@ func (s *Server) recordBrokerSession(r *http.Request, verified ciphertoken.Verif
 	if err != nil {
 		return model.Actor{}, s.VerifyRefusal(r, err)
 	}
-	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
-		kept.Set(keptUntil)
-	}
 	actor := BrokerSessionActor(caller)
+	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
+		kept.Admit(actor, keptUntil)
+	}
 	noteBrokerCaller(r.Context(), caller, actor.Credential)
 	return actor, nil
 }
@@ -255,6 +268,10 @@ func CheckBrokerAuthority(fresh, judged model.Actor) error {
 	return nil
 }
 
+func RequireSameBrokerActor(caller ciphertoken.Caller, admitted model.Actor) error {
+	return CheckBrokerAuthority(BrokerSessionActor(caller), admitted)
+}
+
 func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	// refuseLimitedToken holds an approve-only token to the routes whose RouteRow.ApproveOnly is set.
 	oneProject := heldToOneProject(caller)
@@ -286,7 +303,8 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 			SignInApprove: caller.Approve,
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
-			Projects:      caller.Projects,
+			Projects:      append([]string(nil), caller.Projects...),
+			LostProjects:  lostEveryProject(caller),
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			DeploysOnly:   caller.DeploysOnly,
