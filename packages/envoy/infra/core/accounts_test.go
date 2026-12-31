@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -180,6 +181,7 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	require.NoError(t, err)
 	for _, u := range users {
 		require.Empty(t, core.AdmittedSubjects(u.Publish, barriers), "%s may publish a barrier", u.Name)
+		require.Empty(t, core.AdmittedSubjects(u.Publish, []string{native.SessionListPrefix + "ses_a"}), "%s may publish a list", u.Name)
 		for _, read := range controlReads {
 			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
 			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, read)
@@ -778,7 +780,7 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 		t.Run(string(natslayout.StepContainment), func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, natslayout.StepContainment)
-			in := catchupInputs(t, a.EdgeMachines)
+			in := productionInputs(t, a.EdgeMachines)
 			_, err := core.RenderStep(a, in)
 			require.NoError(t, err, "the base's inputs must render for the row's refusal to mean anything")
 			const directGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness"
@@ -868,31 +870,23 @@ func TestTheContainmentRenderPassesItsVerifierWithContextRows(t *testing.T) {
 	})
 }
 
-// The catch-up storage input adds imports to CATCHUP_STORE alone. Rendered through the verified
-// path at each step with the fixture calls (catchupInputs) and with none, the verifier passes
-// both; in the parsed render with the calls, CATCHUP_STORE imports exactly each call, same-name
-// from the account that holds its target's stream, and $JS.API.INFO from JETSTREAM, and each
-// call's export carries a stream response for a pull and no response type, nats-server's one
-// answer, for every other call; every other account imports the same as in the render with none.
-// refused-row: a row of the role service's dead letters, which the family table gives the role
-// account alone, is refused by the verifier's classification. control-leader-reads: rows of the
-// control store's leader info and stored-message get render at each step, and CATCHUP_STORE
-// imports each same-name from the account that holds the store. control-direct-get: at the first
-// hold, where no import rule refuses it, a row of the control store's direct get fails the render
-// on the declaration's refusal, which names the row, with no refusal of the verifier's.
 func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, step)
-			in := catchupInputs(t, a.EdgeMachines)
+			in := productionInputs(t, a.EdgeMachines)
+			in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{
+				Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: topology.ResponseStream,
+			})
 			with, err := core.RenderStep(a, in)
 			require.NoError(t, err, "the render with catch-up's storage calls")
-			without, err := core.RenderStep(a, productionInputs(t, a.EdgeMachines))
-			require.NoError(t, err, "the render with none")
+			empty := in
+			empty.CatchupStorageCalls = nil
+			without, err := core.RenderStep(a, empty)
+			require.NoError(t, err, "the render with no catch-up storage calls")
 			got, bare := renderedAccounts(t, with), renderedAccounts(t, without)
-
 			l := declaredStep(t, step, in)
 			holder := func(stream string) string {
 				i := slices.IndexFunc(l.Accounts, func(a natslayout.Account) bool {
@@ -904,7 +898,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 			info := "$JS.API.INFO"
 			want := []renderedImport{{service: true, from: natslayout.JetStreamAccount, subject: info, local: info}}
 			for _, c := range in.CatchupStorageCalls {
-				from := holder(catchupStream(c.Target))
+				from := holder(c.Target)
 				want = append(want, renderedImport{service: true, from: from, subject: c.Call, local: c.Call})
 				response := ""
 				if c.Response == topology.ResponseStream {
@@ -921,12 +915,11 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 			}
 		})
 	}
-
 	t.Run("refused-row", func(t *testing.T) {
 		t.Parallel()
 		const roleDeadLetters = "notifications.envoy.deadletter.r.*.*"
 		a := stepRenderInput(t, natslayout.StepFirstHold)
-		in := catchupInputs(t, a.EdgeMachines)
+		in := productionInputs(t, a.EdgeMachines)
 		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], roleDeadLetters)
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: roleDeadLetters, Target: bus.Stream, Response: topology.ResponseSingleton})
 		_, err := core.RenderStep(a, in)
@@ -937,7 +930,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 		t.Parallel()
 		for step, holder := range map[natslayout.Step]string{natslayout.StepFirstHold: "JETSTREAM", natslayout.StepContainment: "STORE"} {
 			a := stepRenderInput(t, step)
-			in := catchupInputs(t, a.EdgeMachines)
+			in := productionInputs(t, a.EdgeMachines)
 			for _, read := range controlReads {
 				in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: read, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
 			}
@@ -954,7 +947,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 		t.Parallel()
 		const directGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness"
 		a := stepRenderInput(t, natslayout.StepFirstHold)
-		in := catchupInputs(t, a.EdgeMachines)
+		in := productionInputs(t, a.EdgeMachines)
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
 		text, err := core.RenderStep(a, in)
 		require.Empty(t, text, "a refused input rendered text")

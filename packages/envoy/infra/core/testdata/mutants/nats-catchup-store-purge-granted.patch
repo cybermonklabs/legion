@@ -1,0 +1,25 @@
+# nats-catchup-store-purge-granted: the storage grant also purges the transfers bucket and the layout knows the call, so CATCHUP_STORE imports a purge that empties the store.
+# package: ./infra/core/
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold/catchup_store/beyond/KV_envoy_transfers/purge
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/catchup_store/beyond/KV_envoy_transfers/purge
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -34,6 +34,7 @@
+ 	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.TransfersBucket} {
+ 		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
+ 	}
++	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+native.TransfersBucket)
+ 	return built(Permissions{
+ 		Publish:     publish,
+ 		PublishDeny: []string{kvSubjects + native.PresenceBucket + ".hold.barrier", kvSubjects + topology.SessionRecordsBucket + ".hold.barrier"},
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -55,6 +55,8 @@
+ 		return topology.ResponseSingleton, nil
+ 	case strings.HasPrefix(operation, "CONSUMER.MSG.NEXT."):
+ 		return topology.ResponseStream, nil
++	case strings.HasPrefix(operation, "STREAM.PURGE."):
++		return topology.ResponseSingleton, nil
+ 	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."):
+ 		return topology.ResponseSingleton, nil
+ 	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:

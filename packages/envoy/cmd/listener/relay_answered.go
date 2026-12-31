@@ -138,7 +138,7 @@ func (m *sessionRelays) answerHeld(repeat *relayFrame) bool {
 func (m *sessionRelays) answerAgainLocked(frame *relayFrame) {
 	sessionID, key := frame.run.sessionID, frame.expiryKey()
 	frame.write = nil
-	if m.expiryAnswerCounts(sessionID, key) {
+	if m.expiryAnswerCountsLocked(sessionID, key) {
 		frame.write = m.writeAnswerLocked(sessionID, key, true)
 	} else {
 		m.dropHeldAnswerLocked(sessionID, key)

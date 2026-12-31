@@ -147,8 +147,8 @@ func startCatchupHub(t *testing.T, widened natsgrant.Permissions) catchupHub {
 	startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken},
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 			decision, err := Decide(ctx, deps, services, req)
-			if err == nil {
-				decision.Grant.Publish = slices.Concat(decision.Grant.Publish, widened.Publish)
+			if err == nil && len(widened.Publish)+len(widened.Subscribe) != 0 {
+				decision.Grant.Publish = slices.DeleteFunc(slices.Concat(decision.Grant.Publish, widened.Publish), func(entry string) bool { return entry == natsgrant.LoginSubject })
 				decision.Grant.Subscribe = slices.Concat(decision.Grant.Subscribe, widened.Subscribe)
 			}
 			return decision, err
@@ -224,7 +224,7 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 		natsgrant.CatchupStoreInbox + ".reply", catchupImportReply, catchupHeartbeat,
 	}
 	refusedSubscribes := []string{
-		natsgrant.CatchupHeartbeats + " another-queue", "envoy.catchup.v1.read.session.*.*", "envoy.catchup.v1.read.session.*.* " + natsgrant.CatchupQueue,
+		natsgrant.CatchupHeartbeats + " another-queue", "envoy.catchup.v1.read.session.*.*", "envoy.catchup.v1.read.session.*.* another-queue",
 		catchupReply, natsgrant.CatchupStoreInbox + ".reply", "_INBOX.other.reply",
 	}
 	for _, row := range []struct {
@@ -258,6 +258,10 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 				require.Equal(t, row.reaches, hub.storesPresence(t, key), "%s is stored", key)
 			}
 			require.True(t, hub.receives(t, login, natsgrant.CatchupHeartbeats, "", catchupHeartbeat), "the heartbeats with no queue")
+			for _, subject := range []string{"envoy.catchup.v1.list.session.*.*", "envoy.catchup.v1.mail.session.*.*", "envoy.catchup.v1.receipt.session.*.*", "envoy.catchup.v1.refuse.session.*.*", "envoy.catchup.v1.read.session.*.*"} {
+				probe := strings.ReplaceAll(subject, "*.*", "ses_a.context-a")
+				require.True(t, hub.receives(t, login, subject, natsgrant.CatchupQueue, probe))
+			}
 			for _, entry := range refusedSubscribes {
 				subject, queue, _ := strings.Cut(entry, " ")
 				probe := strings.NewReplacer("*.*", "ses_a.context-a").Replace(subject)
@@ -265,6 +269,23 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheAnsweringLoginHearsWhenItsConnectionEnds(t *testing.T) {
+	t.Parallel()
+	hub := startCatchupHub(t, natsgrant.Permissions{})
+	option, _ := natscred.CatchupAnswer(hourLong(catchupAccount))
+	login := connectWith(t, hub.url, option, natsgrant.CatchupAnswerInbox).Conn
+	answer, err := login.RequestWithContext(testnats.Context(t), natsgrant.LoginSubject, nil)
+	require.NoError(t, err)
+	var info struct {
+		Data struct {
+			Expires time.Duration `json:"expires"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(answer.Data, &info), "%s", answer.Data)
+	require.Positive(t, info.Data.Expires, "%s", answer.Data)
+	require.LessOrEqual(t, info.Data.Expires, natsgrant.MailLoginLife)
 }
 
 func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T) {
@@ -276,7 +297,7 @@ func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T
 		"$JS.API.INFO", "$JS.API.STREAM.INFO." + presenceStream, "$JS.API.STREAM.MSG.GET." + presenceStream,
 		"notifications.agent.ses_a",
 	}
-	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, catchupReply, "_INBOX.other.reply", presenceKey}
+	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, catchupReply, natsgrant.CatchupAnswerInbox + ".reply", "_INBOX.other.reply", presenceKey}
 	for _, row := range []struct {
 		name    string
 		widened natsgrant.Permissions

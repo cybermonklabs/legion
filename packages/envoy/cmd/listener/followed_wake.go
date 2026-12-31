@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 const followedWakeInterval = roleWakeInterval
@@ -119,7 +120,7 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key
 		!cfg.followedWakes.stored(interval, key)
 }
 
-func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, published func() copyScope) (bool, error) {
+func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, published func() visible.Copy) (bool, error) {
 	if cfg.private == nil {
 		return true, nil
 	}
@@ -134,7 +135,7 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 		if last.noToken || !last.known {
 			access = mailAccess{known: true, noToken: last.noToken}
 		}
-		switch privateNamedVerdict(access, cfg.private.current, published()).action {
+		switch privateAnswerVerdict(visible.JudgeWake(privateReader("", access), cfg.private.visibilityList(), published())).action {
 		case framePass:
 		case frameGiveBack:
 			return false, errPrivateProjectsUnknown
@@ -166,7 +167,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	if message.msg != nil {
 		subject, origin = message.msg.Subject, bus.KeepOf(message.msg.Subject, message.msg.Header).Origin
 	}
-	published := sync.OnceValue(func() copyScope { return checkedCopyScope("", origin, message.frame) })
+	published := sync.OnceValue(func() visible.Copy { return checkedCopyScope("", origin, message.frame).copied })
 	undecided := false
 	notStored := func(sessionID string, err error) {
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",

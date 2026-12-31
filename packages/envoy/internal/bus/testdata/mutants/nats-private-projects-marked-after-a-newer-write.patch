@@ -1,0 +1,14 @@
+# nats-private-projects-marked-after-a-newer-write: the list is marked complete although somebody wrote a key of a public project after it was listed.
+# package: ./envoybus/
+# must fail: TestAKeyWrittenDuringTheComparisonIsNotWrittenAgain/the_deletion_of_a_public_project
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -234,7 +234,7 @@
+ 			if unnumbered {
+ 				pass.Refused = append(pass.Refused, project)
+ 			}
+-			complete = complete && unnumbered && says.public()
++			complete = complete && says.public()
+ 			continue
+ 		}
+ 		if err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 const (
@@ -21,7 +22,7 @@ const (
 )
 
 func limitedMemberFrames(subject string, data []byte) frameVerdict {
-	_, text, _ := privateFrameProjects(storedScope(payloadSession, subject, data))
+	text := storedScope(payloadSession, subject, data).copied.TextFor(visible.Reader{Session: payloadSession})
 	return cutFrame(text, frameprojects.Reader{Session: payloadSession, Sees: func(string) bool { return true }})
 }
 

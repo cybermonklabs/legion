@@ -10,8 +10,7 @@
       "notifications.legion.*.wake",
       "private.*.notifications.legion.*.wake",
       "$JS.API.DIRECT.GET.KV_envoy_fanout",
-      "$JS.API.STREAM.INFO.KV_envoy_presence",
-      "$JS.API.STREAM.INFO.KV_envoy_session_positions"
+      "$JS.API.STREAM.INFO.KV_envoy_presence"
     ],
     "subscribe": ["_INBOX_envoy._fanout_fixture.>"],
     "publish_deny": [],
@@ -29,7 +28,9 @@
     "publish": [
       "notifications.envoy.deadletter.*.*",
       "notifications.envoy.catchup.visibility",
-      "notifications.envoy.catchup.witness"
+      "notifications.envoy.catchup.witness",
+      "notifications.envoy.list.*",
+      "notifications.envoy.notice.>"
     ],
     "subscribe": ["_INBOX_envoy._catchup_store_fixture.>"],
     "publish_deny": [],

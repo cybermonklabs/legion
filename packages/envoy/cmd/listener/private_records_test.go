@@ -419,13 +419,106 @@ func TestPrivateRecordFrameValidatesPhysicalAndCarriedOwnership(t *testing.T) {
 		key := "OTHER-7"
 		event.IssueKey = &key
 		data := routed(t, event, topic, "")
-		project, verdict, record := privateRecordFrame(storedScope("ses_test", subject, data))
-		if project != "PRIV" || !record || verdict.action != framePass {
-			t.Fatalf("valid stored owner with topic %s: %s, %+v, %v", topic, project, verdict, record)
+		if name, _ := storedScope("ses_test", subject, data).copied.PrivateName(); name == nil || name.Project != "PRIV" || name.Err != nil {
+			t.Fatalf("valid stored owner with topic %s: %+v", topic, name)
 		}
 		event.Project = "INFRA"
-		if _, verdict, _ := privateRecordFrame(storedScope("ses_test", subject, routed(t, event, topic, ""))); verdict.action != frameDrop {
-			t.Fatalf("forged carried project with topic %s passed: %+v", topic, verdict)
+		if name, _ := storedScope("ses_test", subject, routed(t, event, topic, "")).copied.PrivateName(); name == nil || name.Err == nil {
+			t.Fatalf("forged carried project with topic %s passed: %+v", topic, name)
+		}
+	}
+}
+
+func TestAListenerWithoutAListKeepsAPrivateNameToItsProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const owner, other, missing = "ses_name_owner", "ses_name_other", "ses_name_missing"
+	for id, projects := range map[string][]string{owner: {"PRIV"}, other: {"INFRA"}} {
+		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", Projects: projects, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const subject = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
+	fits := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), contracts.PublicForm(subject), "")
+	unfit := routed(t, issueEvent("PRIV", "step.recorded", map[string]string{"body": "private"}), contracts.PublicForm(subject), "")
+	relays := &sessionRelays{sessions: rig.deps.sessions}
+	for _, row := range []struct {
+		name, session string
+		data          []byte
+		want          frameVerdict
+	}{
+		{"its_own_project", owner, fits, framePasses()},
+		{"without_the_right", other, fits, frameDrops(withheldPrivateProject)},
+		{"an_entry_that_cannot_be_read", missing, fits, frameGivesBack()},
+		{"a_name_that_does_not_fit", owner, unfit, frameDrops(withheldDispatchProjectUnread)},
+		{"a_name_that_does_not_fit_and_an_entry_that_cannot_be_read", missing, unfit, frameDrops(withheldDispatchProjectUnread)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, message := range []bus.SessionMessage{{Subject: subject, Data: row.data}, forwardedFrom(subject, row.session, row.data)} {
+				got := relays.privateWithholds(row.session, message)
+				if got != row.want {
+					t.Errorf("on %s: action %d (%q), want %d (%q)", message.Subject, got.action, got.reason, row.want.action, row.want.reason)
+				}
+				requireRecordedVerdict(t, "the rule for a private name", relays, row.session, message, got)
+			}
+		})
+	}
+}
+
+func TestAPrivateRowIsJudgedByItsFirstProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const first, second, both, missing = "ses_row_first", "ses_row_second", "ses_row_both", "ses_row_missing"
+	for id, projects := range map[string][]string{first: {"PRIV"}, second: {"ALPHA"}, both: {"ALPHA", "PRIV"}} {
+		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", Projects: projects, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const subject = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
+	stored := bus.StoredMessage{
+		Subject: contracts.DispatchIssueTopicPrefix + "ALPHA.ALPHA-1.issue.updated", Keep: bus.Keep{Origin: subject},
+		Data: routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), contracts.PublicForm(subject), ""),
+	}
+	facts := (&sessionRelays{}).expiryCheckedAccessFacts(first, stored.Keep.Origin, checkedStoredFrame(t, stored.Subject, stored.Data))
+	if !facts.PrivateRecord || facts.Unread != "" || !slices.Equal(facts.Projects, []string{"PRIV", "ALPHA"}) {
+		t.Fatalf("the row says %s, want PRIV first", mustJSON(t, facts))
+	}
+	hidden, nobodys := frameDrops(withheldPrivateProject), session.ExpiryAccessFacts{PrivateRecord: true}
+	for _, row := range []struct {
+		name, session string
+		private       *privateProjects
+		facts         session.ExpiryAccessFacts
+		want          frameVerdict
+	}{
+		{"its_first_project", first, listedCopy(), facts, framePasses()},
+		{"its_first_project_and_a_private_second", first, listedCopy("ALPHA"), facts, hidden},
+		{"its_second_project_alone", second, listedCopy(), facts, hidden},
+		{"its_second_project_alone_without_a_list", second, nil, facts, hidden},
+		{"both", both, listedCopy("ALPHA", "PRIV"), facts, framePasses()},
+		{"no_project", first, listedCopy(), nobodys, hidden},
+		{"no_project_without_a_list", first, nil, nobodys, hidden},
+		{"no_project_and_an_entry_that_cannot_be_read", missing, listedCopy(), nobodys, frameGivesBack()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			relays := &sessionRelays{sessions: rig.deps.sessions, private: row.private}
+			if got := relays.expiryVerdict(row.session, row.facts); got != row.want {
+				t.Errorf("action %d (%q), want %d (%q)", got.action, got.reason, row.want.action, row.want.reason)
+			}
+		})
+	}
+}
+
+func TestAnEdgeKeepsARecordToTheProjectOfItsName(t *testing.T) {
+	t.Parallel()
+	const subject = "private.PRIV.notifications.dispatch.record.PRIV.MOVED-7.plan.recorded"
+	event, key := issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), "MOVED-7"
+	event.IssueKey = &key
+	data := routed(t, event, contracts.PublicForm(subject), "")
+	for project, want := range map[string]frameVerdict{"PRIV": framePasses(), "MOVED": frameDrops(withheldProjectNotHeld)} {
+		for _, message := range []bus.SessionMessage{{Subject: subject, Data: data}, forwardedFrom(subject, payloadSession, data)} {
+			if got := edgeFrameVerdict(nil, []string{project}, messageScope(payloadSession, message)); got != want {
+				t.Errorf("a session of %s, on %s: action %d (%q), want %d (%q)", project, message.Subject, got.action, got.reason, want.action, want.reason)
+			}
 		}
 	}
 }
