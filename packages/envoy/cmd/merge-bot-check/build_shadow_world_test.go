@@ -88,6 +88,22 @@ type shadowWorldTrain struct {
 	bep                  *bepRead
 	// logs are the test.log of each failed test.
 	logs map[string]string
+	// exit is the exit the run record gives; nil gives Bazel's exit for the BEP (trainExit).
+	exit *int
+}
+
+// trainExit is the exit Bazel gives for a BEP: 1 when a target failed to build, else 3 when a
+// test did not pass, else 0.
+func trainExit(bep *bepRead) int {
+	if len(bep.Failed) > 0 {
+		return 1
+	}
+	for _, test := range bep.Tests {
+		if test.Status != "PASSED" && test.Status != "FLAKY" {
+			return 3
+		}
+	}
+	return 0
 }
 
 type shadowWorld struct {
@@ -482,11 +498,15 @@ func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 	for _, train := range w.train {
 		archive := shadowArchive(t, train)
 		sum := sha256.Sum256(archive)
+		exit := trainExit(train.bep)
+		if train.exit != nil {
+			exit = *train.exit
+		}
 		s.stub.objects[train.archive] = archive
 		s.stub.objects[train.url] = mustJSON(t, map[string]any{
 			"runner": map[string]any{"version": "1"},
 			"test_run": map[string]any{"commit": train.commit, "base_sha": shadowBaseCommit, "base_rule": "merge-base", "labels": []string{"//..."},
-				"flags": []string{"--build_metadata=COMMIT_SHA=" + train.commit}, "exit": 0,
+				"flags": []string{"--build_metadata=COMMIT_SHA=" + train.commit}, "exit": exit,
 				"evidence": map[string]any{"object": train.archive, "sha256": hex.EncodeToString(sum[:])}, "job": map[string]any{"name": "train-1", "namespace": "train"}},
 		})
 	}

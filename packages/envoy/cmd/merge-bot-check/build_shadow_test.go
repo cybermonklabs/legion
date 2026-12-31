@@ -326,7 +326,9 @@ func TestBuildShadowHelpGivesPurposeEvidenceRulesAndExits(t *testing.T) {
 }
 
 // Spec R3: build-shadow's code names no bucket, workflow, identity or operator: each location
-// comes from a flag. The control is a planted literal of each kind, which the scan must find.
+// comes from a flag. The control is a planted literal of each kind, which the scan must find. An
+// import path names a Go module, not a location the check reads, so the scan leaves the import
+// block out; a second control shows it still finds a literal after that block.
 func TestBuildShadowCodeNamesNoLocation(t *testing.T) {
 	t.Parallel()
 	forbidden := []string{"gs://theorem", "gs://build", ".iam.gserviceaccount.com", ".github/workflows/", "cybermonklabs", "sjawhar"}
@@ -339,8 +341,26 @@ func TestBuildShadowCodeNamesNoLocation(t *testing.T) {
 		}
 		return found
 	}
+	withoutImports := func(source string) string {
+		start := strings.Index(source, "\nimport (\n")
+		if start < 0 {
+			return source
+		}
+		end := strings.Index(source[start:], "\n)\n")
+		if end < 0 {
+			return source
+		}
+		return source[:start] + source[start+end+len("\n)\n"):]
+	}
 	if found := scan("gs://theorem-build-io/out/ gs://build-objects/ dispatch@x.iam.gserviceaccount.com .github/workflows/ci.yaml cybermonklabs/legion sjawhar"); len(found) != len(forbidden) {
 		t.Fatalf("the scan finds %q of the planted literals, want all of %q", found, forbidden)
+	}
+	const imported = "package main\n\nimport (\n\t\"github.com/sjawhar/envoy/clock\"\n)\n\n"
+	if found := scan(withoutImports(imported + "const who = \"sjawhar\"\n")); !slices.Equal(found, []string{"sjawhar"}) {
+		t.Fatalf("the scan finds %q in a literal after the import block, want [sjawhar]", found)
+	}
+	if found := scan(withoutImports(imported + "const who = \"\"\n")); len(found) != 0 {
+		t.Fatalf("the scan finds %q in an import path", found)
 	}
 	files, err := filepath.Glob("build_shadow*.go")
 	if err != nil {
@@ -355,7 +375,7 @@ func TestBuildShadowCodeNamesNoLocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if found := scan(string(b)); len(found) > 0 {
+		if found := scan(withoutImports(string(b))); len(found) > 0 {
 			t.Errorf("%s names %q", name, found)
 		}
 	}

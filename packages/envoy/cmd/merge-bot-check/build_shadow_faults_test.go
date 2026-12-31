@@ -183,6 +183,21 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"new-b"}})
 			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 		}, 1, "staging " + g + ": the set omits //b:b_test, a new failure in a target that already failed at the base " + shadowBaseCommit},
+		// A run of main at another commit is not the base: with no accepted run at the exact base,
+		// the base has no failure record, so //b:b_test stays in the set.
+		{"set-omits-a-target-whose-record-is-at-another-commit", newShadowWorldB, func(w *shadowWorld) {
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
+			w.staging(shadowLandStaging).MainRuns[0].Commit = sha("c1c1")
+			w.train = nil
+			w.trainRun(map[string]string{shadowA: "FAILED"}, map[string]string{shadowA: "new-a"})
+		}, 1, "staging " + g + ": the set omits //b:b_test, which has no matching failure record at the base " + shadowBaseCommit},
+		// Records are a multiset: two of base-b are not among the base's one.
+		{"set-omits-a-target-with-more-records-than-the-base", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b", "base-b"}})
+			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+		}, 1, "staging " + g + ": the set omits //b:b_test, a new failure in a target that already failed at the base " + shadowBaseCommit},
 		{"second-run-with-an-empty-set", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", []string{shadowA}, 1, nil, nil) }, 1,
 			"staging " + g + ": push 2 is a second run, but the first run left an empty target set"},
 		{"second-run-of-another-first-run", newShadowWorldB, func(w *shadowWorld) {
@@ -298,6 +313,14 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 				Failed: map[string]string{}, Tests: map[string]bepTest{shadowC: {Status: "PASSED", Ran: true}}}
 			w.train = append(w.train, second)
 		}, "UNKNOWN: the train's full run has results of //c:c_test in 2 parts"},
+		{"train-part-interrupted", nil, func(w *shadowWorld) { w.train[0].exit = new(8) },
+			"UNKNOWN: train part " + shadowTrainRun + " ended with exit 8 and no result"},
+		{"train-part-exits-0-with-a-failed-test", nil, func(w *shadowWorld) {
+			w.train[0].bep.Tests[shadowA] = bepTest{Status: "FAILED", Ran: true}
+			w.train[0].exit = new(0)
+		}, "UNKNOWN: train part " + shadowTrainRun + " exited 0, but its BEP gives //a:a_test status FAILED"},
+		{"train-part-exits-3-with-no-failed-test", nil, func(w *shadowWorld) { w.train[0].exit = new(3) },
+			"UNKNOWN: train part " + shadowTrainRun + " exited 3, but its BEP gives no failed target"},
 		{"comments-unread", nil, func(w *shadowWorld) {
 			w.answer = func(rw http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path != "/api/v2/issues/INFRA-7964/comments" {
