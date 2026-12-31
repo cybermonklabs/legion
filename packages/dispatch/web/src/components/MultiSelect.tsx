@@ -96,22 +96,27 @@ function drawnAgain(control: Element, places: readonly Element[]): HTMLElement |
   return null;
 }
 
-function whenDrawnAgain(control: Element, page: string, found: (again: HTMLElement) => void): void {
-  const places = placesAround(control);
-  const settled = () => {
-    if (control.isConnected || !focusLost() || window.location.pathname !== page) return true;
+function whenDrawnAgain(first: Element, page: string, found: (again: HTMLElement) => void): void {
+  let control = first;
+  let places = placesAround(first);
+  const follows = () => {
+    if (control.isConnected) return true;
+    if (!focusLost() || window.location.pathname !== page) return false;
     const again = drawnAgain(control, places);
-    if (again !== null) found(again);
-    return again !== null;
+    if (again === null) return true;
+    control = again;
+    places = placesAround(again);
+    found(again);
+    return document.activeElement === again;
   };
   queueMicrotask(() => {
-    if (settled()) return;
+    if (control.isConnected || !follows()) return;
     const waiting = abortOnReaderAct();
     const stop = () => waiting.abort();
     const watcher = new MutationObserver(() => {
-      if (settled()) stop();
+      if (!follows()) stop();
     });
-    const forgetFocus = watchFocusLeaving(() => false, stop);
+    const forgetFocus = watchFocusLeaving((into) => into === control, stop);
     waiting.signal.addEventListener("abort", () => {
       watcher.disconnect();
       forgetFocus();

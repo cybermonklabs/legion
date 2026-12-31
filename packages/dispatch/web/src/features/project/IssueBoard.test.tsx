@@ -2017,6 +2017,54 @@ test.each([
 );
 
 test.each([
+  ["goes with the card", false],
+  ["does not go with it once the reader has pressed Page Down", true],
+] as const)(
+  "with lanes on, when the lanes' next reads draw a card once more after a refused pick put it back under its open priority list, the focus %s",
+  async (_how, acts) => {
+    const user = userEvent.setup();
+    const save = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+    const { cleanup, listIssues, queryClient } = renderBoard(
+      {},
+      undefined,
+      [ownP0],
+      "/projects/CORE",
+      true
+    );
+    const controlIn = async (lane: string) =>
+      within(await screen.findByRole("region", { name: lane })).findByRole("button", {
+        name: pickNamed("Priority of CORE-1"),
+      });
+    try {
+      const own = await controlIn("P0 lane");
+      act(() => own.focus());
+      await user.keyboard("{Enter}3");
+      const moved = await controlIn("P3 lane");
+      await waitFor(() => expect(moved).toHaveFocus());
+      await user.keyboard("{Enter}");
+      await act(async () => {
+        save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
+      });
+      const back = await controlIn("P0 lane");
+      await waitFor(() => expect(back, `Focus was ${boardFocus()}`).toHaveFocus());
+      if (acts) await user.keyboard("{PageDown}");
+      listIssues.mockResolvedValue([]);
+      await act(() => queryClient.invalidateQueries());
+      await waitFor(() => expect(back).not.toBeInTheDocument());
+      listIssues.mockResolvedValue([ownP0]);
+      await act(() => queryClient.invalidateQueries());
+      const again = await controlIn("P0 lane");
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(acts ? document.body : again, `Focus was ${boardFocus()}`).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
+test.each([
   ["presses the page", "press"],
   ["touches the page", "touch"],
   ["turns the wheel", "wheel"],
