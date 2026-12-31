@@ -1661,6 +1661,31 @@ it("a Codex status line reaches the thread's inbox as a status line", async () =
   expect(inbox).toEqual([{ content: line, status: true }])
 })
 
+it("a Codex status line that waits behind a notice names the session that it was told to, after a move to another", async () => {
+  const lines: { readonly content: string; readonly session: string | undefined }[] = []
+  const noticeTaken = Promise.withResolvers<void>()
+  const identity = new SessionIdentity("ses_left", "/tmp")
+  const delivery = createChannelDelivery({
+    identity,
+    notifier: codexCardNotifier(async ({ content, status }, _, session) => {
+      if (status === true) lines.push({ content, session })
+      else await noticeTaken.promise
+    }),
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  const notice = delivery.notice("envoy:\n  notice: messages were missed")
+  const earlier = delivery.status("the file of the left session is damaged")
+  identity.set("ses_next")
+  const later = delivery.status("the file of the next session is damaged")
+  noticeTaken.resolve()
+  await Promise.all([notice, earlier, later])
+  expect(lines).toEqual([
+    { content: "the file of the left session is damaged", session: "ses_left" },
+    { content: "the file of the next session is damaged", session: "ses_next" },
+  ])
+})
+
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async (optionsOn) => {
   const pictures = Promise.withResolvers<void>()
   const { firstWrite, move, nats, pictureReads, replies, stop, writes } = await paneSendHarness(
