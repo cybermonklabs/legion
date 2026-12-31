@@ -1689,6 +1689,27 @@ for (const [landing, answer] of [
     }));
 }
 
+test("words typed on in a new post before its save is answered go out at the short pause of a stored post, counted from the answer", () =>
+  onShortWait(POST_PAUSE_MS, SHORT_WAIT_MS, async () => {
+    const answer = Promise.withResolvers<unknown>();
+    const { restore, sent, state } = server(() => answer.promise);
+    try {
+      const alice = open("alice");
+      const key = writeOne(alice.view, "The post.");
+      act(() => alice.view.result.current.reopen(key));
+      act(() => alice.view.result.current.type(key, "The post, and more."));
+      state.answer = () => Promise.resolve({ id: "c9" });
+      await act(async () => answer.resolve({ id: "c9" }));
+      expect(sent).toHaveLength(1);
+      await waitFor(() => expect(sent).toHaveLength(2), { timeout: SHORT_WAIT_MS + 5_000 });
+      expect(sent[1]).toMatchObject({ method: "PATCH", words: "The post, and more." });
+      expect(alice.view.result.current.live).toBe(key);
+      alice.view.unmount();
+    } finally {
+      restore();
+    }
+  }));
+
 test("later words of a new post whose answer was lost go out once the person leaves the line, not at a pause in the typing", () =>
   onShortWait(NEW_POST_PAUSE_MS, SHORT_WAIT_MS, () =>
     onShortWait(RETRY_MS[0], SHORT_WAIT_MS / 5, async () => {
