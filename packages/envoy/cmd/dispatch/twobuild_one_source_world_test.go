@@ -192,7 +192,7 @@ func (s *oneSourceServers) newWorld(t *testing.T, through *dispatchProcess, name
 	w.notes = uploaded.Artifact.ID
 	w.labels = []string{w.project, "PROJECT", w.spec, "SPEC", w.notes, "NOTES", strings.ToLower(w.project), "project"}
 	for _, role := range oneSourcePeople {
-		if known := through.send(t, http.MethodGet, "/api/v1/whoami", "", w.person(role)); known.status != http.StatusOK {
+		if known := through.send(t, http.MethodGet, "/api/v2/me", "", w.person(role)); known.status != http.StatusOK {
 			t.Fatalf("the %s's first request: %s, want 200", role, known)
 		}
 	}

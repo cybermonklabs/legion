@@ -105,8 +105,7 @@
 0.5 cli-trees token GET /api/v2/events?limit=200 trees
 
 # GET /api/v2/me: 34.3, each credential kind: its own 1.0, and the 33.3 the table gives
-# GET /api/v1/whoami, half on the shared token and half on personal tokens, since clients read who they
-# are from this route
+# for clients that read who they are, half on the shared token and half on personal tokens
 0.34 browser person GET /api/v2/me
 16.98 pod agent GET /api/v2/me
 16.98 cli token GET /api/v2/me
