@@ -22,37 +22,28 @@ import (
 )
 
 const (
-	discoveryPath = "/.well-known/openid-configuration"
-	// keySetMaxAge is how long a fetched key set verifies tokens. After it, the next verification
-	// fetches the set again, so a key the issuer removes stops verifying within this time.
-	keySetMaxAge = 5 * time.Minute
-	// keySetRefetchSpacing is the least time between the end of one fetch for an issuer and the start
-	// of the next. A token with a key ID the set lacks waits for it, so invented key IDs cost the
-	// issuer at most one fetch in this time.
+	discoveryPath        = "/.well-known/openid-configuration"
+	keySetMaxAge         = 5 * time.Minute
 	keySetRefetchSpacing = 10 * time.Second
 	fetchTimeout         = 10 * time.Second
 	maxDocumentBytes     = 1 << 20
 	minRSABits           = 2048
 )
 
-// issuerKeys holds one issuer's key set and fetches it from the issuer's discovery document.
 type issuerKeys struct {
 	url    string
 	caFile string
 	client *http.Client
 	clock  clock.Clock
 
-	mu sync.Mutex
-	// keys is the set from the last fetch that succeeded, fetched at fetchedAt.
-	keys      []jose.JSONWebKey
-	fetched   bool
-	fetchedAt time.Time
-	// attemptedAt is when the last fetch ended, and failure is its error when it failed.
+	mu          sync.Mutex
+	keys        []jose.JSONWebKey
+	fetched     bool
+	fetchedAt   time.Time
 	attempted   bool
 	attemptedAt time.Time
 	failure     error
-	// inflight is closed when the running fetch ends; nil when none runs.
-	inflight chan struct{}
+	inflight    chan struct{}
 }
 
 func newIssuerKeys(issuer Issuer, client *http.Client, c clock.Clock) (*issuerKeys, error) {
@@ -65,9 +56,6 @@ func newIssuerKeys(issuer Issuer, client *http.Client, c clock.Clock) (*issuerKe
 	return keys, nil
 }
 
-// key returns the public key for kid in the issuer's key set, checked against alg. It fetches the
-// set when it has none, when it is older than keySetMaxAge, or when it lacks kid, but never sooner
-// than keySetRefetchSpacing after the last fetch ended.
 func (k *issuerKeys) key(ctx context.Context, kid string, alg jose.SignatureAlgorithm) (crypto.PublicKey, error) {
 	for {
 		k.mu.Lock()
@@ -101,8 +89,6 @@ func (k *issuerKeys) key(ctx context.Context, kid string, alg jose.SignatureAlgo
 		inflight := make(chan struct{})
 		k.inflight = inflight
 		k.mu.Unlock()
-		// The fetch runs apart from the caller, so a caller that gives up neither stops it nor records
-		// its own cancellation as the issuer's failure.
 		go k.refresh(context.WithoutCancel(ctx), inflight)
 	}
 }
@@ -122,9 +108,6 @@ func (k *issuerKeys) refresh(ctx context.Context, inflight chan struct{}) {
 	close(inflight)
 }
 
-// fetch reads the issuer's discovery document, checks that it names the issuer, and reads the key
-// set at its jwks_uri. It keeps the public signing keys it can parse and ignores the rest, as RFC
-// 7517 section 5 asks.
 func (k *issuerKeys) fetch(ctx context.Context) ([]jose.JSONWebKey, error) {
 	client, closeIdle, err := k.httpClient()
 	if err != nil {
@@ -165,8 +148,6 @@ func (k *issuerKeys) fetch(ctx context.Context) ([]jose.JSONWebKey, error) {
 	return keys, nil
 }
 
-// httpClient returns the client for one fetch and a function that closes its idle connections. With
-// a CA file, the client's transport is a clone that trusts only the file's roots, read now.
 func (k *issuerKeys) httpClient() (*http.Client, func(), error) {
 	client := *k.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -248,8 +229,6 @@ func getJSON(ctx context.Context, client *http.Client, target string, into any) 
 	return nil
 }
 
-// usableKey returns the key with kid that can check an alg signature. found says whether the set has
-// any key with kid; err says why none of them fits alg.
 func usableKey(keys []jose.JSONWebKey, kid string, alg jose.SignatureAlgorithm) (key crypto.PublicKey, found bool, err error) {
 	for _, candidate := range keys {
 		if candidate.KeyID != kid {

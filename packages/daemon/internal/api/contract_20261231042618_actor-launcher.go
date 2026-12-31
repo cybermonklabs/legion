@@ -11,15 +11,20 @@ package api
 // no repository, and then no default branch or provision command. The launcher takes its roles
 // from that adoption, writes each role's gh files and no launcher token, and each role says hello
 // with the actor token. `launcher_hello_ack` gains `actorFrames` (`LauncherHelloAck.ActorFrames`):
-// a daemon that sets it takes the new `launcher_saved_list_result` and `launcher_drain` on the
-// actor link, and sends `launcher_saved_list`. On SIGTERM an actor's launcher sends
-// `launcher_drain{reason: "sigterm", activeTurns}` and keeps every role running; SIGINT stops it.
+// a daemon that sets it takes the new `launcher_drain` on the actor link, and may send the new
+// `launcher_saved_list` there. The launcher answers that, at any time after its hello, with
+// `launcher_saved_list_result`: the saved reports of its roles with no final answer (each role's
+// `state/agent/saved/<key>.json` report with no `<key>.answer.json`), by slot and key, the request
+// files it could not read, and an error when the list is incomplete, each list cut at 512 entries.
+// On SIGTERM an actor's launcher sends `launcher_drain{reason: "sigterm", activeTurns}`, counting
+// the roles whose agent run has a turn running, and keeps every role running; SIGINT stops it.
 //
 // The floor does not rise: no daemon of this release runs actors yet (`runtime: actors` refuses to
 // start), and every pod's command lines, frames and environment are unchanged. An older daemon
-// refuses an actor hello, since no Sandbox has the actor's name; a launcher whose ack lacks
-// `actorFrames` sends neither new frame, since an unknown frame ends the connection. No HTTP shape
-// moves.
+// refuses an actor hello, since no Sandbox has the actor's name, and sends no
+// `launcher_saved_list`; a launcher whose ack lacks `actorFrames` sends no `launcher_drain`, since
+// an unknown frame ends the connection. A warm pod's launcher takes no `launcher_saved_list`. No
+// HTTP shape moves.
 const actorLauncherContract = 20261231042618
 
 func init() {

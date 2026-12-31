@@ -455,7 +455,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_stop_timeout_seconds", RequiredBy: "no",
-			Description: "How long a role's stop gives its agent to exit before the daemon kills it, which under Kubernetes is the pod's termination grace and so has a floor the loader refuses a shorter value against.",
+			Description: "How long a role's stop gives its agent to exit before the daemon kills it, which under Kubernetes is also the pod's termination grace. Under Kubernetes and actors the role's launcher ends its shim when this grace runs out, so the shim's own stop must fit inside it, and the loader refuses a shorter value than that stop needs.",
 			Positive:    &positiveKey{Value: 10, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
 		},
 		{
@@ -654,7 +654,7 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: actorsKey, Members: []member{
 		{Name: "api_address", Default: "none: a block that names no address is refused", RequiredBy: "yes",
-			Description: "The HTTPS origin of Agent Substrate's control API, `https://<host>[:port]` with no path, query or fragment, which the daemon calls to make, suspend, resume and delete its actors."},
+			Description: "The HTTPS origin of Agent Substrate's control API, `https://<host>[:port]` with a lowercase DNS name and no user, path, trailing slash, query or fragment, not a bare `host:port`: the daemon dials it over gRPC with TLS, at port 443 where it names none, to make, suspend, resume and delete its actors."},
 		{Name: "api_audience", Default: "`api_address`", RequiredBy: "no",
 			Description: "The audience of the Google ID token the daemon presents to the control API."},
 		{Name: "issue_template", Default: "none: a block that names no template is refused", RequiredBy: "yes",

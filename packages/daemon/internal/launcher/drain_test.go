@@ -5,15 +5,16 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// decodedFrames decodes each line written to a frame writer's buffer.
 func decodedFrames(t *testing.T, written string) []shimwire.Frame {
 	t.Helper()
 	var frames []shimwire.Frame
@@ -102,7 +103,7 @@ func TestAKeptDrainGoesOutOnTheNextActorConnectionWhoseDaemonTakesIt(t *testing.
 	}
 	var older lockedBuffer
 	olderWriter := shimwire.NewWriter(&older)
-	link.attach(olderWriter, false)
+	link.attach(olderWriter, nil, false)
 	if sent, err := link.sendDrain(drain); sent || err != nil {
 		t.Fatalf("a drain on a connection whose daemon does not take it: sent %t, %v; want it kept", sent, err)
 	}
@@ -111,13 +112,13 @@ func TestAKeptDrainGoesOutOnTheNextActorConnectionWhoseDaemonTakesIt(t *testing.
 	}
 	link.detach(olderWriter)
 	var newer lockedBuffer
-	link.attach(shimwire.NewWriter(&newer), true)
+	link.attach(shimwire.NewWriter(&newer), nil, true)
 	if frames := decodedFrames(t, newer.String()); len(frames) != 1 || frames[0] != drain {
 		t.Fatalf("the next connection whose daemon takes the actor's frames got %#v, want the kept drain once", frames)
 	}
 	var later lockedBuffer
 	laterWriter := shimwire.NewWriter(&later)
-	link.attach(laterWriter, true)
+	link.attach(laterWriter, nil, true)
 	if later.Len() != 0 {
 		t.Fatalf("the drain went out twice: a later connection got %q", later.String())
 	}
@@ -129,41 +130,52 @@ func TestAKeptDrainGoesOutOnTheNextActorConnectionWhoseDaemonTakesIt(t *testing.
 	}
 }
 
-// The drain counts the roles whose agent child runs, and leaves that child running. The control
-// is the idle role beside it, which the count leaves out.
-func TestTheDrainCountsTheRolesWhoseAgentRunsAndLeavesThemRunning(t *testing.T) {
+// The drain counts the roles whose agent run has a turn running, and stops none of them: the role
+// whose turn runs keeps its child, whose process gets no SIGTERM in five times the role's stop
+// grace. The controls are the role whose agent run has no turn running and the idle role, which
+// the count leaves out.
+func TestTheDrainCountsTheRolesWhoseTurnRunsAndLeavesThemRunning(t *testing.T) {
 	t.Parallel()
-	sleep := exec.Command("/bin/sleep", "600")
-	if err := sleep.Start(); err != nil {
+	termed := filepath.Join(t.TempDir(), "termed")
+	trap := exec.Command("/bin/sh", "-c", `trap 'echo term > "$1"; exit 0' TERM; while :; do sleep 0.05; done`, "sh", termed)
+	if err := trap.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = sleep.Process.Kill()
-		_ = sleep.Wait()
+		_ = trap.Process.Kill()
+		_ = trap.Wait()
 	})
-	running := &manager{role: "architect"}
-	running.child = &child{generation: 3, pid: sleep.Process.Pid}
-	idle := &manager{role: "tester"}
+	const grace = 200 * time.Millisecond
+	turning := &manager{role: "architect", cfg: Config{StopGrace: grace}}
+	turningChild := &child{generation: 3, pid: trap.Process.Pid, agentRun: &shimwire.LauncherAgent{Session: "ses-1", Conversation: "ses-1", Turn: "turn-1"}}
+	turning.child = turningChild
+	between := &manager{role: "reviewer", cfg: Config{StopGrace: grace}}
+	between.child = &child{generation: 2, agentRun: &shimwire.LauncherAgent{Session: "ses-2", Conversation: "ses-2"}}
+	idle := &manager{role: "tester", cfg: Config{StopGrace: grace}}
 	var written lockedBuffer
 	link := &poolLink{actor: true}
-	link.attach(shimwire.NewWriter(&written), true)
+	link.attach(shimwire.NewWriter(&written), nil, true)
 	d := &drainer{link: link, logf: t.Logf}
-	d.setManagers([]*manager{running, idle})
+	d.setManagers([]*manager{turning, between, idle})
 	terms := make(chan os.Signal, 1)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	done := d.serve(ctx, terms)
 	terms <- syscall.SIGTERM
 	testwait.Eventually(t, "the drain on the actor link", func() bool { return written.Len() > 0 })
+	<-time.After(5 * grace)
 	cancel()
 	<-done
 	want := shimwire.LauncherDrain{Reason: shimwire.LauncherDrainSIGTERM, ActiveTurns: 1}
 	if frames := decodedFrames(t, written.String()); len(frames) != 1 || frames[0] != want {
-		t.Fatalf("the drain is %#v, want %#v: one role's agent runs", frames, want)
+		t.Fatalf("the drain is %#v, want %#v: one role's turn runs", frames, want)
 	}
-	running.mu.Lock()
-	kept := running.child != nil
-	running.mu.Unlock()
-	if !kept || syscall.Kill(sleep.Process.Pid, 0) != nil {
-		t.Errorf("after the drain the role's child is kept %t, and its process (pid %d) runs %t; want both", kept, sleep.Process.Pid, syscall.Kill(sleep.Process.Pid, 0) == nil)
+	turning.mu.Lock()
+	kept := turning.child == turningChild && turningChild.generation == 3
+	turning.mu.Unlock()
+	alive := syscall.Kill(trap.Process.Pid, 0) == nil
+	_, err := os.Stat(termed)
+	if !kept || !alive || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("five stop graces after the drain, the role keeps its child %t, the child's process (pid %d) runs %t, and it got no SIGTERM %t; want all three",
+			kept, trap.Process.Pid, alive, errors.Is(err, os.ErrNotExist))
 	}
 }

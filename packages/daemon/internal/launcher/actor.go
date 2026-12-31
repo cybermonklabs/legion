@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -38,7 +37,6 @@ const (
 	ActorTokenPath = "/v1/actor-token"
 )
 
-// The SystemInfo files Agent Substrate writes for an actor's PID 1, each in the metadata directory.
 const (
 	actorNameFile          = "actor-name"
 	actorAtespaceFile      = "atespace"
@@ -47,9 +45,7 @@ const (
 )
 
 const (
-	// actorTokenBytes bounds the token route's answer.
-	actorTokenBytes = 64 << 10
-	// actorTokenFetchBound bounds one fetch of the token.
+	actorTokenBytes      = 64 << 10
 	actorTokenFetchBound = 30 * time.Second
 )
 
@@ -87,9 +83,6 @@ func ReadActorInfo(dir string) (ActorInfo, error) {
 	return info, nil
 }
 
-// readActor fills an actor launcher's Sandbox and PodUID from its metadata directory, and makes its
-// token source unless a test gave one. A --sandbox or --pod-uid the command line gave must name the
-// same actor.
 func (c *Config) readActor() error {
 	dir := cmp.Or(c.ActorMetadata, DefaultActorMetadataDir)
 	info, err := ReadActorInfo(dir)
@@ -108,10 +101,6 @@ func (c *Config) readActor() error {
 	return nil
 }
 
-// validateActor checks the flags an actor's launcher runs with: the roles-dir form with no roles,
-// which the daemon's adoption names, no workspace, which the adoption names too, no warm pod's
-// pool, and an https origin for the token route. A launcher that is no actor names none of the
-// actor's flags.
 func (c Config) validateActor() error {
 	if !c.Actor {
 		if c.ActorTokenURL != "" || c.ActorTokenCAFile != "" || c.ActorMetadata != "" {
@@ -134,31 +123,23 @@ func (c Config) validateActor() error {
 	return checkTokenOrigin(c.ActorTokenURL)
 }
 
-// checkTokenOrigin refuses a token route that is not an https origin with no path, query or
-// fragment: the launcher appends ActorTokenPath itself.
 func checkTokenOrigin(origin string) error {
 	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") ||
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawPath != "" || u.Opaque != "" ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(origin, "#") {
-		return fmt.Errorf("launcher: --%s %q is not an https origin: https://<host>[:port], with no path, query or fragment", ActorTokenURLFlag, origin)
+		return fmt.Errorf("launcher: --%s %q is not an https origin: https://<host>[:port], with no path, no trailing slash, no query and no fragment", ActorTokenURLFlag, origin)
 	}
 	return nil
 }
 
-// actorTokenSource gets the actor token for the launcher audience from the token route over HTTPS.
-// It keeps a token until two thirds of its life, from its iat (or the fetch, where it has none) to
-// its exp, have passed, read by the wall clock, so that a clock that stood still while the actor was
-// suspended does not keep a token past its renewal. A reconnect asks for a fresh token (fresh).
 type actorTokenSource struct {
 	url    string
 	caFile string
 	now    func() time.Time
 
-	mu      sync.Mutex
+	turn    chan struct{}
 	token   string
 	renewAt time.Time
-	// fetches counts the fetches that succeeded, so that a fresh token asked for while another
-	// fetch ran takes that fetch's token rather than fetching again.
 	fetches atomic.Uint64
 }
 
@@ -166,15 +147,17 @@ func newActorTokenSource(origin, caFile string, now func() time.Time) (*actorTok
 	if err := checkTokenOrigin(origin); err != nil {
 		return nil, err
 	}
-	return &actorTokenSource{url: strings.TrimSuffix(origin, "/") + ActorTokenPath, caFile: caFile, now: now}, nil
+	return &actorTokenSource{url: origin + ActorTokenPath, caFile: caFile, now: now, turn: make(chan struct{}, 1)}, nil
 }
 
-// get answers the actor token: with fresh, one fetched after the call began; without it, the kept
-// token while it is before its renewal time, and a new one after.
 func (s *actorTokenSource) get(ctx context.Context, fresh bool) (string, error) {
 	seen := s.fetches.Load()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	select {
+	case s.turn <- struct{}{}:
+	case <-ctx.Done():
+		return "", fmt.Errorf("launcher: wait for the actor token: %w", context.Cause(ctx))
+	}
+	defer func() { <-s.turn }()
 	switch {
 	case fresh && s.fetches.Load() != seen && s.token != "":
 		return s.token, nil
@@ -190,14 +173,12 @@ func (s *actorTokenSource) get(ctx context.Context, fresh bool) (string, error) 
 	return token, nil
 }
 
-// fetch GETs the token route and answers the token and the time to renew it. It reads the CA file
-// again each time, so a rotated bundle of the egress gateway takes effect at the next fetch, and it
-// follows no redirect. No error carries the token or the route's answer.
 func (s *actorTokenSource) fetch(ctx context.Context) (string, time.Time, error) {
 	client, err := s.client()
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, actorTokenFetchBound)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url, nil)
@@ -230,7 +211,7 @@ func (s *actorTokenSource) fetch(ctx context.Context) (string, time.Time, error)
 }
 
 func (s *actorTokenSource) client() (*http.Client, error) {
-	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true, DisableKeepAlives: true}
 	if s.caFile != "" {
 		bundle, err := os.ReadFile(s.caFile)
 		if err != nil {
@@ -250,9 +231,6 @@ func (s *actorTokenSource) client() (*http.Client, error) {
 	}, nil
 }
 
-// renewalOf reads a JWT's exp and iat, without checking its signature, which is the daemon's, and
-// answers the time two thirds of its life after its start: iat, or asked where it has none or names
-// a time after asked. A token with no exp, or one that has expired, is refused.
 func renewalOf(token string, asked time.Time) (time.Time, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {

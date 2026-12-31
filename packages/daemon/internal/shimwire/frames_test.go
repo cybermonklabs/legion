@@ -1217,13 +1217,10 @@ func TestHelloAckEncodesKernelKillsOnlyWhenTrue(t *testing.T) {
 	}
 }
 
-// actorHello is the hello of an actor's link, which Validate takes.
 func actorHello() LauncherHello {
 	return LauncherHello{Token: "e30.e30.sig", Sandbox: "acme-7-kq2xv7ab", PodUID: "uid-7", LauncherID: "l7", Actor: true}
 }
 
-// actorAdopt is an issue actor's adoption, which Validate takes: no role carries a launcher token,
-// and no provision file is sent.
 func actorAdopt() LauncherAdopt {
 	return LauncherAdopt{
 		ID: "a7", Issue: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main", Workspace: "/legion/workspace",
@@ -1236,8 +1233,6 @@ func actorAdopt() LauncherAdopt {
 	}
 }
 
-// controllerActorAdopt is a controller actor's adoption, which Validate takes: its one role is the
-// controller, and it names no repository, default branch or provision command.
 func controllerActorAdopt() LauncherAdopt {
 	return LauncherAdopt{
 		ID: "c1", Issue: "ACME", Workspace: "/legion/controller",

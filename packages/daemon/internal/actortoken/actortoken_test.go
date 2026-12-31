@@ -36,6 +36,7 @@ const (
 	launcherAudience = "https://launcher.legion.internal.theorem.dev"
 	gatewayAudience  = "https://model-gateway.internal.theorem.dev"
 	actorUID         = "4f9c3a1e-8d2b-4c77-9e0a-6b5f1d2c3e4a"
+	errorPrefix      = "actor token: "
 )
 
 var start = time.Date(2026, time.December, 31, 12, 0, 0, 0, time.UTC)
@@ -44,7 +45,6 @@ func TestVerify(t *testing.T) {
 	ca := newCA(t, "issuer-ca")
 	es := newES256(t, "es-1")
 	rs := newRS256(t, "rs-1")
-	// stranger has the key ID of a published key, and a private key the issuer never published.
 	stranger := newES256(t, "es-1")
 
 	type fixture struct {
@@ -127,7 +127,6 @@ func TestVerify(t *testing.T) {
 
 	t.Run("key ID of a key for another algorithm", func(t *testing.T) {
 		f := setup(t)
-		// Signed RS256 with the RSA key, under the key ID of the published ES256 key.
 		refused(t, f.verifier, mint(t, rs.withKID(es.kid), actorClaims(f.idp.url(), start)), launcherAudience, ErrSignature)
 	})
 
@@ -150,25 +149,39 @@ func TestVerify(t *testing.T) {
 		refused(t, f.verifier, mint(t, es, claims), launcherAudience, ErrAudience)
 	})
 
-	t.Run("expired", func(t *testing.T) {
+	t.Run("no audience to check", func(t *testing.T) {
+		f := setup(t)
+		actor, err := f.verifier.Verify(t.Context(), mint(t, es, actorClaims(f.idp.url(), start)), "")
+		if err == nil || actor != (Actor{}) {
+			t.Fatalf("Verify with no audience returned %+v and %v; want a refusal", actor, err)
+		}
+		if !strings.HasPrefix(err.Error(), errorPrefix) {
+			t.Fatalf("Verify refused with %q; want it to start with %q", err, errorPrefix)
+		}
+		f.idp.wantNoFetch(t)
+	})
+
+	t.Run("expired 61s ago, beyond the 60s leeway", func(t *testing.T) {
 		f := setup(t)
 		claims := actorClaims(f.idp.url(), start.Add(-2*time.Hour))
-		claims["exp"] = start.Add(-Leeway - time.Second).Unix()
+		claims["exp"] = start.Add(-61 * time.Second).Unix()
 		refused(t, f.verifier, mint(t, es, claims), launcherAudience, ErrExpired)
 	})
 
-	t.Run("expired within the leeway", func(t *testing.T) {
+	t.Run("expired 59s ago, within the 60s leeway", func(t *testing.T) {
 		f := setup(t)
 		claims := actorClaims(f.idp.url(), start.Add(-2*time.Hour))
-		claims["exp"] = start.Add(-Leeway / 2).Unix()
+		claims["exp"] = start.Add(-59 * time.Second).Unix()
 		accepted(t, f.verifier, mint(t, es, claims))
 	})
 
-	t.Run("expires as the clock moves on", func(t *testing.T) {
+	t.Run("expires 60s after exp as the clock moves on", func(t *testing.T) {
 		f := setup(t)
 		raw := mint(t, es, actorClaims(f.idp.url(), start))
 		accepted(t, f.verifier, raw)
-		f.clock.Advance(time.Hour + Leeway)
+		f.clock.Advance(time.Hour + 59*time.Second)
+		accepted(t, f.verifier, raw)
+		f.clock.Advance(2 * time.Second)
 		refused(t, f.verifier, raw, launcherAudience, ErrExpired)
 	})
 
@@ -179,17 +192,17 @@ func TestVerify(t *testing.T) {
 		refused(t, f.verifier, mint(t, es, claims), launcherAudience, ErrClaims)
 	})
 
-	t.Run("not before in the future beyond the leeway", func(t *testing.T) {
+	t.Run("not before 61s ahead, beyond the 60s leeway", func(t *testing.T) {
 		f := setup(t)
 		claims := actorClaims(f.idp.url(), start)
-		claims["nbf"] = start.Add(Leeway + time.Second).Unix()
+		claims["nbf"] = start.Add(61 * time.Second).Unix()
 		refused(t, f.verifier, mint(t, es, claims), launcherAudience, ErrNotYetValid)
 	})
 
-	t.Run("not before in the future within the leeway", func(t *testing.T) {
+	t.Run("not before 59s ahead, within the 60s leeway", func(t *testing.T) {
 		f := setup(t)
 		claims := actorClaims(f.idp.url(), start)
-		claims["nbf"] = start.Add(Leeway / 2).Unix()
+		claims["nbf"] = start.Add(59 * time.Second).Unix()
 		accepted(t, f.verifier, mint(t, es, claims))
 	})
 
@@ -239,24 +252,40 @@ func TestVerify(t *testing.T) {
 		refused(t, f.verifier, mint(t, es, claims), launcherAudience, ErrClaims)
 	})
 
-	t.Run("a key published after the first fetch verifies after a refetch", func(t *testing.T) {
+	t.Run("token bound to a certificate or a key by a cnf claim", func(t *testing.T) {
+		f := setup(t)
+		claims := actorClaims(f.idp.url(), start)
+		accepted(t, f.verifier, mint(t, es, claims))
+		claims["cnf"] = map[string]any{"x5t#S256": "bwcK0esc3ACC3DB2Y5_lESsXE8o9ltc05O89jdN-dg2"}
+		refused(t, f.verifier, mint(t, es, claims), launcherAudience, ErrBound)
+		claims["cnf"] = map[string]any{"jkt": "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"}
+		refused(t, f.verifier, mint(t, es, claims), launcherAudience, ErrBound)
+	})
+
+	t.Run("a key published after the first fetch verifies after a refetch 10s later", func(t *testing.T) {
 		f := setup(t)
 		accepted(t, f.verifier, mint(t, es, actorClaims(f.idp.url(), start)))
 		es2 := newES256(t, "es-2")
 		f.idp.publish(es, rs, es2)
 		rotated := mint(t, es2, actorClaims(f.idp.url(), start))
-		// Inside the refetch spacing the verifier does not fetch again, so the new key ID is unknown.
 		refused(t, f.verifier, rotated, launcherAudience, ErrUnknownKey)
 		if fetches := f.idp.keySets.Load(); fetches != 1 {
 			t.Fatalf("the issuer served its key set %d times inside the refetch spacing; want 1", fetches)
 		}
-		f.clock.Advance(keySetRefetchSpacing)
+		f.clock.Advance(9 * time.Second)
+		refused(t, f.verifier, rotated, launcherAudience, ErrUnknownKey)
+		if fetches := f.idp.keySets.Load(); fetches != 1 {
+			t.Fatalf("the issuer served its key set %d times by 9s after the first fetch; want 1", fetches)
+		}
+		f.clock.Advance(time.Second)
 		accepted(t, f.verifier, rotated)
 		if fetches := f.idp.keySets.Load(); fetches != 2 {
-			t.Fatalf("the issuer served its key set %d times; want 2", fetches)
+			t.Fatalf("the issuer served its key set %d times by 10s after the first fetch; want 2", fetches)
 		}
-		// The first key still verifies from the refetched set.
 		accepted(t, f.verifier, mint(t, es, actorClaims(f.idp.url(), start)))
+		if fetches := f.idp.keySets.Load(); fetches != 2 {
+			t.Fatalf("the first key verified after %d key-set fetches; want 2, from the refetched set", fetches)
+		}
 	})
 
 	t.Run("a flood of unknown key IDs causes a bounded number of fetches", func(t *testing.T) {
@@ -267,7 +296,13 @@ func TestVerify(t *testing.T) {
 			flood[i] = mint(t, stranger.withKID(rand.Text()), actorClaims(f.idp.url(), start))
 		}
 
-		f.clock.Advance(keySetRefetchSpacing)
+		f.clock.Advance(9 * time.Second)
+		refused(t, f.verifier, flood[0], launcherAudience, ErrUnknownKey)
+		if fetches := f.idp.keySets.Load(); fetches != 1 {
+			t.Fatalf("the issuer served its key set %d times by 9s after the first fetch; want 1", fetches)
+		}
+
+		f.clock.Advance(time.Second)
 		before := f.idp.keySets.Load()
 		errs := make([]error, len(flood))
 		var wg sync.WaitGroup
@@ -289,7 +324,6 @@ func TestVerify(t *testing.T) {
 			f.clock.Advance(time.Second)
 			refused(t, f.verifier, raw, launcherAudience, ErrUnknownKey)
 		}
-		// At most one fetch in ten seconds: a fixed bound, so a shorter spacing fails here.
 		const bound = 5
 		sequential := f.idp.keySets.Load() - before
 		if sequential > bound || sequential < 1 {
@@ -298,18 +332,34 @@ func TestVerify(t *testing.T) {
 		t.Logf("key-set fetches: 1 for 50 concurrent unknown key IDs, %d for 50 sequential ones over 50s (bound %d)", sequential, bound)
 	})
 
-	t.Run("a key the issuer removes stops verifying once the cached set is too old", func(t *testing.T) {
+	t.Run("a key the issuer removes stops verifying once the cached set is five minutes old", func(t *testing.T) {
 		f := setup(t)
 		raw := mint(t, es, actorClaims(f.idp.url(), start))
 		accepted(t, f.verifier, raw)
 		f.idp.publish(rs)
-		f.clock.Advance(keySetMaxAge - time.Second)
+		f.clock.Advance(4*time.Minute + 59*time.Second)
 		accepted(t, f.verifier, raw)
 		f.clock.Advance(time.Second)
 		refused(t, f.verifier, raw, launcherAudience, ErrUnknownKey)
 		if fetches := f.idp.keySets.Load(); fetches != 2 {
 			t.Fatalf("the issuer served its key set %d times; want 2", fetches)
 		}
+	})
+
+	t.Run("an outage refuses every token once the cached set is five minutes old, until a fetch succeeds", func(t *testing.T) {
+		f := setup(t)
+		raw := mint(t, es, actorClaims(f.idp.url(), start))
+		accepted(t, f.verifier, raw)
+		f.idp.setDiscoveryStatus(http.StatusServiceUnavailable)
+		f.clock.Advance(4*time.Minute + 59*time.Second)
+		accepted(t, f.verifier, raw)
+		f.clock.Advance(time.Second)
+		refused(t, f.verifier, raw, launcherAudience, ErrKeySet)
+		f.clock.Advance(10 * time.Second)
+		refused(t, f.verifier, raw, launcherAudience, ErrKeySet)
+		f.idp.setDiscoveryStatus(0)
+		f.clock.Advance(10 * time.Second)
+		accepted(t, f.verifier, raw)
 	})
 
 	t.Run("a failed fetch is reported and not retried inside the spacing", func(t *testing.T) {
@@ -322,8 +372,16 @@ func TestVerify(t *testing.T) {
 		if fetches := f.idp.discoveries.Load(); fetches != 1 {
 			t.Fatalf("the issuer served its discovery document %d times inside the spacing; want 1", fetches)
 		}
-		f.clock.Advance(keySetRefetchSpacing)
+		f.clock.Advance(9 * time.Second)
+		refused(t, f.verifier, raw, launcherAudience, ErrKeySet)
+		if fetches := f.idp.discoveries.Load(); fetches != 1 {
+			t.Fatalf("the issuer served its discovery document %d times by 9s after the failed fetch; want 1", fetches)
+		}
+		f.clock.Advance(time.Second)
 		accepted(t, f.verifier, raw)
+		if fetches := f.idp.discoveries.Load(); fetches != 2 {
+			t.Fatalf("the issuer served its discovery document %d times by 10s after the failed fetch; want 2", fetches)
+		}
 	})
 
 	t.Run("without a CA file the system roots refuse the private CA", func(t *testing.T) {
@@ -355,10 +413,62 @@ func TestVerify(t *testing.T) {
 		}
 	})
 
+	t.Run("the CA file is read again before each fetch", func(t *testing.T) {
+		f := setup(t)
+		other := newCA(t, "other-ca")
+		caFile := filepath.Join(t.TempDir(), "rotated-ca.pem")
+		copyFile(t, ca.file, caFile)
+		v := mustNew(t, []Issuer{{URL: f.idp.url(), CAFile: caFile}}, WithClock(f.clock))
+		raw := mint(t, es, actorClaims(f.idp.url(), start))
+		accepted(t, v, raw)
+		copyFile(t, other.file, caFile)
+		f.clock.Advance(5*time.Minute + time.Second)
+		err := refused(t, v, raw, launcherAudience, ErrKeySet)
+		var unknownAuthority x509.UnknownAuthorityError
+		if !errors.As(err, &unknownAuthority) {
+			t.Fatalf("Verify refused with %q after the CA file was replaced; want an unknown-authority error", err)
+		}
+		copyFile(t, ca.file, caFile)
+		f.clock.Advance(10 * time.Second)
+		accepted(t, v, raw)
+		if fetches := f.idp.discoveries.Load(); fetches != 2 {
+			t.Fatalf("the issuer served its discovery document %d times; want 2, since the fetch under the other CA fails in the TLS handshake", fetches)
+		}
+	})
+
 	t.Run("a given client with the CA file", func(t *testing.T) {
 		f := setup(t)
 		v := mustNew(t, []Issuer{{URL: f.idp.url(), CAFile: ca.file}}, WithClock(f.clock), WithHTTPClient(&http.Client{Timeout: 5 * time.Second}))
 		accepted(t, v, mint(t, es, actorClaims(f.idp.url(), start)))
+	})
+
+	t.Run("a redirect from the discovery path is not followed", func(t *testing.T) {
+		f := setup(t)
+		target := newIssuerServer(t, ca, es, rs)
+		target.setDiscoveryIssuer(f.idp.url())
+		f.idp.setDiscoveryRedirect(target.url() + "/.well-known/openid-configuration")
+		refused(t, f.verifier, mint(t, es, actorClaims(f.idp.url(), start)), launcherAudience, ErrKeySet)
+		if fetches := f.idp.discoveries.Load(); fetches != 1 {
+			t.Fatalf("the issuer answered %d discovery requests; want 1", fetches)
+		}
+		target.wantNoFetch(t)
+
+		follower := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca.pool}}}
+		defer follower.CloseIdleConnections()
+		response, err := follower.Get(f.idp.url() + "/.well-known/openid-configuration")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var document struct {
+			Issuer string `json:"issuer"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&document); err != nil {
+			t.Fatal(err)
+		}
+		if served := target.discoveries.Load(); document.Issuer != f.idp.url() || served != 1 {
+			t.Fatalf("a client that follows redirects read issuer %q after %d requests to the target; want %q after 1", document.Issuer, served, f.idp.url())
+		}
 	})
 }
 
@@ -408,6 +518,9 @@ func TestNewRefusesBadConfiguration(t *testing.T) {
 			if !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("New refused with %q; want it to say %q", err, c.want)
 			}
+			if !strings.HasPrefix(err.Error(), errorPrefix) {
+				t.Fatalf("New refused with %q; want it to start with %q", err, errorPrefix)
+			}
 		})
 	}
 
@@ -434,8 +547,6 @@ func accepted(t *testing.T, v *Verifier, raw string) Actor {
 	return actor
 }
 
-// refused checks that Verify refuses raw for want, returns no actor, and repeats no part of the
-// token in its error.
 func refused(t *testing.T, v *Verifier, raw, audience string, want error) error {
 	t.Helper()
 	actor, err := v.Verify(t.Context(), raw, audience)
@@ -448,6 +559,9 @@ func refused(t *testing.T, v *Verifier, raw, audience string, want error) error 
 	if actor != (Actor{}) {
 		t.Fatalf("Verify returned %+v with its refusal", actor)
 	}
+	if !strings.HasPrefix(err.Error(), errorPrefix) {
+		t.Fatalf("Verify refused with %q; want it to start with %q", err, errorPrefix)
+	}
 	if piece := tokenPiece(err.Error(), raw); piece != "" {
 		t.Fatalf("the refusal %q repeats the token bytes %q", err, piece)
 	}
@@ -455,7 +569,6 @@ func refused(t *testing.T, v *Verifier, raw, audience string, want error) error 
 	return err
 }
 
-// tokenPiece returns a run of 12 bytes of raw that message holds, or "" when it holds none.
 func tokenPiece(message, raw string) string {
 	const run = 12
 	for i := 0; i+run <= len(raw); i++ {
@@ -596,7 +709,17 @@ func newCA(t *testing.T, name string) *testCA {
 	return &testCA{cert: cert, key: key, pool: pool, file: file}
 }
 
-// serverCertificate is a leaf for 127.0.0.1 that the CA signs.
+func copyFile(t *testing.T, from, to string) {
+	t.Helper()
+	content, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(to, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (ca *testCA) serverCertificate(t *testing.T) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -619,15 +742,14 @@ func (ca *testCA) serverCertificate(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-// issuerServer serves an issuer's discovery document and key set over TLS, at the paths Agent
-// Substrate's issuer uses, and counts the requests for each.
 type issuerServer struct {
 	server *httptest.Server
 
-	mu              sync.Mutex
-	keys            []jose.JSONWebKey
-	discoveryIssuer string
-	discoveryStatus int
+	mu                sync.Mutex
+	keys              []jose.JSONWebKey
+	discoveryIssuer   string
+	discoveryStatus   int
+	discoveryRedirect string
 
 	discoveries atomic.Int32
 	keySets     atomic.Int32
@@ -641,7 +763,6 @@ func newIssuerServer(t *testing.T, ca *testCA, keys ...signingKey) *issuerServer
 	mux.HandleFunc("GET /openid/v1/jwks", s.serveKeySet)
 	s.server = httptest.NewUnstartedServer(mux)
 	s.server.TLS = &tls.Config{Certificates: []tls.Certificate{ca.serverCertificate(t)}}
-	// The subtests that withhold the CA make the server log refused handshakes; they are expected.
 	s.server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	s.server.StartTLS()
 	t.Cleanup(s.server.Close)
@@ -672,6 +793,12 @@ func (s *issuerServer) setDiscoveryStatus(status int) {
 	s.discoveryStatus = status
 }
 
+func (s *issuerServer) setDiscoveryRedirect(target string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.discoveryRedirect = target
+}
+
 func (s *issuerServer) wantNoFetch(t *testing.T) {
 	t.Helper()
 	if discoveries, keySets := s.discoveries.Load(), s.keySets.Load(); discoveries != 0 || keySets != 0 {
@@ -679,11 +806,15 @@ func (s *issuerServer) wantNoFetch(t *testing.T) {
 	}
 }
 
-func (s *issuerServer) serveDiscovery(w http.ResponseWriter, _ *http.Request) {
+func (s *issuerServer) serveDiscovery(w http.ResponseWriter, r *http.Request) {
 	s.discoveries.Add(1)
 	s.mu.Lock()
-	issuer, status := s.discoveryIssuer, s.discoveryStatus
+	issuer, status, redirect := s.discoveryIssuer, s.discoveryStatus, s.discoveryRedirect
 	s.mu.Unlock()
+	if redirect != "" {
+		http.Redirect(w, r, redirect, http.StatusFound)
+		return
+	}
 	if status != 0 {
 		http.Error(w, http.StatusText(status), status)
 		return

@@ -1,20 +1,30 @@
 // Package actortoken verifies actor tokens: JSON Web Tokens that an OpenID Connect issuer signs to
 // name the actor that presents them. The verifier is generic OIDC with the claim layout of Agent
 // Substrate's actor tokens. It trusts only the issuers it is configured with, reads each issuer's
-// discovery document and key set over TLS, and accepts a token only when its signature, audience,
-// validity times and subject hold.
+// discovery document and key set over TLS without following a redirect, and accepts a token only
+// when its signature, audience, validity times and subject hold.
+//
+// Only ES256 and RS256 signatures are accepted. The issuer's discovery document never widens that
+// list: the verifier does not read its id_token_signing_alg_values_supported.
 //
 // The subject must be actor/<atespace>/<actorName>, and the actor.ate.dev claim must name the same
 // atespace and actor with a nonempty actorUID. The same issuer signs worker-for-actor tokens, which
 // a component acting for an actor holds; the verifier refuses them, since they do not name the actor
-// itself.
+// itself. It also refuses a token with a cnf claim (RFC 7800), which binds the token to a key or a
+// certificate: the verifier checks bearer tokens and has no key or certificate to compare.
 //
 // A key set is cached for at most five minutes, so a key the issuer removes stops verifying within
 // that time. A token whose key ID the cached set lacks causes a refetch, at most one per issuer in
-// ten seconds, so tokens with invented key IDs cannot make the verifier fetch on every call.
+// ten seconds, so tokens with invented key IDs cannot make the verifier fetch on every call. Of a
+// fetched key set the verifier keeps the public signing keys it can parse and ignores the rest, as
+// RFC 7517 section 5 asks.
 //
-// Errors say which check failed. They never hold the token, its signature or a value read from the
-// token before its signature verifies.
+// The verifier fails closed. When an issuer's key set cannot be fetched for five minutes after the
+// last fetch that succeeded, the cached set expires, and every token from that issuer is refused
+// until a fetch succeeds.
+//
+// Errors say which check failed, and each starts with "actor token:". They never hold the token, its
+// signature or a value read from the token before its signature verifies.
 package actortoken
 
 import (
@@ -39,11 +49,11 @@ const Leeway = 60 * time.Second
 const (
 	actorClaim          = "actor.ate.dev"
 	workerClaim         = "worker-for-actor.ate.dev"
+	confirmationClaim   = "cnf"
 	actorSubjectPrefix  = "actor/"
 	workerSubjectPrefix = "worker-for-actor/"
 )
 
-// The signing algorithms that Agent Substrate's issuer uses. No other algorithm is accepted.
 var signatureAlgorithms = []jose.SignatureAlgorithm{jose.ES256, jose.RS256}
 
 // Each refusal wraps one of these errors, so a caller can tell the reasons apart with errors.Is.
@@ -53,7 +63,7 @@ var (
 	ErrAlgorithm       = errors.New("actor token: signing algorithm is not ES256 or RS256")
 	ErrIssuer          = errors.New("actor token: issuer is not a configured actor-token issuer")
 	ErrKeySet          = errors.New("actor token: the issuer's key set is unavailable")
-	ErrDiscoveryIssuer = errors.New("the discovery document names another issuer")
+	ErrDiscoveryIssuer = errors.New("actor token: the discovery document names another issuer")
 	ErrUnknownKey      = errors.New("actor token: the issuer's key set has no key with the token's key ID")
 	ErrSignature       = errors.New("actor token: signature does not verify")
 	ErrClaims          = errors.New("actor token: claims are missing or malformed")
@@ -61,24 +71,27 @@ var (
 	ErrExpired         = errors.New("actor token: expired")
 	ErrNotYetValid     = errors.New("actor token: not valid yet")
 	ErrWorkerToken     = errors.New("actor token: a worker-for-actor token, not an actor's own")
+	ErrBound           = errors.New("actor token: bound to a key or certificate by a cnf claim, which a bearer check cannot confirm")
 	ErrSubject         = errors.New("actor token: subject does not name the actor in the actor.ate.dev claim")
 )
 
 // Issuer is one actor-token issuer the verifier trusts.
+//
+// URL is the issuer's https origin as it appears in the iss claim: a host and optional port, with no
+// path, query or fragment.
+//
+// CAFile names a PEM bundle that holds the only roots trusted for this issuer's discovery and
+// key-set fetches. The verifier reads it again before each fetch, so a rotated bundle takes effect
+// without a restart. When CAFile is empty, the HTTP client's own roots apply: the system roots,
+// unless WithHTTPClient gives a client with others.
 type Issuer struct {
-	// URL is the issuer's https origin as it appears in the iss claim: a host and optional port,
-	// with no path, query or fragment.
-	URL string
-	// CAFile names a PEM bundle that holds the only roots trusted for this issuer's discovery and
-	// key-set fetches. It is read again before each fetch, so a rotated bundle takes effect without
-	// a restart. When it is empty, the HTTP client's own roots apply: the system roots, unless
-	// WithHTTPClient gives a client with others.
+	URL    string
 	CAFile string
 }
 
-// Actor is the actor a verified token names.
+// Actor is the actor a verified token names. Issuer is the configured issuer URL that signed the
+// token; Atespace, Name and UID are the atespace, actorName and actorUID of its actor.ate.dev claim.
 type Actor struct {
-	// Issuer is the configured issuer URL that signed the token.
 	Issuer   string
 	Atespace string
 	Name     string
@@ -127,7 +140,7 @@ func New(issuers []Issuer, options ...Option) (*Verifier, error) {
 		s.clock = clock.Real()
 	}
 	if len(issuers) == 0 {
-		return nil, errors.New("actortoken: no issuer is configured")
+		return nil, errors.New("actor token: no issuer is configured")
 	}
 	v := &Verifier{clock: s.clock, issuers: make(map[string]*issuerKeys, len(issuers))}
 	for _, issuer := range issuers {
@@ -135,11 +148,11 @@ func New(issuers []Issuer, options ...Option) (*Verifier, error) {
 			return nil, err
 		}
 		if _, twice := v.issuers[issuer.URL]; twice {
-			return nil, fmt.Errorf("actortoken: issuer %s is configured twice", issuer.URL)
+			return nil, fmt.Errorf("actor token: issuer %s is configured twice", issuer.URL)
 		}
 		keys, err := newIssuerKeys(issuer, s.client, s.clock)
 		if err != nil {
-			return nil, fmt.Errorf("actortoken: issuer %s: %w", issuer.URL, err)
+			return nil, fmt.Errorf("actor token: issuer %s: %w", issuer.URL, err)
 		}
 		v.issuers[issuer.URL] = keys
 	}
@@ -149,23 +162,23 @@ func New(issuers []Issuer, options ...Option) (*Verifier, error) {
 func checkIssuerURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("actortoken: issuer URL %q does not parse: %w", raw, err)
+		return fmt.Errorf("actor token: issuer URL %q does not parse: %w", raw, err)
 	}
 	switch {
 	case u.Scheme != "https":
-		return fmt.Errorf("actortoken: issuer URL %q is not https", raw)
+		return fmt.Errorf("actor token: issuer URL %q is not https", raw)
 	case u.Host == "" || u.Hostname() == "":
-		return fmt.Errorf("actortoken: issuer URL %q has no host", raw)
+		return fmt.Errorf("actor token: issuer URL %q has no host", raw)
 	case u.User != nil:
-		return fmt.Errorf("actortoken: issuer URL %q has user information", raw)
+		return fmt.Errorf("actor token: issuer URL %q has user information", raw)
 	case u.Path != "" || u.RawPath != "" || u.Opaque != "":
-		return fmt.Errorf("actortoken: issuer URL %q has a path", raw)
+		return fmt.Errorf("actor token: issuer URL %q has a path", raw)
 	case u.RawQuery != "" || u.ForceQuery:
-		return fmt.Errorf("actortoken: issuer URL %q has a query", raw)
+		return fmt.Errorf("actor token: issuer URL %q has a query", raw)
 	case u.Fragment != "" || strings.Contains(raw, "#"):
-		return fmt.Errorf("actortoken: issuer URL %q has a fragment", raw)
+		return fmt.Errorf("actor token: issuer URL %q has a fragment", raw)
 	case u.String() != raw:
-		return fmt.Errorf("actortoken: issuer URL %q is not in canonical form %q", raw, u.String())
+		return fmt.Errorf("actor token: issuer URL %q is not in canonical form %q", raw, u.String())
 	}
 	return nil
 }
@@ -174,13 +187,17 @@ func checkIssuerURL(raw string) error {
 // when the token's issuer is configured, the issuer's discovery document names the same issuer, the
 // signature verifies with the issuer's key for the token's key ID, the audience includes audience,
 // the expiry and not-before times hold within Leeway, and the subject is the actor/<atespace>/<name>
-// of a complete actor.ate.dev claim. It refuses worker-for-actor tokens.
+// of a complete actor.ate.dev claim. It refuses worker-for-actor tokens and tokens with a cnf claim.
+//
+// When ctx ends while Verify waits for a key-set fetch, Verify returns, and the fetch goes on: its
+// result serves the next verification, and the caller's cancellation never counts as a failure of
+// the issuer.
 func (v *Verifier) Verify(ctx context.Context, raw, audience string) (Actor, error) {
 	if raw == "" {
 		return Actor{}, ErrEmpty
 	}
 	if audience == "" {
-		return Actor{}, errors.New("actortoken: Verify needs an audience to check")
+		return Actor{}, errors.New("actor token: Verify needs an audience to check")
 	}
 	alg, ok := headerAlgorithm(raw)
 	if !ok {
@@ -254,6 +271,9 @@ func (v *Verifier) check(payload []byte, issuer, audience string) (Actor, error)
 	if _, worker := fields[workerClaim]; worker {
 		return Actor{}, fmt.Errorf("%w: the token has a %s claim", ErrWorkerToken, workerClaim)
 	}
+	if _, bound := fields[confirmationClaim]; bound {
+		return Actor{}, fmt.Errorf("%w: Verify has no key or certificate to compare with it", ErrBound)
+	}
 	actor, err := actorOf(fields, issuer)
 	if err != nil {
 		return Actor{}, err
@@ -292,8 +312,6 @@ func actorOf(fields map[string]jjson.RawMessage, issuer string) (Actor, error) {
 	return Actor{Issuer: issuer, Atespace: claim.Atespace, Name: claim.ActorName, UID: claim.ActorUID}, nil
 }
 
-// headerAlgorithm reads the alg of a compact JWS's protected header without parsing the rest, so a
-// refusal can say which algorithm it refused.
 func headerAlgorithm(raw string) (string, bool) {
 	encoded, _, ok := strings.Cut(raw, ".")
 	if !ok {
@@ -318,8 +336,6 @@ var knownAlgorithms = map[string]bool{
 	"ES256": true, "ES384": true, "ES512": true, "ES256K": true, "EdDSA": true, "Ed25519": true,
 }
 
-// algorithmName names a registered JOSE algorithm and nothing else, so an error never repeats an
-// arbitrary string from a token.
 func algorithmName(alg string) string {
 	if knownAlgorithms[alg] {
 		return alg

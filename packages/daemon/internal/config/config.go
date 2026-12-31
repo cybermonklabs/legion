@@ -39,14 +39,6 @@ type Runtime struct {
 	Actors     *Actors
 }
 
-// RunsLaunchers is whether the runtime runs every role under `legion launcher`, which dials the
-// daemon's worker stream: kubernetes, where the launcher is PID 1 of a pod's roles container, and
-// actors, where it is PID 1 of an Agent Substrate actor. Tmux runs each role in a pane that dials
-// the daemon's own socket.
-func (r Runtime) RunsLaunchers() bool {
-	return r.Name == "kubernetes" || r.Name == RuntimeActors
-}
-
 type ControllerLaunch string
 
 const (
@@ -1161,11 +1153,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err
 		}
-		if cfg.WorkerStopTimeout < shim.MinStopGrace {
-			return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is kubernetes: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
-				int(shim.MinStopGrace/time.Second), shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
-				shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
-		}
+	}
+	if (cfg.Runtime.Name == "kubernetes" || cfg.Runtime.Name == RuntimeActors) && cfg.WorkerStopTimeout < shim.MinStopGrace {
+		return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is %s: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
+			int(shim.MinStopGrace/time.Second), cfg.Runtime.Name, shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
+			shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
 	}
 	return cfg, nil
 }

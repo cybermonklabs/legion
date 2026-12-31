@@ -130,28 +130,29 @@ type AgentSecretsTokenResult struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// LauncherHello opens a launcher's connection to the daemon. With Actor, it opens the actor link of
+// `legion launcher --actor`, PID 1 of an Agent Substrate actor: it names no role, Sandbox is the
+// actor's name, PodUID the actor's UID, and Token the actor token for the launcher audience. The
+// daemon answers it with launcher_adopt, which names the roles the actor runs; each of those roles
+// then says hello on a connection of its own with an actor token in place of a launcher token of
+// its own.
 type LauncherHello struct {
-	Token              string `json:"token"`
-	Sandbox            string `json:"sandbox"`
-	Role               string `json:"role"`
-	PodUID             string `json:"podUid"`
-	LauncherID         string `json:"launcherId"`
-	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
-	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	TaskWorktrees      bool   `json:"taskWorktrees,omitempty"`
-	CredentialWait     bool   `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool   `json:"pool,omitempty"`
-	NestedFiles        bool   `json:"nestedFiles,omitempty"`
-	// Actor says that this hello opens the actor link of `legion launcher --actor`, PID 1 of an
-	// Agent Substrate actor: it names no role, Sandbox is the actor's name, PodUID the actor's UID,
-	// and Token the actor token for the launcher audience. The daemon answers it with
-	// launcher_adopt, which names the roles the actor runs; each of those roles then says hello on
-	// a connection of its own with the same actor token in place of a launcher token of its own.
-	Actor         bool     `json:"actor,omitempty"`
-	AgentPrograms []string `json:"agentPrograms,omitempty"`
+	Token              string   `json:"token"`
+	Sandbox            string   `json:"sandbox"`
+	Role               string   `json:"role"`
+	PodUID             string   `json:"podUid"`
+	LauncherID         string   `json:"launcherId"`
+	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
+	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
+	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
+	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
+	TaskWorktrees      bool     `json:"taskWorktrees,omitempty"`
+	CredentialWait     bool     `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
+	Pool               bool     `json:"pool,omitempty"`
+	NestedFiles        bool     `json:"nestedFiles,omitempty"`
+	Actor              bool     `json:"actor,omitempty"`
+	AgentPrograms      []string `json:"agentPrograms,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`
@@ -218,6 +219,10 @@ type LauncherRefreshGitHubResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+// LauncherHelloAck answers LauncherHello. With ActorFrames, the daemon takes launcher_drain on an
+// actor link and may send launcher_saved_list there, which the launcher answers with
+// launcher_saved_list_result. A launcher sends no launcher_drain without it, because an unknown
+// frame ends the connection.
 type LauncherHelloAck struct {
 	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
@@ -229,14 +234,15 @@ type LauncherHelloAck struct {
 	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
 	// keeps each one and the runner goes on with the ends of its turns.
 	DeclaredWaits bool `json:"declaredWaits,omitempty"`
-	// ActorFrames says that this daemon takes launcher_saved_list_result and launcher_drain on an
-	// actor link. A launcher sends neither without it, because an unknown frame ends the connection.
-	ActorFrames bool `json:"actorFrames,omitempty"`
+	ActorFrames   bool `json:"actorFrames,omitempty"`
 }
 
 // LauncherSavedList asks an actor's launcher, on its actor link, for the saved reports of its roles
-// that have no final answer: the requests each role's agent run saved under its state directory,
-// whose answer file does not exist. The launcher answers launcher_saved_list_result of the same ID.
+// that have no final answer: in each role's directory of its roles directory, each
+// `state/agent/saved/<key>.json` (the role's XDG_STATE_HOME) that is a saved report and has no
+// `<key>.answer.json` beside it. The launcher answers launcher_saved_list_result of the same ID on
+// that connection, at any time after its hello, before an adoption too. A warm pod's launcher takes
+// no launcher_saved_list: it ends the connection.
 type LauncherSavedList struct {
 	ID string `json:"id"`
 }
@@ -255,8 +261,10 @@ type LauncherSavedHold struct {
 const MaxSavedListEntries = 512
 
 // LauncherSavedListResult answers LauncherSavedList of the same ID. Holds are the saved reports
-// with no final answer; Unread names each request file the launcher could not read or decode, which
-// counts as a hold, since it may be one; Error says why the list may be incomplete.
+// with no final answer, by slot and key. Unread names, as a path under the roles directory, each
+// request file the launcher could not read or decode, or that is no regular file, which counts as a
+// hold, since it may be one. Error says why the list is incomplete: a directory the launcher could
+// not read, or the entries past MaxSavedListEntries, which it counts.
 type LauncherSavedListResult struct {
 	ID     string              `json:"id"`
 	Holds  []LauncherSavedHold `json:"holds,omitempty"`
@@ -271,7 +279,9 @@ const LauncherDrainSIGTERM = "sigterm"
 // LauncherDrain is an actor's launcher telling its owner, on the actor link, that the actor is about
 // to lose its worker, so that the owner can save the actor before it goes. The launcher keeps every
 // role running. Reason is one lowercase word, such as LauncherDrainSIGTERM. ActiveTurns counts the
-// roles whose agent child ran when the drain was sent.
+// roles whose agent run, which the launcher runs for an agent program such as claude-code, had a
+// turn running when the drain was sent. A role whose program the launcher does not run as an agent
+// run is not counted, since the launcher cannot see its turns.
 type LauncherDrain struct {
 	Reason      string `json:"reason"`
 	ActiveTurns int    `json:"activeTurns"`
@@ -1004,8 +1014,6 @@ func (f LauncherSavedListResult) Validate() error {
 	return nil
 }
 
-// launcherDrainReasonShape is one lowercase word. A daemon takes a reason it does not know, so a
-// newer launcher's reason does not end an older daemon's actor link.
 var launcherDrainReasonShape = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 func (f LauncherDrain) Validate() error {
@@ -1374,7 +1382,6 @@ func (f LauncherAdopt) Validate() error {
 	return nil
 }
 
-// controllerOnly is whether the adoption's one role is the controller.
 func (f LauncherAdopt) controllerOnly() bool {
 	_, controller := f.Roles[string(claim.RoleController)]
 	return len(f.Roles) == 1 && controller

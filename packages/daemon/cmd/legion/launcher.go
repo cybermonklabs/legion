@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,9 +26,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
+var actorTerms = catchActorTerms(os.Args[1:])
+
+func catchActorTerms(args []string) <-chan os.Signal {
+	if !actorLauncher(args) {
+		return nil
+	}
+	terms := make(chan os.Signal, 1)
+	signal.Notify(terms, syscall.SIGTERM)
+	return terms
+}
+
+var beforeLauncherRun = func() {}
+
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newLauncherCommandRunning(stdout, stderr, func(ctx context.Context, cfg launcher.Config) error {
 		defer podLogs(stderr)()
+		beforeLauncherRun()
 		running, stop := signal.NotifyContext(ctx, syscall.SIGHUP, syscall.SIGQUIT)
 		defer stop()
 		err := launcher.Run(running, cfg)
@@ -103,6 +118,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 			}
 			cfg.Sandbox, cfg.PodUID = "", ""
 			cfg.Actor, cfg.ActorMetadata, cfg.ActorTokenURL, cfg.ActorTokenCAFile = true, *actorMetadata, *actorTokenURL, *actorTokenCAFile
+			cfg.Terms = actorTerms
 		} else {
 			for _, name := range []string{launcher.ActorMetadataFlag, launcher.ActorTokenURLFlag, launcher.ActorTokenCAFileFlag} {
 				if flags.Changed(name) {
@@ -166,10 +182,6 @@ func paneDispatch() (*dispatch.HTTPClient, error) {
 	return dispatch.New(os.Getenv("DISPATCH_URL"), api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), nil
 }
 
-// stopSignals are the signals that end a command: SIGINT and SIGTERM, but for an actor's launcher
-// (`legion launcher --actor`) SIGINT alone. Agent Substrate sends PID 1 of an actor SIGTERM when it
-// drains the actor's worker, which the launcher catches itself and reports to the daemon while its
-// roles keep running (launcher.Config.Actor).
 func stopSignals(args []string) []os.Signal {
 	if actorLauncher(args) {
 		return []os.Signal{os.Interrupt}
@@ -177,21 +189,27 @@ func stopSignals(args []string) []os.Signal {
 	return []os.Signal{os.Interrupt, syscall.SIGTERM}
 }
 
-// actorLauncher is whether args, the command line after the program's name, run `legion launcher
-// --actor`: the launcher itself, not one of its subcommands, with --actor before any `--`.
 func actorLauncher(args []string) bool {
-	if len(args) < 2 || args[0] != "launcher" {
+	if len(args) < 2 || args[0] != "launcher" || !strings.HasPrefix(args[1], "-") {
 		return false
 	}
+	actor := false
 	for _, arg := range args[1:] {
-		switch arg {
-		case "--":
-			return false
-		case "--" + launcher.ActorFlag, "--" + launcher.ActorFlag + "=true":
-			return true
+		if arg == "--" {
+			break
 		}
+		name, value, valued := strings.Cut(arg, "=")
+		if name != "--"+launcher.ActorFlag {
+			continue
+		}
+		if !valued {
+			actor = true
+			continue
+		}
+		parsed, err := strconv.ParseBool(value)
+		actor = err == nil && parsed
 	}
-	return false
+	return actor
 }
 
 const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] --status-fd <n> -- <shim argv…>"

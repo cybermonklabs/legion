@@ -78,19 +78,14 @@ type poolLink struct {
 	// (markReady), after which issue and workspace never change.
 	ready chan struct{}
 
-	// actor makes this the actor link of an Agent Substrate actor's launcher (Config.Actor): it says
-	// hello with the actor token from tokens, which it keeps in token, takes only an actor's
-	// adoption, and runs the roles the first one names (roles). connects counts the hellos it got a
-	// token for, so that each reconnect asks for a fresh one.
 	actor    bool
 	tokens   func(ctx context.Context, fresh bool) (string, error)
 	connects int
 	roles    []string
 
-	// linkMu guards the actor link's open connection: its writer, whether its daemon takes the
-	// actor's frames (LauncherHelloAck.ActorFrames), and the drain kept until one that does opens.
 	linkMu      sync.Mutex
 	writer      *shimwire.Writer
+	conn        io.Closer
 	actorFrames bool
 	drain       *shimwire.LauncherDrain
 }
@@ -112,8 +107,6 @@ func newPoolLink(cfg Config, guard *pidGuard) (*poolLink, error) {
 	}, nil
 }
 
-// newActorLink is the actor link of an actor's launcher, which holds no token of its own: it says
-// hello with the actor token that cfg's token source answers (Config.readActor).
 func newActorLink(cfg Config, guard *pidGuard) *poolLink {
 	return &poolLink{
 		cfg: cfg, actor: true, tokens: cfg.actorTokens.get, launcherID: randomID(), guard: guard,
@@ -121,7 +114,6 @@ func newActorLink(cfg Config, guard *pidGuard) *poolLink {
 	}
 }
 
-// kind names the link in the launcher's log lines.
 func (p *poolLink) kind() string {
 	if p.actor {
 		return "actor"
@@ -143,7 +135,6 @@ func (p *poolLink) adopted() string {
 	return p.workspace
 }
 
-// adoptedRoles are the roles an actor's first adoption named, once ready is closed.
 func (p *poolLink) adoptedRoles() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -190,8 +181,6 @@ func (p *poolLink) run(ctx context.Context, address string, dial transport.Dial)
 
 func (p *poolLink) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
 	if p.tokens != nil {
-		// The first hello takes the token the source keeps; each reconnect asks for a fresh one, so a
-		// token the daemon refused, or one kept across a suspension of the actor, is not said again.
 		token, err := p.tokens(ctx, p.connects > 0)
 		if err != nil {
 			return false, err
@@ -226,13 +215,21 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 	}
 	p.logf("launcher: connected to the daemon at %s as the %s launcher %s (sandbox %s, pod %s)", address, p.kind(), p.launcherID, p.cfg.Sandbox, p.cfg.PodUID)
 	if p.actor {
-		p.attach(writer, ack.ActorFrames)
+		p.attach(writer, conn, ack.ActorFrames)
 		defer p.detach(writer)
 	}
 	for {
 		frame, err := readFrame(reader)
 		if err != nil {
 			return true, fmt.Errorf("read command: %w", err)
+		}
+		if list, ok := frame.(shimwire.LauncherSavedList); ok && p.actor {
+			result := savedListResult(list.ID, p.cfg.RolesDir)
+			p.logf("launcher: launcher_saved_list %s: %d holds, %d unread files", list.ID, len(result.Holds), len(result.Unread))
+			if err := writer.WriteFrame(result); err != nil {
+				return true, fmt.Errorf("answer launcher_saved_list: %w", err)
+			}
+			continue
 		}
 		adopt, ok := frame.(shimwire.LauncherAdopt)
 		if !ok {
@@ -256,14 +253,11 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 }
 
 // adopt handles one adoption. It refuses, writing nothing, a frame Validate refuses, one of
-// another issue or workspace than the pod's first adoption named, one whose roles are not exactly
-// the roles this launcher serves, and an actor's adoption on a warm pod's link or a warm pod's on
-// an actor's; otherwise it writes every file the frame carries (writeAdoption) and, until one has
-// succeeded, runs the workspace provision (provision). A provision that failed leaves the pod
-// adopted for the issue, so the daemon's next adoption of it runs the provision again; until one
-// succeeds no role starts. An actor's launcher serves the roles its first adoption names, and makes
-// their directories then (prepareRoleFiles); an actor's adoption with no provision command, a
-// controller actor's with no repository, provisions nothing.
+// another issue or workspace than the pod's first adoption named, and one whose roles are not
+// exactly the roles this launcher serves; otherwise it writes every file the frame carries
+// (writeAdoption) and, until one has succeeded, runs the workspace provision (provision). A
+// provision that failed leaves the pod adopted for the issue, so the daemon's next adoption of it
+// runs the provision again; until one succeeds no role starts.
 func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire.LauncherAdoptResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -342,9 +336,7 @@ func (p *poolLink) markReady() {
 // writeAdoption writes the files an adoption carries where an issue pod's Secret volumes would
 // project them: the store-token directory's first, which the vws sidecar reads, then each role's
 // launcher token and gh files under its directory of the roles directory. Every file is replaced
-// whole (writeAdopted), so a reader sees the last adoption's file or the one before it. An actor
-// mounts no store-token volume, so its launcher makes that directory, and its roles say hello with
-// the actor token, so it writes no launcher token.
+// whole (writeAdopted), so a reader sees the last adoption's file or the one before it.
 func (p *poolLink) writeAdoption(f shimwire.LauncherAdopt) error {
 	store := filepath.Join(p.cfg.RolesDir, StoreTokenDirName)
 	if p.actor && len(f.Provision) != 0 {
@@ -527,26 +519,11 @@ func writeAdopted(dir, name, content string) error {
 	return nil
 }
 
-// errPoolNotReady is servePool's answer where ctx ended before any adoption's provision succeeded;
-// errActorNotReady is an actor link's.
 var (
 	errPoolNotReady  = errors.New("launcher: the container stopped before the daemon adopted this warm pod")
 	errActorNotReady = errors.New("launcher: the actor stopped before the daemon adopted it")
 )
 
-// servePool is Run's first step in a warm pod (Config.Pool): it serves the pool connection until
-// ctx ends and waits until an adoption's provision has succeeded (serveUntilReady).
-func servePool(ctx context.Context, cfg Config, address string, dial transport.Dial, guard *pidGuard) (workspace string, served <-chan struct{}, err error) {
-	link, err := newPoolLink(cfg, guard)
-	if err != nil {
-		return "", nil, err
-	}
-	return link.serveUntilReady(ctx, address, dial)
-}
-
-// serveUntilReady serves the link's connection until ctx ends and waits until an adoption's
-// provision has succeeded, answering the workspace that adoption named and a channel closed once
-// the connection's goroutine has returned.
 func (p *poolLink) serveUntilReady(ctx context.Context, address string, dial transport.Dial) (workspace string, served <-chan struct{}, err error) {
 	served = p.run(ctx, address, dial)
 	select {
@@ -561,16 +538,14 @@ func (p *poolLink) serveUntilReady(ctx context.Context, address string, dial tra
 	}
 }
 
-// attach makes writer the actor link's open connection, and sends the drain kept for one whose
-// daemon takes the actor's frames, when this one's does; one whose write fails stays kept.
-func (p *poolLink) attach(writer *shimwire.Writer, actorFrames bool) {
+func (p *poolLink) attach(writer *shimwire.Writer, conn io.Closer, actorFrames bool) {
 	p.linkMu.Lock()
 	defer p.linkMu.Unlock()
-	p.writer, p.actorFrames = writer, actorFrames
+	p.writer, p.conn, p.actorFrames = writer, conn, actorFrames
 	if p.drain == nil || !actorFrames {
 		return
 	}
-	if err := writer.WriteFrame(*p.drain); err != nil {
+	if err := writeBounded(conn, writer, *p.drain); err != nil {
 		p.logf("launcher: the kept launcher_drain could not be sent: %v; it is sent at the next actor connection", err)
 		return
 	}
@@ -578,18 +553,14 @@ func (p *poolLink) attach(writer *shimwire.Writer, actorFrames bool) {
 	p.drain = nil
 }
 
-// detach forgets writer once its connection has ended.
 func (p *poolLink) detach(writer *shimwire.Writer) {
 	p.linkMu.Lock()
 	defer p.linkMu.Unlock()
 	if p.writer == writer {
-		p.writer, p.actorFrames = nil, false
+		p.writer, p.conn, p.actorFrames = nil, nil, false
 	}
 }
 
-// sendDrain sends drain on the actor link's open connection when its daemon takes the actor's
-// frames, answering whether it was sent; otherwise, or where the write fails, it keeps drain, in
-// place of any drain kept before, for the next connection whose daemon does (attach).
 func (p *poolLink) sendDrain(drain shimwire.LauncherDrain) (sent bool, err error) {
 	p.linkMu.Lock()
 	defer p.linkMu.Unlock()
@@ -597,10 +568,28 @@ func (p *poolLink) sendDrain(drain shimwire.LauncherDrain) (sent bool, err error
 		p.drain = &drain
 		return false, nil
 	}
-	if err := p.writer.WriteFrame(drain); err != nil {
+	if err := writeBounded(p.conn, p.writer, drain); err != nil {
 		p.drain = &drain
 		return false, err
 	}
 	p.drain = nil
 	return true, nil
+}
+
+const actorWriteBound = 10 * time.Second
+
+func writeBounded(conn io.Closer, writer *shimwire.Writer, frame shimwire.Frame) error {
+	ctx, cancel := context.WithTimeout(context.Background(), actorWriteBound)
+	defer cancel()
+	wrote := make(chan error, 1)
+	go func() { wrote <- writer.WriteFrameContext(ctx, frame) }()
+	select {
+	case err := <-wrote:
+		return err
+	case <-ctx.Done():
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return fmt.Errorf("the %s frame was not written within %s, so its connection is closed", frame.FrameType(), actorWriteBound)
+	}
 }

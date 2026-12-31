@@ -43,6 +43,18 @@ import (
 
 const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 
+// Config is how Run serves `legion launcher`. With Actor, the launcher is PID 1 of an Agent
+// Substrate actor (`legion launcher --actor`): it reads the actor's name and UID from the SystemInfo
+// files in ActorMetadata in place of a sandbox and a pod UID, says hello on its actor link and for
+// each role with the actor token that ActorTokenURL's token route answers, over TLS that trusts
+// ActorTokenCAFile where it is set, takes its workspace and roles from the daemon's adoption, and
+// takes SIGTERM as a drain it reports on the actor link rather than a stop. It keeps an actor token
+// until two thirds of its life, from its iat to its exp, have passed by the wall clock, so a clock
+// that stood still while the actor was suspended keeps no token past its renewal, and each
+// reconnect fetches a fresh one; each fetch reads ActorTokenCAFile again and follows no redirect.
+// Terms carries the SIGTERMs that the caller caught from the process's start, before Run could,
+// which an actor's launcher reports as drains in place of catching SIGTERM itself; a Go program
+// that has not yet caught SIGTERM dies of it, even as PID 1.
 type Config struct {
 	Connect, Token, Sandbox, Role, PodUID, PrivateDir string
 	StreamCAFile                                      string
@@ -62,17 +74,12 @@ type Config struct {
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
-	// Actor makes the launcher PID 1 of an Agent Substrate actor (`legion launcher --actor`): it
-	// reads the actor's name and UID from the SystemInfo files in ActorMetadata in place of a
-	// sandbox and a pod UID, says hello on its actor link and for each role with the actor token
-	// that ActorTokenURL's token route answers, over TLS that trusts ActorTokenCAFile where it is
-	// set, takes its workspace and roles from the daemon's adoption, and takes SIGTERM as a drain it
-	// reports on the actor link (drainer) rather than a stop.
-	Actor                                          bool
-	ActorMetadata, ActorTokenURL, ActorTokenCAFile string
-	actorTokens                                    *actorTokenSource
-	actorSignals                                   func(chan<- os.Signal) func()
-	selfPID                                        int
+	Actor                                             bool
+	ActorMetadata, ActorTokenURL, ActorTokenCAFile    string
+	Terms                                             <-chan os.Signal
+	actorTokens                                       *actorTokenSource
+	actorSignals                                      func(chan<- os.Signal) func()
+	selfPID                                           int
 
 	// ReapOrphans is for a launcher that has no namespaces for its role. It becomes the parent of every
 	// orphan of what it starts, so that it can end all of an agent run, and can tell when nothing of it is
@@ -156,8 +163,6 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	var terms <-chan os.Signal
 	if cfg.Actor {
-		// Agent Substrate sends SIGTERM to PID 1 when it drains the actor's worker, which may come
-		// before the daemon adopts the actor: it is caught from the start, and reported (drainer).
 		var stopTerms func()
 		terms, stopTerms = cfg.notifyTerm()
 		defer stopTerms()
@@ -196,11 +201,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
 	// it serves the pool connection first, and builds its managers from the tokens the adoption
-	// wrote, once the adoption's workspace provision has succeeded (serveUntilReady). The pool
-	// connection stays served for the pod's life, so the daemon's later adoptions rewrite the
-	// secrets it refreshes; it is stopped and waited for when Run returns. An actor's launcher
-	// serves its actor link the same way, and takes its roles from the adoption too; its drainer
-	// reports each SIGTERM on that link for as long as it is served.
+	// wrote, once the adoption's workspace provision has succeeded (serveUntilReady). The pool connection
+	// stays served for the pod's life, so the daemon's later adoptions rewrite the secrets it
+	// refreshes; it is stopped and waited for when Run returns.
 	var drain *drainer
 	if cfg.Pool || cfg.Actor {
 		var link *poolLink
@@ -379,8 +382,6 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	return managers, nil
 }
 
-// roleLauncherToken reads the launcher token a pod's role says hello with, which its roles
-// directory holds.
 func roleLauncherToken(rolesDir, role string) (string, error) {
 	file := filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile)
 	token, err := os.ReadFile(file)
@@ -393,8 +394,6 @@ func roleLauncherToken(rolesDir, role string) (string, error) {
 	return strings.TrimSpace(string(token)), nil
 }
 
-// helloToken is the token the role's hello carries: its launcher token, or in an actor's launcher
-// the actor token, which the first hello takes as the source keeps it and each reconnect fresh.
 func (m *manager) helloToken(ctx context.Context) (string, error) {
 	if m.tokens == nil {
 		return m.token, nil
@@ -895,11 +894,9 @@ func (m *manager) awaitHold(space *roleSpace) {
 }
 
 type manager struct {
-	cfg   Config
-	role  string
-	token string
-	// tokens answers an actor's role the actor token its hello carries (helloToken), and connects
-	// counts the hellos it answered, so that each reconnect asks for a fresh one.
+	cfg        Config
+	role       string
+	token      string
 	tokens     func(ctx context.Context, fresh bool) (string, error)
 	connects   int
 	private    string

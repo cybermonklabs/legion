@@ -3,11 +3,18 @@ package launcher
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -28,8 +36,6 @@ const (
 	testActorUID  = "uid-actor-7f3a"
 )
 
-// actorMetadataDir writes the four SystemInfo files of the tests' actor, each ending in a newline
-// as a file a program writes does, under a directory of its own.
 func actorMetadataDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -43,8 +49,6 @@ func actorMetadataDir(t *testing.T) string {
 	return dir
 }
 
-// testActorToken has a JSON Web Token's shape: iat and exp, and n, which tells one fetch's token
-// from another's. Its signature is none, which the launcher does not check: the daemon does.
 func testActorToken(iat, exp time.Time, n int) string {
 	enc := base64.RawURLEncoding
 	return enc.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT"}`)) + "." +
@@ -52,34 +56,81 @@ func testActorToken(iat, exp time.Time, n int) string {
 		enc.EncodeToString([]byte("no-signature"))
 }
 
-// tokenRoute is the egress gateway's token route as the launcher sees it: over TLS, which caFile
-// trusts, each GET of ActorTokenPath with no credential answers the token answer gives for the
-// fetch's number, counted from 1.
+func tokenFetch(t *testing.T, token string) int {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("the token %q is no JSON Web Token", token)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims struct{ N int }
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatal(err)
+	}
+	return claims.N
+}
+
 type tokenRoute struct {
 	server  *httptest.Server
 	caFile  string
 	fetches atomic.Int64
+	open    atomic.Int64
 }
 
 func newTokenRoute(t *testing.T, answer func(n int, w http.ResponseWriter, r *http.Request)) *tokenRoute {
 	t.Helper()
 	route := &tokenRoute{}
-	route.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	route.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != ActorTokenPath || r.Header.Get("Authorization") != "" {
 			http.Error(w, "not the token route's request", http.StatusNotFound)
 			return
 		}
 		answer(int(route.fetches.Add(1)), w, r)
 	}))
-	t.Cleanup(route.server.Close)
-	route.caFile = filepath.Join(t.TempDir(), "token-route-ca.pem")
-	if err := os.WriteFile(route.caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: route.server.Certificate().Raw}), 0o600); err != nil {
-		t.Fatal(err)
+	route.server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			route.open.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			route.open.Add(-1)
+		}
 	}
+	route.server.StartTLS()
+	t.Cleanup(route.server.Close)
+	route.caFile = writeCertificate(t, route.server.Certificate().Raw)
 	return route
 }
 
-// lifeRoute answers a token of a life of 600 seconds from now, by clock.
+func writeCertificate(t *testing.T, der []byte) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func anotherCA(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "another CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
 func lifeRoute(t *testing.T, clock *wallClock) *tokenRoute {
 	t.Helper()
 	return newTokenRoute(t, func(n int, w http.ResponseWriter, _ *http.Request) {
@@ -88,7 +139,6 @@ func lifeRoute(t *testing.T, clock *wallClock) *tokenRoute {
 	})
 }
 
-// wallClock is a wall clock a test moves.
 type wallClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -148,6 +198,7 @@ func TestTheActorTokenSourceKeepsATokenForTwoThirdsOfItsLifeAndFetchesAFreshOneO
 	if kept := get("the token asked for after the reconnect's", false, 3); kept != fresh {
 		t.Fatal("the token asked for after the reconnect's is not the fresh one")
 	}
+	testwait.Eventually(t, "the token route's connections to close after its fetches", func() bool { return route.open.Load() == 0 })
 }
 
 // The source trusts the token route by the CA file it is given: with none it takes the system's
@@ -183,6 +234,74 @@ func TestTheActorTokenSourceTrustsTheRouteByItsCAFile(t *testing.T) {
 	}
 }
 
+// The source reads its CA file again at each fetch: once the file holds another CA, the next fetch
+// refuses the route's certificate, and once it holds the route's CA again, the next fetch answers.
+func TestTheActorTokenSourceReadsItsCAFileAgainAtEachFetch(t *testing.T) {
+	t.Parallel()
+	clock := &wallClock{now: time.Now()}
+	route := lifeRoute(t, clock)
+	routeCA, err := os.ReadFile(route.caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := newActorTokenSource(route.server.URL, route.caFile, clock.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	if _, err := source.get(ctx, false); err != nil {
+		t.Fatalf("a fetch with the route's CA in the file = %v, want a token", err)
+	}
+	if err := os.WriteFile(route.caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: anotherCA(t)}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.get(ctx, true); err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Fatalf("a fetch once the CA file holds another CA = %v, want a refusal of the route's certificate", err)
+	}
+	if err := os.WriteFile(route.caFile, routeCA, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.get(ctx, true); err != nil {
+		t.Fatalf("a fetch once the CA file holds the route's CA again = %v, want a token", err)
+	}
+	if fetches := route.fetches.Load(); fetches != 2 {
+		t.Errorf("the token route answered %d fetches, want 2: the one under another CA never reaches it", fetches)
+	}
+}
+
+// The source follows no redirect: a token route that redirects to another path, which would answer
+// a token, is refused, and the other path is never asked.
+func TestTheActorTokenSourceFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_800_000_000, 0)
+	var asked, elsewhere atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc(ActorTokenPath, func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+	})
+	mux.HandleFunc("/elsewhere", func(w http.ResponseWriter, _ *http.Request) {
+		elsewhere.Add(1)
+		_, _ = io.WriteString(w, testActorToken(now, now.Add(600*time.Second), 1))
+	})
+	server := httptest.NewTLSServer(mux)
+	t.Cleanup(server.Close)
+	source, err := newActorTokenSource(server.URL, writeCertificate(t, server.Certificate().Raw), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := source.get(testwait.Context(t), false)
+	switch {
+	case err == nil:
+		t.Errorf("get = a token of %d bytes through a redirect, want a refusal", len(token))
+	case !strings.Contains(err.Error(), "redirect"):
+		t.Errorf("get = %v, want a refusal naming the redirect", err)
+	}
+	if route, other := asked.Load(), elsewhere.Load(); route != 1 || other != 0 {
+		t.Errorf("the token route was asked %d times and the redirect's target %d times, want 1 and 0", route, other)
+	}
+}
+
 // The source refuses an answer it cannot keep or renew, and names none of the answer's body in its
 // refusal; the control is a well-formed token from the same route.
 func TestTheActorTokenSourceRefusesAnAnswerItCannotRenew(t *testing.T) {
@@ -206,9 +325,6 @@ func TestTheActorTokenSourceRefusesAnAnswerItCannotRenew(t *testing.T) {
 		{"a refusal", func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "secret-body-of-the-refusal", http.StatusForbidden)
 		}, "403"},
-		{"a redirect", func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, ActorTokenPath+"?again", http.StatusFound)
-		}, "redirect"},
 		{"control: a token of a life of 600s", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, testActorToken(now, now.Add(600*time.Second), 1))
 		}, ""},
@@ -291,6 +407,7 @@ func TestTheActorLauncherConfigRefusals(t *testing.T) {
 		{"no token route", func(c *Config) { c.ActorTokenURL = "" }, "--" + ActorTokenURLFlag},
 		{"a token route over http", func(c *Config) { c.ActorTokenURL = "http://tokens.internal" }, "not an https origin"},
 		{"a token route with a path", func(c *Config) { c.ActorTokenURL = "https://tokens.internal/v1/actor-token" }, "not an https origin"},
+		{"a token route with a trailing slash", func(c *Config) { c.ActorTokenURL = "https://tokens.internal/" }, "not an https origin"},
 		{"actor flags without --actor", func(c *Config) { c.Actor = false }, "--" + ActorFlag},
 	} {
 		changed := base
@@ -301,23 +418,24 @@ func TestTheActorLauncherConfigRefusals(t *testing.T) {
 	}
 }
 
-// fakeActorDaemon is the daemon's side of an actor's launcher stream for Run: it answers the actor
-// hello with ack and the adoption, and every role hello with a plain ack, and hands on what each
-// connection sends after its hello.
 type fakeActorDaemon struct {
 	listener net.Listener
 	ack      shimwire.LauncherHelloAck
 	adoption shimwire.LauncherAdopt
 	hellos   chan shimwire.LauncherHello
-	// actor gets each frame the actor link sends after its hello; roles gets each role connection.
-	actor chan shimwire.Frame
-	roles chan *fakeRoleConn
+	actor    chan shimwire.Frame
+	links    chan *fakeActorLink
+	roles    chan *fakeRoleConn
 }
 
-// fakeRoleConn is one role's connection: its writer, and each frame it sent after its hello,
-// closed when the connection ends.
+type fakeActorLink struct {
+	conn   net.Conn
+	writer *shimwire.Writer
+}
+
 type fakeRoleConn struct {
 	role   string
+	conn   net.Conn
 	writer *shimwire.Writer
 	frames chan shimwire.Frame
 }
@@ -330,7 +448,7 @@ func newFakeActorDaemon(t *testing.T, ack shimwire.LauncherHelloAck, adoption sh
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	d := &fakeActorDaemon{listener: listener, ack: ack, adoption: adoption, hellos: make(chan shimwire.LauncherHello, 16),
-		actor: make(chan shimwire.Frame, 64), roles: make(chan *fakeRoleConn, 16)}
+		actor: make(chan shimwire.Frame, 64), links: make(chan *fakeActorLink, 16), roles: make(chan *fakeRoleConn, 16)}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -361,13 +479,17 @@ func (d *fakeActorDaemon) serve(conn net.Conn) {
 		if writer.WriteFrame(d.ack) != nil || writer.WriteFrame(d.adoption) != nil {
 			return
 		}
+		select {
+		case d.links <- &fakeActorLink{conn: conn, writer: writer}:
+		default:
+		}
 	} else {
 		if writer.WriteFrame(shimwire.LauncherHelloAck{}) != nil {
 			return
 		}
 		sent = make(chan shimwire.Frame, 64)
 		defer close(sent)
-		d.roles <- &fakeRoleConn{role: hello.Role, writer: writer, frames: sent}
+		d.roles <- &fakeRoleConn{role: hello.Role, conn: conn, writer: writer, frames: sent}
 	}
 	for {
 		frame, err := readFrame(reader)
@@ -378,8 +500,6 @@ func (d *fakeActorDaemon) serve(conn net.Conn) {
 	}
 }
 
-// controllerActorAdoption is a controller actor's adoption: no repository, no provision, its one
-// role the controller, whose gh file it carries.
 func controllerActorAdoption(workspace string) shimwire.LauncherAdopt {
 	return shimwire.LauncherAdopt{
 		ID: "adopt-controller", Issue: "ACME", Workspace: workspace, Actor: true,
@@ -387,7 +507,6 @@ func controllerActorAdoption(workspace string) shimwire.LauncherAdopt {
 	}
 }
 
-// actorRig runs `legion launcher --actor` as Run against a fake daemon and a token route.
 type actorRig struct {
 	dir    string
 	daemon *fakeActorDaemon
@@ -396,9 +515,6 @@ type actorRig struct {
 	done   chan error
 }
 
-// startActorLauncher runs Run in actor mode until the test ends. Each fetch of the token route
-// answers a token of its own, so a hello names the fetch it took. The roles directory holds a
-// launcher token file for the controller, as a pod's does, which an actor's launcher must not read.
 func startActorLauncher(t *testing.T, ctx context.Context, ack shimwire.LauncherHelloAck, change func(*Config)) *actorRig {
 	t.Helper()
 	dir := t.TempDir()
@@ -455,6 +571,85 @@ func TestTheActorLauncherSaysHelloWithTheActorTokenAndTakesItsRolesFromTheAdopti
 	}
 	if body, err := os.ReadFile(filepath.Join(r.dir, "controller", RoleGHDir, "acme", "hosts.yml")); err != nil || string(body) != "gh-controller" {
 		t.Errorf("the controller's gh file is %q, %v; want the adoption's", body, err)
+	}
+	cancel()
+	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v", err)
+	}
+}
+
+// Each reconnect says hello with a token fetched for it: when the daemon drops the actor link, its
+// next hello carries the token route's second token, and when it drops the role's connection, the
+// role's next hello carries the third. The first hellos share the first token.
+func TestTheActorLauncherSaysHelloWithAFreshTokenAfterEachReconnect(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, nil)
+	first := received(ctx, t, r.daemon.hellos, r.done, "the actor hello")
+	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
+	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the adoption's answer is %+v, want OK", answer)
+	}
+	role := received(ctx, t, r.daemon.hellos, r.done, "the controller's hello")
+	roleConn := received(ctx, t, r.daemon.roles, r.done, "the controller's connection")
+	if !first.Actor || role.Role != "controller" || tokenFetch(t, first.Token) != 1 || tokenFetch(t, role.Token) != 1 {
+		t.Fatalf("the first hellos are %+v and %+v, want the actor link's and the controller's with the first token", first, role)
+	}
+
+	_ = link.conn.Close()
+	again := received(ctx, t, r.daemon.hellos, r.done, "the actor link's hello after the daemon dropped it")
+	if !again.Actor || tokenFetch(t, again.Token) != 2 {
+		t.Fatalf("the hello after the actor link dropped is %+v with the token of fetch %d, want the actor link's with fetch 2's", again, tokenFetch(t, again.Token))
+	}
+	_ = roleConn.conn.Close()
+	roleAgain := received(ctx, t, r.daemon.hellos, r.done, "the controller's hello after the daemon dropped it")
+	if roleAgain.Actor || roleAgain.Role != "controller" || tokenFetch(t, roleAgain.Token) != 3 {
+		t.Fatalf("the hello after the controller's connection dropped is %+v with the token of fetch %d, want the controller's with fetch 3's", roleAgain, tokenFetch(t, roleAgain.Token))
+	}
+	if fetches := r.route.fetches.Load(); fetches != 3 {
+		t.Errorf("the token route was asked %d times, want 3: once for the first hellos and once for each reconnect", fetches)
+	}
+	cancel()
+	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v", err)
+	}
+}
+
+// The actor link answers launcher_saved_list with the saved reports of the actor's roles that have
+// no final answer and the request files it cannot read; a report with an answer file is no hold.
+func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, nil)
+	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
+	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the adoption's answer is %+v, want OK", answer)
+	}
+	savedAt := time.Date(2026, time.December, 31, 6, 0, 0, 0, time.UTC)
+	dir := savedDir(t, r.dir, "controller")
+	writeSaved(t, dir, "held.json", savedReport("held", savedAt))
+	writeSaved(t, dir, "answered.json", savedReport("answered", savedAt))
+	writeSaved(t, dir, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}"})
+	if err := os.WriteFile(filepath.Join(dir, "garbled.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := link.writer.WriteFrame(shimwire.LauncherSavedList{ID: "list-1"}); err != nil {
+		t.Fatal(err)
+	}
+	frame := received(ctx, t, r.daemon.actor, r.done, "the answer to launcher_saved_list")
+	result, ok := frame.(shimwire.LauncherSavedListResult)
+	if !ok {
+		t.Fatalf("the actor link answered launcher_saved_list with %#v, want launcher_saved_list_result", frame)
+	}
+	if err := result.Validate(); err != nil {
+		t.Fatalf("the result does not validate: %v", err)
+	}
+	wantUnread := "controller/" + RoleStateDir + "/" + agentSavedDir + "/garbled.json"
+	if result.ID != "list-1" || result.Error != "" || len(result.Holds) != 1 || result.Holds[0].Slot != "controller" ||
+		result.Holds[0].Key != "held" || !result.Holds[0].SavedAt.Equal(savedAt) || len(result.Unread) != 1 || result.Unread[0] != wantUnread {
+		t.Fatalf("the result is %+v, want list-1 holding controller's held of %s, and %s unread", result, savedAt, wantUnread)
 	}
 	cancel()
 	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {

@@ -3,8 +3,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -31,30 +33,27 @@ const (
 	actorTLSPort            = 443
 )
 
-// errActorsNotRun refuses a daemon's start under runtime actors: this release reads and checks the
-// block, and no daemon code constructs an actor runtime from it yet.
 var errActorsNotRun = errors.New("runtime actors: this release reads and checks runtime.actors, and its daemon runs no actor yet, so it does not start; run runtime kubernetes or tmux until a release that runs actors")
 
 const actorsNotRunWarning = "runtime.actors is read and checked, and this release's daemon refuses to start with it: no daemon code runs actors yet"
 
-// Actors is the `runtime: actors:` block.
+// Actors is the `runtime: actors:` block. APIAddress is the HTTPS origin `https://<host>[:port]`
+// of Agent Substrate's control API, which the daemon dials over gRPC with TLS, at port 443 where
+// the origin names no port; APIAudience, the audience of the Google ID token the daemon presents to
+// that API, is APIAddress where the block names none. IssueTemplate and ControllerTemplate name the
+// actor templates CI wrote. WorkerStreamHost is the DNS name of the project's worker stream, which
+// the egress gateway passes through. TokenRoutes are the HTTPS origins of the actor-token routes,
+// one for each audience, which the gateway inspects, and Egress names the other hosts an actor
+// reaches.
 type Actors struct {
-	// APIAddress is the HTTPS origin of Agent Substrate's control API.
-	APIAddress string
-	// APIAudience is the audience of the ID token the daemon presents to the control API:
-	// APIAddress where the block names none.
-	APIAudience string
-	// IssueTemplate and ControllerTemplate name the actor templates CI wrote.
+	APIAddress         string
+	APIAudience        string
 	IssueTemplate      string
 	ControllerTemplate string
-	// WorkerStreamHost is the DNS name of the project's worker stream.
-	WorkerStreamHost string
-	// ActorTokenIssuers are the issuers whose actor tokens the daemon takes.
-	ActorTokenIssuers []ActorTokenIssuer
-	// TokenRoutes are the HTTPS origins of the actor-token routes, one for each audience.
-	TokenRoutes ActorTokenRoutes
-	// Egress names the hosts an actor reaches.
-	Egress ActorEgress
+	WorkerStreamHost   string
+	ActorTokenIssuers  []ActorTokenIssuer
+	TokenRoutes        ActorTokenRoutes
+	Egress             ActorEgress
 }
 
 // LauncherAudience is the audience of the actor token a launcher says hello with: `https://` and
@@ -81,7 +80,7 @@ type ActorTokenRoutes struct {
 	Cipher       string
 }
 
-// ActorEndpoint is one host an actor reaches, and its port.
+// ActorEndpoint is one host an actor reaches, and its port: 443 where the block names none.
 type ActorEndpoint struct {
 	Host string
 	Port int
@@ -323,31 +322,34 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 	return egress, nil
 }
 
-// checkHosts refuses a host that the gateway would both pass through and inspect: an egress rule
-// names a host once, with one kind. The worker stream is passed through.
 func (a *Actors) checkHosts() error {
 	passed := map[string]bool{a.WorkerStreamHost: true}
 	for _, endpoint := range a.Egress.Passthrough() {
 		passed[endpoint.Host] = true
 	}
 	inspected := map[string]string{}
-	for name, origin := range map[string]string{"launcher": a.TokenRoutes.Launcher, "model_gateway": a.TokenRoutes.ModelGateway, "cipher": a.TokenRoutes.Cipher} {
-		u, _ := url.Parse(origin)
-		inspected[u.Hostname()] = actorsRoutesKey + "." + name
+	inspect := func(host, key string) {
+		if _, named := inspected[host]; !named {
+			inspected[host] = key
+		}
+	}
+	for _, route := range []struct{ name, origin string }{
+		{"launcher", a.TokenRoutes.Launcher}, {"model_gateway", a.TokenRoutes.ModelGateway}, {"cipher", a.TokenRoutes.Cipher},
+	} {
+		u, _ := url.Parse(route.origin)
+		inspect(u.Hostname(), actorsRoutesKey+"."+route.name)
 	}
 	for _, endpoint := range a.Egress.Inspected() {
-		inspected[endpoint.Host] = actorsEgressKey
+		inspect(endpoint.Host, actorsEgressKey)
 	}
-	for host, key := range inspected {
+	for _, host := range slices.Sorted(maps.Keys(inspected)) {
 		if passed[host] {
-			return fmt.Errorf("%s names %s, which the egress gateway also passes through: one host is either inspected or passed through", key, host)
+			return fmt.Errorf("%s names %s, which the egress gateway also passes through: one host is either inspected or passed through", inspected[host], host)
 		}
 	}
 	return nil
 }
 
-// requiredHTTPSOrigin reads an https origin, `https://<host>[:port]` with a lowercase DNS name and
-// nothing after it, in the canonical form an iss claim or a URL's origin takes.
 func requiredHTTPSOrigin(value *yaml.Node, key string) (string, error) {
 	raw, err := requiredString(value, key, "")
 	if err != nil {
@@ -369,8 +371,6 @@ func requiredHTTPSOrigin(value *yaml.Node, key string) (string, error) {
 	return raw, nil
 }
 
-// parseActorEndpoint reads `host` or `host:port`, with a lowercase DNS name and port 443 where none
-// is named.
 func parseActorEndpoint(raw, key string) (ActorEndpoint, error) {
 	host, port := raw, actorTLSPort
 	if strings.Contains(raw, ":") {
@@ -390,7 +390,6 @@ func parseActorEndpoint(raw, key string) (ActorEndpoint, error) {
 	return ActorEndpoint{Host: host, Port: port}, nil
 }
 
-// dnsName is whether host is a lowercase DNS name and not an IP address.
 func dnsName(host string) bool {
 	return host != "" && net.ParseIP(host) == nil && len(validation.IsDNS1123Subdomain(host)) == 0
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const actorsBlock = `runtime:
@@ -39,8 +40,6 @@ const actorsIssuers = `    actor_token_issuers:
       - url: https://issuer.prod.example
 `
 
-// actorsFile is minimalFile under the actors runtime, with old replaced by new in the block. It
-// fails the test where old is not in the block, so that no edit is silently a copy of the block.
 func actorsFile(t *testing.T, old, new string) string {
 	t.Helper()
 	if old == "" {
@@ -96,9 +95,6 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	if got := cfg.Runtime.Actors.CipherAudience(); got != "https://cipher.internal:8443" {
 		t.Errorf("CipherAudience = %q, want the HTTPS origin of egress.cipher_api", got)
 	}
-	if !cfg.Runtime.RunsLaunchers() {
-		t.Error("RunsLaunchers = false under actors, want true: every role of an actor runs under its launcher")
-	}
 	if !slices.Contains(cfg.Warnings, actorsNotRunWarning) {
 		t.Errorf("Warnings = %q, want the warning that the daemon refuses to start with the block", cfg.Warnings)
 	}
@@ -109,6 +105,13 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	}
 	if got := withAudience.Runtime.Actors.APIAudience; got != "substrate-api" {
 		t.Errorf("APIAudience = %q, want the audience the block names", got)
+	}
+	withoutPort, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "https://substrate.internal.example:8443", "https://substrate.internal.example")), noEnv)
+	if err != nil {
+		t.Fatalf("a block naming an api_address with no port: LoadForValidation: %v", err)
+	}
+	if a := withoutPort.Runtime.Actors; a.APIAddress != "https://substrate.internal.example" || a.APIAudience != a.APIAddress {
+		t.Errorf("APIAddress, APIAudience = %q, %q, want the HTTPS origin with no port for both", a.APIAddress, a.APIAudience)
 	}
 	withRelay, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "      session_store:", "      spend_relay: spend.internal\n      github: git.example\n      model_gateway: models.internal:4443\n      session_store:")), noEnv)
 	if err != nil {
@@ -158,7 +161,10 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"an unknown key of the egress", "      dispatch: dispatch.internal", "      dispatch: dispatch.internal\n      nats: nats.internal", "unknown key runtime.actors.egress.nats"},
 		{"an api address over http", "https://substrate.internal.example:8443", "http://substrate.internal.example:8443", "api_address is \"http://substrate.internal.example:8443\", which is not an HTTPS origin"},
 		{"an api address with a path", "https://substrate.internal.example:8443", "https://substrate.internal.example:8443/v1", "not an HTTPS origin"},
-		{"an api address that is a bare host", "https://substrate.internal.example:8443", "substrate.internal.example:8443", "not an HTTPS origin"},
+		{"an api address with a trailing slash", "https://substrate.internal.example:8443", "https://substrate.internal.example:8443/", "api_address is \"https://substrate.internal.example:8443/\", which is not an HTTPS origin"},
+		{"an api address with a user", "https://substrate.internal.example:8443", "https://ops@substrate.internal.example:8443", "not an HTTPS origin"},
+		{"an api address with a query", "https://substrate.internal.example:8443", "https://substrate.internal.example:8443?region=us", "not an HTTPS origin"},
+		{"an api address as host:port with no https scheme", "https://substrate.internal.example:8443", "substrate.internal.example:8443", "api_address is \"substrate.internal.example:8443\", which is not an HTTPS origin"},
 		{"no api address", "    api_address: https://substrate.internal.example:8443\n", "", "runtime.actors.api_address is required"},
 		{"a template that is no DNS label", "legion-issue", "Legion_Issue", "issue_template is \"Legion_Issue\", which is not a template name"},
 		{"no controller template", "    controller_template: legion-controller\n", "", "controller_template is required"},
@@ -174,6 +180,7 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"two routes on one origin", "https://model-token.internal", "https://launcher-token.internal", "token_routes.model_gateway names https://launcher-token.internal, which runtime.actors.token_routes.launcher names too"},
 		{"a route over http", "https://cipher-token.internal:8443", "http://cipher-token.internal:8443", "token_routes.cipher is \"http://cipher-token.internal:8443\", which is not an HTTPS origin"},
 		{"a route with its path", "https://launcher-token.internal", "https://launcher-token.internal/v1/actor-token", "not an HTTPS origin"},
+		{"a route with a trailing slash", "https://launcher-token.internal", "https://launcher-token.internal/", "token_routes.launcher is \"https://launcher-token.internal/\", which is not an HTTPS origin"},
 		{"no cipher route", "      cipher: https://cipher-token.internal:8443\n", "", "token_routes.cipher is required"},
 		{"no routes", "    token_routes:\n      launcher: https://launcher-token.internal\n      model_gateway: https://model-token.internal\n      cipher: https://cipher-token.internal:8443\n", "", "runtime.actors.token_routes is required"},
 		{"no envoy host", "      envoy_wss: envoy.internal\n", "", "egress.envoy_wss is required"},
@@ -206,11 +213,54 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 	}
 }
 
-func TestRunsLaunchersIsTrueForKubernetesAndActorsAlone(t *testing.T) {
+func TestTheActorsBlockNamesTheSameRefusedHostOnEveryLoad(t *testing.T) {
 	t.Parallel()
-	for name, want := range map[string]bool{"kubernetes": true, RuntimeActors: true, "tmux": false, "": false} {
-		if got := (Runtime{Name: name}).RunsLaunchers(); got != want {
-			t.Errorf("Runtime{Name: %q}.RunsLaunchers() = %t, want %t", name, got, want)
-		}
+	for _, tc := range []struct {
+		name  string
+		edits [][2]string
+		want  string
+	}{
+		{
+			"two inspected hosts passed through: the first host in sorted order",
+			[][2]string{{"https://model-token.internal", "https://envoy.internal"}, {"build.cluster.internal", "dispatch.internal"}},
+			"runtime.actors.egress names dispatch.internal, which the egress gateway also passes through",
+		},
+		{
+			"two routes on one passed-through host: the first route of launcher, model_gateway and cipher",
+			[][2]string{{"https://launcher-token.internal", "https://envoy.internal"}, {"https://cipher-token.internal:8443", "https://envoy.internal:8443"}},
+			"runtime.actors.token_routes.launcher names envoy.internal, which the egress gateway also passes through",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := actorsBlock
+			for _, edit := range tc.edits {
+				if !strings.Contains(block, edit[0]) {
+					t.Fatalf("the actors block holds no %q to replace", edit[0])
+				}
+				block = strings.Replace(block, edit[0], edit[1], 1)
+			}
+			path := writeConfigFile(t, minimalFile+block)
+			for range 32 {
+				if _, err := LoadForValidation(path, noEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("LoadForValidation = %v, want an error naming %q on every load", err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestTheActorsRuntimeRefusesAWorkerStopTimeoutTheShimsStopDoesNotFit(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_stop_timeout_seconds: 9\n"), noEnv)
+	if err != nil {
+		t.Fatalf("control: an actors file at the floor: LoadForValidation: %v", err)
+	}
+	if cfg.WorkerStopTimeout != 9*time.Second {
+		t.Fatalf("control: WorkerStopTimeout = %s, want the 9s the file names", cfg.WorkerStopTimeout)
+	}
+	want := "worker_stop_timeout_seconds must be at least 9 when runtime is actors: a role's stop gives its agent 5s to exit, drains its output for 1s and waits 3s for the CodeGraph warm-up to release its lease (5s + 1s + 3s = 9s)"
+	_, err = LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_stop_timeout_seconds: 8\n"), noEnv)
+	if err == nil || err.Error() != want {
+		t.Fatalf("an actors file under the floor: LoadForValidation = %v, want\n%q", err, want)
 	}
 }
