@@ -135,7 +135,7 @@ var copySettledNewerTables = []struct{ what, table, sql string }{
 	{"have the server count the search upkeep again", "search_upkeep_state", `update search_upkeep_state set marking = true, holder = null, activated_at = null,
 		older_seen_at = null, ages_filled_at = null, ages_cursor = null where id`},
 	{"start the unfinished fill of the attempts' keys again", "workflow_task_attempt_keys_fill",
-		`update workflow_task_attempt_keys_fill set after_issue_key = null, after_id = null, ceiling_issue_key = null, ceiling_id = null where not done`},
+		`update workflow_task_attempt_keys_fill set after_issue_key = null, after_id = null, ceiling_issue_key = null, ceiling_id = null where false`},
 }
 
 func settleNewerTables(ctx context.Context, tx pgx.Tx) error {
