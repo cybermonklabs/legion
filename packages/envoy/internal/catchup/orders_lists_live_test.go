@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -156,6 +157,7 @@ func TestTheOrdersOfListsThatTheLibraryKnows(t *testing.T) {
 		require.False(t, mail.ListRead)
 		require.EqualValues(t, 3, o.lastNumber())
 		o.r.clock.Advance(11 * time.Second)
+		testwait.Eventually(t, "the older list to go back", func() bool { return o.lastEntry(orderSession).seq == 4 })
 		require.EqualValues(t, 4, *o.comesToStand(o.r).ListSeq)
 		o.fanoutReads(orderSession)
 		require.True(t, o.stands().ListRead)
