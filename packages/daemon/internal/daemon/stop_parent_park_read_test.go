@@ -11,18 +11,6 @@ import (
 
 var gcController = dispatch.Actor{Kind: "session", ID: "ses-gc-controller"}
 
-func (b *gcBoard) pagesRead(key string) int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.pages[key]
-}
-
-func (b *gcBoard) eventReads(key string) int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.reads[key]
-}
-
 type gcProof int
 
 const (
@@ -40,6 +28,25 @@ func (b *gcBoard) setProof(actor dispatch.Actor, proof gcProof) {
 	b.proofs[actor.ID] = proof
 }
 
+func (b *gcBoard) labelsOf(key string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.issues[key].labeled {
+		return []string{dispatch.LegionLabel}
+	}
+	return []string{}
+}
+
+func (r *gcRig) handOver(key string) {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.t.Context(), `update issues set handed_over = true where key = $1`, key); err != nil {
+		r.t.Fatalf("hand over %s: %v", key, err)
+	}
+	r.board.mu.Lock()
+	r.board.issues[key].labeled = true
+	r.board.mu.Unlock()
+}
+
 func (r *gcRig) localEdit(write gcLaterWrite) intake.IssueHint {
 	r.board.mu.Lock()
 	issue := r.board.issues[gcStopped]
@@ -52,7 +59,7 @@ func (r *gcRig) localEdit(write gcLaterWrite) intake.IssueHint {
 	if changed == nil {
 		changed = []string{}
 	}
-	payload := map[string]any{"key": gcStopped, "title": gcStopped, "status": status, "rank": "V", "labels": []string{},
+	payload := map[string]any{"key": gcStopped, "title": gcStopped, "status": status, "rank": "V", "labels": r.board.labelsOf(gcStopped),
 		"resolved_repo": gcRepo, "changed": changed, "parent": gcParent, "status_rights": write.statusRights}
 	if write.role != "" {
 		payload["status_role"] = write.role
@@ -65,12 +72,17 @@ func (r *gcRig) localEdit(write gcLaterWrite) intake.IssueHint {
 
 func (r *gcRig) readFirstBy(route string) {
 	r.t.Helper()
-	if route == "the listing" {
+	switch route {
+	case "the listing":
 		r.applyListed(gcStopped)
 		r.settle()
-		return
+	case "a numbered reload":
+		r.read(intake.IssueHint{Issue: gcStopped, Reload: true, Revision: r.board.revision(gcStopped)})
+	case "a reload with no revision":
+		r.read(intake.IssueHint{Issue: gcStopped, Reload: true})
+	default:
+		r.walk()
 	}
-	r.walk()
 }
 
 func (b *gcBoard) nameStatusWriter(key string, move intake.IssueHint, actor dispatch.Actor, role string) {
@@ -86,6 +98,12 @@ func (b *gcBoard) nameStatusWriter(key string, move intake.IssueHint, actor disp
 		b.people = map[string]*dispatch.WorkflowPeople{}
 	}
 	b.people[key] = &dispatch.WorkflowPeople{Status: status}
+}
+
+func (b *gcBoard) nameNoStatusWriter() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.unnamed = true
 }
 
 func (r *gcRig) applyListed(key string) {
@@ -196,7 +214,7 @@ func TestALaterMoveAfterAManagingParentsParkDecidesTheChildsMark(t *testing.T) {
 	}
 }
 
-func TestAStopTheCurrentFactsNameIsTakenWithoutReadingHistory(t *testing.T) {
+func TestAListingTakesTheStopTheCurrentFactsNameWithItsWriter(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -204,30 +222,21 @@ func TestAStopTheCurrentFactsNameIsTakenWithoutReadingHistory(t *testing.T) {
 		role      string
 		want      string
 		actorWant string
-		events    int
 	}{
 		{name: "a person's backlog", actor: gcPerson, want: gcStopped, actorWant: "user:" + gcPerson.ID},
 		{name: "the controller's backlog", actor: gcController, role: "controller", want: gcStopped, actorWant: record.StopActorController},
 		{name: "a person's backlog whose writer role names the managing parent", actor: gcPerson, role: "managing_parent", want: gcStopped,
 			actorWant: "user:" + gcPerson.ID},
-		{name: "the managing parent's park", actor: gcManager, role: "managing_parent", events: 1},
+		{name: "the managing parent's park", actor: gcManager, role: "managing_parent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
 			move := r.localMove("backlog", tc.actor, tc.role)
 			r.board.nameStatusWriter(gcStopped, move, tc.actor, tc.role)
-			pages, events := r.board.pagesRead(gcStopped), r.board.eventReads(gcStopped)
 			r.applyListed(gcStopped)
-			pages, events = r.board.pagesRead(gcStopped)-pages, r.board.eventReads(gcStopped)-events
 			r.settle()
 			stage := "after the listing read " + tc.name + " that the current facts name"
-			if pages != 0 {
-				t.Errorf("%s: the listing read %s's event history %d times, want none", stage, gcStopped, pages)
-			}
-			if events != tc.events {
-				t.Errorf("%s: the listing read %d of %s's events by their ids, want %d", stage, events, gcStopped, tc.events)
-			}
 			r.requireStoppedBy(stage, gcStopped, tc.want)
 			if tc.want == "" {
 				r.requireGrandchildStopped(stage)
@@ -255,10 +264,11 @@ type gcLaterWrite struct {
 func TestAnExplicitBacklogAfterAManagingParentsParkDecidesTheChildsMark(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		later     []gcLaterWrite
-		want      string
-		actorWant string
+		name       string
+		handedOver bool
+		later      []gcLaterWrite
+		want       string
+		actorWant  string
 	}{
 		{name: "a person's explicit backlog", want: gcStopped, actorWant: "user:" + gcPerson.ID,
 			later: []gcLaterWrite{{actor: gcPerson, statusRights: true}}},
@@ -267,6 +277,11 @@ func TestAnExplicitBacklogAfterAManagingParentsParkDecidesTheChildsMark(t *testi
 		{name: "a person's title edit", later: []gcLaterWrite{{changed: []string{"title"}, actor: gcPerson}}},
 		{name: "a person's removal of the legion label", want: gcStopped, actorWant: "user:" + gcPerson.ID,
 			later: []gcLaterWrite{{changed: []string{"labels"}, actor: gcPerson, labelRemoved: true}}},
+		{name: "a person's removal of the legion label from the handed-over child", handedOver: true, want: gcStopped,
+			actorWant: "user:" + gcPerson.ID, later: []gcLaterWrite{{changed: []string{"labels"}, actor: gcPerson, labelRemoved: true}}},
+		{name: "the controller's removal of the legion label from the handed-over child", handedOver: true, want: gcStopped,
+			actorWant: record.StopActorController,
+			later:     []gcLaterWrite{{changed: []string{"labels"}, actor: gcController, role: "controller", labelRemoved: true}}},
 		{name: "a person's explicit backlog, then the person's todo and the managing parent's park again",
 			later: []gcLaterWrite{{actor: gcPerson, statusRights: true}, {status: "todo", actor: gcPerson},
 				{status: "backlog", actor: gcManager, role: "managing_parent"}}},
@@ -276,34 +291,117 @@ func TestAnExplicitBacklogAfterAManagingParentsParkDecidesTheChildsMark(t *testi
 			if named {
 				source = "the last status move named"
 			}
-			for _, route := range []string{"the daemon's walk", "the listing"} {
-				t.Run(tc.name+"/"+source+"/"+route, func(t *testing.T) {
-					t.Parallel()
-					r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
-					last, _ := r.localStop(gcLocalPark)
-					writer := gcLaterWrite{actor: gcManager, role: "managing_parent"}
-					for _, write := range tc.later {
-						if write.status == "" {
-							r.localEdit(write)
-							continue
+			for _, route := range []string{"delivered", "the daemon's walk", "the listing", "a numbered reload"} {
+				for _, admitted := range []bool{false, true} {
+					handlers := "the engine alone"
+					if admitted {
+						handlers = "production's handlers"
+					}
+					t.Run(tc.name+"/"+source+"/"+route+"/"+handlers, func(t *testing.T) {
+						t.Parallel()
+						r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
+						if admitted {
+							r.queue.lifecycleHandlers = r.admitted
 						}
-						last, writer = r.localMove(write.status, write.actor, write.role), write
-					}
-					if named {
-						r.board.nameStatusWriter(gcStopped, last, writer.actor, writer.role)
-					}
-					r.readFirstBy(route)
-					stage := fmt.Sprintf("after the managing parent's park, %s, with %s, read first by %s", tc.name, source, route)
-					r.requireStoppedBy(stage, gcStopped, tc.want)
-					if tc.actorWant != "" {
-						if got := backlogStopActor(t, r.pool, gcStopped); got != tc.actorWant {
-							t.Errorf("%s: the stop of %s keeps the actor %q, want %q", stage, gcStopped, got, tc.actorWant)
+						if tc.handedOver {
+							r.handOver(gcStopped)
 						}
-					}
-					r.requireStoppedBy(stage, gcGrandchild, gcStopped)
-					r.requireBystandersUntouched(stage)
-				})
+						last, notices := r.localStop(gcLocalPark)
+						hints := append([]intake.IssueHint{last}, notices...)
+						writer := gcLaterWrite{actor: gcManager, role: "managing_parent"}
+						for _, write := range tc.later {
+							if write.status == "" {
+								hints = append(hints, r.localEdit(write))
+								continue
+							}
+							last, writer = r.localMove(write.status, write.actor, write.role), write
+							hints = append(hints, last)
+						}
+						if named {
+							r.board.nameStatusWriter(gcStopped, last, writer.actor, writer.role)
+						} else {
+							r.board.nameNoStatusWriter()
+						}
+						if route == "delivered" {
+							r.readAll(hints)
+						} else {
+							r.readFirstBy(route)
+						}
+						stage := fmt.Sprintf("after the managing parent's park, %s, with %s, read first by %s with %s", tc.name, source, route, handlers)
+						r.requireStoppedBy(stage, gcStopped, tc.want)
+						if tc.actorWant != "" {
+							if got := backlogStopActor(t, r.pool, gcStopped); got != tc.actorWant {
+								t.Errorf("%s: the stop of %s keeps the actor %q, want %q", stage, gcStopped, got, tc.actorWant)
+							}
+						}
+						r.requireGrandchildStopped(stage)
+						r.requireBystandersUntouched(stage)
+					})
+				}
 			}
+		}
+	}
+}
+
+func TestAnExplicitStopAfterAManagingParentsParkHoldsAcrossLaterWrites(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []struct {
+		name      string
+		write     gcLaterWrite
+		actorWant string
+	}{
+		{name: "a person's explicit backlog", write: gcLaterWrite{actor: gcPerson, statusRights: true}, actorWant: "user:" + gcPerson.ID},
+		{name: "the controller's explicit backlog", write: gcLaterWrite{actor: gcController, role: "controller", statusRights: true},
+			actorWant: record.StopActorController},
+	} {
+		for _, admitted := range []bool{false, true} {
+			handlers := "the engine alone"
+			if admitted {
+				handlers = "production's handlers"
+			}
+			t.Run(writer.name+"/"+handlers, func(t *testing.T) {
+				t.Parallel()
+				r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
+				if admitted {
+					r.queue.lifecycleHandlers = r.admitted
+				}
+				move, notices := r.localStop(gcLocalPark)
+				r.read(move)
+				r.readAll(notices)
+				explicit := r.localEdit(writer.write)
+				r.read(explicit)
+				stage := "after the managing parent's park and " + writer.name
+				r.requireGrandchildStopped(stage)
+				stopped := readIssue(t, r.pool, gcStopped)
+				if stopped == nil || stopped.StoppedBy != gcStopped || stopped.StopSeq != explicit.Revision {
+					t.Fatalf("%s: %s is %+v, want it stopped by itself at %d", stage, gcStopped, stopped, explicit.Revision)
+				}
+				if got := backlogStopActor(t, r.pool, gcStopped); got != writer.actorWant {
+					t.Fatalf("%s: the stop of %s keeps the actor %q, want %q", stage, gcStopped, got, writer.actorWant)
+				}
+				fence := r.stopsSeen(gcGrandchild)
+				for _, later := range []struct {
+					name  string
+					write func() intake.IssueHint
+				}{
+					{name: "a retitle", write: func() intake.IssueHint {
+						return r.localEdit(gcLaterWrite{changed: []string{"title"}, actor: writer.write.actor})
+					}},
+					{name: "a move to icebox", write: func() intake.IssueHint { return r.localMove("icebox", writer.write.actor, writer.write.role) }},
+					{name: "a move back to backlog", write: func() intake.IssueHint { return r.localMove("backlog", writer.write.actor, writer.write.role) }},
+					{name: "the managing parent's todo", write: func() intake.IssueHint { return r.localMove("todo", gcManager, "") }},
+				} {
+					r.read(later.write())
+					stage := stage + ", then " + later.name
+					if got := readIssue(t, r.pool, gcStopped); got == nil || got.StoppedBy != gcStopped || got.StopSeq != stopped.StopSeq {
+						t.Errorf("%s: %s is %+v, want it stopped by itself at %d", stage, gcStopped, got, stopped.StopSeq)
+					}
+					if got := backlogStopActor(t, r.pool, gcStopped); got != writer.actorWant {
+						t.Errorf("%s: the stop of %s keeps the actor %q, want %q", stage, gcStopped, got, writer.actorWant)
+					}
+					r.requireFenceKept(stage, fence)
+				}
+			})
 		}
 	}
 }
@@ -311,6 +409,18 @@ func TestAnExplicitBacklogAfterAManagingParentsParkDecidesTheChildsMark(t *testi
 func TestAManagingParentsParkCountsOnlyWithItsProofHoweverItIsRead(t *testing.T) {
 	t.Parallel()
 	gcOther := dispatch.Actor{Kind: "session", ID: "ses-gc-other-architect"}
+	type gcParkWay struct {
+		name  string
+		named *dispatch.Actor
+		route string
+		marks bool
+	}
+	ways := []gcParkWay{{name: "delivered"}, {name: "delivered after its notices"}}
+	for _, route := range []string{"the daemon's walk", "the listing", "a numbered reload", "a reload with no revision"} {
+		ways = append(ways, gcParkWay{name: "read with its own session named", named: &gcManager, route: route},
+			gcParkWay{name: "read with no writer named", route: route},
+			gcParkWay{name: "read with another session named", named: &gcOther, route: route, marks: true})
+	}
 	for _, proof := range []struct {
 		name  string
 		proof gcProof
@@ -320,52 +430,58 @@ func TestAManagingParentsParkCountsOnlyWithItsProofHoweverItIsRead(t *testing.T)
 		{name: "the park without proof", proof: gcProofMissing, marks: true},
 		{name: "the park its proof denies", proof: gcProofFalse, marks: true},
 	} {
-		for _, way := range []struct {
-			name  string
-			named *dispatch.Actor
-			route string
-			marks bool
-		}{
-			{name: "delivered"},
-			{name: "read by its id, its own session named", named: &gcManager, route: "the daemon's walk"},
-			{name: "read by its id, its own session named", named: &gcManager, route: "the listing"},
-			{name: "read from the history, no writer named", route: "the daemon's walk"},
-			{name: "read from the history, no writer named", route: "the listing"},
-			{name: "read with another session named", named: &gcOther, route: "the daemon's walk", marks: true},
-			{name: "read with another session named", named: &gcOther, route: "the listing", marks: true},
-		} {
-			name := proof.name + "/" + way.name
-			if way.route != "" {
-				name += "/" + way.route
+		for _, way := range ways {
+			for _, admitted := range []bool{false, true} {
+				handlers := "the engine alone"
+				if admitted {
+					handlers = "production's handlers"
+				}
+				name := proof.name + "/" + way.name
+				if way.route != "" {
+					name += "/" + way.route
+				}
+				name += "/" + handlers
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
+					if admitted {
+						r.queue.lifecycleHandlers = r.admitted
+					}
+					r.board.setProof(gcManager, proof.proof)
+					move, notices := r.localStop(gcLocalPark)
+					want := ""
+					if proof.marks || way.marks {
+						want = gcStopped
+					}
+					first := "after " + name
+					switch {
+					case way.name == "delivered":
+						r.read(move)
+						stage := first + ", before its notices"
+						r.requireStoppedBy(stage, gcStopped, want)
+						r.requireGrandchildStopped(stage)
+						r.readAll(notices)
+					case way.route == "":
+						r.readAll(notices)
+						r.read(move)
+					default:
+						if way.named != nil {
+							r.board.nameStatusWriter(gcStopped, move, *way.named, "managing_parent")
+						} else {
+							r.board.nameNoStatusWriter()
+						}
+						r.readFirstBy(way.route)
+					}
+					for _, stage := range []string{first, first + ", then the daemon's walk"} {
+						if stage != first {
+							r.walk()
+						}
+						r.requireStoppedBy(stage, gcStopped, want)
+						r.requireGrandchildStopped(stage)
+						r.requireBystandersUntouched(stage)
+					}
+				})
 			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
-				r.board.setProof(gcManager, proof.proof)
-				move, notices := r.localStop(gcLocalPark)
-				if way.route == "" {
-					r.read(move)
-					r.readAll(notices)
-				} else {
-					if way.named != nil {
-						r.board.nameStatusWriter(gcStopped, move, *way.named, "managing_parent")
-					}
-					r.readFirstBy(way.route)
-				}
-				want := ""
-				if proof.marks || way.marks {
-					want = gcStopped
-				}
-				first := "after " + name
-				for _, stage := range []string{first, first + ", then the daemon's walk"} {
-					if stage != first {
-						r.walk()
-					}
-					r.requireStoppedBy(stage, gcStopped, want)
-					r.requireStoppedBy(stage, gcGrandchild, gcStopped)
-					r.requireBystandersUntouched(stage)
-				}
-			})
 		}
 	}
 }
