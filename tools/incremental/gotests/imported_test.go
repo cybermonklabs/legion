@@ -2,27 +2,51 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
-// The go command can be a script that starts the real one, which lies beside it.
-func TestTheProgramsOfGosOwnTreeCount(t *testing.T) {
-	goroot := t.TempDir()
-	bin := filepath.Join(goroot, "bin")
-	if dirs := importedBy(&analysis.Binary{}, goroot); slices.Contains(dirs, bin) {
-		t.Errorf("a directory that is not there is in %q", dirs)
+// Of a module in the cache only the directories count from which the binary takes a package, or what that embeds or includes, and those
+// above them. The go command can be a script that starts the real one, which lies beside it.
+func TestWhatABinaryTakesFromElsewhereIsNamed(t *testing.T) {
+	top := t.TempDir()
+	goroot, module := filepath.Join(top, "go"), filepath.Join(top, "mod", "other@v1")
+	tools := filepath.Join(goroot, "pkg", "tool", "linux_amd64")
+	for _, dir := range []string{filepath.Join(goroot, "bin"), tools, filepath.Join(module, "a", "b", "web", "img"), filepath.Join(module, "a", "b", "c", "include"), filepath.Join(module, "unused")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Mkdir(bin, 0o755); err != nil {
+	page := filepath.Join(module, "a", "b", "web", "img", "one.png")
+	if err := os.WriteFile(page, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if dirs := importedBy(&analysis.Binary{}, goroot); !slices.Contains(dirs, bin) {
-		t.Errorf("%s is not in %q", bin, dirs)
+	b := &analysis.Binary{Packages: []*analysis.Package{
+		{Path: "example.com/project", Own: true, Dir: filepath.Join(top, "project"), Root: filepath.Join(top, "project")},
+		{Path: "net/http", Std: true, Dir: filepath.Join(goroot, "src", "net", "http"), Root: goroot},
+		{Path: "other/a/b", Dir: filepath.Join(module, "a", "b"), Root: module, Embeds: []string{"web/img/one.png"}, Patterns: []string{"web"}, Reads: []string{filepath.Join(module, "a", "b", "c", "include", "x.h"), "/usr/include/stdio.h"}},
+	}}
+	var got []string
+	for _, dir := range importedBy(b, goroot, tools) {
+		name, err := filepath.Rel(top, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, name)
+	}
+	want := []string{
+		"go/bin", "go/pkg/tool/linux_amd64", "go/src", "go/src/net", "go/src/net/http",
+		"mod/other@v1", "mod/other@v1/a", "mod/other@v1/a/b", "mod/other@v1/a/b/c", "mod/other@v1/a/b/c/include", "mod/other@v1/a/b/web", "mod/other@v1/a/b/web/img",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("it is\n%q, want\n%q", got, want)
 	}
 }
 
@@ -49,7 +73,7 @@ func TestWhatLiesOutsideTheProjectCountsByItsContent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dirs := []string{"other"}
+	dirs := []string{"other", "other/sub"}
 	// now is what a program says that starts now.
 	now := func(keep string) any {
 		t.Helper()
@@ -57,10 +81,15 @@ func TestWhatLiesOutsideTheProjectCountsByItsContent(t *testing.T) {
 		if changed, err := m.look(root, keep, dirs, time.Time{}); err != nil || changed != "" {
 			t.Fatalf("the first look finds a change in %q: %v", changed, err)
 		}
-		return m.answer("other")
+		of, below := m.answer("other"), m.answer("other/sub")
+		if of == nil || below == nil {
+			t.Fatalf("of a directory that is there it says %v and %v", of, below)
+		}
+		return fmt.Sprint(of, " ", below)
 	}
 	write("a.go", "package other", 0o644)
 	write("sub/run", "true", 0o755)
+	write("apart/b.go", "package apart", 0o644)
 	link("to", "a.go")
 	first := now(keep)
 	if first == nil || now("") != first {
@@ -76,7 +105,9 @@ func TestWhatLiesOutsideTheProjectCountsByItsContent(t *testing.T) {
 		{"a program that is none now", func() { write("sub/run", "true", 0o644) }, func() { write("sub/run", "true", 0o755) }, false},
 		{"a link to another file", func() { link("to", "sub/run") }, func() { link("to", "a.go") }, false},
 		{"a new file", func() { write("b.go", "", 0o644) }, func() { _ = os.Remove(at("b.go")) }, false},
-		{"another name", func() { _ = os.Rename(at("sub"), at("sup")) }, func() { _ = os.Rename(at("sup"), at("sub")) }, false},
+		{"another name", func() { _ = os.Rename(at("sub/run"), at("sub/ran")) }, func() { _ = os.Rename(at("sub/ran"), at("sub/run")) }, false},
+		{"a new directory", func() { _ = os.Mkdir(at("deep"), 0o755) }, func() { _ = os.Remove(at("deep")) }, false},
+		{"another text in a directory that nobody named", func() { write("apart/b.go", "package aparu", 0o644) }, func() {}, true},
 	} {
 		edit.edit()
 		if got := now(keep); (got == first) != edit.same {
@@ -89,26 +120,22 @@ func TestWhatLiesOutsideTheProjectCountsByItsContent(t *testing.T) {
 	}
 
 	// The memory is asked while the file system says the same, and not after that.
-	files, err := filepath.Glob(filepath.Join(keep, "imported-*.json"))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("the memory is %q: %v", files, err)
-	}
-	var known map[string]string
-	data, err := os.ReadFile(files[0])
+	var known map[string]importedKnown
+	data, err := os.ReadFile(filepath.Join(keep, importedFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(data, &known); err != nil {
 		t.Fatal(err)
 	}
-	known["Sum"] = "remembered"
+	known["other"] = importedKnown{known["other"].Stat, "remembered"}
 	if data, err = json.Marshal(known); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(files[0], data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(keep, importedFile), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := now(keep); got != "remembered" {
+	if got := now(keep); !strings.HasPrefix(fmt.Sprint(got), "remembered ") {
 		t.Errorf("the memory is not asked: %v", got)
 	}
 	write("a.go", "package other", 0o644)
@@ -126,7 +153,7 @@ func TestWhatLiesOutsideTheProjectCountsByItsContent(t *testing.T) {
 		}
 		return changed
 	}
-	if look(time.Time{}) != "" || look(time.Now()) != "" || m.answer("other") != first {
+	if look(time.Time{}) != "" || look(time.Now()) != "" || fmt.Sprint(m.answer("other"), " ", m.answer("other/sub")) != first {
 		t.Error("a second look finds a change where there is none")
 	}
 	write("a.go", "package othes", 0o644)
@@ -134,7 +161,7 @@ func TestWhatLiesOutsideTheProjectCountsByItsContent(t *testing.T) {
 		t.Error("a look is made again that nobody asked for")
 	}
 	write("a.go", "package other", 0o644)
-	if look(time.Now()) != "other" || m.answer("other") == first {
+	if look(time.Now()) != "other" || !strings.HasPrefix(fmt.Sprint(m.answer("other")), "it changed") {
 		t.Error("a change that was taken back while the run was under way is not seen")
 	}
 

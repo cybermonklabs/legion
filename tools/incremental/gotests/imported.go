@@ -1,36 +1,66 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
-// importedBy are the directories of what a test binary takes from outside the project: Go's own sources and tools, the go command too, which
-// can be a script that starts another one beside it, and each module in the cache. The analysis knows them by their version. But the go command builds from what lies there, so an edit in place is another binary, and
+// importedBy are the directories, each without those below it, of what a test binary takes from outside the project: the packages of Go
+// and of the modules in the cache with what they embed and include, the directories above each of them up to its module, where a go.mod
+// would take it out of the module, and Go's programs and headers. In bin the go command can be a script that starts another program beside it.
+// The analysis knows all of this by its version. But the go command builds from what lies there, so an edit in place is another binary, and
 // each test rests on them.
-func importedBy(b *analysis.Binary, goroot string) []string {
-	dirs := []string{filepath.Join(goroot, "src"), filepath.Join(goroot, "pkg")}
-	if bin := filepath.Join(goroot, "bin"); exists(bin) {
-		dirs = append(dirs, bin)
-	}
-	for _, p := range b.Packages {
-		if !p.Own && !p.Std && !slices.Contains(dirs, p.Root) {
-			dirs = append(dirs, p.Root)
+func importedBy(b *analysis.Binary, goroot, tools string) []string {
+	dirs := map[string]bool{}
+	for _, dir := range []string{filepath.Join(goroot, "bin"), filepath.Join(goroot, "pkg", "include"), tools} {
+		if exists(dir) {
+			dirs[dir] = true
 		}
 	}
-	return dirs
+	for _, p := range b.Packages {
+		if p.Own {
+			continue
+		}
+		top := p.Root
+		if p.Std {
+			top = filepath.Join(goroot, "src")
+		}
+		add := func(dir string) {
+			for dirs[dir] = true; strings.HasPrefix(dir, top+"/"); {
+				dir = filepath.Dir(dir)
+				dirs[dir] = true
+			}
+		}
+		add(p.Dir)
+		for _, name := range p.Embeds {
+			add(filepath.Dir(filepath.Join(p.Dir, filepath.FromSlash(name))))
+		}
+		for _, pattern := range p.Patterns {
+			for _, dir := range searched(p.Dir, pattern) {
+				add(dir)
+			}
+		}
+		for _, file := range p.Reads {
+			if strings.HasPrefix(file, top+"/") {
+				add(filepath.Dir(file))
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(dirs))
 }
 
 // importedDirs holds what is in such directories. A build begins after the first look at each of them, and a later look that finds a change says
@@ -38,15 +68,20 @@ func importedBy(b *analysis.Binary, goroot string) []string {
 type importedDirs struct {
 	mu   sync.Mutex
 	dirs map[string]*importedDir
+	// known is what the memory says of each directory, once it was read.
+	known map[string]importedKnown
 }
+
+// importedKnown is the content of a directory and what the file system said of its files then.
+type importedKnown struct{ Stat, Sum string }
 
 type importedDir struct {
 	mu sync.Mutex
-	// looked is when the last look began, stat what it found, and sum the digest of the content.
-	looked    time.Time
-	stat, sum string
-	changed   bool
-	err       error
+	// looked is when the last look began.
+	looked time.Time
+	importedKnown
+	changed bool
+	err     error
 }
 
 // look goes through each of these directories that nobody went through since after, and gives the first that changed since the first look at
@@ -55,7 +90,10 @@ func (m *importedDirs) look(root, keep string, dirs []string, after time.Time) (
 	all := make([]*importedDir, len(dirs))
 	m.mu.Lock()
 	if m.dirs == nil {
-		m.dirs = map[string]*importedDir{}
+		m.dirs, m.known = map[string]*importedDir{}, map[string]importedKnown{}
+		if data, err := os.ReadFile(filepath.Join(keep, importedFile)); keep != "" && err == nil && json.Unmarshal(data, &m.known) != nil {
+			m.known = map[string]importedKnown{}
+		}
 	}
 	for i, dir := range dirs {
 		if m.dirs[dir] == nil {
@@ -64,24 +102,60 @@ func (m *importedDirs) look(root, keep string, dirs []string, after time.Time) (
 		all[i] = m.dirs[dir]
 	}
 	m.mu.Unlock()
-	places := make(chan struct{}, runtime.GOMAXPROCS(0))
+	next := make(chan int)
 	var looks sync.WaitGroup
-	for i, one := range all {
+	for range min(runtime.GOMAXPROCS(0), len(all)) {
 		looks.Go(func() {
-			places <- struct{}{}
-			defer func() { <-places }()
-			one.look(under(root, dirs[i]), keep, after)
+			for i := range next {
+				all[i].look(under(root, dirs[i]), m.of(dirs[i]), after)
+			}
 		})
 	}
+	for i := range all {
+		next <- i
+	}
+	close(next)
 	looks.Wait()
+	isNew := false
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for i, one := range all {
 		one.mu.Lock()
 		if err = errors.Join(err, one.err); one.changed && changed == "" {
 			changed = dirs[i]
 		}
+		if one.Stat != "" && m.known[dirs[i]] != one.importedKnown {
+			m.known[dirs[i]], isNew = one.importedKnown, true
+		}
 		one.mu.Unlock()
 	}
+	if isNew && keep != "" {
+		err = errors.Join(err, m.remember(keep))
+	}
 	return changed, err
+}
+
+// importedFile is the memory's file, and importedMost the number of directories from which on it forgets those that this program did not see.
+const (
+	importedFile = "imported.json"
+	importedMost = 50000
+)
+
+func (m *importedDirs) remember(keep string) error {
+	if len(m.known) > importedMost {
+		maps.DeleteFunc(m.known, func(dir string, _ importedKnown) bool { return m.dirs[dir] == nil })
+	}
+	data, err := json.Marshal(m.known)
+	if err != nil {
+		return err
+	}
+	return cmp.Or(os.MkdirAll(keep, 0o755), writeWhole(filepath.Join(keep, importedFile), data))
+}
+
+func (m *importedDirs) of(dir string) importedKnown {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.known[dir]
 }
 
 // answer says what is in a directory, or nil where look did not get there.
@@ -100,10 +174,10 @@ func (m *importedDirs) answer(dir string) any {
 	case one.changed:
 		return "it changed while a run was under way"
 	}
-	return one.sum
+	return one.Sum
 }
 
-func (d *importedDir) look(dir, keep string, after time.Time) {
+func (d *importedDir) look(dir string, known importedKnown, after time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.err != nil || d.changed || !d.looked.IsZero() && !d.looked.Before(after) {
@@ -111,24 +185,28 @@ func (d *importedDir) look(dir, keep string, after time.Time) {
 	}
 	for range 5 {
 		began := time.Now()
-		var stat string
-		var files []string
+		var now importedKnown
+		var files []importedFileOf
 		var newest time.Time
-		if stat, files, newest, d.err = filesIn(dir); d.err != nil {
+		if now.Stat, files, newest, d.err = filesIn(dir); d.err != nil {
 			return
 		}
-		if d.stat != "" {
-			d.looked, d.changed = began, stat != d.stat
+		if d.Stat != "" {
+			d.looked, d.changed = began, now.Stat != d.Stat
+			return
+		}
+		if now.Stat == known.Stat {
+			d.looked, d.importedKnown = began, known
 			return
 		}
 		// The time of a file that changed just now does not tell it from one that changes next.
 		if newest.Before(began.Add(-tick)) {
-			var again string
-			if d.sum, d.err = contentOf(dir, keep, stat, files); d.err != nil {
+			if now.Sum, d.err = contentOf(files); d.err != nil {
 				return
 			}
-			if again, _, _, d.err = filesIn(dir); d.err != nil || again == stat {
-				d.looked, d.stat = began, stat
+			var again string
+			if again, _, _, d.err = filesIn(dir); d.err != nil || again == now.Stat {
+				d.looked, d.importedKnown = began, now
 				return
 			}
 		}
@@ -137,100 +215,71 @@ func (d *importedDir) look(dir, keep string, after time.Time) {
 	d.err = fmt.Errorf("%s changes all the time", dir)
 }
 
-// filesIn gives a digest of the name and of what the file system says of all that is in a directory, its files and links, and the time of the
-// last change.
-func filesIn(dir string) (stat string, files []string, newest time.Time, err error) {
-	// Such a directory can be a link, as where a distribution keeps Go's sources elsewhere.
-	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+// importedFileOf is a file or a directory in a directory: its path, and what counts of it beside its content.
+type importedFileOf struct {
+	at, says string
+	isFile   bool
+}
+
+// filesIn gives a digest of what the file system says of all that is in a directory, without what is in those below it, and the time of the
+// last change of a file there. A link counts by where it leads and by the file that is there.
+func filesIn(dir string) (stat string, files []importedFileOf, newest time.Time, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		return "", nil, newest, err
 	}
 	sum := sha256.New()
-	err = filepath.WalkDir(dir, func(at string, _ fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, entry := range entries {
+		one := importedFileOf{at: filepath.Join(dir, entry.Name()), says: entry.Name()}
+		if entry.IsDir() {
+			one.says += " directory"
+			fmt.Fprintf(sum, "%q\n", one.says)
+			files = append(files, one)
+			continue
 		}
-		info, err := os.Lstat(at)
+		info, err := entry.Info()
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			var to string
+			if to, err = os.Readlink(one.at); err == nil {
+				one.says += " link to " + to
+			}
+			if behind, statErr := os.Stat(one.at); err == nil && statErr == nil {
+				info = behind
+			}
+		}
 		if err != nil {
-			return err
+			return "", nil, newest, err
 		}
 		s := stampOf(info)
 		if s.changed.After(newest) {
 			newest = s.changed
 		}
-		if !info.IsDir() {
-			files = append(files, at)
+		one.isFile = info.Mode().IsRegular()
+		one.says = fmt.Sprintf("%s %v %t", one.says, info.Mode().Type(), info.Mode()&0o100 != 0)
+		fmt.Fprintf(sum, "%q %d %d %d\n", one.says, s.inode, s.size, s.changed.UnixNano())
+		files = append(files, one)
+	}
+	return fmt.Sprintf("%x", sum.Sum(nil)), files, newest, nil
+}
+
+// contentOf is the digest of what is in a directory: the names, where links lead, which files are programs, and what is in them.
+func contentOf(files []importedFileOf) (string, error) {
+	all := sha256.New()
+	for _, one := range files {
+		fmt.Fprintf(all, "%q\n", one.says)
+		if !one.isFile {
+			continue
 		}
-		_, err = fmt.Fprintf(sum, "%q %v %d %d %d\n", at, info.Mode(), s.inode, s.size, s.changed.UnixNano())
-		return err
-	})
-	return fmt.Sprintf("%x", sum.Sum(nil)), files, newest, err
-}
-
-// contentOf is the digest of these files of a directory: their names from there, what is in them, and whether they are programs. keep
-// remembers it for as long as the file system says the same.
-func contentOf(dir, keep, stat string, files []string) (string, error) {
-	file := filepath.Join(keep, "imported-"+digest(dir)+".json")
-	var known struct{ Stat, Sum string }
-	if data, err := os.ReadFile(file); keep != "" && err == nil && json.Unmarshal(data, &known) == nil && known.Stat == stat {
-		return known.Sum, nil
+		f, err := os.Open(one.at)
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.New()
+		_, err = io.Copy(sum, f)
+		if err = cmp.Or(err, f.Close()); err != nil {
+			return "", err
+		}
+		fmt.Fprintf(all, "%x\n", sum.Sum(nil))
 	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", err
-	}
-	parts, faults := make([]string, len(files)), make([]error, len(files))
-	var reads sync.WaitGroup
-	next := make(chan int)
-	for range runtime.GOMAXPROCS(0) {
-		reads.Go(func() {
-			for i := range next {
-				parts[i], faults[i] = contentIn(real, files[i])
-			}
-		})
-	}
-	for i := range files {
-		next <- i
-	}
-	close(next)
-	reads.Wait()
-	if err := errors.Join(faults...); err != nil {
-		return "", err
-	}
-	known.Stat, known.Sum = stat, digest(parts...)
-	if keep == "" {
-		return known.Sum, nil
-	}
-	data, err := json.Marshal(known)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(keep, 0o755); err != nil {
-		return "", err
-	}
-	return known.Sum, writeWhole(file, data)
-}
-
-func contentIn(dir, file string) (string, error) {
-	name, err := filepath.Rel(dir, file)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Lstat(file)
-	if err != nil {
-		return "", err
-	}
-	if !info.Mode().IsRegular() {
-		to, err := os.Readlink(file)
-		return digest(name, "link", to), err
-	}
-	f, err := os.Open(file)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil {
-		return "", err
-	}
-	return digest(name, fmt.Sprint(info.Mode()&0o100 != 0), fmt.Sprintf("%x", sum.Sum(nil))), nil
+	return fmt.Sprintf("%x", all.Sum(nil)), nil
 }

@@ -96,7 +96,7 @@ func analyse(ctx context.Context, root, name, keep string, f flags, early *plain
 		return nil, fmt.Errorf("the analysis does not say in which directory the tests of %s run", name)
 	}
 	a.dir = within(root, a.place)
-	for _, dir := range importedBy(b, goroot) {
+	for _, dir := range importedBy(b, goroot, set["GOTOOLDIR"]) {
 		a.imported = append(a.imported, within(root, dir))
 	}
 	b.Unknown = cmp.Or(b.Unknown, unknownGo(goroot, version))

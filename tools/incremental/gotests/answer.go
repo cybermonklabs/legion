@@ -36,7 +36,7 @@ import (
 //	place    where a declaration of the binary stands in the source, which code can ask for; it names the declaration
 //	paths    the directories with which the paths in the binary begin
 //	programs the directory of the go command, which comes first in the PATH of a test
-//	imported what is in a directory outside the project from which a binary takes packages or tools
+//	imported what is in a directory outside the project, without those below it, from which a binary takes packages or tools
 //	limit    how long one process may take, and -parallel where the user gave it, which a test can ask for
 const (
 	kindBinary     = "binary"

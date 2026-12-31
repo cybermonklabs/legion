@@ -683,7 +683,12 @@ func TestDoubtAModuleThatSomebodyEditedInTheCache(t *testing.T) {
 		test: "TestAnswer",
 		sees: editing("p_test.go", "42", "43"),
 		miss: func(h *host) {
-			replaced(h.t, filepath.Join(h.variable("GOMODCACHE"), "example.com/other@v1.0.0/other.go"), "42", "43")
+			file := filepath.Join(h.variable("GOMODCACHE"), "example.com/other@v1.0.0/other.go")
+			// The go command leaves no file there that its owner may write.
+			if err := os.Chmod(file, 0o644); err != nil {
+				h.t.Fatal(err)
+			}
+			replaced(h.t, file, "42", "43")
 		},
 	}.run(t)
 }
