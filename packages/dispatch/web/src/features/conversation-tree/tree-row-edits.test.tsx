@@ -708,6 +708,44 @@ for (const { kind, row: id } of EDITS) {
     }));
 }
 
+test("Reject of a requirement whose only check shows refused words keeps those words, and Ctrl+Z brings the check back with them and their note", () =>
+  withServer(async (server) => {
+    const before = textOf(server, C1);
+    const refusal = TREE_WORDS.notes.textUnsaved("This row takes no edit.");
+    server.reply = () =>
+      Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "This row takes no edit." }));
+    const tree = await openTree();
+    await tree.user.type(await editRow(tree, C1), " Mine.");
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(noteOf(tree.row(C1))).toBe(refusal));
+    server.reply = stores;
+    await tree.user.click(
+      within(tree.row(R1)).getByRole("button", { name: TREE_WORDS.acts.reject })
+    );
+    await waitFor(() => expect(server.sent).toHaveLength(2));
+    expect(opsOf(server.sent[1]).map((op) => [op.node, op.op])).toEqual([
+      [`dispatch://${R1}`, "delete"],
+      [`dispatch://${C1}`, "delete"],
+    ]);
+    const stateOf = (row: string) =>
+      tree.row(row).querySelector("[data-tree-state]")?.getAttribute("data-tree-state");
+    await waitFor(() => expect(stateOf(C1)).toBe("rejected"));
+    await rest(50);
+    act(() => tree.row(R1).focus());
+    await tree.user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(server.sent).toHaveLength(3));
+    expect(opsOf(server.sent[2]).map((op) => [op.node, op.op])).toEqual([
+      [`dispatch://${R1}`, "restore"],
+      [`dispatch://${C1}`, "restore"],
+    ]);
+    await waitFor(() => expect(stateOf(C1)).toBe("proposed"));
+    expect(tree.row(C1).textContent, "the refused words are gone").toContain(`${before} Mine.`);
+    expect(noteOf(tree.row(C1))).toBe(refusal);
+    await rest(50);
+    expect(server.sent).toHaveLength(3);
+    expect(textOf(server, C1)).toBe(before);
+  }));
+
 test("when the tree opens, the last row with kept words stands open in its own place with its by-line; another row's kept words go out once the read shows it still holds what they were made on, and a row changed since keeps them with the note and sends nothing", () =>
   withServer(async (server) => {
     const post = textOf(server, POST);
