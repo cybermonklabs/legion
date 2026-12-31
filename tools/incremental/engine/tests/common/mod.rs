@@ -156,6 +156,9 @@ pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize
 /// What a plug-in does with the units that the next run starts.
 pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
 
+/// What a plug-in does with a unit of whose files the engine needs none any more.
+pub type HearsTaken<'a> = Box<dyn FnMut(&str) + 'a>;
+
 /// What a plug-in does with the results that may be out of date.
 pub type HearsOutOfDate<'a> = Box<dyn FnMut(&[OutOfDate]) -> Result<bool> + 'a>;
 
@@ -204,7 +207,7 @@ pub struct Closures<'a> {
     /// The same for the results that may be out of date ([`Plugin::out_of_date`]).
     pub hears_out_of_date: Option<HearsOutOfDate<'a>>,
     /// What it does with a unit whose files the engine needs no more ([`Plugin::taken`]).
-    pub hears_taken: Option<Box<dyn FnMut(&str) + 'a>>,
+    pub hears_taken: Option<HearsTaken<'a>>,
     /// The units of each request of which the engine did not say that yet.
     pub not_taken: BTreeMap<u64, Vec<String>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
