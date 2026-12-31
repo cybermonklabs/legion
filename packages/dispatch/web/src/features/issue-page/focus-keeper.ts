@@ -85,12 +85,17 @@ function firstHolder(fallbacks: readonly FocusFallback[], loss: FocusLoss): HTML
   return null;
 }
 
+interface LayerWatch {
+  readonly ownsLoss: () => boolean;
+  readonly stop: () => void;
+}
+
 function watchLayer(
   region: HTMLElement,
   opener: HTMLElement,
   layer: Element,
   fallbacks: RefObject<readonly FocusFallback[]>
-): () => void {
+): LayerWatch {
   const page = region.ownerDocument;
   const around: HTMLElement[] = [];
   for (let element = opener.parentElement; element !== null; element = element.parentElement) {
@@ -100,7 +105,12 @@ function watchLayer(
   const app = region.closest("body > *");
   let pressedOntoPage = false;
   let read: number | undefined;
+  let watching = true;
 
+  const holderAfterOpener = () => {
+    const place = around.find((element) => element.isConnected) ?? null;
+    return firstHolder(fallbacks.current, { added: [], lost: opener, place, root: region });
+  };
   const readPress = (from: Element | null, outside: boolean) => {
     if (page.activeElement === from) return;
     pressedOntoPage = outside && focusOnDocument() && from?.isConnected === true;
@@ -121,6 +131,7 @@ function watchLayer(
     read ??= window.setTimeout(readLayer, 0);
   });
   const stop = () => {
+    watching = false;
     window.clearTimeout(read);
     read = undefined;
     observer.disconnect();
@@ -134,9 +145,7 @@ function watchLayer(
     const active = page.activeElement;
     const dropped = focusOnDocument() || layer.contains(active);
     if (!dropped || pressedOntoPage || canHoldFocus(opener)) return;
-    const place = around.find((element) => element.isConnected) ?? null;
-    const loss: FocusLoss = { added: [], lost: opener, place, root: region };
-    firstHolder(fallbacks.current, loss)?.focus();
+    holderAfterOpener()?.focus();
   };
 
   for (let node: Node | null = layer; node !== null; node = node.parentNode) {
@@ -148,7 +157,11 @@ function watchLayer(
     (event) => !(event.target instanceof Node && layer.contains(event.target)),
     readPress
   );
-  return stop;
+  return {
+    ownsLoss: () =>
+      watching && !pressedOntoPage && !opener.isConnected && holderAfterOpener() !== null,
+    stop,
+  };
 }
 
 export function useFocusKeeper(
@@ -172,7 +185,7 @@ export function useFocusKeeper(
     let stopPresses: (() => void) | undefined;
     let waiting: number | undefined;
     let given: { readonly from: HTMLElement; readonly to: HTMLElement } | null = null;
-    let stopLayerWatch: (() => void) | undefined;
+    let layerWatch: LayerWatch | undefined;
 
     const notePress = (event: PointerEvent) => {
       given = null;
@@ -222,7 +235,7 @@ export function useFocusKeeper(
       forget();
       const layer = outermostLayer(active);
       if (layer !== null && !layer.contains(region)) {
-        stopLayerWatch = watchLayer(region, lost, layer, latestFallbacks);
+        layerWatch = watchLayer(region, lost, layer, latestFallbacks);
       }
       return true;
     };
@@ -292,8 +305,8 @@ export function useFocusKeeper(
     };
     const noteFocus = (event: FocusEvent) => {
       if (!(event.target instanceof HTMLElement)) return;
-      stopLayerWatch?.();
-      stopLayerWatch = undefined;
+      layerWatch?.stop();
+      layerWatch = undefined;
       if (given !== null && event.target !== given.to) given = null;
       hold(event.target);
     };
@@ -304,7 +317,8 @@ export function useFocusKeeper(
     };
     ownsLoss.current = () => {
       const lost = held;
-      if (lost === null || lost.isConnected) return false;
+      if (lost === null) return layerWatch?.ownsLoss() === true;
+      if (lost.isConnected) return false;
       check();
       if (waiting === undefined || held !== lost) return false;
       return firstHolder(latestFallbacks.current, lossOf(lost, heard)) !== null;
@@ -319,7 +333,7 @@ export function useFocusKeeper(
       region.removeEventListener("focusout", noteLeave);
       forget();
       ownsLoss.current = () => false;
-      stopLayerWatch?.();
+      layerWatch?.stop();
     };
   }, [root]);
 }

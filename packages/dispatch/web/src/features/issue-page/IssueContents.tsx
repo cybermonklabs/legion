@@ -96,22 +96,18 @@ const MARKS: readonly {
   { glyph: GLYPH_TOKENS.states.check.failed, mark: "failing", tone: pageFailedText },
 ];
 
-const ROW = {
-  dot: 7,
-  gap: 8,
-  indent: 16,
-  inset: 8,
-  margins: 8,
-  markGap: 8,
-  markGlyph: 12,
-  markInner: 0,
-  paddingRight: 4,
-  twisty: 12,
-  waiting: 8,
-};
+const ROW_PX = { dot: 7, indent: 16, inset: 8 };
 
-const ROW_TEXT_REM = 0.875;
-const MARK_TEXT_REM = 0.75;
+const ROW_REM = {
+  gap: 0.5,
+  margins: 0.5,
+  mark: 0.75,
+  markText: 0.75,
+  paddingRight: 0.25,
+  text: 0.875,
+  twisty: 0.75,
+  waiting: 0.5,
+};
 
 export function ContentsList({
   focusBranch,
@@ -188,31 +184,25 @@ export function ContentsList({
         const held = references.standIn(lineWordsRaw(node));
         const unnamed = held.trim() === "";
         const words = unnamed ? NODE_TYPE_NAMES[node.type] : held;
-        const indent = ROW.inset + depth * ROW.indent;
+        const indent = ROW_PX.inset + depth * ROW_PX.indent;
         const marks = MARKS.filter(({ mark }) => entry.marks[mark] > 0);
-        const after =
-          box === undefined
-            ? 0
-            : (node.waiting ? ROW.gap + ROW.waiting : 0) +
-              marks.reduce(
-                (total, { mark }) =>
-                  total +
-                  (total === 0 ? ROW.gap : ROW.markGap) +
-                  ROW.markGlyph +
-                  ROW.markInner +
-                  box.widthOf(String(entry.marks[mark]), MARK_TEXT_REM, 600),
-                0
-              );
+        const signs =
+          (node.waiting ? ROW_REM.gap + ROW_REM.waiting : 0) +
+          marks.length * (ROW_REM.gap + ROW_REM.mark);
         const cut =
           box === undefined
             ? undefined
             : oneLineCut({
                 after: 0,
-                before: ROW.twisty + ROW.gap + ROW.dot + ROW.gap + after,
-                room: box.width - ROW.margins - ROW.paddingRight - indent,
+                before: marks.reduce(
+                  (total, { mark }) =>
+                    total + box.widthOf(String(entry.marks[mark]), ROW_REM.markText, 600),
+                  ROW_PX.dot + (ROW_REM.twisty + 2 * ROW_REM.gap + signs) * box.rem
+                ),
+                room: box.width - (ROW_REM.margins + ROW_REM.paddingRight) * box.rem - indent,
                 text: words,
                 widthOf: (text) =>
-                  box.widthOf(references.named(text), ROW_TEXT_REM, isCurrent ? 600 : undefined),
+                  box.widthOf(references.named(text), ROW_REM.text, isCurrent ? 600 : undefined),
               });
         const line = cut ?? { ...firstLineOf(words), under: false, wraps: false };
         const drawnWords = references.named(drawnLine(line));
@@ -318,7 +308,7 @@ export function ContentsList({
                   className={`absolute inset-y-0 w-px ${pageGuideBg}`}
                   // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
                   key={level}
-                  style={{ left: `${ROW.inset + 2 + level * ROW.indent + 6}px` }}
+                  style={{ left: `${ROW_PX.inset + 2 + level * ROW_PX.indent + 6}px` }}
                 />
               ))}
               {holds ? (

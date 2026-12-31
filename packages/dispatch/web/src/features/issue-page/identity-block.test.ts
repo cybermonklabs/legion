@@ -105,7 +105,7 @@ test("the header draws no shadow where it scrolls away", () => {
   }
 });
 
-test("an item brought up from below stands whole between the band and the foot, whatever room it leaves", () => {
+test("an item brought on screen from below or from above stands whole between the band and the foot, whatever room it leaves", () => {
   const published = document.documentElement.style;
   const [band, foot] = [50, 60];
   const room = window.innerHeight - band - foot;
@@ -133,8 +133,14 @@ test("an item brought up from below stands whole between the band and the foot, 
       bringOnScreen(item);
       expect(
         [top - band, window.innerHeight - foot - (top + height)],
-        `the room over and under an item that leaves ${spare} px`
+        `the room over and under an item from below that leaves ${spare} px`
       ).toEqual([spare - under, under]);
+      top = -400 - height;
+      bringOnScreen(item);
+      expect(
+        [top - band, window.innerHeight - foot - (top + height)],
+        `the room over and under an item from above that leaves ${spare} px`
+      ).toEqual([under, spare - under]);
     }
   } finally {
     published.removeProperty(IDENTITY_HEIGHT_PROPERTY);

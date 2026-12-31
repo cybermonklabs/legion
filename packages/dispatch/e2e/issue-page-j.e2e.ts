@@ -424,6 +424,61 @@ test("a Contents entry draws a node's first line, cut at a word", async ({ brows
   });
 });
 
+function contentsOverruns(entries: Locator): Promise<string[]> {
+  return entries.evaluateAll((rows) => {
+    if (rows.length === 0) return ["nothing read: the list draws no entry"];
+    return rows.flatMap((row) => {
+      const line = row.querySelector("[data-contents-line]");
+      if (line === null) return ["nothing read: an entry draws no line"];
+      const range = document.createRange();
+      range.selectNodeContents(line);
+      const words = range.getBoundingClientRect();
+      const edge =
+        row.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(row).paddingRight);
+      const after: DOMRect[] = [];
+      for (let next = line.nextElementSibling; next !== null; next = next.nextElementSibling) {
+        after.push(next.getBoundingClientRect());
+      }
+      const beside = after.filter((part) => part.top < words.bottom && part.bottom > words.top);
+      const over = Math.max(
+        words.right - Math.min(edge, ...beside.map((part) => part.left)),
+        ...after.map((part) => part.right - edge)
+      );
+      return over > 1 ? [`${line.textContent}: ${over.toFixed(1)} px too far`] : [];
+    });
+  });
+}
+
+// SLOW(>=2s): the whole seeded issue, and six loads of its page.
+test("each Contents entry ends inside its row and before its signs, in a browser font of 16, 20 and 32 px", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    for (const { font, width } of [
+      { font: 16, width: 1440 },
+      { font: 20, width: 1440 },
+      { font: 32, width: 2400 },
+      { font: 16, width: 390 },
+      { font: 20, width: 390 },
+      { font: 32, width: 390 },
+    ]) {
+      const at = `at ${width} px in a font of ${font} px`;
+      const phone = width === 390;
+      await page.setViewportSize({ height: 900, width });
+      await setDefaultFont(page, font);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+      if (phone) await outlineControl(page).click();
+      const entries = drawnContentsEntries(phone ? outlineSheet(page) : contentsPane(page));
+      await expect(entries.first(), `no entry is drawn ${at}`).toBeVisible();
+      await expect
+        .poll(() => contentsOverruns(entries), { message: `the entries ${at}` })
+        .toEqual([]);
+    }
+  });
+});
+
 // SLOW(>=2s): two seeded issues with their specs, a question on the child, and a load of the page
 // If this test fails because it is brittle, delete it.
 test("a Contents entry writes an issue its words cite by its key alone, where its outline row draws the mark and the key", async ({
