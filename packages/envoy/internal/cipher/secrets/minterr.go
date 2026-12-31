@@ -17,6 +17,17 @@ type MintRequest struct {
 	GitHub       *GitHubScope
 	Person       string
 
+	// BoundAccount is the Google service account the deployment binds to Source, and NameAccount
+	// the one it binds to Name (BROKER_SERVICE_ACCOUNT_SECRETS), each "" for an unbound name.
+	// GoogleMintSource names the intermediate account configured for Name, if any.
+	// AzureLoginSecret is the stored secret BROKER_AZURE_LOGIN_SECRET names, "" for none.
+	// They come with each request, from the policy it was decided under, rather than with the
+	// minter, since the broker can switch to another policy while the minter lives on.
+	BoundAccount     string
+	NameAccount      string
+	GoogleMintSource string
+	AzureLoginSecret string
+
 	Check bool
 }
 

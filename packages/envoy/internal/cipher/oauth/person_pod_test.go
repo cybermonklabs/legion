@@ -452,7 +452,7 @@ func TestAPersonsPodMintsNothingWhileDispatchCannotSayWhoItsPersonIs(t *testing.
 func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 	t.Parallel()
 	f := newPersonPodFixture(t, func(*oauth.Config) {})
-	f.persons.Named = map[string]string{researchPods: "BROKER_SERVICES binds it to the service example-fleet"}
+	f.persons.Named = podperson.NamedBy(map[string]string{researchPods: "BROKER_SERVICES binds it to the service example-fleet"})
 	bound := f.podOf(t, researchPods, "research", "pod-uid-bound", "ada")
 	status, body := f.exchange(t, exchangeForm(bound, oauthwire.SubjectTokenTypeKubernetes, agentSession), newKey(t))
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "no entry lists the service account "+researchPods)

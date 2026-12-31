@@ -1,0 +1,18 @@
+# requests-refusal-held-to-the-policy-its-try-ended-under: a refusal is compared with the policy the process publishes once the try has ended, so one an
+# activation and another operation's switch overtook passes for the new policy's own.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestACreateOnlyTheOldPolicyRefusesIsGranted
+
+--- a/packages/envoy/internal/cipher/requests/policy_fence.go
++++ b/packages/envoy/internal/cipher/requests/policy_fence.go
+@@ -195,8 +195,9 @@
+ 	ctx = policy.OneCatchUp(ctx)
+ 	var got T
+ 	err := m.Policy.AcrossSwitches(func() (err error) {
++		got, err = withCatchUp(ctx, m, op)
++		// MUTANT: the policy is read after the try and not before it.
+ 		before := m.Policy.Get()
+-		got, err = withCatchUp(ctx, m, op)
+ 		var ahead preparedAhead
+ 		switch {
+ 		case err == nil:

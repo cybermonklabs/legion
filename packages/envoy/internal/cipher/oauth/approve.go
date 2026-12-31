@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 const formRequestedTokenType = "requested_token_type"
@@ -21,11 +22,13 @@ const (
 	ApproveWord = "approve"
 )
 
+// ApproveSettings is how the broker serves the approve capability. Entry is its entry under the set
+// a trade is decided under, false where that set serves none, since the profile generation this
+// process switches to can move or drop it; it takes the nil set of a provider with no policy.
 type ApproveSettings struct {
-	EntryDigest string
-	ProxyURL    string
-	ProxyRoots  func() string
-	Host        string
+	Entry      func(set *policy.Set) (MintedEntry, bool)
+	ProxyURL   string
+	ProxyRoots func() string
 }
 
 func (s *ApproveSettings) proxyRoots() string {
@@ -43,7 +46,16 @@ func (p *Provider) approveGrantLifetime() time.Duration {
 }
 
 func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.ExchangeSession, claims oauthwire.Claims, subjectTokenType, credentialID string) (map[string]any, error) {
-	if !p.signIn(subjectTokenType) || p.approve == nil || credentialID == "" {
+	set, err := p.policySet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var entry MintedEntry
+	served := p.approve != nil
+	if served {
+		entry, served = p.approve.Entry(set)
+	}
+	if !p.signIn(subjectTokenType) || !served || credentialID == "" {
 		return nil, oauth2.ErrInvalidRequest.WithHint("Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.")
 	}
 	held, err := placeholder.Mint(placeholder.MintedPrefix(ApproveWord))
@@ -57,7 +69,7 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 	session.SetExpiresAt(oauth2.AccessToken, expires)
 	grant, err := p.store.CreateApproveGrant(ctx, oauthstore.MintedGrant{
 		ID: uuid.NewString(), Subject: session.Subject, Session: claims.Session, Principal: session.Principal,
-		Scopes: []string{oauthwire.ScopeApprove}, Claims: claims, ExpiresAt: expires, EntryDigest: p.approve.EntryDigest,
+		Scopes: []string{oauthwire.ScopeApprove}, Claims: claims, ExpiresAt: expires, EntryDigest: entry.Digest,
 	}, credentialID, held)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
@@ -70,7 +82,7 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 		oauthwire.ExtraGrantID: ApproveWord + ":" + grant.ID,
 		oauthwire.ExtraProxy: oauthwire.AirlockRelease{
 			ProxyURL: p.approve.ProxyURL, CACertificate: p.approve.proxyRoots(), ProxyPassword: held,
-			Names: map[string]oauthwire.AirlockName{ApproveName: {Value: held, Slots: map[string]string{"value": held}, Hosts: []string{p.approve.Host}}},
+			Names: map[string]oauthwire.AirlockName{ApproveName: {Value: held, Slots: map[string]string{"value": held}, Hosts: entry.Hosts}},
 		},
 	}, nil
 }

@@ -1,0 +1,18 @@
+# proxy-refusal-for-now-lasts: a grant refused for now counts as one that ended, since both have one code. A
+# call that joined during the read is cut for it, though it is handled for another grant or its own request
+# was allowed since.
+# must fail: TestWhatLastsOfAReadForACallThatJoinedLater
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -169,8 +169,7 @@
+ // refused for now, as one whose requester's group was not read, has the same code and words of its own. So
+ // has one that the release checks end: its row says so at the next read.
+ func grantOver(err error) bool {
+-	var ended *requests.EndedGrantError
+-	return errors.As(err, &ended) || err.Error() == requests.ErrGrantNotLive.Error()
++	return errors.Is(err, requests.ErrGrantNotLive) // MUTANT: every refusal under the code.
+ }
+ 
+ // lasting is what of the reading holds for a call whose own request read the grant before this read

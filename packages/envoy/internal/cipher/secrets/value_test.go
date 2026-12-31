@@ -83,7 +83,7 @@ func minterOf(t *testing.T, secretType string) (mint, secrets.MintRequest) {
 	case "google-service-account":
 		return (&secrets.GoogleServiceAccount{}).Mint, secrets.MintRequest{Name: "ACCOUNT_KEY", Source: "ACCOUNT_KEY"}
 	case "azure-login":
-		return secrets.AzureLogin{SecretName: "AZURE_LOGIN"}.Mint, secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true}
+		return secrets.AzureLogin{}.Mint, projectedLogin("")
 	case "tailscale-federation":
 		return secrets.TailscaleFederation{TokenFile: "/absent/token"}.Mint, secrets.MintRequest{Name: "TAILNET_ADMIN"}
 	}

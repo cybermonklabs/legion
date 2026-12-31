@@ -68,8 +68,8 @@ func (r *userDataRig) calls() (iam, sts int) {
 func (r *userDataRig) minter(retry *secrets.Retry, now time.Time) *secrets.UserData {
 	return &secrets.UserData{
 		IAMBaseURL: r.iamURL, STSURL: r.stsURL, HTTP: r.client, Source: brokerSource(),
-		Accounts: map[string]string{"USER_DATA": userDataAccount}, Retry: retry,
-		Now: func() time.Time { return now },
+		Retry: retry,
+		Now:   func() time.Time { return now },
 	}
 }
 
@@ -89,8 +89,10 @@ func answerUserDataToken(expiresIn int64) http.HandlerFunc {
 	}
 }
 
+// userDataRequest is a request for USER_DATA, which the policy binds to userDataAccount; a request
+// for a secret it binds to nothing holds no BoundAccount.
 func userDataRequest(person string) secrets.MintRequest {
-	return secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Type: "userdata", Value: userDataValue, Person: person}
+	return secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Type: "userdata", Value: userDataValue, Person: person, BoundAccount: userDataAccount}
 }
 
 type sentBoundary struct {
@@ -257,7 +259,7 @@ func TestUserDataMetadataRefusesAsMintDoesAndAsksGoogleNothing(t *testing.T) {
 	minter := rig.minter(nil, time.Now())
 	minter.Source = nil
 	unbound := userDataRequest("ada@example.com")
-	unbound.Name, unbound.Source = "OTHER_DATA", "OTHER_DATA"
+	unbound.Name, unbound.Source, unbound.BoundAccount = "OTHER_DATA", "OTHER_DATA", ""
 	otherAccount := userDataRequest("ada@example.com")
 	otherAccount.Value = strings.Replace(userDataValue, userDataAccount, "someone-else@example-project.iam.gserviceaccount.com", 1)
 	unboundable := userDataRequest("ada@example.com")
@@ -308,7 +310,6 @@ func TestUserDataMintUsesEachRequestsPersonAndBucket(t *testing.T) {
 	const otherBucket = "example-other-data"
 	rig := newUserDataRig(t, answerAccountToken(time.Now().Add(time.Hour).Format(time.RFC3339)), answerUserDataToken(3600))
 	minter := rig.minter(nil, time.Now())
-	minter.Accounts["OTHER_DATA"] = userDataAccount
 	other := func(person string) secrets.MintRequest {
 		request := userDataRequest(person)
 		request.Name, request.Source = "OTHER_DATA", "OTHER_DATA"
@@ -360,7 +361,7 @@ func TestUserDataRefusesBeforeResolvingTheBrokersCredential(t *testing.T) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
 	rig := newUserDataRig(t, answerAccountToken(time.Now().Add(time.Hour).Format(time.RFC3339)), answerUserDataToken(3600))
 	unbound := userDataRequest("ada@example.com")
-	unbound.Name, unbound.Source = "OTHER_DATA", "OTHER_DATA"
+	unbound.Name, unbound.Source, unbound.BoundAccount = "OTHER_DATA", "OTHER_DATA", ""
 	malformed := userDataRequest("ada@example.com")
 	malformed.Value = `{"service_account":"` + userDataAccount + `","bucket":"example.user.data","domain":"example.com"}`
 	for _, row := range []struct {
@@ -388,7 +389,7 @@ func TestUserDataHoldsTheAccountToTheBinding(t *testing.T) {
 	rig := newUserDataRig(t, answerAccountToken("2026-12-18T13:00:00Z"), answerUserDataToken(3600))
 	minter := rig.minter(nil, time.Now())
 	unbound := userDataRequest("ada@example.com")
-	unbound.Name, unbound.Source = "OTHER_DATA", "OTHER_DATA"
+	unbound.Name, unbound.Source, unbound.BoundAccount = "OTHER_DATA", "OTHER_DATA", ""
 	if _, err := minter.Mint(testwait.Context(t), unbound); !errors.Is(err, secrets.ErrMintNotBound) {
 		t.Fatalf("Mint of an unbound secret = %v, want ErrMintNotBound", err)
 	}

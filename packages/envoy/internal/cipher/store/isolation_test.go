@@ -129,9 +129,10 @@ func TestBrokersStartingAtOnceOnARepeatableReadDatabaseEachWrite(t *testing.T) {
 		for i, s := range stores {
 			wg.Go(func() {
 				<-start
+				_, registered := s.RegisterPolicyReplica(ctx, store.PolicyReplica{Process: fmt.Sprintf("p%d", i), Serves: "https://a",
+					ProfileGeneration: 1, ProfileFileDigest: "one", ConfigurationDigest: "configuration", SnapshotDigest: "s", LiveFor: time.Minute})
 				errs[i] = [5]error{
-					s.BeatPolicyReplica(ctx, store.PolicyReplica{Process: fmt.Sprintf("p%d", i), Serves: "https://a",
-						ProfileGeneration: 1, ProfileFileDigest: "one", ConfigurationDigest: "configuration", SnapshotDigest: "s", LiveFor: time.Minute}),
+					registered,
 					s.RecordClientCheck(ctx, string(oidc.ClientCheckReady), at),
 					s.RecordSignIn(ctx, at),
 					s.RecordFailedSignIn(ctx, "bad_nonce", at),

@@ -224,8 +224,9 @@ type Config struct {
 	// the tokens an exchange entry mints, as whitespace-separated
 	// <account>=<API account>[,<API account>…] entries, each account written as
 	// BROKER_API_ACCOUNTS writes one: first the account of a BROKER_EXCHANGE_ACCOUNTS,
-	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_VM_EXCHANGE_ACCOUNTS or
-	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS entry, then the listed accounts that may read its tokens back
+	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_VM_EXCHANGE_ACCOUNTS,
+	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS or BROKER_AWS_MACHINE_ROLES entry, then the listed accounts
+	// that may read its tokens back
 	// (system:serviceaccount:example-ns:worker=system:serviceaccount:example-ns:dispatch,
 	// system:serviceaccount:example-ns:listener with no space after the comma).
 	// A token the exchange mints for a bound entry records those accounts, and POST
@@ -298,6 +299,57 @@ type Config struct {
 	// headers the kind names. Empty (the default) is a deployment with no kinds, no profiles and
 	// no proxy, where every granted secret is released as its value.
 	ProfilesFile string
+	// BROKER_CANDIDATE_PROFILES_FILE: the path of the profiles file of the next profile generation,
+	// in the form of BROKER_PROFILES_FILE. The broker reads it once at start, serves the generation
+	// the committed policy head names, and holds this one ready beside it, so it switches with no
+	// restart once the head moves. A start while the head is already of this file serves this file.
+	// It says how a rollout goes and not what the policy is, so it is no input of the policy
+	// configuration's digest. Empty (the default) holds no next generation ready.
+	CandidateProfilesFile string
+	// BROKER_CANDIDATE_POLICY_SETTINGS_FILE: the path of the policy settings the next profile
+	// generation runs with, one JSON object naming each setting `policy-config settings` prints,
+	// as `policy-config descriptor` reads it. It needs BROKER_CANDIDATE_PROFILES_FILE, and the start
+	// is refused without it. Like that setting, it is no input of the policy configuration's
+	// digest. Every other setting is one for both generations, so set each one that either uses: the
+	// broker leaves the sign-in, judge, project-access and 1Password settings out of the generation
+	// whose own policy settings turn them off, and logs their names. It refuses one that neither
+	// generation uses, except beside a next generation it cannot read or load, whose use of it is
+	// unknown. Empty (the default) keeps this broker's own settings for the next generation.
+	CandidatePolicySettingsFile string
+	// BROKER_CANDIDATE_PROXY_CA_POOL: the pool the next profile generation's intermediate comes
+	// from, in the form of BROKER_PROXY_CA_POOL and under the same root. A pool whose policy names
+	// hosts signs for one generation's hosts alone, so a next generation that binds others needs a
+	// pool of its own. The broker refuses to start with it and no BROKER_CANDIDATE_PROFILES_FILE; one
+	// it cannot use beside this broker's own authority leaves the broker serving with no next
+	// generation ready. Empty (the default) uses BROKER_PROXY_CA_POOL for both.
+	CandidateProxyCAPool string
+	// BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE, BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE: the mounted pair
+	// the next profile generation signs with, in the form of BROKER_AIRLOCK_CA_CERT_FILE and
+	// BROKER_AIRLOCK_CA_KEY_FILE and under the same root, for a deployment that mounts an
+	// intermediate, which names one generation's hosts. The same rules hold for them as for
+	// BROKER_CANDIDATE_PROXY_CA_POOL. Empty (the default) uses this broker's own pair for both, as a
+	// deployment that mounts a root does.
+	CandidateAirlockCACertFile string
+	CandidateAirlockCAKeyFile  string
+	// BROKER_POLICY_ACTIVATION_FILE: the path of the activation request the deployment publishes,
+	// which names the next profile generation and every address that must hold it. A serving broker
+	// reads it every five seconds and activates that generation once every process holds it. While
+	// the file is absent, empty or refused, the broker activates nothing. Like the two settings
+	// above, it is no input of the policy configuration's digest. Empty (the default) never
+	// activates one.
+	PolicyActivationFile string
+	// BROKER_PROCESS_LOCK_DIR: a writable directory that lasts as long as the pod and that no other
+	// pod sees, such as an emptyDir mounted in the broker's container alone. Each process locks a
+	// file of its own there until it exits, so the process a crashed container restarts as can prove
+	// that the old one has exited, and takes its row off policy_replicas. Nothing else may write or
+	// delete there: a process whose file is gone cannot be proved to have exited. The start is
+	// refused where the directory cannot be used. Empty (the default) proves nothing, and the row of
+	// a process that crashed blocks every later activation.
+	ProcessLockDir string
+	// AccessDigest identifies the settings that say who may do what here and that no digest of the
+	// policy covers (accessSettings), as this generation holds them. The processes at one address must
+	// agree on it before an activation commits (store.PolicyReplica).
+	AccessDigest string
 	// BROKER_AIRLOCK_LISTEN_ADDR: the address the airlock's proxy port binds, default
 	// 127.0.0.1:13381. It is a second port of the same process, so it is bound and drained with
 	// the API's. Bound only when BROKER_PROFILES_FILE declares a kind or holds a dpop block; a
@@ -2201,6 +2253,8 @@ func apiAccountForm(setting, text string) error {
 
 const NATSAuthReaderWord = "nats"
 
+const exchangeIntrospectorsSetting = "BROKER_EXCHANGE_INTROSPECTORS"
+
 func NATSAuthReader() identity.Account { return identity.Account{Kind: "nats", Address: "auth"} }
 
 func parseIntrospectors(setting, value string, identities boot.Settings, callers map[identity.Account]api.Account) (map[identity.Account][]identity.Account, error) {
@@ -2215,7 +2269,7 @@ func parseIntrospectors(setting, value string, identities boot.Settings, callers
 			return nil, err
 		}
 		if len(identities.Mentions(account)) == 0 {
-			return nil, fmt.Errorf("%s binds the tokens of %s, which no exchange entry lists, got %q: name the account of a BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_VM_EXCHANGE_ACCOUNTS or BROKER_VM_EXCHANGE_JOB_ACCOUNTS entry", setting, head, text)
+			return nil, fmt.Errorf("%s binds the tokens of %s, which no exchange entry lists, got %q: name the account of a BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_VM_EXCHANGE_ACCOUNTS, BROKER_VM_EXCHANGE_JOB_ACCOUNTS or BROKER_AWS_MACHINE_ROLES entry", setting, head, text)
 		}
 		if _, twice := bindings[account]; twice {
 			return nil, fmt.Errorf("%s binds the tokens of %s twice, got %q again; name it once, with every account that reads its tokens back", setting, head, text)
@@ -3174,6 +3228,10 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 var lookupStore = backends.Lookup
 
 func Load(getenv func(string) string) (Config, error) {
+	return load(getenv, nil)
+}
+
+func load(getenv func(string) string, otherAWSMachines *boot.Settings) (Config, error) {
 	for _, removed := range removedVars {
 		if getenv(removed.name) != "" {
 			return Config{}, fmt.Errorf("%s is removed; %s", removed.name, removed.reason)
@@ -3218,6 +3276,14 @@ func Load(getenv func(string) string) (Config, error) {
 		EdgeURL:                          strings.TrimSpace(getenv("BROKER_EDGE_URL")),
 		EdgeMachineLoginURL:              strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
 		ProfilesFile:                     getenv("BROKER_PROFILES_FILE"),
+		CandidateProfilesFile:            strings.TrimSpace(getenv("BROKER_CANDIDATE_PROFILES_FILE")),
+		CandidatePolicySettingsFile:      strings.TrimSpace(getenv("BROKER_CANDIDATE_POLICY_SETTINGS_FILE")),
+		CandidateProxyCAPool:             strings.TrimSpace(getenv("BROKER_CANDIDATE_PROXY_CA_POOL")),
+		CandidateAirlockCACertFile:       strings.TrimSpace(getenv("BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE")),
+		CandidateAirlockCAKeyFile:        strings.TrimSpace(getenv("BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE")),
+		PolicyActivationFile:             strings.TrimSpace(getenv("BROKER_POLICY_ACTIVATION_FILE")),
+		ProcessLockDir:                   strings.TrimSpace(getenv("BROKER_PROCESS_LOCK_DIR")),
+		AccessDigest:                     accessDigest(getenv),
 		AirlockListenAddr:                orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
 		AirlockTLSListenAddr:             strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_LISTEN_ADDR")),
 		AirlockTLSCertFile:               strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_CERT_FILE")),
@@ -3329,6 +3395,18 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if len(cfg.ProxyPrivateUpstreams) > 0 && cfg.ProfilesFile == "" {
 		return Config{}, fmt.Errorf("%s needs BROKER_PROFILES_FILE: a private destination takes the allowed requests of the dpop blocks that bind its host, and with no profiles file no proxy block binds it", privateUpstreamSetting)
+	}
+	if cfg.CandidatePolicySettingsFile != "" && cfg.CandidateProfilesFile == "" {
+		return Config{}, errors.New("BROKER_CANDIDATE_POLICY_SETTINGS_FILE needs BROKER_CANDIDATE_PROFILES_FILE: the settings are those the next generation's profiles file is loaded under, and alone they name no generation")
+	}
+	for _, own := range []struct{ setting, value string }{
+		{"BROKER_CANDIDATE_PROXY_CA_POOL", cfg.CandidateProxyCAPool},
+		{"BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE", cfg.CandidateAirlockCACertFile},
+		{"BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE", cfg.CandidateAirlockCAKeyFile},
+	} {
+		if own.value != "" && cfg.CandidateProfilesFile == "" {
+			return Config{}, fmt.Errorf("%s needs BROKER_CANDIDATE_PROFILES_FILE: it is what the next generation's certificates are signed with, and alone it names no generation", own.setting)
+		}
 	}
 	cfg.kubernetesServiceHost = getenv("KUBERNETES_SERVICE_HOST")
 	if err := loadProxyChain(&cfg, getenv("BROKER_PROXY_TEST_RENEWAL_MARGIN")); err != nil {
@@ -3518,7 +3596,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.Introspectors, err = parseIntrospectors("BROKER_EXCHANGE_INTROSPECTORS", getenv("BROKER_EXCHANGE_INTROSPECTORS"), cfg.Identity, cfg.APIAccounts); err != nil {
+	if cfg.Introspectors, err = parseIntrospectors(exchangeIntrospectorsSetting, getenv(exchangeIntrospectorsSetting), cfg.Identity, cfg.APIAccounts); err != nil {
 		return Config{}, err
 	}
 	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {
@@ -3587,7 +3665,11 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
-	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
+	identityCheck := cfg.Identity.WithShared(shared)
+	if otherAWSMachines != nil {
+		identityCheck, _ = identityCheck.WithMachinesOf(*otherAWSMachines)
+	}
+	if err := identityCheck.Check(); err != nil {
 		return Config{}, err
 	}
 	if cfg.PodRegistrars, err = parsePodRegistrars("BROKER_POD_REGISTRARS", getenv("BROKER_POD_REGISTRARS")); err != nil {

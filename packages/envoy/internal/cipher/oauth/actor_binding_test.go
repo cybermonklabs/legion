@@ -202,7 +202,7 @@ func pilotBinding(t *testing.T, key *ecdsa.PrivateKey, gen int64) oauthstore.Act
 
 func registerPilot(t *testing.T, f *signInFixture, key *ecdsa.PrivateKey, gen int64) oauthstore.ActorBinding {
 	t.Helper()
-	b, err := f.provider.RegisterActorBinding(t.Context(), registrar, pilotBinding(t, key, gen))
+	b, err := f.provider.RegisterActorBinding(t.Context(), nil, registrar, pilotBinding(t, key, gen))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestPilotRegistrationGrantsNoMoreThanItsRegistrarHolds(t *testing.T) {
 	} {
 		b := pilotBinding(t, key, 1)
 		row.grant(&b)
-		if stored, err := f.provider.RegisterActorBinding(t.Context(), registrar, b); !errors.Is(err, row.want) {
+		if stored, err := f.provider.RegisterActorBinding(t.Context(), nil, registrar, b); !errors.Is(err, row.want) {
 			t.Errorf("a registration granting %s = %+v, %v; want %v", row.name, stored, err, row.want)
 		}
 	}
@@ -458,7 +458,7 @@ func TestTheSweepKeepsAHoldThatIsBeingRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := f.provider.RegisterActorBinding(oauthstore.WithTx(ctx, tx), registrar, pilotBinding(t, key, 1)); err != nil {
+	if _, err := f.provider.RegisterActorBinding(oauthstore.WithTx(ctx, tx), nil, registrar, pilotBinding(t, key, 1)); err != nil {
 		t.Fatal(err)
 	}
 	impatient := f.pool.Config()
@@ -512,7 +512,7 @@ func TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived(t *testing.T) {
 	binding := pilotBinding(t, newKey(t), 1)
 	registered := make(chan error, 1)
 	go func() {
-		_, err := f.provider.RegisterActorBinding(ctx, registrar, binding)
+		_, err := f.provider.RegisterActorBinding(ctx, nil, registrar, binding)
 		registered <- err
 	}()
 	testwait.UntilBeforeAnswer(t, "registration waits on the claim's lock", "registration", registered, func() ([]int32, bool) {
@@ -555,7 +555,7 @@ func TestPilotEndBeforeRegistrationCannotBeUndone(t *testing.T) {
 	if err := f.provider.EndActorBinding(t.Context(), registrar, binding); err != nil {
 		t.Fatalf("end before registration: %v", err)
 	}
-	if _, err := f.provider.RegisterActorBinding(t.Context(), registrar, binding); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+	if _, err := f.provider.RegisterActorBinding(t.Context(), nil, registrar, binding); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
 		t.Errorf("delayed registration: got %v, want binding unavailable", err)
 	}
 	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)

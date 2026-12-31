@@ -42,6 +42,18 @@ const (
 	AccountForm          = "<IAM role ARN>"
 )
 
+var (
+	_ identity.ProviderConfig     = Config{}
+	_ identity.SharingConfig      = Config{}
+	_ identity.ArmedConfig        = Config{}
+	_ identity.ServingConfig      = Config{}
+	_ identity.CheckingConfig     = Config{}
+	_ identity.MentioningConfig   = Config{}
+	_ identity.IssuerNamingConfig = Config{}
+	_ identity.ServicingConfig    = Config{}
+	_ identity.NATSAudienceConfig = Config{}
+)
+
 type ServiceBindings struct {
 	byRole map[string]string
 }
@@ -174,6 +186,22 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 		return []identity.Mention{{Variable: MachineRolesVariable, Service: service}}
 	}
 	return nil
+}
+
+func (c Config) MachineServices() map[string]string {
+	return maps.Clone(c.byRole)
+}
+
+func (c Config) WithMachinesOf(next identity.ProviderConfig) (identity.ProviderConfig, []string) {
+	other, ok := next.(Config)
+	if !ok || len(other.byRole) == 0 {
+		return c, nil
+	}
+	roles := make(map[string]string, len(c.byRole)+len(other.byRole))
+	maps.Copy(roles, other.byRole)
+	maps.Copy(roles, c.byRole)
+	c.byRole = roles
+	return c, nil
 }
 
 func (c Config) Open(ctx context.Context, _ identity.Keys) (identity.Opened, error) {

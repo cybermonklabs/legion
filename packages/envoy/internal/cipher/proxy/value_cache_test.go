@@ -234,6 +234,72 @@ func TestAnAzureTokenEntryLeavesAtItsExpiry(t *testing.T) {
 	}
 }
 
+// TestAValueHeldUnderAPolicyIsNotSpentUnderTheNext: the next policy generation changes only what its
+// configuration binds the grant's name to, and so what a release of it mints. Its rules, its served
+// secrets and the grant are as they were. The first request after the switch carries the value read
+// under the new policy, however the process learned of it. Where the new policy releases nothing for
+// the grant, the request is refused and nothing of it is sent. The control is
+// proxy-held-value-outlives-its-policy (testdata/mutants).
+func TestAValueHeldUnderAPolicyIsNotSpentUnderTheNext(t *testing.T) {
+	const rebound = "the-value-of-the-next-binding"
+	for _, m := range moves {
+		t.Run(m.name, func(t *testing.T) {
+			r := newRig(t, Options{})
+			client := r.client(workerPlaceholder)
+			carries := func(path, value string) {
+				t.Helper()
+				if answer, body, _ := onConnection(t, client, path, workerPlaceholder); answer.StatusCode != http.StatusOK {
+					t.Fatalf("GET %s = %d %q; want 200", path, answer.StatusCode, body)
+				}
+				if got := sentAuthorization(r); got != "Bearer "+value {
+					t.Errorf("GET %s carried %q; want %q", path, got, "Bearer "+value)
+				}
+			}
+			carries("/v1/before", workerValue)
+			r.grants.setValues(testGrantID, storedValues(workerName, rebound))
+			carries("/v1/held", workerValue)
+			m.move(r.grants, testRules())
+			carries("/v1/after", rebound)
+
+			r.grants.refuseValues(fmt.Errorf("%w: the new policy binds %s to nothing", requests.ErrGrantNotLive, workerName))
+			m.move(r.grants, testRules())
+			answer, body, _ := onConnection(t, client, "/v1/refused", workerPlaceholder)
+			if answer.StatusCode != http.StatusProxyAuthRequired || answer.Header.Get(codeHeader) != codeGrantNotLive || answer.Header.Get(forwardedHeader) != "false" {
+				t.Errorf("a request the new policy releases nothing for = %d %s, forwarded %s (%s); want 407 %s, not forwarded", answer.StatusCode, answer.Header.Get(codeHeader), answer.Header.Get(forwardedHeader), body, codeGrantNotLive)
+			}
+			if seen := r.requests(); len(seen) != 3 {
+				t.Errorf("the service was sent %d requests; want the three the policies released a value for", len(seen))
+			}
+		})
+	}
+}
+
+// TestAnAccessTokenExchangedUnderAPolicyIsNotSpentUnderTheNext: the same switch, and an access token
+// the proxy exchanged a federated token of the policy before for. The first call after the switch has
+// it exchanged again. The control is proxy-access-token-outlives-its-policy (testdata/mutants).
+func TestAnAccessTokenExchangedUnderAPolicyIsNotSpentUnderTheNext(t *testing.T) {
+	r, stand := newAzureRig(t, Options{})
+	stand.Answers(azureRealAccess, azureNextAccess)
+	client := r.client(azureFederatedPlaceholder)
+	_, body := tokenRequest(t, r, client, azureFederatedPlaceholder)
+	holder := placeholderTokenOf(t, body)
+	carries := func(path, token string, exchanges int) {
+		t.Helper()
+		if answer, body := r.get(client, "https://"+boundHost+path, "Authorization", "Bearer "+holder); answer.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d %q; want 200", path, answer.StatusCode, body)
+		}
+		if got := sentAuthorization(r); got != "Bearer "+token {
+			t.Errorf("GET %s carried %q; want %q", path, got, "Bearer "+token)
+		}
+		if sent := stand.Exchanges(); len(sent) != exchanges {
+			t.Errorf("the endpoint was sent %d exchanges by GET %s; want %d", len(sent), path, exchanges)
+		}
+	}
+	carries("/v1/held", azureRealAccess, 1)
+	r.grants.activate(azureRules())
+	carries("/v1/after", azureNextAccess, 2)
+}
+
 // TestARefusedExchangeLeavesNoAccessTokenEntry: a token request whose exchange the endpoint
 // refuses leaves nothing in its grant's entry, whatever scope it names. The entry holds the one
 // access token an exchange got; fifty token requests after it, each for a scope of its own, are
@@ -1073,8 +1139,8 @@ func TestRequestsWaitingAcrossAPolicyChangeShareTheRead(t *testing.T) {
 
 // gatedGrants is the rig's fake grant source with a gate a row can shut on one read: the read
 // waits at it once it has begun, before the fake answers it, until the row opens it. So a row
-// holds one read of a grant's connection or values in flight while it drives others past it, and
-// the fake answers the held read with what it holds when the row lets it go.
+// holds one read of a grant's connection, release or values in flight while it drives others past
+// it, and the fake answers the held read with what it holds when the row lets it go.
 type gatedGrants struct {
 	*fakeGrants
 	gatesMu sync.Mutex
@@ -1101,9 +1167,9 @@ func newGatedRig(t *testing.T, o Options) (*rig, *gatedGrants, *metrics.Registry
 	return r, gated, registry
 }
 
-// shut puts a gate on the next read of key: "connection " and a placeholder, "values " and a grant
-// id, "placeholder " and a leftover placeholder, or "access " and the name an access token's
-// placeholder is of. It opens at the row's end if the row has not opened it.
+// shut gates the next read keyed by "connection " and a placeholder, "release " or "values "
+// and a grant ID, "placeholder " and a leftover placeholder, or "access " and an access token's
+// name. Cleanup opens the gate if the test has left it shut.
 func (g *gatedGrants) shut(t *testing.T, key string) *readGate {
 	gate := &readGate{arrived: make(chan struct{}), opened: make(chan struct{})}
 	gate.open = sync.OnceFunc(func() { close(gate.opened) })
@@ -1145,6 +1211,11 @@ func (g *gatedGrants) wait(key string) {
 func (g *gatedGrants) AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error) {
 	g.wait("connection " + placeholder)
 	return g.fakeGrants.AirlockConnection(ctx, placeholder)
+}
+
+func (g *gatedGrants) AirlockReleasable(ctx context.Context, grantID string) error {
+	g.wait("release " + grantID)
+	return g.fakeGrants.AirlockReleasable(ctx, grantID)
 }
 
 func (g *gatedGrants) AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {

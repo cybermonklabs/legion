@@ -211,6 +211,8 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		return
 	case writeMemberKindUncheckable(w, "the enrollment", err):
 		return
+	case writePolicyUnusable(w, "create enrollment", err):
+		return
 	case err != nil:
 		writeInternal(w, "create enrollment", err)
 		return
@@ -250,6 +252,8 @@ func (s *server) deleteEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		return
 	case errors.Is(err, enroll.ErrNotEnrollingCredential):
 		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", err.Error())
+		return
+	case writePolicyUnusable(w, "revoke enrollment", err):
 		return
 	case err != nil && !errors.Is(err, enroll.ErrNotLive):
 		writeInternal(w, "revoke enrollment", err)
@@ -439,7 +443,9 @@ func wantDelim(d *json.Decoder, delim json.Delim) error {
 // box or pod in the first place, which for a sign-in is the next command that signs as it
 // (registerSignInSession) and for a box enrolled through `enroll-session-key` is a person running
 // that command again. The WARN beside each is the only record naming which refusal an operator
-// is looking at.
+// is looking at. A process that cannot reach the committed policy, which says whether the machine
+// login or sign-in behind the enrollment still stands, renews nothing and answers 500 INTERNAL,
+// and the renewer tries again.
 func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id string) {
 	urlID, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")
 	if !ok {
@@ -456,6 +462,9 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 	renewal, err := s.deps.Enroll.Renew(r.Context(), id, derefOr(body.PodToken, ""))
 	if answered, _ := writePodPersonRefusal(w, err); answered {
 		slog.Warn("broker: person's pod renewal refused", "enrollment", id, "reason", err.Error())
+		return
+	}
+	if writePolicyUnusable(w, "renew enrollment", err) {
 		return
 	}
 	switch {

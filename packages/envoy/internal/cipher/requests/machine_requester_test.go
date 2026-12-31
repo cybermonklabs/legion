@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
 // fixtureMachineAccount is the Google service account the machine below runs as, and
@@ -75,6 +76,56 @@ func TestAMachinesSessionIsItsFleetsAndNoPersons(t *testing.T) {
 			t.Fatalf("Create(a machine whose account is no longer bound, SERVICE_KEY) = %+v, %v; want it denied", denied, err)
 		}
 	})
+}
+
+// The identity provider holds the machine accounts this process started with, and a switch replaces
+// the policy without a restart. An account the new policy drops or moves must lose its service, and
+// the project its entry names, from the switch on, not at the next restart. PRIV_KEY is shared, so
+// the project alone decides it.
+//
+// Control: read the entry's project without asking which service the policy gives the account, and
+// the dropped and the moved machine keep PRIV_KEY.
+func TestAMachineLosesItsServiceAtTheSwitch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		next  map[string]string
+		state string
+	}{
+		{"the next policy keeps the account", map[string]string{fixtureMachineAccount: fixtureService}, "granted"},
+		{"the next policy drops the account", map[string]string{}, "denied"},
+		{"the next policy moves the account", map[string]string{fixtureMachineAccount: "another-service"}, "denied"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+			m.Exchange = fleetPolicy(t, google.GoogleEntry{Account: fixtureMachineAccount, Service: fixtureService, Project: privProject, Person: insider})
+			machine, key := newMachineEnrollment(t, m, fixtureService, fixtureMachineSubject, "machine-"+t.Name())
+			asks := func(when, want string) {
+				t.Helper()
+				for _, secret := range []string{"SERVICE_KEY", "PRIV_KEY"} {
+					answer, err := m.Create(t.Context(), fixturePrincipal(t, m, machine), signRequest(t, m, key, "need it "+when, secret), "")
+					if err != nil || answer.State != want {
+						t.Fatalf("the machine's request for %s %s = %+v, %v; want %s", secret, when, answer, err, want)
+					}
+				}
+			}
+			loader := policytest.Loader(fixtureStore(m))
+			loader.Configuration = *m.Policy.Get().Configuration()
+			loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, m.Policy, "{}"), loader.Configuration.RegisteredServices...)
+			loader.Attribution.Machines = row.next
+			candidate, err := policy.NewCandidateOn(t.Context(), policytest.Bind(loader, m.Store), m.Clock)
+			if err != nil {
+				t.Fatalf("load the next policy: %v", err)
+			}
+			m.Policy.HoldCandidate(t.Context(), candidate, nil)
+			asks("before the switch", "granted")
+			if err := policytest.ActivateGeneration(t.Context(), loader, m.Store, m.Clock); err != nil {
+				t.Fatalf("activate the next policy: %v", err)
+			}
+			asks("after the switch", row.state)
+		})
+	}
 }
 
 // TestAMachineSubjectReadsBackAsItsAccount guards the one reading the authority above turns on:

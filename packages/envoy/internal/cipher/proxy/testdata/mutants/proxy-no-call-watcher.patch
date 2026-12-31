@@ -9,34 +9,89 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -368,9 +368,13 @@
+@@ -455,9 +455,17 @@
  	if picksAccount {
  		watched.slot = ""
  	}
--	joined := s.watchCarried(connection, info, r, watched, id, message, end)
- 	// The call leaves the watch as this function returns, before the cancel above.
+-	joined := s.watchCarried(connection, info, r, watched, rec, message, end)
+-	// The call leaves the watch as this function returns, before the cancel above.
 -	defer s.leaveCarried(joined)
-+	// MUTANT: only a joined connection is watched, as before every carried call was.
 +	var joined *carriedCall
 +	if message == joinMessage {
-+		joined = s.watchCarried(connection, info, r, watched, id, message, end)
++		joined = s.watchCarried(connection, info, r, watched, rec, message, end)
 +		defer s.leaveCarried(joined)
++	}
++	startAnswer := func() *cutCall {
++		if joined == nil {
++			return toCommand.start()
++		}
++		return s.startCarriedAnswer(joined, toCommand)
 +	}
  	refuseCut := func(w http.ResponseWriter, why *cutCall) {
  		if r.ProtoMajor == 1 {
  			// The cut set a read deadline in the past on this HTTP/1.1 connection
-@@ -687,9 +691,11 @@
+@@ -484,9 +492,13 @@
+ 	refuse := func(status int, code, reason string) { refuseAs(info.callFor(chosen), status, code, reason) }
+ 	var originalHeader http.Header
+ 	retry := func() *http.Request {
+-		if why := s.releaseCarried(joined, toCommand); why != nil {
+-			refuseCut(w, why)
+-			return nil
++		if joined != nil {
++			if why := s.releaseCarried(joined, toCommand); why != nil {
++				refuseCut(w, why)
++				return nil
++			}
++		} else {
++			toCommand.release()
+ 		}
+ 		if originalHeader != nil {
+ 			r.Header = originalHeader
+@@ -746,9 +758,11 @@
+ 			}
+ 			return "the proxy did not read the body of this call for it"
+ 		}
+-		if why := s.settleCarried(joined, info, chosen); why != nil {
+-			refuseCut(w, why)
+-			return
++		if joined != nil {
++			if why := s.settleCarried(joined, info, chosen); why != nil {
++				refuseCut(w, why)
++				return
++			}
+ 		}
+ 		document, status, code, why, notSent := s.exchangeToken(info, r, chosen, again, form)
+ 		if notSent != nil {
+@@ -763,7 +777,7 @@
+ 			refuse(status, code, why)
+ 			return
+ 		}
+-		if ended := s.startCarriedAnswer(joined, toCommand); ended != nil {
++		if ended := startAnswer(); ended != nil {
+ 			refuseCut(w, ended)
+ 			return
+ 		}
+@@ -954,9 +968,11 @@
+ 		}
+ 		return "the proxy did not read the body of this call for it"
  	}
- 
- 	// The body has settled the route and the slot of the call.
--	if why := s.settleCarried(joined, info.route, chosen.slot); why != nil {
+-	if why := s.settleCarried(joined, info, chosen); why != nil {
 -		refuseCut(w, why)
 -		return
 +	if joined != nil {
-+		if why := s.settleCarried(joined, info.route, chosen.slot); why != nil {
++		if why := s.settleCarried(joined, info, chosen); why != nil {
 +			refuseCut(w, why)
 +			return
 +		}
  	}
- 	// What ReverseProxy is handed: this request with the swap's headers and the trace that marks the
- 	// moment it may leave for the service (leaving), which is what the ErrorHandler's answers below
+ 	// The transport checks the captured policy on the connection it will write to.
+ 	// ReverseProxy drops the hop-by-hop headers of what it is handed - the Connection header
+@@ -1079,7 +1095,7 @@
+ 		// These headers distinguish the service's answer from the proxy's own refusal, and a
+ 		// service's own Cipher-Proxy-Values-Removed never reads as the proxy's removal.
+ 		ModifyResponse: func(answer *http.Response) error {
+-			if ended := s.startCarriedAnswer(joined, toCommand); ended != nil {
++			if ended := startAnswer(); ended != nil {
+ 				// The watcher ended the call between the service's answer and here, so
+ 				// nothing of that answer has reached the command: it is refused as one the
+ 				// service had not answered (ErrorHandler).

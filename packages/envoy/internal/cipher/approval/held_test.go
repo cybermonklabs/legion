@@ -10,8 +10,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
@@ -128,5 +131,64 @@ func TestHeldApproverDecisionIsRefused(t *testing.T) {
 			t.Errorf("%s's approval while Dispatch refuses the broker's account = %d, want 503 saying %q:\n%s", c.who, res.Status, says, pageText(t, res.Body))
 		}
 		r.requirePending(t, c.recordID)
+	}
+}
+
+// activateChecking has the rig's process hold a next policy, which checks projects where checks is
+// true, and activates it as another process does. Nothing here switches the process to it.
+func (r *rig) activateChecking(t *testing.T, checks bool) {
+	t.Helper()
+	current := r.machine.Policy
+	loader := policytest.Loader(r.machine.Secrets)
+	loader.Configuration = *current.Get().Configuration()
+	loader.Configuration.ProjectChecks = checks
+	loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, current, policytest.ProfilesFile()))
+	candidate, err := policy.NewCandidateOn(t.Context(), policytest.Bind(loader, r.st), nil)
+	if err != nil {
+		t.Fatalf("load the next policy: %v", err)
+	}
+	current.HoldCandidate(t.Context(), candidate, nil)
+	if err := policytest.ActivateGeneration(t.Context(), loader, r.st, nil); err != nil {
+		t.Fatalf("activate the next policy: %v", err)
+	}
+}
+
+// TestThePagesHoldGateFollowsTheCommittedPolicysProjectChecks: Dispatch holds ada, and the page asks
+// it only under a policy that checks projects. Her approval is made while the policy checks none,
+// refused as held once one that checks them activates, and made once one that does not activates.
+//
+// Control: ask the gate under every policy, and her approvals under the two that check no project are
+// refused.
+func TestThePagesHoldGateFollowsTheCommittedPolicysProjectChecks(t *testing.T) {
+	r := newHoldRig(t)
+	r.machine.ProjectsUnder = requests.ProjectsByPolicy
+	enrollmentID, key := r.benSession(t, "ben-box")
+	first := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
+	second := r.request(t, enrollmentID, key, "deploy again", nil, "", "SECOND_SECRET")
+	b := r.browser(t)
+	b.SignIn(t, first.recordID, person(ada))
+	forms := map[string]url.Values{}
+	for _, recordID := range []string{first.recordID, second.recordID} {
+		if forms[recordID] = decisionForm(t, b.Page(t, recordID).Body, recordID); forms[recordID] == nil {
+			t.Fatalf("ada's page of %s offers no decision form", recordID)
+		}
+	}
+	approves := func(recordID string) ciphertest.Response {
+		t.Helper()
+		return b.FromPage(t, "/approve", decision(forms[recordID], "approve"))
+	}
+	r.hold(ada)
+
+	if res := approves(first.recordID); res.Status != http.StatusSeeOther || r.state(t, first.recordID) != "approved" {
+		t.Fatalf("held ada's approval under a policy that checks no project = %d, the record %s; want 303 and approved:\n%s", res.Status, r.state(t, first.recordID), pageText(t, res.Body))
+	}
+	r.activateChecking(t, true)
+	if res := approves(second.recordID); res.Status != http.StatusForbidden || !strings.Contains(pageText(t, res.Body), heldWords(ada)) {
+		t.Fatalf("held ada's approval once a policy that checks projects activated = %d; want 403 saying %q:\n%s", res.Status, heldWords(ada), pageText(t, res.Body))
+	}
+	r.requirePending(t, second.recordID)
+	r.activateChecking(t, false)
+	if res := approves(second.recordID); res.Status != http.StatusSeeOther || r.state(t, second.recordID) != "approved" {
+		t.Fatalf("held ada's approval once a policy that checks no project activated = %d, the record %s; want 303 and approved:\n%s", res.Status, r.state(t, second.recordID), pageText(t, res.Body))
 	}
 }

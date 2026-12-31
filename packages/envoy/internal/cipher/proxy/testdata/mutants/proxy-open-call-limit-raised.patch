@@ -1,0 +1,16 @@
+# proxy-open-call-limit-raised: an open call has 16 seconds to be decided in, so it is closed 17
+# seconds after the commit, past the 15 the broker promises.
+# must fail: TestAnOpenCallEndsWithinFifteenSecondsOfTheCommitWhateverIsSlow
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -36,7 +36,7 @@
+ 	policyCheckBound    = 2 * time.Second
+ 	// decideWithin is how long after the last answer that admitted a policy each call held under it
+ 	// is decided again or ended.
+-	decideWithin = 13 * time.Second
++	decideWithin = 16 * time.Second
+ 	// decideRetry is the pause before a decision's read that failed is made again: a process that is
+ 	// still switching answers policy.ErrPolicyStale, and that alone ends no call.
+ 	decideRetry = 500 * time.Millisecond

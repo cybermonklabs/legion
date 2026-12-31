@@ -1,11 +1,17 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -144,4 +150,162 @@ func TestBrokerBinaryScopesAWSRoleIdentity(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestBrokerBinarySwitchesAWSRoleAtPolicyActivation(t *testing.T) {
+	t.Parallel()
+	const (
+		audience = "broker-aws-rollout"
+		roleA    = "arn:aws:iam::123456789012:role/machines/runner-a"
+		roleB    = "arn:aws:iam::123456789012:role/machines/runner-b"
+		service  = "fixture-runner"
+		sessionA = "rollout-runner-a"
+		sessionB = "rollout-runner-b"
+	)
+	databaseURL := storetest.URL(t)
+	issuer, cluster := oidctest.New(t), oidctest.New(t)
+	awsKey := issuer.PublishKey(t, "aws-rs256")
+	clusterKey := cluster.PublishKey(t, "cluster-rs256")
+	binary, giveUp := brokerGivingUp(t)
+	env := []string{
+		giveUp,
+		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
+		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
+		"BROKER_AWS_OIDC_ISSUER=" + issuer.URL(),
+		"BROKER_AWS_OIDC_AUDIENCE=" + audience,
+		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount + " listener=" + listenerAccount,
+		"BROKER_EXCHANGE_INTROSPECTORS=" + roleB + "=" + listenerAccount,
+		"BROKER_ACCESS_TOKEN_SECONDS=900",
+	}
+	next := newRollout(t, slices.Concat(env, []string{emptyProfilesAt(t, 2), "BROKER_AWS_MACHINE_ROLES=" + service + "=" + roleB}))
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: slices.Concat(env, next.Env, []string{
+		emptyProfilesAt(t, 1), "BROKER_AWS_MACHINE_ROLES=" + service + "=" + roleA,
+	})})
+
+	keyA, keyB := proofKey(t), proofKey(t)
+	machineA, machineB := newLiveBroker(broker.Addr, keyA), newLiveBroker(broker.Addr, keyB)
+	dispatch := accountToken(t, cluster, clusterKey, apiAccount)
+	listener := accountToken(t, cluster, clusterKey, listenerAccount)
+	sourceExpiry := time.Now().Add(3 * time.Minute).Unix()
+	roleForm := func(role, session string) url.Values {
+		claims := issuer.Claims(role, audience)
+		claims["exp"] = sourceExpiry
+		claims["https://sts.amazonaws.com/"] = map[string]string{"aws_account": "123456789012", "principal_id": role}
+		return with(exchangeForm(issuer.Mint(t, awsKey, claims), session), "subject_token_type", oauthwire.SubjectTokenTypeAWS)
+	}
+	formA, formB := roleForm(roleA, sessionA), roleForm(roleB, sessionB)
+
+	sendForm := func(client *http.Client, path string, form url.Values, bearer string) (int, []byte) {
+		t.Helper()
+		ctx, cancel := callContext(t)
+		defer cancel()
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, machineA.base+path, strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatalf("cannot build the request to %s", path)
+		}
+		request.Header.Set("Content-Type", formContentType)
+		if bearer != "" {
+			request.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("POST %s failed: %v", path, err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		if err != nil {
+			t.Fatalf("cannot read the response to POST %s", path)
+		}
+		return response.StatusCode, body
+	}
+	postForm := func(client *http.Client, path string, form url.Values, bearer string) (int, map[string]any) {
+		t.Helper()
+		status, raw := sendForm(client, path, form, bearer)
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil || body == nil {
+			t.Fatalf("POST %s returned HTTP %d without a JSON object", path, status)
+		}
+		return status, body
+	}
+	exchange := func(machine *liveBroker, form url.Values, label string) (access, credential string) {
+		t.Helper()
+		status, body := postForm(machine.dpop, "/v1/oauth/token", form, "")
+		access, _ = body["access_token"].(string)
+		credential, _ = body["credential_id"].(string)
+		if status != http.StatusOK || access == "" || credential == "" || body["token_type"] != "DPoP" {
+			t.Fatalf("%s returned HTTP %d, DPoP=%t, access token=%t, launcher credential=%t. Want HTTP 200 with both credentials",
+				label, status, body["token_type"] == "DPoP", access != "", credential != "")
+		}
+		return access, credential
+	}
+	requireRefused := func(machine *liveBroker, form url.Values, role, label string) {
+		t.Helper()
+		status, body := postForm(machine.dpop, "/v1/oauth/token", form, "")
+		_, hasAccess := body["access_token"]
+		_, hasCredential := body["credential_id"]
+		description, _ := body["error_description"].(string)
+		wantReason := "The subject token was refused: exchange: no entry lists this identity: the broker's policy lists the machine account " + role + " for no service."
+		policyRefusal := strings.HasSuffix(description, wantReason)
+		if status != http.StatusBadRequest || body["error"] != "invalid_request" || hasAccess || hasCredential || !policyRefusal {
+			t.Fatalf("%s returned HTTP %d, invalid_request=%t, policy refusal=%t, access token field=%t, launcher credential field=%t",
+				label, status, body["error"] == "invalid_request", policyRefusal, hasAccess, hasCredential)
+		}
+	}
+	introspect := func(token, reader string) (int, map[string]any) {
+		t.Helper()
+		return postForm(machineA.plain, "/v1/oauth/introspect", url.Values{"token": {token}}, reader)
+	}
+	requireActive := func(token, reader, session, label string) float64 {
+		t.Helper()
+		status, body := introspect(token, reader)
+		expiry, _ := body["exp"].(float64)
+		if status != http.StatusOK || body["active"] != true || body["service"] != service || body["session"] != session ||
+			expiry <= float64(time.Now().Unix()) || expiry > float64(sourceExpiry) {
+			t.Fatalf("%s returned HTTP %d, active=%t, service matches=%t, session matches=%t, expiry=%.0f. Want the live service token bounded by its source expiry",
+				label, status, body["active"] == true, body["service"] == service, body["session"] == session, expiry)
+		}
+		return expiry
+	}
+	requireInactive := func(token, reader, label string) {
+		t.Helper()
+		status, body := introspect(token, reader)
+		if status != http.StatusOK || len(body) != 1 || body["active"] != false {
+			t.Errorf("%s returned HTTP %d with active=%t. Want HTTP 200 and only {\"active\":false}", label, status, body["active"] == true)
+		}
+	}
+
+	accessA, _ := exchange(machineA, formA, "role A exchange before activation")
+	expiryA := requireActive(accessA, dispatch, sessionA, "role A introspection before activation")
+	requireRefused(machineB, formB, roleB, "role B exchange before activation")
+
+	next.publish(t)
+	broker.AwaitRecord(t, policyActivationCommittedMessage, map[string]any{"request_id": next.request.ID, "generation": "2"})
+
+	requireRefused(machineA, formA, roleA, "role A exchange after activation")
+	if got := requireActive(accessA, dispatch, sessionA, "role A introspection after activation"); got != expiryA {
+		t.Errorf("activation changed the issued role A token's expiry from %.0f to %.0f", expiryA, got)
+	}
+	accessB, credentialB := exchange(machineB, formB, "role B exchange after activation")
+	requireActive(accessB, listener, sessionB, "role B introspection by its bound listener")
+
+	client := ciphertest.NewClient(t, machineB.base, broker.Addr)
+	status, body := enrollSessionKey(t, client, keyB, credentialB, sessionB, proofKey(t))
+	var enrolled struct {
+		ID string `json:"enrollment_id"`
+	}
+	if err := json.Unmarshal(body, &enrolled); status != http.StatusCreated || err != nil || enrolled.ID == "" {
+		t.Fatalf("role B enrollment returned HTTP %d with an enrollment ID=%t. Want HTTP 201 with an enrollment ID", status, enrolled.ID != "")
+	}
+
+	requireInactive(accessB, dispatch, "role B introspection by the unbound Dispatch reader")
+	status, body = sendForm(machineB.plain, revokePath, url.Values{"token": {accessB}, "client_id": {oauthwire.ExchangeClientID}}, dispatch)
+	if status != http.StatusOK || len(body) != 0 {
+		t.Fatalf("revocation of the role B token returned HTTP %d with %d response bytes. Want HTTP 200 with an empty response", status, len(body))
+	}
+	requireInactive(accessB, listener, "role B introspection by its bound listener after revocation")
 }

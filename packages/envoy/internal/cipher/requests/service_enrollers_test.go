@@ -4,9 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // TestADaemonEnrolledWorkerPodAsksAsItsService pins BROKER_SERVICE_ENROLLERS at a request, on the
@@ -40,7 +42,7 @@ func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 	m.ServicesByAccount = map[string]string{workerAccount: workerService}
 
 	t.Run("legion-daemon=legion-worker listed", func(t *testing.T) {
-		m.ServiceEnrollers = map[string][]string{daemonService: {workerService}}
+		configure(t, m, policytest.ProfilesFile(), func(c *policy.Configuration) { c.ServiceEnrollers = map[string]string{daemonService: workerService} })
 		pod, podKey := newServiceEnrollment(t, m.Store, daemonService, workerAccount, "pod-listed-"+t.Name())
 		const want = daemonKey + ": " + policy.ReasonRequesterNotListed
 		denied, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequestFor(t, m, podKey, anHour, daemonKey), "")
@@ -60,7 +62,7 @@ func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 	})
 
 	t.Run("the setting unset", func(t *testing.T) {
-		m.ServiceEnrollers = nil
+		configure(t, m, policytest.ProfilesFile(), func(c *policy.Configuration) { c.ServiceEnrollers = nil })
 		pod, podKey := newServiceEnrollment(t, m.Store, daemonService, workerAccount, "pod-unset-"+t.Name())
 		const want = workerKey + ": " + policy.ReasonRequesterNotListed
 		denied, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequestFor(t, m, podKey, anHour, workerKey), "")
@@ -99,7 +101,7 @@ func TestAPodOfAnUnlistedLoginAsksAsNoService(t *testing.T) {
 	fixtureStore(m).Put(listedSecret(workerKey, policy.OwnerShared, policy.TierAgent, workerService))
 	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, policytest.ProfilesFile(), fixtureService, workerService, daemonService)
 	m.ServicesByAccount = map[string]string{workerAccount: workerService}
-	m.ServiceEnrollers = map[string][]string{daemonService: {workerService}}
+	configure(t, m, policytest.ProfilesFile(), func(c *policy.Configuration) { c.ServiceEnrollers = map[string]string{daemonService: workerService} })
 
 	unlisted, unlistedKey := newServiceEnrollment(t, m.Store, otherService, workerAccount, "pod-other-launcher")
 	const want = workerKey + ": " + policy.ReasonRequesterNotListed
@@ -137,10 +139,13 @@ func TestTheGitHubAppAnswerLineNamesTheServiceThePodAsksAs(t *testing.T) {
 		otherService  = "other-launcher"
 		workerAccount = "system:serviceaccount:legion:legion-worker"
 	)
-	m := &Machine{
-		ServicesByAccount: map[string]string{workerAccount: workerService},
-		ServiceEnrollers:  map[string][]string{daemonService: {workerService}},
+	loader := policytest.Loader(memory.New(), workerService, daemonService)
+	loader.Configuration.ServiceEnrollers = map[string]string{daemonService: workerService}
+	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatal(err)
 	}
+	m := &Machine{Policy: current, ServicesByAccount: map[string]string{workerAccount: workerService}}
 	for _, row := range []struct {
 		name            string
 		launcherService string
@@ -153,7 +158,7 @@ func TestTheGitHubAppAnswerLineNamesTheServiceThePodAsksAs(t *testing.T) {
 			capture := captureRecords(m)
 			launcherService, account := row.launcherService, workerAccount
 			pod := enrollmentRow{ID: "pod-of-" + row.launcherService, Kind: "pod", Service: &launcherService, Subject: &account}
-			m.logGitHubAppAnswer(context.Background(), "request", "LEGION_IMPLEMENT_APP", "GITHUB_READ", m.principalOf(pod), pod,
+			m.logGitHubAppAnswer(context.Background(), "request", "LEGION_IMPLEMENT_APP", "GITHUB_READ", m.principalOf(m.live(), pod), pod,
 				GitHubAppNarrowing{Owner: "example-org", ReadOnly: true}, "request", "request-of-"+row.launcherService)
 
 			lines := loggedLines(t, capture, GitHubAppFieldAnsweredMessage)

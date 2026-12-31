@@ -1,0 +1,20 @@
+# proxy-undecided-call-runs-on: a call no read decided under the new policy in its time goes on.
+# must fail: TestAnOpenCallEndsWithinFifteenSecondsOfTheCommitWhateverIsSlow
+# must fail: TestAnOpenCallWhoseReleaseCannotBeCheckedEndsUndecided
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -299,10 +299,8 @@
+ 	var late []*carriedCall
+ 	var lateUnread []*unreadCall
+ 	w.mu.Lock()
+-	for call := range p.calls {
+-		if call.endLocked(undecidedInTime) {
+-			late = append(late, call)
+-		}
++	for range p.calls {
++		// MUTANT: the call goes on undecided.
+ 	}
+ 	for u := range p.unread {
+ 		if s.endUnreadLocked(u, undecidedInTime) {

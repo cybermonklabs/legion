@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -67,13 +68,19 @@ func dpopBinding(name, host string) proxyrules.Binding {
 }
 
 // dpopGrants is the real-store grant reader of the DPoP test, with the live kind rules the test
-// drives. The minimal requests.Machine below has no policy, so its AirlockRules would be empty.
+// drives. The minimal requests.Machine below has no policy, so the rules it answers would be empty.
 type dpopGrants struct {
 	*rolledGrants
 	rules proxyrules.Rules
 }
 
 func (g *dpopGrants) AirlockRules() proxyrules.Rules { return g.rules }
+
+func (g *dpopGrants) AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error) {
+	conn, err := g.rolledGrants.AirlockConnection(ctx, placeholder)
+	conn.Policy.Rules = g.rules
+	return conn, err
+}
 
 // mintedConnection is what the broker answers for a minted grant's placeholder: the grant, its
 // session, the minted mark, no enrollment, and the one name whose one slot is the placeholder.
@@ -672,7 +679,7 @@ func TestAMintedConnectionCarryingAnotherMintedPlaceholderIsRefusedAsOnMain(t *t
 		source := &dpopGrants{rolledGrants: &rolledGrants{}, rules: rules.rules}
 		source.machine.Store(&requests.Machine{
 			Store:  storetest.Open(t),
-			Minted: []requests.MintedKind{{Name: mintedName, Word: "testkind", Grants: grants, EntryDigest: digest}},
+			Minted: []requests.MintedKind{{Name: mintedName, Word: "testkind", Grants: grants, Entry: func(*policy.Set) (string, bool) { return digest, true }}},
 		})
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {

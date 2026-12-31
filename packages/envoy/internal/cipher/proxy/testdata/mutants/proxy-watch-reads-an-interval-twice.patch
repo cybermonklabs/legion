@@ -5,13 +5,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -416,7 +416,8 @@
- 	if next.After(start) {
+@@ -744,7 +744,7 @@
+ 	if next.After(now) {
  		return next
  	}
--	return due.Add((start.Sub(due)/interval + 1) * interval)
-+	// MUTANT: the last moment that passed.
-+	return due.Add(start.Sub(due) / interval * interval)
+-	return due.Add((now.Sub(due)/interval + 1) * interval)
++	return due.Add(now.Sub(due) / interval * interval)
  }
  
- // cutCarried ends call with why, once, however many of its checks refuse it: it logs the call's line
+ // endLocked marks call as cut with why, and answers false where it was cut or has returned already.

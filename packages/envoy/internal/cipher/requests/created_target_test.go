@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -91,7 +92,7 @@ func TestTheCreatedRowOfARequestNamesItsTargetAndNarrowing(t *testing.T) {
 			name: "a target and a narrowing, granted at once",
 			create: func(t *testing.T) (*Machine, *logtest.Recorder, Request) {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
-				m.GitHubAppFieldSecrets = []string{"APP_KEY"}
+				allowField(t, m, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), "APP_KEY")
 				capture := captureRecords(m)
 				req, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 				if err != nil {

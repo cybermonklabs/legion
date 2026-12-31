@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -47,11 +46,7 @@ func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 		loader := policytest.Loader(local)
 		loader.Configuration.ProjectChecks = true
 		loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, policytest.ProfilesFile()))
-		loader = policytest.Bind(loader, d.Machine.Store)
-		current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
-		if err != nil {
-			t.Fatalf("policy.NewCurrent: %v", err)
-		}
+		current := policytest.Bound(t, loader, d.Machine.Store, nil)
 		d.Machine.Policy, d.Machine.Secrets, d.Machine.Projects = current, local, access
 	})
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)

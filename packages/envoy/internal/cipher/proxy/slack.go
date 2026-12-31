@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"mime"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
 const (
@@ -481,20 +483,24 @@ func (c *slackChannelCache) keep(token, channel string, now time.Time) {
 // placeholder goes only where Slack's answer says neither; an answer it cannot read refuses the post
 // too. An answer that named a channel is kept (slackChannelCache). The lookup is bounded by
 // slackLookupTimeout, and nothing it answers holds the token.
-func (s *Server) slackChannelLookup(ctx context.Context, host, token, channel string) string {
+func (s *Server) slackChannelLookup(ctx context.Context, host, token, channel string, decided requests.AirlockPolicy) error {
 	if s.slackChannels.known(token, channel, s.clock.Now()) {
-		return ""
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, slackLookupTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/api/conversations.info?channel="+url.QueryEscape(channel), nil)
 	if err != nil {
-		return "the proxy could not ask Slack's conversations.info whether the channel is a channel"
+		return errors.New("the proxy could not ask Slack's conversations.info whether the channel is a channel")
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	request, last := s.beforeSend(nil, request, decided)
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
-		return "Slack's conversations.info did not say whether the channel is a channel: " + upstreamReason(err)
+		if refused := unsent(last); refused != nil {
+			return refused
+		}
+		return errors.New("Slack's conversations.info did not say whether the channel is a channel: " + upstreamReason(err))
 	}
 	defer answer.Body.Close()
 	var read struct {
@@ -509,16 +515,16 @@ func (s *Server) slackChannelLookup(ctx context.Context, host, token, channel st
 	_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, maxSlackLookupAnswer))
 	switch {
 	case answer.StatusCode != http.StatusOK || !decoded:
-		return "Slack's conversations.info answered HTTP " + strconv.Itoa(answer.StatusCode) + " with no answer the proxy reads, so whether the channel is a channel is unknown"
+		return errors.New("Slack's conversations.info answered HTTP " + strconv.Itoa(answer.StatusCode) + " with no answer the proxy reads, so whether the channel is a channel is unknown")
 	case !read.OK && slackErrorCode.MatchString(read.Error):
-		return "Slack's conversations.info refused to say whether the channel is a channel: " + read.Error
+		return errors.New("Slack's conversations.info refused to say whether the channel is a channel: " + read.Error)
 	case !read.OK || read.Channel == nil || read.Channel.IsIM == nil || read.Channel.IsMPIM == nil:
-		return "Slack's conversations.info did not say whether the channel is a direct message"
+		return errors.New("Slack's conversations.info did not say whether the channel is a direct message")
 	case *read.Channel.IsMPIM:
-		return "Slack's conversations.info says the channel is a group direct message"
+		return errors.New("Slack's conversations.info says the channel is a group direct message")
 	case *read.Channel.IsIM:
-		return "Slack's conversations.info says the channel is a direct message"
+		return errors.New("Slack's conversations.info says the channel is a direct message")
 	}
 	s.slackChannels.keep(token, channel, s.clock.Now())
-	return ""
+	return nil
 }

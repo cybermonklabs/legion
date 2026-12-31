@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/activation.go
++++ b/packages/envoy/cmd/cipherd/activation.go
+@@ -489,7 +489,7 @@
+ 			if other.ExitLock != "" {
+ 				free, err = lockIsFree(r.lock.ofPeer(other.Process), other.ExitLock)
+ 			}
+-			if !free {
++			if !free && err != nil {
+ 				if !r.unproved[other.Process] {
+ 					slog.Warn(replicaUnprovedMessage, "process", other.Process, "pod", other.Pod, "lock_held", err == nil, "error", err)
+ 					if r.unproved == nil {

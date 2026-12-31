@@ -1,0 +1,15 @@
+# proxy-switch-reads-off-the-grid: a switch has each open grant read once more after its decision, for its values,
+# beside the one read that its watch makes in the interval.
+# must fail: TestASwitchReadsEachOpenGrantOnce
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -330,6 +330,7 @@
+ 			return
+ 		}
+ 	}
++	s.readGrant(context.WithoutCancel(ctx), g, askValues) // MUTANT: one read more.
+ }
+ 
+ // undecided is whether a call of g that nothing has cut is held under p.

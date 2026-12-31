@@ -63,7 +63,14 @@ func (s *server) registerActorBinding(w http.ResponseWriter, r *http.Request, re
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
 	}
-	binding, err := s.deps.OAuth.RegisterActorBinding(r.Context(), registrar.Subject, body.binding())
+	var binding oauthstore.ActorBinding
+	listed, err := s.whileListed(w, r, &registrar, func() (err error) {
+		binding, err = s.deps.OAuth.RegisterActorBinding(r.Context(), registrar.Under, registrar.Subject, body.binding())
+		return err
+	})
+	if !listed {
+		return
+	}
 	if err != nil {
 		writeActorBindingError(w, err)
 		return
@@ -105,7 +112,8 @@ func writeActorBindingError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "ACTOR_BINDING_INVALID", err.Error())
 	case errors.Is(err, oauthstore.ErrActorBindingUnavailable):
 		writeError(w, http.StatusConflict, "ACTOR_BINDING_UNAVAILABLE", err.Error())
+	case writePolicyUnusable(w, "write the actor binding", err):
 	default:
-		writeInternal(w, "write the actor binding", err)
+		writeUnwritten(w, "write the actor binding", err)
 	}
 }

@@ -154,7 +154,7 @@ type Configuration struct {
 	SignInOff bool `json:"signin_off"`
 	// BROKER_GITHUB_APP_FIELD: off turns off the answer to the github_app field that an
 	// agent-secrets of a release before --target sends with --github-owner, --github-repo,
-	// --github-read-only and --github-token (requests.Machine.GitHubAppFieldOff): the field is
+	// --github-read-only and --github-token (requests.ErrGitHubAppFieldRefused): the field is
 	// then refused 400 GITHUB_APP_FIELD_REMOVED. Unset (or empty), the broker answers it as its two
 	// lists allow (BROKER_GITHUB_APP_FIELD_REQUESTERS, BROKER_GITHUB_APP_FIELD_SECRETS): for the
 	// stored github-app secret the old body names, it serves the profile of that secret the

@@ -53,7 +53,7 @@ func resultGrant(t *testing.T, m *Machine, checkRunID string, expires time.Time)
 func withResultGrants(m *Machine, tokens *mintedTokens) *Machine {
 	m.Minted = []MintedKind{{
 		Name: oauthwire.AirlockResultsName, Word: oauthwire.AirlockResultsWord,
-		Grants: oauthstore.New(m.Store.Pool).ResultGrants(), EntryDigest: resultEntryDigest,
+		Grants: oauthstore.New(m.Store.Pool).ResultGrants(), Entry: servedUnder(resultEntryDigest),
 	}}
 	m.MintedTokens, m.MintedKey = tokens, podThumbprint
 	return m
@@ -151,9 +151,9 @@ func TestAResultGrantOfAnotherEntryIsNotLive(t *testing.T) {
 		}
 	}
 	refused("a grant of another entry", otherHeld, other)
-	m.Minted[0].EntryDigest = ""
+	m.Minted[0].Entry = servedUnder("")
 	refused("its own entry's grant, on a broker with no results entry", ownHeld, own)
-	m.Minted[0].EntryDigest = resultEntryDigest
+	m.Minted[0].Entry = servedUnder(resultEntryDigest)
 	if n := tokens.count(); n != 0 {
 		t.Fatalf("the refused reads minted %d tokens; want no token", n)
 	}
@@ -164,7 +164,7 @@ func TestAResultGrantOfAnotherEntryIsNotLive(t *testing.T) {
 	if values, _, err := m.AirlockValues(t.Context(), oauthwire.AirlockResultsWord+":"+own.ID); err != nil || len(values) != 1 || tokens.count() != 1 {
 		t.Fatalf("AirlockValues(the pod's own entry's grant) = %v, %v after %d mints; want its token, minted once", values, err, tokens.count())
 	}
-	m.Minted[0].EntryDigest = anotherEntryDigest
+	m.Minted[0].Entry = servedUnder(anotherEntryDigest)
 	if conn, err := m.AirlockConnection(t.Context(), otherHeld); err != nil || conn.GrantID != oauthwire.AirlockResultsWord+":"+other.ID {
 		t.Fatalf("AirlockConnection(the refused grant, on a pod of its own entry) = %+v, %v; want the grant %s, still live", conn, err, other.ID)
 	}

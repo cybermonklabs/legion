@@ -682,12 +682,7 @@ func TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne(t *testing.T) {
 		if answer.StatusCode != http.StatusOK {
 			t.Fatalf("CONNECT answered %d; want 200", answer.StatusCode)
 		}
-		armed := fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
-		for _, at := range armed {
-			if want := fake.Now().Add(idle); !at.Equal(want) {
-				t.Fatalf("the idle limit is armed for %s; want %s, the whole of the %s window", at, want, idle)
-			}
-		}
+		fake.AwaitArmedCountAt(t, "the idle limit on both ends of the tunnel, the whole of the window", fake.Now().Add(idle), 2)
 		fake.Advance(idle)
 		conn.SetReadDeadline(readDeadline(t))
 		if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) && err == nil {

@@ -533,7 +533,8 @@ func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
 	testwait.Receive(t, "first delivery held", hold.entered)
 	held := heldQueue(t, service)
 	testwait.Until(t, "the two other requests to reach the replica behind the held one", func() (int, bool) {
-		return len(held.requests), len(held.requests) == len(sessions)-1
+		pending, _, err := held.sub.Pending()
+		return pending, err == nil && pending == len(sessions)-1
 	})
 	closed := make(chan struct{})
 	go func() {

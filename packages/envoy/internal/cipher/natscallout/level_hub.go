@@ -81,8 +81,8 @@ func (h *natsHub) take(conn *nats.Conn, err error) {
 	h.wake()
 }
 
-// hearRefusals puts the hub before the connection's own error handler. nats.go stores the refusal of a
-// subscription before it calls that handler, and tells a subscription that reads into a channel nothing.
+// hearRefusals puts the hub before the connection's own error handler. nats.go records a
+// subscription's refusal before it calls that handler.
 // Both calls can wait for a whole dial, so none may hold the hub's own lock, which LoginReady takes.
 func (h *natsHub) hearRefusals(conn *nats.Conn) {
 	own := conn.ErrorHandler()
@@ -197,18 +197,22 @@ func (h *natsHub) RoundTrip(ctx context.Context, enough func() bool) error {
 	}
 }
 
+const pendingRequestBytes = 64 << 20
+
 type natsSub struct {
-	hub      *natsHub
-	sub      *nats.Subscription
-	requests chan *nats.Msg
-	ended    chan struct{}
-	leaving  bool
-	dropped  int
+	hub     *natsHub
+	sub     *nats.Subscription
+	ended   chan struct{}
+	leaving bool
 }
 
 func (h *natsHub) Subscribe(queue string) (levelSub, error) {
-	s := &natsSub{hub: h, requests: make(chan *nats.Msg, h.pending), ended: make(chan struct{})}
-	sub, err := h.conn.ChanQueueSubscribe(authSubject, queue, s.requests)
+	s := &natsSub{hub: h, ended: make(chan struct{})}
+	registered := make(chan struct{})
+	sub, err := h.conn.QueueSubscribeWithPendingDrain(authSubject, queue, func(msg *nats.Msg) {
+		<-registered
+		h.deliver(msg)
+	}, h.pending, pendingRequestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -216,33 +220,21 @@ func (h *natsHub) Subscribe(queue string) (levelSub, error) {
 	h.mu.Lock()
 	h.subs[s] = struct{}{}
 	h.mu.Unlock()
-	closed := sync.OnceFunc(func() { close(s.requests) })
-	sub.SetClosedHandler(func(string) { closed() })
-	go func() {
-		defer close(s.ended)
-		defer h.forget(s)
-		for msg := range s.requests {
-			h.deliver(msg)
-		}
-	}()
+	sub.SetClosedHandler(func(string) {
+		h.forget(s)
+		close(s.ended)
+	})
+	close(registered)
 	return s, nil
 }
 
 func (s *natsSub) Refused() error {
-	msg, err := s.sub.NextMsg(0)
-	if msg != nil {
-		s.hub.deliver(msg)
-	}
-	if errors.Is(err, nats.ErrPermissionViolation) {
-		return err
-	}
-	return nil
+	return s.sub.PermissionError()
 }
 
 // Leave drains the subscription, and ends it where there is no connection, since nothing is on its way
 // then. The drain comes first: nats.go sends a draining subscription on no new connection.
 func (s *natsSub) Leave() {
-	s.hub.countDropped()
 	s.hub.mu.Lock()
 	s.leaving = true
 	s.hub.mu.Unlock()
@@ -255,7 +247,8 @@ func (s *natsSub) Leave() {
 func (h *natsHub) forget(s *natsSub) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.dropped += s.dropped
+	dropped, _ := s.sub.Dropped()
+	h.dropped += dropped
 	delete(h.subs, s)
 }
 
@@ -265,9 +258,8 @@ func (h *natsHub) countDropped() int {
 	total := h.dropped
 	for s := range h.subs {
 		if dropped, err := s.sub.Dropped(); err == nil {
-			s.dropped = dropped
+			total += dropped
 		}
-		total += s.dropped
 	}
 	return total
 }

@@ -1,0 +1,23 @@
+# oauth-machine-keeps-its-entrys-service: the exchange decides a machine-backed trade by its entry's service and asks the policy nothing, so after a
+# switch a moved machine keeps its old service and a dropped one trades on.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestAMachineIsTheServiceTheDecidingPolicyGivesIt
+# must fail: TestAMachineTheNextPolicyAddsLogsInFromTheSwitch
+
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -734,13 +734,7 @@
+ 				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: asked,
+ 				Context: ctx, Token: form.Get("subject_token"),
+ 			})
+-			if err == nil && claims.Fleet != "" {
+-				set, unusable := p.policySet(ctx)
+-				if unusable != nil {
+-					return "", unusable
+-				}
+-				err = machineUnder(set, claims.Principal, claims.Actor, &claims.Fleet, &claims.Service)
+-			}
++			// MUTANT: the entry's service stands, whatever the policy says of the account.
+ 		}
+ 	}
+ 	if errors.Is(err, podperson.ErrClusterUnavailable) {

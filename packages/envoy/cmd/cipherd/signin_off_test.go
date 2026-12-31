@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,12 +98,13 @@ func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApp
 	if left.RecordID == nil {
 		t.FailNow()
 	}
-	on.Terminate(t)
-	if err := on.AwaitExit(t); err != nil {
-		t.Fatalf("the sign-in-on broker exited with %v, want 0:\n%s", err, on.Log())
-	}
+	on.stop(t)
 
-	off := f.start(t, databaseURL, base, append(signInOffEnv(), emptyProfilesAt(t, 1))...)
+	settings, offEnv := append(f.baseEnv(databaseURL, base), f.giveUp), append(signInOffEnv(), emptyProfilesAt(t, 1))
+	// The broker that activates the generation stops before its first sweep under it, so the sweep
+	// that denies the request left pending is the next broker's.
+	raiseGeneration(t, f.served, slices.Concat(settings, f.signInEnv()), slices.Concat(settings, offEnv), "BROKER_SWEEP_SECONDS=30")
+	off := f.start(t, databaseURL, base, offEnv...)
 	public.route(t, off)
 	if len(recordsWith(off.Boot, "approval sign-in off", nil)) != 1 || strings.Contains(off.Boot, "approval sign-in on") {
 		t.Fatalf("the boot log does not say the approval sign-in is off, and that alone:\n%s", off.Boot)

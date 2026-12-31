@@ -276,6 +276,8 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 		return
 	case writeMemberKindUncheckable(w, "the machine login's denial", err):
 		return
+	case writePolicyUnusable(w, "decide machine login", err):
+		return
 	case errors.As(err, &unreadableRing):
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "decide machine login", err)
 		return
@@ -353,7 +355,8 @@ type dismissResponse = wire.DismissResponse
 // anybody signed in; and, for a record whose list holds them only as one of its approvers, a
 // secret request or a service's machine login, even one an older broker opened naming them, no
 // person Dispatch calls a restricted member, who is no approver of either: 403 NOT_APPROVER saying
-// so, and 503 MEMBER_KIND_UNCHECKABLE while Dispatch cannot say. A second dismissal answers the
+// so, and 503 MEMBER_KIND_UNCHECKABLE while Dispatch cannot say. A process that cannot reach the
+// committed policy dismisses nothing: 500 INTERNAL. A second dismissal answers the
 // first one's values and writes nothing, so a
 // person who clicks twice, or two people who dismiss one shared request, read one answer. It is
 // logged with the caller that relayed it and the approver it named, as a
@@ -392,6 +395,8 @@ func (s *server) dismissRecord(w http.ResponseWriter, r *http.Request, callerNam
 		writeError(w, http.StatusConflict, "RECORD_TERMINAL", "the credential request was decided, or cancelled before its deadline, so it did not expire and there is nothing to dismiss")
 		return
 	case writeMemberKindUncheckable(w, "the dismissal", err):
+		return
+	case writePolicyUnusable(w, "dismiss credential request", err):
 		return
 	case err != nil:
 		writeInternal(w, "dismiss credential request", err)

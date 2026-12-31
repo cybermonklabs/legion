@@ -109,3 +109,15 @@ rig_banner_read() {
 rig_banner_export() {
   RIG_BANNER_EXPORT=1 rig_banner_read "$@"
 }
+
+# rig_banner_brokers LOG reads the broker lines dev-airlock.sh wrote to LOG. It writes them again
+# after a roll, so the last line of each broker is the one that counts.
+# shellcheck disable=SC2034 # each array is the caller's to read
+rig_banner_brokers() {
+  local _rig_banner_lines
+  _rig_banner_lines="$(awk '/^  broker [0-9]+: *api / { n = $2 + 0; line[n] = $0; if (n > last) last = n } END { for (n = 1; n <= last; n++) print line[n] }' "$1")"
+  mapfile -t BROKER_API_ADDRS < <(sed -n 's/^  broker [0-9]*: *api \([^,]*\),.*/\1/p' <<<"$_rig_banner_lines")
+  mapfile -t BROKER_PROXY_ADDRS < <(sed -n 's/^  broker [0-9]*:.*proxy \([^,]*\),.*/\1/p' <<<"$_rig_banner_lines")
+  mapfile -t BROKER_PIDS < <(sed -n 's/^  broker [0-9]*:.*pid \([0-9]*\),.*/\1/p' <<<"$_rig_banner_lines")
+  mapfile -t BROKER_LOGS < <(sed -n 's/^  broker [0-9]*:.*, pid [0-9]*, log \(.*\)$/\1/p' <<<"$_rig_banner_lines")
+}

@@ -118,7 +118,7 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 				}
 				return
 			}
-			machine := newRequestMachine(cfg, nil, current, nil, nil, nil, nil, signer, nil, reader)
+			machine := newRequestMachine(cfg, nil, current, nil, nil, nil, signer, nil, reader)
 			release := func(name string) (secrets.Minted, error) {
 				return machine.Minters[policy.TypeGitHubAppKMS].Mint(t.Context(), secrets.MintRequest{
 					Name: name, Source: name, Type: policy.TypeGitHubAppKMS, Value: value,

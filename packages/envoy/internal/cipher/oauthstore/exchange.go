@@ -264,15 +264,14 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
 	}
-	if _, joined := TxFrom(ctx); joined {
-		return PodSessionRegistration{}, errors.New("register the pod's session name: the write opens a read-committed transaction of its own, and the context already carries one")
+	if state, joined := ctx.Value(txKey{}).(txState); joined && !state.owned {
+		return PodSessionRegistration{}, errors.New("register the pod's session name: the write needs a read-committed transaction this store began, and the context carries another")
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	txCtx, err := s.BeginTX(ctx)
 	if err != nil {
 		return PodSessionRegistration{}, fmt.Errorf("register the pod's session name: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	txCtx := WithTx(ctx, tx)
+	defer func() { _ = s.Rollback(txCtx) }()
 	err = s.bindPodSessionName(txCtx, registrar, session)
 	var stored PodSessionRegistration
 	if err == nil {
@@ -287,7 +286,7 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 			where session_name = $1 and registrar = $2`, session, registrar, account, issuer)
 	}
 	if err == nil {
-		err = tx.Commit(ctx)
+		err = s.Commit(txCtx)
 	}
 	if err != nil {
 		return PodSessionRegistration{}, fmt.Errorf("register the pod's session name: %w", err)

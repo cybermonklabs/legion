@@ -4,9 +4,9 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
@@ -99,6 +99,9 @@ const (
 	// serveBound: a request to /installation/token, GitHub's revoke of the installation token a
 	// placeholder stands for, which other grants may spend too.
 	codeTokenRevokeRefused = "TOKEN_REVOKE_REFUSED"
+	// connectTunnel: a tunnel open to a host that a policy activated since binds, which the line of
+	// its end names (endUnread).
+	codeHostNowBound = "HOST_NOW_BOUND"
 )
 
 // answerWriter is one answer of the proxy port as it is written: its id, which it sets in the
@@ -122,19 +125,47 @@ type answerWriter struct {
 	// broker refused nothing.
 	carried bool
 	// left is whether the command's request may have left the proxy for its service: set once the
-	// transport that carries it holds a connection to the service (leaving), from the transport's
-	// own goroutine, and read by ownAnswer.
+	// last check lets it go on a connection to the service (beforeSend), from the transport's own
+	// goroutine, and read by ownAnswer.
 	left atomic.Bool
+	// lost answers the request as its first copy failed: set where that copy may have reached the
+	// service, and nil again once another copy may (Server.answerLost). The handler's goroutine alone
+	// uses it.
+	lost func(http.ResponseWriter)
+	// taken is whether a handler took the connection over (Hijack), after which net/http neither
+	// tracks it nor waits for its handler.
+	taken bool
+	// policy is the answer's completion line (answer.PolicyAnswer), nil until the handler reads the
+	// grant behind the request's password (readsGrant): an answer written before that read rests on
+	// no grant and no policy, and writes none.
+	policy *answer.PolicyAnswer
+	// cut is the code of the refusal that ended the call after the answer had begun (endedBy), nil for
+	// one that nothing ended. The watch sets it beside the handler.
+	cut atomic.Pointer[string]
 }
 
 // record serves next as the answers of one of the port's two servers: each request's answer is
 // given an id, carries it in its header, and is counted once next returns. A next that panics -
 // httputil.ReverseProxy aborts a streamed answer whose copy failed that way - is counted all the
-// same, as the status it had written, or as the 500 it would have been.
+// same, as the status it had written, or as the 500 it would have been. An answer whose handler read
+// a grant writes its completion line then too (logPolicy). The drain waits for all of it
+// (Server.answering), since net/http's own does not wait for a connection a handler took over.
 func (s *Server) record(hijacked int, next func(http.ResponseWriter, *http.Request)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.answering.begin()
+		defer s.answering.end()
 		rec := &answerWriter{ResponseWriter: w, id: answer.NewID(), hijacked: hijacked}
 		defer rec.count(r.Context(), s.answers)
+		defer rec.logPolicy(s.log)
+		// The connection of an upgrade, which its handler has closed by the time it returns.
+		defer func() {
+			if joined, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && rec.taken {
+				s.forget(joined)
+			}
+		}()
+		if s.mayServe != nil {
+			s.mayServe()
+		}
 		next(rec, r)
 		if rec.status == 0 {
 			rec.WriteHeader(http.StatusOK)
@@ -165,6 +196,76 @@ func (w *answerWriter) count(ctx context.Context, answers *metrics.Counter) {
 	}
 }
 
+// The routes the completion line names the proxy port's answers by. A command's call to a bound host
+// is two answers, its CONNECT's and its request's, so each has a name of its own.
+const (
+	// serveProxy's CONNECT: a bound host's connection, or a tunnel.
+	routeConnect = "airlock/connect"
+	// serveProxy's absolute-URL request: a plain-HTTP forward.
+	routeForward = "airlock/forward"
+	// serveBound's request on a decrypted connection, the one a released value goes into.
+	routeCall = "airlock/call"
+)
+
+// readsGrant starts the completion line of an answer whose handler is about to read the grant
+// behind the request's password: from that read on, a grant's end, a release and the policy each
+// change the answer.
+func (w *answerWriter) readsGrant(completions answer.PolicyCompletions, route string) {
+	if w == nil {
+		return
+	}
+	w.policy = completions.Answer(route)
+	w.policy.Deciding()
+}
+
+// decidesAgain takes back what the answer noted of a decision the policy moved past: the next decision is
+// the one its completion line names. A copy that may have reached the service stays noted.
+func (w *answerWriter) decidesAgain() {
+	if w == nil {
+		return
+	}
+	w.carried = false
+	w.left.Store(w.lost != nil)
+	w.cut.Store(nil)
+	w.policy.Deciding()
+}
+
+// ofRequest names the secret request whose grant the answer rests on; a minted capability's grant
+// names none.
+func (w *answerWriter) ofRequest(id string) {
+	if w == nil {
+		return
+	}
+	w.policy.NoteRequest(id)
+}
+
+// endedBy notes that the call the answer carries is about to be ended with the refusal code names. The
+// answer's completion line then names it, since its outcome is of the answer the call had begun with.
+func (w *answerWriter) endedBy(code string) {
+	if w != nil {
+		w.cut.Store(&code)
+	}
+}
+
+// logPolicy writes the answer's completion line, for an answer that has one. An answer the proxy
+// carried is the service's, whatever its status, and refuses nothing. An answer the proxy named a
+// code for is a refusal whatever its status, since a refused token exchange answers the endpoint's
+// own.
+func (w *answerWriter) logPolicy(log *slog.Logger) {
+	status := w.status
+	if status == 0 {
+		status = http.StatusInternalServerError
+	}
+	if cut := w.cut.Load(); cut != nil {
+		w.policy.NoteCut(*cut)
+	}
+	if w.carried || w.code == "" && status < http.StatusBadRequest {
+		w.policy.LogAnswered(log)
+		return
+	}
+	w.policy.LogRefused(log, status, w.code)
+}
+
 // answerOf is the answerWriter w is or wraps, through Unwrap as http.ResponseController reaches
 // a writer (serveBound's statusWriter wraps one), and nil for a writer record did not make.
 // Every method below takes a nil one.
@@ -190,39 +291,48 @@ func (w *answerWriter) ID() string {
 }
 
 // note names the code of the answer the proxy is about to write itself, which is no longer one
-// it carries.
+// it carries. Its completion line reads the policy's revision again, since the watch that cuts a
+// carried call decides after the call's own reads.
 func (w *answerWriter) note(code string) {
 	if w == nil {
 		return
 	}
 	w.code, w.carried = code, false
+	w.policy.Decided()
 }
 
-// carry marks the answer as the service's, which the proxy forwards as it came.
+// carry marks the answer as the service's, which the proxy forwards as it came. Its completion line
+// reads the policy's revision here, before the call: a stream can outlast many revisions, and what
+// was decided about it was decided by now.
 func (w *answerWriter) carry() {
 	if w == nil {
 		return
 	}
 	w.carried = true
+	w.policy.Decided()
 }
 
-// leaving is the request the proxy hands a transport to carry to its service, with a trace that
-// marks this answer the moment that transport holds a connection for it (httptrace's GotConn):
-// from there on bytes of the request may have reached the service, so an answer the proxy writes
-// itself after it - a transport error, the grant watcher's cut - says so (ownAnswer). Before it,
-// a refused or failed dial, a refused address, a TLS handshake that failed and a refusal of the
-// transport's own (mintedTransport) sent nothing of the request.
-func leaving(w http.ResponseWriter, r *http.Request) *http.Request {
-	rec := answerOf(w)
-	if rec == nil {
-		return r
+// settle reads the policy's revision for the completion line of an answer the proxy neither carries
+// nor names a code for, as its status goes: a CONNECT it takes over, or a token exchange it answers.
+func (w *answerWriter) settle() {
+	if !w.carried && w.code == "" {
+		w.policy.Decided()
 	}
-	return r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { rec.left.Store(true) },
-	}))
 }
 
-// mayHaveLeft is whether the command's request may have reached its service (leaving); false on
+// leaves marks the command's request as one that may reach its service from here on: a transport
+// holds a connection for it, and the last check has let it go (beforeSend). So an answer the proxy
+// writes itself after it - a transport error, the grant watcher's cut - says so (ownAnswer). Before
+// it, a refused or failed dial, a refused address, a TLS handshake that failed, a refusal of the
+// transport's own (mintedTransport) and a refusal of the last check sent nothing of the request.
+func (w *answerWriter) leaves() {
+	if w != nil {
+		w.lost = nil
+		w.left.Store(true)
+	}
+}
+
+// mayHaveLeft is whether the command's request may have reached its service (leaves); false on
 // a nil answerWriter.
 func (w *answerWriter) mayHaveLeft() bool {
 	return w != nil && w.left.Load()
@@ -234,6 +344,7 @@ func (w *answerWriter) WriteHeader(status int) {
 	if w.status == 0 && (status < 100 || status > 199 || status == http.StatusSwitchingProtocols) {
 		w.status = status
 		w.Header().Set(answer.Header, w.id)
+		w.settle()
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
@@ -256,8 +367,11 @@ func (w *answerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if w.status == 0 {
 		w.status = w.hijacked
 		w.Header().Set(answer.Header, w.id)
+		w.settle()
 	}
-	return hijacker.Hijack()
+	conn, buffered, err := hijacker.Hijack()
+	w.taken = err == nil
+	return conn, buffered, err
 }
 
 // Unwrap gives http.ResponseController the server's own writer.
@@ -283,7 +397,7 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 // what its own answer says of the request. The proxy's own answer (fail, refuse) names its code
 // in Cipher-Proxy-Code and says Cipher-Proxy-Forwarded: false when it was written before any byte of the
 // request left the proxy, so the request reached no service, and Cipher-Proxy-Forwarded: unknown when
-// the request may have reached its service first (leaving): a connection that broke after the
+// the request may have reached its service first (leaves): a connection that broke after the
 // write was sent, a grant that ended while the service held the call, a service's answer cut on
 // its way to the command. A service's answer the proxy carried says Cipher-Proxy-Forwarded: true and
 // carries no Cipher-Proxy-Code, whatever the service sent, so a service cannot pass for the proxy

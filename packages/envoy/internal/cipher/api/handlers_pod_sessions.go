@@ -79,8 +79,9 @@ type podSessionResponse struct {
 //
 // The refusals come in this order: the body; the pod token; the list (403
 // POD_REGISTRAR_NOT_LISTED); the caller's own pod (403 POD_CALLER_IS_THE_POD); the thumbprint
-// (400 THUMBPRINT_INVALID); the generation (400 GENERATION_INVALID); the policy's; and then the
-// store's (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR).
+// (400 THUMBPRINT_INVALID); the generation (400 GENERATION_INVALID); the policy's; the caller's own
+// again, where the committed policy moved meanwhile (whileListed); and then the store's (409
+// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR).
 //
 // The body's token is verified at two audiences (podSessionToken): the broker's own, with the
 // verifier an enrolling pod's token is verified with (Deps.Enroll.Pod), which the serviceAuth
@@ -207,7 +208,14 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	if issuer, named := s.deps.Enroll.IssuerURL(claims.Issuer); named {
 		verified.Issuer = issuer
 	}
-	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+	var stored oauthstore.PodSessionRegistration
+	listed, err := s.whileListed(w, r, &registrar, func() (err error) {
+		stored, err = s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Under, registrar.Subject, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+		return err
+	})
+	if !listed {
+		return
+	}
 	var held *oauthstore.PodSessionHeldError
 	switch {
 	case errors.Is(err, exchange.ErrNoPodBinding):
@@ -224,8 +232,9 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 			"account", claims.Subject, "pod", claims.PodUID, "session", body.Session)
 		writeError(w, http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
 			fmt.Sprintf("the session name %s is bound to another registrar, %s, which registered it first and holds it for good", held.Session, held.Holder))
+	case writePolicyUnusable(w, "register the pod's session name", err):
 	case err != nil:
-		writeInternal(w, "register the pod's session name", err)
+		writeUnwritten(w, "register the pod's session name", err)
 	default:
 		attrs := []any{"service", registrar.Service, "account", claims.Subject, "pod", claims.PodUID, "session", body.Session}
 		if body.Thumbprint != "" || body.Generation != 0 || stored.JKT != "" || stored.Generation != 0 || stored.Replaced != "" {

@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -1012,6 +1013,83 @@ type Set struct {
 	// for each, once per load. It goes with the proxy string, once every source a profile names
 	// carries its own proxy tag.
 	redundantProxy []string
+	// in is the inputs of the Current that published the set: the profiles file, the policy
+	// configuration and the secret store its load read. The three belong to one profile
+	// generation, so an operation that captured the set decides under them whatever the process
+	// publishes meanwhile. It is nil for a set no Current published.
+	in *inputs
+	// valuesVersion is ValuesVersion, made once when the set is published, since the proxy compares
+	// it on every request.
+	valuesVersion string
+}
+
+// Configuration is the policy configuration the set was loaded under, the zero Configuration for a
+// set no Current published. The answer is the publishing Current's own and is never changed.
+func (s *Set) Configuration() *Configuration {
+	if s == nil || s.in == nil {
+		return &Configuration{}
+	}
+	return &s.in.configuration
+}
+
+// FileProfiles is the profiles file the set was loaded under, the zero Profiles for a set no
+// Current published. A dpop profile is read from it, since the set serves none as a secret
+// (ReasonProfileMinted).
+func (s *Set) FileProfiles() Profiles {
+	if s == nil || s.in == nil {
+		return Profiles{}
+	}
+	return s.in.profiles
+}
+
+// Store is the secret store the set was loaded from, nil for a set no Current published. Each
+// source the set serves names a secret of this store and of no other, so a value is read from here.
+func (s *Set) Store() secretstore.Store {
+	if s == nil || s.in == nil {
+		return nil
+	}
+	return s.in.store
+}
+
+// EnrolledServices is the services whose pods a launcher that logs in as service enrols beside its
+// own (Configuration.ServiceEnrollers).
+func (s *Set) EnrolledServices(service string) []string {
+	return strings.Fields(s.Configuration().ServiceEnrollers[service])
+}
+
+// Attribution is which service each ServiceAccount is under the settings the set was loaded with
+// (Loader.Attribution), the zero Attribution for a set no Current published.
+func (s *Set) Attribution() Attribution {
+	if s == nil || s.in == nil {
+		return Attribution{}
+	}
+	return s.in.attribution
+}
+
+// Passed is closed once this process has learnt that the committed head moved past the inputs the
+// set was loaded under, to the policy it held prepared: what was decided under the set and still
+// runs, a stream the proxy carries, is decided again from then on. It is nil, which never closes,
+// for a set no Current published.
+func (s *Set) Passed() <-chan struct{} {
+	if s == nil || s.in == nil {
+		return nil
+	}
+	return s.in.passed.Done()
+}
+
+// SharesInputs reports whether the set and other were loaded under one profiles file, policy
+// configuration and secret store, so a version of a stored value that both list is one version.
+func (s *Set) SharesInputs(other *Set) bool { return s.in == other.in }
+
+// ValuesVersion is the version of what a release under the set hands over: Version, which covers the
+// secrets it serves, together with the profile generation, profile file and configuration of its
+// head. A value held from an earlier release is used again only while this is equal: the
+// configuration binds what a type secret mints, and a switch can change that alone.
+func (s *Set) ValuesVersion() string {
+	if s.valuesVersion != "" {
+		return s.valuesVersion
+	}
+	return strings.Join([]string{s.Version, strconv.FormatInt(s.Head.ProfileGeneration, 10), s.Head.ProfileFileDigest, s.Head.ConfigurationDigest}, " ")
 }
 
 // ProfilesOf is the names of the profiles of other names the set's profiles file makes from

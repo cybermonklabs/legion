@@ -94,7 +94,9 @@ LEVEL_GOLDENS = [
 
 # keep
 LOGIN = [
+    "TestADecisionTheProcessWaitedAfterIsMadeAgain",
     "TestALargeRequestIsDroppedBesideASignIn",
+    "TestAPreparedServiceIsAskedNothingUntilItAnswers",
     "TestLoginLengthDiffersBetweenCopiesThatSignInTogether",
     "TestLoginLengthDrawsFromTimeLeft",
     "TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft",
@@ -106,6 +108,7 @@ LOGIN = [
     "TestLoginLevelLoopCallsSilenceNoRefusal",
     "TestLoginLevelLoopClosesAConnectionThatComesAfterItsShutdown",
     "TestLoginLevelLoopCountsARefusedKeyBeforeTheLoopReadsIt",
+    "TestLoginLevelLoopDropsPastThePendingByteLimitThenDrainsOnClose",
     "TestLoginLevelLoopDropsTheAnswerOfALostConnection",
     "TestLoginLevelLoopEndsItsRoundTripWithTheConnection",
     "TestLoginLevelLoopEveryOrderOfEvents",
@@ -147,6 +150,7 @@ LOGIN = [
     "TestLoginSizeReturnsAnotherFailureToSignAsItself",
     "TestLoginSizeNeedsNoLabelKey",
     "TestLoginSizeStartsWithAShortListAndNoHub",
+    "TestTheHubGetsNoAnswerUntilTheProcessMayServe",
 ]
 
 # keep
