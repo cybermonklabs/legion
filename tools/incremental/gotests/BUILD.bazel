@@ -119,6 +119,7 @@ go_test_part(
         "-test.run",
         "^TestRunsAgainAfter",
     ],
+    deadline = 300,
     of = "gotests_test",
     shared = True,
     tags = [
