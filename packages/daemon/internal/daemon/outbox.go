@@ -1600,9 +1600,12 @@ func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow
 	if from < 1 || from >= read.LastSeq {
 		return 0, nil
 	}
-	events, err := r.dispatch.EventsAfter(ctx, row.Issue, from)
-	if err != nil {
-		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt: %v", row.Issue, from, err)
+	var events []json.RawMessage
+	if err := dispatch.EachEventBetween(ctx, r.dispatch, row.Issue, from, read.LastSeq, func(_ int64, event json.RawMessage) (bool, error) {
+		events = append(events, event)
+		return true, nil
+	}); err != nil {
+		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt, up to %d: %v", row.Issue, from, read.LastSeq, err)
 	}
 	reached, err := intake.StatusReachedBetween(events, from, read.LastSeq, status)
 	if err != nil || reached == 0 {
