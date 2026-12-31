@@ -12,7 +12,7 @@ const stagingInfrastructureVerdicts = `('stalled','cancelled_three_times')`
 const stagingCooldownMatch = ` from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
  and jsonb_path_query_array(s.members,'$[*].number')=to_jsonb($2::int[])
  and jsonb_path_query_array(s.members,'$[*].head')=to_jsonb($3::text[])`
-const stagingCooldownRunQuery = `select coalesce(min(e.n) filter (where e.verdict not in ` + stagingInfrastructureVerdicts + `)-1,count(*)) from (
+const stagingCooldownRunQuery = `select count(*) from (
  select s.verdict,row_number() over (order by s.ended_at desc,s.id desc) n` + stagingCooldownMatch + `
  order by s.ended_at desc,s.id desc limit 3) e`
 
