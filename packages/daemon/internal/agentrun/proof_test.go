@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -224,6 +225,65 @@ func TestOneRowProvesOneMessage(t *testing.T) {
 			})
 		})
 	}
+}
+
+type namesRowsLater struct{ agentrun.Program }
+
+func (p namesRowsLater) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+	places, err := p.Program.Shows(conversation, sought)
+	if sought.ID == "" {
+		for i := range places {
+			places[i].Message = ""
+		}
+	}
+	return places, err
+}
+
+func TestAMessageHasItsWriterAfterARestartWhenTheNextRowNamesIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.wrap = func(program agentrun.Program) agentrun.Program { return namesRowsLater{namesNoPrompt{program}} }
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		at := time.Now().UnixMilli()
+		v.prompt("m-81", "Use main.")
+		pass(time.Minute)
+		v.wantStates("m-81", "saved")
+		r.dies()
+		wantLines(t, r.view("watch").messages(), message("m-81", "Use main.", ana, at))
+	})
+}
+
+func TestAMessageIsSavedOnlyWhenItsRowIsOnTheDisk(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			turn.ShowSteered(<-turn.Steers())
+			return turn.Hold()
+		}
+		claims := filepath.Join(r.dir, "writers.jsonl")
+		if err := errors.Join(os.RemoveAll(claims), os.Mkdir(claims, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.")
+		pass(time.Second)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		pass(time.Minute)
+		wantShown(t, r, "Use main.", 1)
+		v.wantStates("m-81")
+		if err := os.Remove(claims); err != nil {
+			t.Fatal(err)
+		}
+		pass(time.Minute)
+		v.wantStates("m-81", "saved")
+	})
 }
 
 func TestWordsFromBeforeAMessageProveNothing(t *testing.T) {
