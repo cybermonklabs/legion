@@ -303,13 +303,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       .read()
       .then(async (read) => {
         if (read === undefined || !current()) return
-        if (firstRead !== undefined) {
-          await Promise.race([
-            firstRead.promise,
-            delay(FIRST_READ_WAIT_MS, undefined, { ref: false }),
-          ])
-        }
-        if (!current()) return
         const priorTo = placement.restoreCut(read)
         const applied = await publisher.restoreHistory(read, priorTo, current)
         if (applied && current()) {
@@ -367,13 +360,24 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       })
   }
 
+  function endFirstRead(): void {
+    firstRead?.resolve()
+    firstRead = undefined
+  }
+
+  function restoredRowsRead(): Promise<void> | undefined {
+    if (firstRead === undefined || restoredKeys === undefined || restoredKeys.size === 0) {
+      return undefined
+    }
+    return Promise.race([firstRead.promise, delay(FIRST_READ_WAIT_MS, undefined, { ref: false })])
+  }
+
   const stopTranscript = (replacing = false): void => {
     const owner = transcript
     const read = journalRead
     transcript = undefined
     journalRead = undefined
-    firstRead?.resolve()
-    firstRead = undefined
+    endFirstRead()
     try {
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
@@ -399,7 +403,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       return
     }
     const current = (): boolean => !control.stopped && transcript === owner
-    const rowsRead = Promise.withResolvers<void>()
     let releaseFirstRead: (() => void) | undefined
     const owner = followClaudeTranscriptEvents({
       backfill: (rows, through) => {
@@ -409,7 +412,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (!current()) return
         work.historyRead()
         releaseFirstRead?.()
-        rowsRead.resolve()
+        endFirstRead()
       },
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
@@ -457,7 +460,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     })
     transcript = owner
     if (owner === undefined) return
-    firstRead = rowsRead
+    firstRead = Promise.withResolvers()
     releaseFirstRead = hold.holdFirstRead()
   }
 
@@ -683,8 +686,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publisher.publishReplacement(agentStreamFramesSubject(forSession))
     }
     if (!wantsReplay || arming) return bare
-    if (attempt === undefined) return JSON.stringify(publisher.replay(forSession))
-    return attempt.then(() => {
+    const rowsRead = attempt === undefined ? restoredRowsRead() : attempt.then(restoredRowsRead)
+    if (rowsRead === undefined) return JSON.stringify(publisher.replay(forSession))
+    return rowsRead.then(() => {
       if (nativeTranscript !== reader) return undefined
       return JSON.stringify(publisher.replay(forSession))
     })

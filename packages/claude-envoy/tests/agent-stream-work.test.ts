@@ -25,6 +25,7 @@ import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { waitForTranscript } from "../src/legion-claim"
 import {
   CLEARED,
+  conversationFrames,
   historyRequest,
   replayRequest,
   running,
@@ -563,20 +564,22 @@ test("a watched Claude Code fork states its sources before publishing the to-do 
   }
 })
 
+function heldDiscovery() {
+  const rowsMayBeRead = Promise.withResolvers<void>()
+  const discover: typeof waitForTranscript = async (...args) => {
+    await rowsMayBeRead.promise
+    return waitForTranscript(...args)
+  }
+  return { discover, release: () => rowsMayBeRead.resolve() }
+}
+
 async function expectTaskChanges(early: boolean): Promise<void> {
   const configDir = await claudeConfig(claudeRows())
-  const rowsMayBeRead = Promise.withResolvers<void>()
-  if (!early) rowsMayBeRead.resolve()
+  const { discover, release } = heldDiscovery()
+  if (!early) release()
   const live = running(undefined, SESSION, {
     now: () => BEFORE_ROWS,
-    transcript: {
-      configDir,
-      discover: async (...args) => {
-        await rowsMayBeRead.promise
-        return waitForTranscript(...args)
-      },
-      sessionId: SESSION,
-    },
+    transcript: { configDir, discover, sessionId: SESSION },
   })
   try {
     await live.control(SESSION, watchRequest)
@@ -584,7 +587,7 @@ async function expectTaskChanges(early: boolean): Promise<void> {
     const answered = until("the replay", () => live.answered("_INBOX.tasks"))
     if (early) {
       await Promise.race([answered, span(250, "an answer that waits for no row of the transcript")])
-      rowsMayBeRead.resolve()
+      release()
     }
     const answer = (await answered) as AgentStreamReplay
     const changes = answer.frames.flatMap((frame) =>
@@ -628,6 +631,91 @@ test("each Claude Code TaskCreate and TaskUpdate result of a recorded session ca
 
 test("a viewer who attaches before the plugin has read the transcript's rows gets each task result with its change to the list", () =>
   expectTaskChanges(true))
+
+test("a step that arrives while a viewer waits for the first read, at the time of an older prompt, keeps that prompt in the answer", async () => {
+  const at = BEFORE_ROWS
+  const row = (uuid: string, parentUuid: string | null, type: "user" | "assistant") =>
+    JSON.stringify({
+      message:
+        type === "user"
+          ? { content: uuid, role: type }
+          : { content: [{ text: uuid, type: "text" }], id: `msg_${uuid}`, role: type },
+      parentUuid,
+      sessionId: SESSION,
+      timestamp: new Date(at).toISOString(),
+      type,
+      uuid,
+    })
+  const configDir = await claudeConfig(
+    `${[row("asked", null, "user"), row("said", "asked", "assistant"), row("prior", "said", "user")].join("\n")}\n`,
+  )
+  const { discover, release } = heldDiscovery()
+  const live = running(undefined, SESSION, {
+    now: () => at + 1_000,
+    transcript: { configDir, discover, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.step")
+    const answered = until("the replay", () => live.answered("_INBOX.step"))
+    await Promise.race([
+      answered,
+      span(250, "a step after the rows of the transcript are restored"),
+    ])
+    live.mod.push(
+      { kind: "turn-start", turnId: "turn" },
+      {
+        at,
+        done: true,
+        index: 0,
+        kind: "step",
+        model: "claude-opus-5-5",
+        parts: [{ text: "A new answer.", type: "text" }],
+        turnId: "turn",
+      },
+    )
+    await until("the step", () => conversationFrames(live.frames(SESSION)).length > 0)
+    release()
+    await answered
+    await live.control(SESSION, replayRequest, "_INBOX.again")
+    const again = await until("the next replay", () => live.answered("_INBOX.again"))
+    expect(conversationFrames(again.frames).map(({ message }) => message.id)).toContain("u:prior")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a viewer of a session without a transcript gets its answer before one whose transcript is not read yet", async () => {
+  const held = heldDiscovery()
+  const unread = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: {
+      configDir: await claudeConfig(claudeRows()),
+      discover: held.discover,
+      sessionId: SESSION,
+    },
+  })
+  const fresh = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir: temp(), sessionId: SESSION },
+  })
+  try {
+    await unread.control(SESSION, watchRequest)
+    await unread.control(SESSION, replayRequest, "_INBOX.first")
+    await span(250, "a head start for the session whose transcript is not read yet")
+    await fresh.control(SESSION, watchRequest)
+    await fresh.control(SESSION, replayRequest, "_INBOX.first")
+    await until("the answer without a transcript", () => fresh.answered("_INBOX.first"))
+    expect(unread.answered("_INBOX.first")).toBeUndefined()
+  } finally {
+    for (const live of [unread, fresh]) {
+      live.runner.stop()
+      live.mod.close()
+    }
+    held.release()
+  }
+})
 
 const CODEX_SESSION = "codex-work"
 
