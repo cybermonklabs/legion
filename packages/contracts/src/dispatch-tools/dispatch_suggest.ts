@@ -34,6 +34,7 @@ export function dispatch_suggest() {
         .describe(
           "Use inline Markdown to put replacement text in the same block. Use Markdown blocks to insert blocks where the quote stood. " +
             "Include the # marks for any heading you want to keep when replacing its whole text. Use text alone in a table cell. " +
+            "Keep each image, footnote reference and piece of inline HTML that lies in the quoted text, or the accept is refused. " +
             "To move blocks, quote the whole destination block. Repeat it in the replacement with the moved blocks beside it. " +
             "At the old location, suggest an empty replacement for each moved block. An emptied heading keeps its # marks. " +
             "Dispatch converts carriage returns and Windows line endings to line feeds."

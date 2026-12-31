@@ -19,6 +19,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"accept would leave a link that shows one address and goes to another. A suggestion over the whole text of such a " +
 		"link leaves the link to its replacement: an address there is a link to that address, and words that are no " +
 		"address are written with no link." +
+		" An accept that would remove an image, a footnote reference or inline HTML which stands between the words " +
+		"of the suggestion's quote and which the replacement does not hold is 400 INVALID_OP on replace_with, naming " +
+		"it, and leaves the suggestion open and the text as it is." +
 		" Accept applies the replacement of an anchored suggestion. An accept returns 413 CAP_EXCEEDED if it " +
 		core.RouteDescriptionNumbers.Sprintf("makes the stored Markdown larger than before and larger than %d MiB, or heavier than before and "+
 			"heavier than %d weighted elements. The suggestion stays open. If a concurrent browser deletion ",
