@@ -220,6 +220,9 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 		ended[mergeBotHead{outcome.Number, outcome.Head}] = outcome
 		numbers = append(numbers, outcome.Number)
 	}
+	for _, cause := range causes {
+		numbers = append(numbers, cause.Named...)
+	}
 	slices.SortFunc(groupRuns, oldestRunFirst)
 	ranked := mergeBotGroupPulls(groups)
 	beside := make([]mergeBotRunGroup, len(groupRuns))
@@ -284,7 +287,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 		verdict := "unknown"
 		if mergeBotRunFailed(fetched.Conclusion) {
 			run.Cause = runCause(causesByAttempt, fetched)
-			if sight.hidesTests(run.Members) {
+			if sight.hidesTests(run.Cause.Named, run.Members) {
 				run.Cause.Tests = []string{}
 			}
 			verdict = run.Cause.Verdict

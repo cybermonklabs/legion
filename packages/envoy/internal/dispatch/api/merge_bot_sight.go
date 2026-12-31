@@ -86,11 +86,11 @@ func (s mergeBotSight) hidesInBatch(number int) bool {
 	return s.hidden[number] || number <= 0 && s.missesProject
 }
 
-func (s mergeBotSight) hidesTests(batch []mergeBotShadowMemberV2) bool {
+func (s mergeBotSight) hidesTests(named []int, batch []mergeBotShadowMemberV2) bool {
 	if len(batch) == 0 {
 		return s.missesProject
 	}
-	return slices.ContainsFunc(batch, func(member mergeBotShadowMemberV2) bool { return s.hidesInBatch(member.Number) })
+	return slices.ContainsFunc(named, s.hidesInBatch) || slices.ContainsFunc(batch, func(member mergeBotShadowMemberV2) bool { return s.hidesInBatch(member.Number) })
 }
 
 func (s mergeBotSight) hidesBranch(branch string) bool {
