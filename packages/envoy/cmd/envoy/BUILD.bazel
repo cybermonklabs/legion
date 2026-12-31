@@ -168,6 +168,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "closure_test.go",
+        "compat_test.go",
         "config_test.go",
         "conformance_test.go",
         "examples_test.go",
@@ -194,6 +195,8 @@ go_test(
         "//packages/envoy/agentsocket",
         "//packages/envoy/agentsocket/agentsockettest",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clikit",
+        "//packages/envoy/clikit/compat",
         "//packages/envoy/clitest",
         "//packages/envoy/envoyops/envoyopstest",
         "//packages/envoy/envoysettings",
