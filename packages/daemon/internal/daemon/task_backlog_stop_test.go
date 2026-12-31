@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -757,5 +758,213 @@ func TestBacklogStopTheGiveUpsReadDoesNotCreditAnUnprovenMover(t *testing.T) {
 					child, after.LastDispatchSeq, after.StoppedBy, todo.Seq, wantStop)
 			}
 		})
+	}
+}
+
+// TestBacklogStopAChildThatMissedTwoStopsEndsAsTheirDeliveryLeavesIt takes a running child that missed
+// two stops by two actors, in either order, or a session's backlog and then a person's removal of the
+// label, through the listing pass, a reload at the revision, or no read before the next event, a
+// session's todo. After the read and after the todo, the child must carry the stop, its actor and its
+// sequence as the two events leave them when both are delivered: a read that takes the first stop
+// does not skip the later one.
+func TestBacklogStopAChildThatMissedTwoStopsEndsAsTheirDeliveryLeavesIt(t *testing.T) {
+	t.Parallel()
+	const child = "CAPTURE-972"
+	type stop struct {
+		by      dispatch.Actor
+		changed string
+		change  func(*dispatch.IssueSummary)
+		actor   string
+		named   bool
+	}
+	session := stop{by: backlogStopSession, changed: "status", change: backlogStopTo("backlog"), actor: "session:ses_worker"}
+	person := stop{by: backlogStopPerson, changed: "status", change: backlogStopTo("icebox"), actor: "user:a-person", named: true}
+	unlabel := stop{by: backlogStopPerson, changed: "labels", change: func(summary *dispatch.IssueSummary) { summary.HandedOver = false },
+		actor: "user:a-person"}
+	type end struct {
+		view    backlogStopView
+		actor   string
+		stopSeq int64
+	}
+	endOf := func(t *testing.T, rig *backlogStopRig) end {
+		t.Helper()
+		got := end{view: backlogStopViewOf(t, rig.w.pool, child)}
+		if got.view.StoppedBy != "" {
+			got.actor = backlogStopActor(t, rig.w.pool, child)
+		}
+		if issue := readIssue(t, rig.w.pool, child); issue != nil {
+			got.stopSeq = issue.StopSeq
+		}
+		return got
+	}
+	newRig := func(t *testing.T) *backlogStopRig {
+		t.Helper()
+		rig := newBacklogStopRig(t, true)
+		parent := backlogStopRoot
+		putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: backlogStopRoot, Parent: &parent, Project: "CAPTURE", Title: child,
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", HandedOver: true,
+			LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+		rig.client.mu.Lock()
+		rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, Parent: &parent, ResolvedRepo: "acme/widgets", Title: child,
+			Status: "in_progress", Rank: "C", HandedOver: true, LastSeq: 1})
+		rig.client.mu.Unlock()
+		return rig
+	}
+	listing := func(t *testing.T, rig *backlogStopRig) {
+		t.Helper()
+		row, err := rig.client.IssueRow(t.Context(), child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact := intake.ListedIssue(summaryOf(row))
+		if local := readIssue(t, rig.w.pool, child); local == nil || !local.Behind(fact.Seq) || fact.AdmissionBound() {
+			t.Fatalf("the listing shows %s at %d with status %s, which the listing pass does not take as a status no delivered event applied (record %+v)",
+				child, fact.Seq, fact.Status, local)
+		}
+		if err := rig.w.applyUnseenListedStatus(t.Context(), fact); err != nil {
+			t.Fatal(err)
+		}
+		rig.settle(t)
+	}
+	reload := func(t *testing.T, rig *backlogStopRig) {
+		t.Helper()
+		row, err := rig.client.IssueRow(t.Context(), child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.w.taskIssues.reconcile(t.Context(), intake.IssueHint{Issue: child, Revision: row.LastSeq, Reload: true}); err != nil {
+			t.Fatal(err)
+		}
+		rig.settle(t)
+	}
+	for _, read := range []struct {
+		name string
+		run  func(*testing.T, *backlogStopRig)
+	}{
+		{name: "the listing pass reads it first", run: listing},
+		{name: "a reload at the revision reads it first", run: reload},
+		{name: "no read before the next event"},
+	} {
+		for _, order := range []struct {
+			name          string
+			first, second stop
+		}{
+			{name: "a session's backlog, then a person's icebox", first: session, second: person},
+			{name: "a person's icebox, then a session's backlog", first: person, second: session},
+			{name: "a session's backlog, then a person's removal of the label", first: session, second: unlabel},
+		} {
+			t.Run(read.name+"/"+order.name, func(t *testing.T) {
+				t.Parallel()
+				var stopped, after end
+				var secondSeq int64
+				if !t.Run("the control, both stops delivered", func(t *testing.T) {
+					rig := newRig(t)
+					rig.receive(t, rig.client.move(t, child, order.first.changed, order.first.by, order.first.change))
+					second := rig.client.move(t, child, order.second.changed, order.second.by, order.second.change)
+					rig.receive(t, second)
+					secondSeq = second.Seq
+					stopped = endOf(t, rig)
+					rig.receive(t, rig.client.move(t, child, "status", backlogStopSession, backlogStopTo("todo")))
+					after = endOf(t, rig)
+				}) {
+					t.FailNow()
+				}
+				if stopped.view.StoppedBy != child || stopped.view.LastDispatchSeq != secondSeq ||
+					order.second.named && (stopped.actor != order.second.actor || stopped.stopSeq != secondSeq) {
+					t.Fatalf("the two delivered stops leave %s at %+v, want it stopped at revision %d (and by %q at %d: %t): the control cannot fail",
+						child, stopped, secondSeq, order.second.actor, secondSeq, order.second.named)
+				}
+				t.Logf("the delivered stops leave %s at %+v; the todo then leaves it at %+v", child, stopped, after)
+				t.Run(read.name, func(t *testing.T) {
+					rig := newRig(t)
+					rig.client.move(t, child, order.first.changed, order.first.by, order.first.change)
+					rig.client.move(t, child, order.second.changed, order.second.by, order.second.change)
+					if read.run != nil {
+						read.run(t, rig)
+						if got := endOf(t, rig); got != stopped {
+							t.Errorf("after the read %s is %+v, want it as the two delivered stops leave it, %+v", child, got, stopped)
+						}
+					}
+					rig.receive(t, rig.client.move(t, child, "status", backlogStopSession, backlogStopTo("todo")))
+					if got := endOf(t, rig); got != after {
+						t.Errorf("after the session's todo %s is %+v, want it as after the delivered stops and the todo, %+v", child, got, after)
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestBacklogStopALateTodoLeavesAPersonsNewerStopOfARoot takes a running root that a person stops (2),
+// sets to todo (3) and stops again (4), and that the project's controller then sets to todo (5). The
+// controller's todo reaches the daemon before 3 and 4, and the todo at 3 comes last. The root must end
+// as delivery in order leaves it: held by the person's newer stop, at its sequence, which the old todo
+// does not clear.
+func TestBacklogStopALateTodoLeavesAPersonsNewerStopOfARoot(t *testing.T) {
+	t.Parallel()
+	type end struct {
+		stoppedBy, actor string
+		stopSeq          int64
+	}
+	endOf := func(t *testing.T, rig *backlogStopRig) end {
+		t.Helper()
+		issue := readIssue(t, rig.w.pool, backlogStopRoot)
+		if issue == nil {
+			t.Fatalf("the daemon holds no record of %s", backlogStopRoot)
+		}
+		got := end{stoppedBy: issue.StoppedBy, stopSeq: issue.StopSeq}
+		if got.stoppedBy != "" {
+			got.actor = backlogStopActor(t, rig.w.pool, backlogStopRoot)
+		}
+		return got
+	}
+	person := func(t *testing.T, rig *backlogStopRig, status string) intake.DispatchIssue {
+		t.Helper()
+		return rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(status))
+	}
+	controllerTodo := func(t *testing.T, rig *backlogStopRig) intake.DispatchIssue {
+		t.Helper()
+		fact := rig.client.move(t, backlogStopRoot, "status", dispatch.Actor{Kind: "session", ID: "ses_controller"}, backlogStopTo("todo"))
+		rig.client.mu.Lock()
+		defer rig.client.mu.Unlock()
+		log := rig.client.logs[backlogStopRoot]
+		var event map[string]any
+		if err := json.Unmarshal(log[len(log)-1], &event); err != nil {
+			t.Fatal(err)
+		}
+		event["payload"].(map[string]any)["status_role"] = string(claim.RoleController)
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log[len(log)-1] = raw
+		return fact
+	}
+	var want end
+	if !t.Run("the control, each event delivered in order", func(t *testing.T) {
+		rig := newBacklogStopRig(t, false)
+		rig.receive(t, person(t, rig, "backlog"))
+		rig.receive(t, person(t, rig, "todo"))
+		again := person(t, rig, "backlog")
+		rig.receive(t, again)
+		rig.receive(t, controllerTodo(t, rig))
+		want = endOf(t, rig)
+		if want != (end{stoppedBy: backlogStopRoot, actor: "user:a-person", stopSeq: again.Seq}) {
+			t.Fatalf("delivery in order leaves %s at %+v, want it held by the person's stop at %d: the control cannot fail", backlogStopRoot, want, again.Seq)
+		}
+	}) {
+		t.FailNow()
+	}
+	rig := newBacklogStopRig(t, false)
+	rig.receive(t, person(t, rig, "backlog"))
+	todo := person(t, rig, "todo")
+	person(t, rig, "backlog")
+	rig.receive(t, controllerTodo(t, rig))
+	if got := endOf(t, rig); got != want {
+		t.Errorf("after the controller's todo %s is %+v, want %+v", backlogStopRoot, got, want)
+	}
+	rig.receive(t, todo)
+	if got := endOf(t, rig); got != want {
+		t.Errorf("after the late todo at %d %s is %+v, want %+v: the old todo cleared or renumbered the person's newer stop", todo.Seq, backlogStopRoot, got, want)
 	}
 }
