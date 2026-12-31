@@ -596,6 +596,8 @@ func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 	equal("a search of every project reads the projects its caller may read", core.MeaningVectorReadProjectsForTest(every), []string{"VLKA", "VLKB"})
 	one := search(func(p *core.SearchParameters) { (*core.SearchParametersProjectForTest(p)) = "VLKA" })
 	equal("a search of one project reads only it", core.MeaningVectorReadProjectsForTest(one), []string{"VLKA"})
+	hidden := search(func(p *core.SearchParameters) { (*core.SearchParametersProjectForTest(p)) = "VLKC" })
+	equal("a search of one project its caller may not read reaches no project", core.MeaningVectorReadProjectsForTest(hidden), []string{})
 	several := search(func(p *core.SearchParameters) {
 		(*core.SearchParametersProjectsForTest(p)), (*core.SearchParametersViewerForTest(p)).Sees = []string{"VLKB", "VLKA"}, []string{"VLKA"}
 	})
