@@ -1,3 +1,4 @@
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { HostRecord, OwedPayload, RecordView } from "./records";
 
@@ -71,65 +72,73 @@ export type NativeSession = MissingMailFacts & {
   readonly replays: ReadonlyMap<string, ReadonlySet<number>>;
 };
 
-const text = z.string().min(1);
-const time = z.number().finite().nonnegative();
-const answerFields = {
+const text = /* @__PURE__ */ lazySchema("text", () => z.string().min(1));
+const time = /* @__PURE__ */ lazySchema("time", () => z.number().finite().nonnegative());
+const answerFields = /* @__PURE__ */ lazySchema("answerFields", () => ({
   answer: z.enum(["taken", "later", "held", "unknown", "went-back"]),
   by: text.optional(),
   since: time.optional(),
-};
-const TopicChangesSchema = z.array(
+}));
+const TopicChangesSchema = /* @__PURE__ */ lazySchema("TopicChangesSchema", () =>
+  z.array(
+    z
+      .object({
+        id: text,
+        topic: text,
+        kind: z.enum(["follow", "unfollow"]),
+        wasFollowed: z.literal(true).optional(),
+      })
+      .passthrough()
+  )
+);
+const NativeListSchema = /* @__PURE__ */ lazySchema("NativeListSchema", () =>
   z
     .object({
-      id: text,
-      topic: text,
-      kind: z.enum(["follow", "unfollow"]),
-      wasFollowed: z.literal(true).optional(),
+      topics: z.array(text),
+      leavesOut: z.array(z.object({ topic: text, what: z.array(text) }).passthrough()).optional(),
+      at: z.object({ logId: text, listSeq: z.string().regex(/^\d+$/) }).passthrough(),
     })
     .passthrough()
 );
-const NativeListSchema = z
-  .object({
-    topics: z.array(text),
-    leavesOut: z.array(z.object({ topic: text, what: z.array(text) }).passthrough()).optional(),
-    at: z.object({ logId: text, listSeq: z.string().regex(/^\d+$/) }).passthrough(),
-  })
-  .passthrough();
-export const NativeSessionPayloadSchema = z
-  .object({
-    changes: TopicChangesSchema.optional(),
-    libraryChanges: TopicChangesSchema.optional(),
-    answered: z.array(text).optional(),
-    list: NativeListSchema.optional(),
-    wholeList: z.enum(["asked", "over"]).optional(),
-    pathChangeSaved: text.optional(),
-    connectedAt: time.optional(),
-    connectedAtUnsure: z.literal(true).optional(),
-    recordLostAt: time.optional(),
-    repeats: z.array(text).optional(),
-    replaces: z
-      .array(
-        z
-          .object({
-            session: text,
-            path: z.enum(["native", "relay"]),
-            connectedAt: z.union([time, z.literal("not-known")]).optional(),
-            connectedAtUnsure: z.literal(true).optional(),
-            lastHandledStoredAt: time.optional(),
-            oldestOpenStoredAt: time.optional(),
-            listConfirmedAt: time.optional(),
-            answer: z.object(answerFields).passthrough().optional(),
-          })
-          .passthrough()
-      )
-      .optional(),
-    replaced: z.array(z.object({ session: text, ...answerFields }).passthrough()).optional(),
-    projectRecord: z.string().optional(),
-    notices: z
-      .array(z.object({ id: text, text, replaces: text.optional() }).passthrough())
-      .optional(),
-  })
-  .passthrough();
+export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
+  "NativeSessionPayloadSchema",
+  () =>
+    z
+      .object({
+        changes: TopicChangesSchema.optional(),
+        libraryChanges: TopicChangesSchema.optional(),
+        answered: z.array(text).optional(),
+        list: NativeListSchema.optional(),
+        wholeList: z.enum(["asked", "over"]).optional(),
+        pathChangeSaved: text.optional(),
+        connectedAt: time.optional(),
+        connectedAtUnsure: z.literal(true).optional(),
+        recordLostAt: time.optional(),
+        repeats: z.array(text).optional(),
+        replaces: z
+          .array(
+            z
+              .object({
+                session: text,
+                path: z.enum(["native", "relay"]),
+                connectedAt: z.union([time, z.literal("not-known")]).optional(),
+                connectedAtUnsure: z.literal(true).optional(),
+                lastHandledStoredAt: time.optional(),
+                oldestOpenStoredAt: time.optional(),
+                listConfirmedAt: time.optional(),
+                answer: z.object(answerFields).passthrough().optional(),
+              })
+              .passthrough()
+          )
+          .optional(),
+        replaced: z.array(z.object({ session: text, ...answerFields }).passthrough()).optional(),
+        projectRecord: z.string().optional(),
+        notices: z
+          .array(z.object({ id: text, text, replaces: text.optional() }).passthrough())
+          .optional(),
+      })
+      .passthrough()
+);
 
 export function newsOf(record: HostRecord): NativeSessionPayload | undefined {
   if (record.kind === "native-session") return record.payload;
