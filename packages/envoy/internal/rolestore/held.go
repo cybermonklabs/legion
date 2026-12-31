@@ -70,7 +70,7 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	if !progress.CaughtUp || !h.watcher.Following() {
 		return nil, errBehind
 	}
-	stored, err := atLeader(ctx, func(ctx context.Context) ([]string, error) { return h.bucket.kv.StoredKeys(ctx, ">", 0) })
+	stored, err := h.bucket.Keys(ctx, ">")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errBehind, err)
 	}

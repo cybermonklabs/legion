@@ -212,6 +212,7 @@ type answer struct {
 	Config  config                 `json:"config"`
 	State   struct {
 		Subjects map[string]uint64 `json:"subjects"`
+		Held     uint64            `json:"num_subjects"`
 	} `json:"state"`
 }
 
@@ -354,6 +355,9 @@ func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) 
 			if err == nil {
 				err = bus.RefuseCrossed(request.Subjects, slices.Collect(maps.Keys(a.State.Subjects))...)
 			}
+			if err == nil && request.Subjects == wholeStream {
+				err = bus.RefusePartOf(uint64(a.Total), a.State.Held)
+			}
 			if err == nil {
 				err = s.judge(a.Config)
 			}
@@ -367,6 +371,9 @@ func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) 
 
 func (s *stream) put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
 	listed, err := s.info(ctx, infoRequest{Subjects: subject})
+	if err == nil && listed.Total == 0 {
+		listed, err = s.info(ctx, infoRequest{Subjects: subject})
+	}
 	if err != nil {
 		return err
 	}
