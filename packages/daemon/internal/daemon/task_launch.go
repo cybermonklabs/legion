@@ -1343,6 +1343,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		break
 	}
 	endedProcess := c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
+	// keptSession is a queued worker that an end let go (supervise letGo): a stop on request, the end_session row of an
+	// idle release and a move's end leave no process and no recorded end, and keep the session and the role. It is
+	// compared with the task as a ready or an ended worker is, or the next task resumes that session under the old model
+	// and role. A claim with an unfinished launch is none: the search above (recoverUnfinishedTaskProcess) adopted its
+	// process or released its launch, and one that it left unsettled is still launching.
+	keptSession := c.State == supervise.StateQueued && c.Locator == nil && c.ProcessEndedAt().IsZero() && !c.UnfinishedLaunch()
 	outside := issue != snapshot.Issue
 	if readyProcess && outside && !taskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
 		return nil
@@ -1353,7 +1359,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		replaceSession = "the live session is not in this task's bound workspace"
 	}
-	if !outside && heldSession == "" && launch.ProcessGeneration == 0 && c.Session != "" && (readyProcess || endedProcess) && replaceSession == "" {
+	if !outside && heldSession == "" && launch.ProcessGeneration == 0 && c.Session != "" && (readyProcess || endedProcess || keptSession) && replaceSession == "" {
 		launchSpec, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, report.Placement{Repository: binding.Repository})
 		if err != nil {
 			return err
