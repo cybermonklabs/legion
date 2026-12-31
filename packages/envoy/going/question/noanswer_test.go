@@ -135,6 +135,7 @@ func TestAChartOfTooFewPointsIsAnsweredWithWhatItWouldHold(t *testing.T) {
 	} {
 		run := opsRun(len(c.issues), NoAnswer+".", NoAnswer+". I looked.")
 		run.reads["/api/v2/issues?limit=200&offset=0&project=OPS"] = fmt.Sprintf(`{"items":[%s],"total":%d}`, strings.Join(c.issues, ","), len(c.issues))
+		run.reads[lastFourWeeksCount] = `{"items":[],"total":0}`
 		run.yes = map[string]bool{aspectListing: true, aspectChart: true}
 		run.picks = map[string]string{pickShape: shapeChart, pickGroup: c.group, pickLabel: "any", pickAssignee: "any", pickStatus: "any", pickScope: "OPS", pickSpan: c.span}
 		answered, err := Answer(t.Context(), drawingRun{run}, Request{Words: c.words, Now: noon})
@@ -158,6 +159,36 @@ func TestAChartOfTooFewPointsIsAnsweredWithWhatItWouldHold(t *testing.T) {
 		if len(answered.Blocks) != 1 || answered.Blocks[0].Kind != c.kind || len(answered.Blocks[0].Rows) != c.rows {
 			t.Errorf("%s: drew %+v, want one %s of %d rows", c.name, answered.Blocks, c.kind, c.rows)
 		}
+	}
+}
+
+const lastFourWeeksCount = "/api/v2/issues?closed_from=2026-10-26T00%3A00%3A00Z&closed_to=2026-11-19T00%3A00%3A00Z&limit=1&offset=0&project=OPS"
+
+func TestAWholeReadThatMatchesNothingSaysThereAreNoneOnlyWhereTheServersCountAgrees(t *testing.T) {
+	const october = `{"key":"OPS-1","title":"Berth","status":"todo","labels":[],"assignee":"gus@example.com","priority":null,"parent":null,"created_at":"2026-11-02T09:00:00Z","closed_at":"2026-10-20T09:00:00Z"}`
+	for _, c := range []struct {
+		name, count, want, never string
+	}{
+		{"the count agrees", `{"items":[],"total":0}`, "Number of issues closed in the last 4 weeks of OPS: 0.", "could not confirm"},
+		{"the count holds two", `{"items":[],"total":2}`, "Number of issues closed in the last 4 weeks of OPS: 2. This number is the server's count.", ": 0."},
+		{"no count answers", "", "Dispatch read all 1 issues and found no issues closed in the last 4 weeks of OPS among them, but it could not confirm that with its own count", "Number of issues closed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := opsRun(1, NoAnswer+".", NoAnswer+". I looked.")
+			run.reads["/api/v2/issues?limit=200&offset=0&project=OPS"] = `{"items":[` + october + `],"total":1}`
+			if c.count != "" {
+				run.reads[lastFourWeeksCount] = c.count
+			}
+			run.yes = map[string]bool{aspectListing: true, aspectChart: true}
+			run.picks = map[string]string{pickShape: shapeChart, pickGroup: "closed_week", pickLabel: "any", pickAssignee: "any", pickStatus: "any", pickScope: "OPS", pickSpan: "last_4_weeks"}
+			if _, err := Answer(t.Context(), drawingRun{run}, Request{Words: "chart of issues of OPS closed per week in the last 4 weeks", Now: noon}); err != nil {
+				t.Fatal(err)
+			}
+			facts := factsOf(run)
+			if !strings.Contains(facts, c.want) || strings.Contains(facts, c.never) {
+				t.Errorf("want %q and never %q in the facts:\n%.1500s", c.want, c.never, facts)
+			}
+		})
 	}
 }
 

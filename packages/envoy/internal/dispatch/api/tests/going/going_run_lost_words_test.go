@@ -311,14 +311,15 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				}
 				claimed, row := claim.Run, claim.Run.Rows[0]
 				if loss == "inside the write" {
-					canonical, left := *api.ServerGoingWritesForTest(w.Server), new(atomic.Bool)
-					*api.ServerGoingWritesForTest(w.Server) = http.NewServeMux()
-					(*api.ServerGoingWritesForTest(w.Server)).HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+					writes := testserver.GoingWritesOf(w.Server)
+					canonical, left, leaving := writes.Handler(), new(atomic.Bool), http.NewServeMux()
+					leaving.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 						if left.CompareAndSwap(false, true) {
 							w.LeaveVault(t, source)
 						}
 						canonical.ServeHTTP(rw, r)
 					})
+					writes.Put(leaving)
 				}
 				step := 1
 				for _, saved := range claimed.History {

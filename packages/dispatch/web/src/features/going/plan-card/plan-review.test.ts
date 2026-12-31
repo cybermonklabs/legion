@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { changePlan, commentCall, issueCall, planRow } from "./plan-fixture";
+import { changePlan, commentCall, issueCall, newIssueCall, planRow } from "./plan-fixture";
 import {
   approveHeld,
   approveWords,
@@ -11,12 +11,7 @@ import {
   tickedCount,
 } from "./plan-review";
 
-const filed = planRow(0, {
-  after: { title: "Parse footnotes" },
-  before: null,
-  class: "create_plain",
-  item: "DEMO",
-});
+const filed = newIssueCall(0, { title: "Parse footnotes" });
 const moved = planRow(1, { after: { parent: "$0" }, before: { parent: "DEMO-1" }, needs: [0] });
 const raised = planRow(2, { issue: undefined, item: "$0", needs: [1] });
 const other = planRow(3, { issue: "DEMO-4", item: "DEMO-4" });

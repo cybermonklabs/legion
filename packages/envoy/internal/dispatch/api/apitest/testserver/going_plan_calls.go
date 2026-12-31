@@ -71,7 +71,7 @@ func (c CommandCallRun) CommentBody(t *testing.T, comment string) string {
 
 func (c CommandCallRun) EditBeforeTheWrite(t *testing.T, comment, words string) *atomic.Int32 {
 	t.Helper()
-	canonical, edits, edited := (*api.ServerGoingWritesForTest(c.W.Server)), new(atomic.Int32), http.NewServeMux()
+	canonical, edits, edited := GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), http.NewServeMux()
 	edited.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		if edits.Add(1) == 1 {
 			apitest.RequireCommandStatus(t, "Alice edits the comment after the bar checked it", apitest.DispatchRequest(t, c.W.Alice, http.MethodPatch,
@@ -79,7 +79,7 @@ func (c CommandCallRun) EditBeforeTheWrite(t *testing.T, comment, words string) 
 		}
 		canonical.ServeHTTP(rw, r)
 	})
-	(*api.ServerGoingWritesForTest(c.W.Server)) = edited
+	GoingWritesOf(c.W.Server).Put(edited)
 	return edits
 }
 

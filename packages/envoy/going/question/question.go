@@ -25,6 +25,10 @@ type Run interface {
 	// answer too large or a fault of the server, is a step as well, and answers Unread; only what
 	// ends the whole run, such as a lost grant or a spent budget, is an error.
 	Get(ctx context.Context, label, path string) (Read, error)
+	// GetEach reads each of paths side by side, as Get reads one, and saves and shows each read as
+	// a step, labelled by the label at the same place in labels, in the order of paths. Its reads
+	// are in that order too.
+	GetEach(ctx context.Context, labels, paths []string) ([]Read, error)
 	// Hold makes the reads that follow read at once and save and show nothing until Release. A
 	// held read's Step is 0.
 	Hold()

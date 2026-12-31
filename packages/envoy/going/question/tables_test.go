@@ -18,6 +18,7 @@ func TestATablesColumnsFollowTheOrderTheWordsNameThem(t *testing.T) {
 		{"list the open issues of OPS with their priority, assignee and title", issues, []string{"key", "priority", "assignee", "title", "status"}},
 		{"a table of the title, key and status of the open bugs", issues, []string{"title", "key", "status", "assignee", "priority"}},
 		{"which issues are open", issues, issues},
+		{"list all asks by state, each with the question", asks, asks},
 		{"the open asks: who they wait on, the question and the issue", asks, []string{"waiting_on_person", "question", "issue_key", "state"}},
 	} {
 		if got := inNamedOrder(c.words, c.columns); !slices.Equal(got, c.want) {

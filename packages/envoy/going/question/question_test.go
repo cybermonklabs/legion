@@ -26,32 +26,33 @@ type shownFrame struct {
 }
 
 type fakeRun struct {
-	judged   []int
-	reads    map[string]string
-	statuses map[string]int
-	yes      map[string]bool
-	written  []string
-	pieces   int
-	frames   []shownFrame
-	inputs   []string
-	step     int
-	drawn    []going.RunBlock
-	nouls    map[string]float64
-	picks    map[string]string
-	denied   string
-	sure     float64
-	asked    map[string]agentloop.Question
-	faults   []error
-	steps    map[int]string
-	outside  map[string]string
-	unread   map[string]error
-	went     []OutsideRead
-	systems  []string
-	records  []string
-	states   []string
-	refused  map[string]string
-	inTurn   map[string][]string
-	lists    []func(path string) (string, bool)
+	judged    []int
+	reads     map[string]string
+	statuses  map[string]int
+	yes       map[string]bool
+	written   []string
+	pieces    int
+	frames    []shownFrame
+	inputs    []string
+	step      int
+	drawn     []going.RunBlock
+	nouls     map[string]float64
+	picks     map[string]string
+	denied    string
+	sure      float64
+	asked     map[string]agentloop.Question
+	faults    []error
+	steps     map[int]string
+	outside   map[string]string
+	unread    map[string]error
+	went      []OutsideRead
+	systems   []string
+	records   []string
+	states    []string
+	refused   map[string]string
+	inTurn    map[string][]string
+	lists     []func(path string) (string, bool)
+	eachReads [][]string
 
 	holding     bool
 	held        []shownFrame
@@ -110,6 +111,19 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 		return Read{Step: r.step, Unread: why}, nil
 	}
 	return Read{Step: r.step, Status: status, Body: []byte(body)}, nil
+}
+
+func (r *fakeRun) GetEach(ctx context.Context, labels, paths []string) ([]Read, error) {
+	r.eachReads = append(r.eachReads, paths)
+	reads := make([]Read, len(paths))
+	for at, path := range paths {
+		read, err := r.Get(ctx, labels[at], path)
+		if err != nil {
+			return nil, err
+		}
+		reads[at] = read
+	}
+	return reads, nil
 }
 
 func (r *fakeRun) save(label, path string) {
