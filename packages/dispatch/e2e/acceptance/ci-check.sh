@@ -262,15 +262,15 @@ document_body() {
 }
 
 artifact_id() {
-  get "/api/v1/issues/$2/artifacts"
-  want_status 200 "$1" "read $2's documents"
-  artifact="$(jq -er 'map(select(.name == "verification.md")) | .[0].id' "$work/body")" ||
+  get "/api/v2/issues/$2/artifacts?slug=verification-md"
+  only_document "$1" "read $2's documents" verification-md
+  artifact="$(jq -er '.id' "$work/body")" ||
     fail "$1" "find $2's verification.md" "$(body)"
 }
 
 text_of() {
-  get "/api/v1/issues/$2/artifacts/verification-md/text"
-  want_status 200 "$1" "read $2's verification.md"
+  get "/api/v2/issues/$2/artifacts?slug=verification-md&include=text"
+  only_document "$1" "read $2's verification.md" verification-md
   version="$(jq -er '.version' "$work/body")" ||
     fail "$1" "read $2's verification.md version" "$(body)"
   doc_token="$(jq -er '.token' "$work/body")" ||
@@ -411,7 +411,7 @@ readonly k1_version="$version"
 
 refused_write() {
   local message
-  send POST "/api/v1/issues/$k1/artifacts" "$(document_body "$2" "$doc_token")"
+  send POST "/api/v2/issues/$k1/artifacts" "$(document_body "$2" "$doc_token")"
   want_status 400 k1 "$1"
   expect k1 "$1 is refused INVALID_CI_CHECK" '"INVALID_CI_CHECK"' '.code'
   message="$(jq -er '.error' "$work/body")" || fail k1 "$1 names $3" "no error in: $(body)"
@@ -446,7 +446,7 @@ text_of k1 "$k1"
 pass k1 "the four refused writes store nothing: verification.md is still at version $k1_version"
 
 k1_document "$work/k1-fresh.md" "$k1_held" "$k1_fresh"
-send POST "/api/v1/issues/$k1/artifacts" "$(document_body "$work/k1-fresh.md" "$doc_token")"
+send POST "/api/v2/issues/$k1/artifacts" "$(document_body "$work/k1-fresh.md" "$doc_token")"
 [[ "$status" == 2?? ]] || fail k1 "ci_check on the fresh id c-fresh is accepted" "HTTP $status: $(body)"
 pass k1 "ci_check on the fresh id c-fresh is accepted, HTTP $status"
 run k1 "read verification.md back" doc-read --issue "$k1" --artifact verification.md

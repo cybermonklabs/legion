@@ -81,14 +81,14 @@ references() {
 }
 
 lenses_on() {
-  send GET "/api/v1/lenses?on=$(q "$3")"
+  send GET "/api/v2/lenses?on=$(q "$3")"
   want_status 200 "$1" "$2"
 }
 
 documents() {
-  send GET "/api/v1/issues/$2/artifacts"
+  send GET "/api/v2/issues/$2/artifacts"
   want_status 200 "$1" "read the document list of $2"
-  jq -cS '[.[] | {ref_key, slug, name, kind, versions: [.versions[].number]}] | sort_by(.ref_key)' "$work/body" >"$3" ||
+  jq -cS '[.items[] | {ref_key, slug, name, kind, latest_version, version_count}] | sort_by(.ref_key)' "$work/body" >"$3" ||
     fail "$1" "read the document list of $2" "unreadable: $(body)"
 }
 
@@ -112,7 +112,7 @@ unchanged() {
 }
 
 upload() {
-  send POST "/api/v1/issues/$3/artifacts" "$(jq -cn --arg n "$4" --rawfile c "$5" --argjson a "$(actor)" \
+  send POST "/api/v2/issues/$3/artifacts" "$(jq -cn --arg n "$4" --rawfile c "$5" --argjson a "$(actor)" \
     '{name: $n, content: $c, actor: $a}')"
   want_status 201 "$1" "$2"
 }
@@ -296,8 +296,8 @@ VERIFICATION
 upload setup "write $key1's verification document with two checks" "$key1" verification.md "$work/verification.md"
 readonly verification="dispatch://$key1/artifact/verification-md"
 readonly check="$verification#b-c-visibility-kinds"
-send GET "/api/v1/issues/$key1/artifacts/verification-md/blocks"
-want_status 200 setup "read the blocks of $verification"
+send GET "/api/v2/issues/$key1/artifacts?slug=verification-md&include=blocks"
+only_document setup "read the blocks of $verification" verification-md .blocks
 expect setup "$verification holds the checks c-visibility-kinds and c-census" \
   '[["c-census","check"],["c-visibility-kinds","check"]]' \
   '[.[] | select(.id == "c-visibility-kinds" or .id == "c-census") | [.id, .type]] | sort'
@@ -306,8 +306,8 @@ upload setup "write $key1's document $document_name holding the capture's markdo
 slug1="$(jq -er '.artifact.slug' "$work/body")" || fail setup "write $document_name on $key1" "no slug: $(body)"
 ref_key1="$(jq -er '.artifact.ref_key' "$work/body")" || fail setup "write $document_name on $key1" "no ref_key: $(body)"
 readonly slug1 ref_key1 document1="dispatch://$key1/artifact/$slug1"
-send GET "/api/v1/issues/$key1/artifacts/$slug1/text"
-want_status 200 setup "read the text of $document1"
+send GET "/api/v2/issues/$key1/artifacts?slug=$slug1&include=text"
+only_document setup "read the text of $document1" "$slug1"
 jq -e --rawfile md "$work/premortem.md" '.markdown == $md' "$work/body" >/dev/null ||
   fail setup "$document1 holds the capture's markdown, character for character" "it holds $(jq -c '.markdown | .[0:200]' "$work/body")…"
 pass setup "wrote $document1, which holds the capture's markdown character for character"

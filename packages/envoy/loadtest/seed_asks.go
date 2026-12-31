@@ -339,7 +339,7 @@ func (s askSeedWriter) writeOwner(ctx context.Context, owner plannedAskOwner, la
 	var result seedAskOwnerResult
 	id, pop, ownerPath, ref := owner.key, "issue_asks", "/api/v1/issues/"+owner.key, "dispatch://"+owner.key
 	if owner.name != "" {
-		doc, err := s.upload(ctx, "/api/v1/projects/"+owner.project+"/artifacts", owner.name, "# A seeded project document\n")
+		doc, err := s.upload(ctx, "/api/v2/projects/"+owner.project+"/artifacts", owner.name, "# A seeded project document\n")
 		if err != nil {
 			return result, err
 		}
@@ -347,7 +347,7 @@ func (s askSeedWriter) writeOwner(ctx context.Context, owner plannedAskOwner, la
 			return result, fmt.Errorf("upload %s: document %s names no project", owner.name, doc.ID)
 		}
 		result.topic = documentTopicOf(doc.Project, doc.Slug)
-		id, pop, ownerPath, ref = doc.ID, "document_asks", "/api/v1/artifacts/"+doc.ID, "dispatch://"+owner.project+"/artifact/"+doc.Slug
+		id, pop, ownerPath, ref = doc.ID, "document_asks", "/api/v2/artifacts/"+doc.ID, "dispatch://"+owner.project+"/artifact/"+doc.Slug
 	}
 	result.id = id
 	list := askSeedCheck{Member: id, Path: ownerPath + "/asks", Counts: []seedCount{owner.count.check(pop, "$")}, Largest: largest}

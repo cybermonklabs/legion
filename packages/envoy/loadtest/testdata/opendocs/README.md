@@ -44,7 +44,7 @@ CAPTURE
 
 - `monitoring-used-bytes-paged.json`: the used-bytes command with `pageSize=2`, then the same command with the query parameter `pageToken` set to the page's `nextPageToken`, until a page has none. The file is the JSON array of the twelve pages, in order. A pod's points run over more than one page.
 
-- `artifact-versions.json`: `dispatch api --path /api/v1/artifacts/<one document open at the peak>`.
+- `artifact-versions.json`: `dispatch api --path /api/v1/artifacts/<one document open at the peak>`, its versions then laid out as the page that `GET /api/v2/artifacts/{id}/versions` answers.
 
 ## How each file was scrubbed
 
@@ -55,4 +55,4 @@ The scrub replaced each value below with a placeholder, the same placeholder for
 - Each pod name: `dispatch-pod-a`, `dispatch-pod-b`, … in the order the scrub met them; each node name: `example-node-a`, …; each pod-template hash: `example-hash-a`, ….
 - Each caller's login and each owner: `person-1`, `person-2`, ….
 - Each `address=`: `192.0.2.<n>`; each `peer=`: `198.51.100.<n>` (the documentation ranges of RFC 5737).
-- In `artifact-versions.json`: the issue key `ACME-1`, the project `ACME`, the document's name `doc-a.md`, each author's session and origin, and each version's summary (`version <n>`).
+- In `artifact-versions.json`: each author's session and origin, and each version's summary (`version <n>`).

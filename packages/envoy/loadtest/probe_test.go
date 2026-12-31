@@ -34,7 +34,7 @@ func (s *probeStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"kind":"user"}`)
 		return
 	}
-	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/text") {
+	if r.Method == http.MethodGet && r.URL.Query().Get("include") == "text" {
 		_ = json.NewEncoder(w).Encode(map[string]string{"markdown": "# Spec\n\n" + revisionToken(s.rev) + "\n", "token": "doc-token"})
 		return
 	}
