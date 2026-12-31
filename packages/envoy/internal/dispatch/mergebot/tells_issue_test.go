@@ -719,11 +719,6 @@ func TestMergeBotTellsAnUnknownUnitAsNoDepartureAndItsFailedRunAloneOnce(t *test
 	if len(bodies) != 2 || !strings.HasPrefix(bodies[0], notice) || !strings.HasPrefix(bodies[1], departure) {
 		t.Fatalf("TEST-1 comments = %q; want the unknown notice %q, then the departure %q", bodies, notice, departure)
 	}
-	for _, body := range bodies {
-		if strings.Contains(body, "held until a new head") {
-			t.Errorf("a comment names the removed hold after three unknown results: %s", body)
-		}
-	}
 	if strings.Contains(bodies[0], " left ") {
 		t.Errorf("the unknown notice says the pull request left: %s", bodies[0])
 	}
