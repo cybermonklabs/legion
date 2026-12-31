@@ -8,7 +8,7 @@
  	now := passedOf(hub)
  	why := "a server lacked the pod template of " + g.name()
 -	if !slices.ContainsFunc(lacking, func(s server) bool { return !s.returns() }) {
-+	if len(lacking) >= 0 {
++	if len(lacking) >= 0 || slices.Contains(lacking, server{}) {
  		if why, err = g.due(ctx, held, last, now); err != nil {
  			return Passed{}, err
  		}

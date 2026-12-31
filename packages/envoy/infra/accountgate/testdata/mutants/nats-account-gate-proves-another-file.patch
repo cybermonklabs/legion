@@ -3,15 +3,7 @@
 # must fail: TestAccountGateCompareRunsOneJobOfItsOwn
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -2,7 +2,6 @@
- 
- import (
- 	"context"
--	"errors"
- 	"fmt"
- 	"regexp"
- 	"slices"
-@@ -211,9 +210,6 @@
+@@ -211,9 +211,6 @@
  	if err != nil {
  		return err
  	}

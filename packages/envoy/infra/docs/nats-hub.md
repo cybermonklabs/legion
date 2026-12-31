@@ -2334,7 +2334,7 @@ A failed run leaves no key and no state, so the next deploy compares again.
 
 **It fails where the StatefulSet names another file than this deploy gave it,** also on a hub without accounts and where nothing is due.
 A deploy that did not end can have written that file, and Pulumi's record does not show it, so a deploy back to the file before changes no server.
-The error names the refresh that comes first ("Going back" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+The error names the refresh that comes first ("After a deploy that was cancelled or killed" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
 
 **It waits for the servers that start.**
 While the StatefulSet still gives its pod template to a server that nothing holds, the update waits for that server, ten minutes at most, and names it in one line.
