@@ -8,10 +8,10 @@ export function indexOwedLines(owed: IssueCoverage["index_owed"]): string[] {
     const document = issue === "" ? slug : dispatchDocumentRef(issue, slug);
     return `The index of ${document} is behind its text; this answer can be old.`;
   });
-  return owed.more === undefined
-    ? lines
-    : [
-        ...lines,
-        `The indexes of ${owed.more} other documents are behind their text; this answer can be old.`,
-      ];
+  if (owed.more === undefined) return lines;
+  const others =
+    owed.more === 1
+      ? "The index of 1 other document is behind its text"
+      : `The indexes of ${owed.more} other documents are behind their text`;
+  return [...lines, `${others}; this answer can be old.`];
 }

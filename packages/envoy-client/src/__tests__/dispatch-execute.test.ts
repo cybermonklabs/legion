@@ -4327,20 +4327,25 @@ describe("executeDispatchTool", () => {
     });
     expect(unmarked).toContain("Coverage: the spec marks no requirements\nExternal links:");
 
-    const behind = await read({
-      issue: "DSP-7",
-      spec_artifact_id: "artifact-7",
-      has_plan: true,
-      requirements: [],
-      gaps: ["r1 has no check"],
-      index_owed: {
-        documents: [{ artifact_id: "artifact-8", issue: "DSP-7", slug: "verification-md" }],
-        more: 2,
-      },
-    });
-    expect(behind).toContain(
-      "Coverage: r1 has no check\nThe index of dispatch://DSP-7/artifact/verification-md is behind its text; this answer can be old.\nThe indexes of 2 other documents are behind their text; this answer can be old.\nExternal links:"
-    );
+    for (const [more, others] of [
+      [1, "The index of 1 other document is behind its text"],
+      [2, "The indexes of 2 other documents are behind their text"],
+    ] as const) {
+      const behind = await read({
+        issue: "DSP-7",
+        spec_artifact_id: "artifact-7",
+        has_plan: true,
+        requirements: [],
+        gaps: ["r1 has no check"],
+        index_owed: {
+          documents: [{ artifact_id: "artifact-8", issue: "DSP-7", slug: "verification-md" }],
+          more,
+        },
+      });
+      expect(behind).toContain(
+        `Coverage: r1 has no check\nThe index of dispatch://DSP-7/artifact/verification-md is behind its text; this answer can be old.\n${others}; this answer can be old.\nExternal links:`
+      );
+    }
 
     const covered = await read({
       issue: "DSP-7",
