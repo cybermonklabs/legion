@@ -395,6 +395,7 @@ case $program in
       infra-targets) exec "${0%/*}/release-push-real.sh" "$@" ;;
       gather-assets) exec "$REAL_SCRIPTS/release-push.sh" "$@" ;;
       no-credential) ;;
+      fold-orphans) [ "$*" = 'fold-orphans --report' ] ;;
       *) exit 2 ;;
     esac ;;
   release-build-legion.sh)

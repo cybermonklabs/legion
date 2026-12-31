@@ -33,6 +33,7 @@ at_head() {
     case $path in
       "$symlink") printf '120000 %s\t%s\n' "$link" "$path" ;;
       */.changie.yaml) printf '100644 %s\t%s\n' "$config_blob" "$path" ;;
+      */.gitkeep) printf '100644 %s\t%s\n' "${gitkeep_blob:-$empty}" "$path" ;;
       *) printf '100644 %s\t%s\n' "$blob" "$path" ;;
     esac
   done | git update-index --index-info
@@ -48,6 +49,15 @@ names() {
   local path
   for path; do
     [[ $out == *"$path"* ]] || return 1
+  done
+}
+
+# refused <path>...: the ::error:: lines name each path (a report line naming it does not count).
+refused() {
+  local path errors
+  errors=$(grep '^::error::' <<<"$out") || return 1
+  for path; do
+    [[ $errors == *"$path"* ]] || return 1
   done
 }
 
@@ -296,5 +306,127 @@ for disabled in plan reserve; do
     "$([ "$rc" = 1 ] && names "release $disabled helper step" && echo true)"
 done
 mv "$workflow.original" "$workflow"
+
+# With --base, fold-orphans refuses only the notes the change adds or changes where no release
+# renders them; one report line counts and names every such note in the tree.
+configs=("${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml")
+base_at() { at_head "${configs[@]}" "$@"; base=$(git rev-parse HEAD); }
+base_at "$daemon"
+at_head "${configs[@]}" "$daemon" "$unlisted"
+fold_orphans --base "$base"
+check 'with a base, a note the change adds where no release renders it is refused by name' \
+  "$([ "$rc" = 1 ] && refused "$unlisted" && echo true)"
+base_at "$unlisted"
+fixture_blob=$blob
+blob=$(printf 'kind: Added\nbody: changed fixture\n' | git hash-object -w --stdin)
+at_head "${configs[@]}" "$unlisted"
+blob=$fixture_blob
+fold_orphans --base "$base"
+check 'with a base, a note the change modifies where no release renders it is refused by name' \
+  "$([ "$rc" = 1 ] && refused "$unlisted" && echo true)"
+moved=packages/unlisted/.changes/unreleased/${daemon##*/}
+base_at "$daemon"
+at_head "${configs[@]}" "$moved"
+fold_orphans --base "$base"
+check 'with a base, a note the change renames to where no release renders it is refused by name' \
+  "$([ "$rc" = 1 ] && refused "$moved" && echo true)"
+base_at "$unlisted" "$outside"
+at_head "${configs[@]}" "$unlisted" "$outside" "$daemon"
+fold_orphans --base "$base"
+check 'notes already on the base are not refused, and the report line counts and names each one' \
+  "$([ "$rc" = 0 ] && [[ $out == *'::notice::'*'HEAD holds 2 changelog notes that no release renders: '* ]] &&
+    names "$unlisted" "$outside" && [[ $out != *'::error::'* ]] && echo true)"
+base_at
+at_head "${configs[@]}" "$daemon"
+fold_orphans --base "$base"
+check 'with a base, a note the change adds in a released package passes, and the report says none' \
+  "$([ "$rc" = 0 ] && names 'HEAD holds no changelog note that no release renders' && echo true)"
+fold_orphans --base 0000000000000000000000000000000000000001
+check 'a base this checkout cannot read is refused by name' \
+  "$([ "$rc" = 1 ] && names '0000000000000000000000000000000000000001 is no commit this checkout can read' && echo true)"
+for value in unset empty; do
+  rc=0
+  if [ "$value" = unset ]; then
+    out=$(env -u LEGION_BASE_SHA bash -c 'bash "$1" fold-orphans --base "$LEGION_BASE_SHA"' _ "$release_push" 2>&1) || rc=$?
+  else
+    out=$(LEGION_BASE_SHA='' bash -c 'bash "$1" fold-orphans --base "$LEGION_BASE_SHA"' _ "$release_push" 2>&1) || rc=$?
+  fi
+  check "the CI step with LEGION_BASE_SHA $value is refused, and checks neither the whole tree nor no file" \
+    "$([ "$rc" = 1 ] && names '--base was given no commit' && [[ $out != *'HEAD holds'* ]] && echo true)"
+done
+at_head "${configs[@]}" "$daemon" "$unlisted" "$outside"
+fold_orphans --report
+check '--report exits 0 and counts and names every note no release renders as one warning' \
+  "$([ "$rc" = 0 ] && [[ $out == '::warning::release-push.sh fold-orphans: HEAD holds 2 changelog notes that no release renders: '* ]] &&
+    names "$unlisted" "$outside" && [[ $out != *$'\n'* ]] && echo true)"
+
+# The release plan step prints that list once in its log, as a warning on the run, and still plans.
+plan=$(mktemp -d)
+cp -R . "$plan/repo"
+for stub in release-plan.sh release-plan-envoy-infra.sh; do
+  printf '#!/usr/bin/env bash\nprintf "skip=true\\nsuperseded=false\\nnotes=false\\n"\n' > "$plan/repo/.github/scripts/$stub"
+  chmod +x "$plan/repo/.github/scripts/$stub"
+done
+rc=0
+out=$(cd "$plan/repo" && GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=example/project \
+  GITHUB_WORKFLOW_REF=example/project/.github/workflows/release.yaml@refs/heads/main GITHUB_WORKSPACE="$plan/repo" \
+  RUNNER_TEMP="$plan" GITHUB_OUTPUT="$plan/output" CONTRACT_ORDER=v1:fixture \
+  bash .github/scripts/release-plan-publications.sh 2>&1) || rc=$?
+check 'the release plan lists the notes no release renders once, as a warning, and still plans' \
+  "$([ "$rc" = 0 ] && [ "$(grep -c '^::warning::release-push.sh fold-orphans: HEAD holds 2 changelog notes' <<<"$out")" = 1 ] &&
+    names "$unlisted" "$outside" && grep -q '^plan=' "$plan/output" && echo true)"
+rm -rf -- "$plan"
+
+# An empty .gitkeep directly in a package's .changes/unreleased/ keeps the directory in Git and
+# holds no note: no mode refuses or counts it. Any other .gitkeep under .changes/ is refused.
+empty=$(git hash-object -w -t blob /dev/null)
+markers=(packages/daemon/.changes/unreleased/.gitkeep packages/unlisted/.changes/unreleased/.gitkeep)
+no_marker() { [[ $out != *.gitkeep* ]]; }
+base_at
+at_head "${configs[@]}" "$daemon" "${markers[@]}"
+fold_orphans
+check 'an empty .gitkeep in a listed and in an unlisted package passes the full check' \
+  "$([ "$rc|$out" = '0|' ] && echo true)"
+fold_orphans --base "$base"
+check 'with a base, a change that adds only empty markers passes, and the report counts none' \
+  "$([ "$rc" = 0 ] && names 'HEAD holds no changelog note that no release renders' && no_marker && echo true)"
+at_head "${configs[@]}" "$daemon" "${markers[@]}" "$unlisted" "$outside"
+fold_orphans --report
+check 'the report counts and names the notes beside the markers, and never a marker' \
+  "$([ "$rc" = 0 ] && names 'HEAD holds 2 changelog notes that no release renders: ' "$unlisted" "$outside" &&
+    no_marker && echo true)"
+gitkeep_blob=$blob
+at_head "${configs[@]}" "$daemon" "${markers[@]}"
+unset gitkeep_blob
+fold_orphans
+check 'a .gitkeep that holds text is refused by name' "$([ "$rc" = 1 ] && names "${markers[@]}" && echo true)"
+fold_orphans --base "$base"
+check 'with a base, a .gitkeep the change adds that holds text is refused by name' \
+  "$([ "$rc" = 1 ] && refused "${markers[@]}" && echo true)"
+elsewhere=(packages/daemon/.changes/unreleased/sub/.gitkeep packages/unlisted/.changes/unreleased/sub/.gitkeep
+  packages/daemon/.changes/.gitkeep .changes/unreleased/.gitkeep)
+at_head "${configs[@]}" "$daemon" "${elsewhere[@]}"
+fold_orphans
+check 'an empty .gitkeep anywhere else under .changes/ is refused by name' \
+  "$([ "$rc" = 1 ] && names "${elsewhere[@]}" && echo true)"
+
+# fold-check renders no note from a marker: a changie that always fails is never run for it.
+stub=$(mktemp -d)
+printf '#!/bin/sh\nexit 99\n' > "$stub/changie"
+chmod +x "$stub/changie"
+fold_check() { rc=0; out=$(PATH="$stub:$PATH" bash "$release_push" fold-check "$@" 2>&1) || rc=$?; }
+at_head "${configs[@]}" "${markers[0]}"
+fold_check packages/daemon
+check 'fold-check passes a package whose only entry is an empty .gitkeep' "$([ "$rc|$out" = '0|' ] && echo true)"
+at_head "${configs[@]}" "${markers[0]}" "$daemon"
+fold_check packages/daemon
+check 'fold-check runs that changie for a note beside the marker, and names only the note' \
+  "$([ "$rc" = 1 ] && names "$daemon" && no_marker && echo true)"
+gitkeep_blob=$blob
+at_head "${configs[@]}" "${markers[0]}"
+unset gitkeep_blob
+fold_check packages/daemon
+check 'fold-check refuses a .gitkeep that holds text by name' "$([ "$rc" = 1 ] && names "${markers[0]}" && echo true)"
+rm -rf -- "$stub"
 
 exit "$failed"

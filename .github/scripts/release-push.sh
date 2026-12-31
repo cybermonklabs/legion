@@ -690,11 +690,17 @@ is_fragment() {
   [[ ($1 == 100644 || $1 == 100755) && $name != "$2" && $name != */* && $name == *.yaml ]]
 }
 
+# is_marker <mode type object> <path> <package-dir>: an empty regular .gitkeep directly in
+# <package-dir>/.changes/unreleased/; it keeps the directory in Git and holds no note.
+is_marker() {
+  [[ $2 == "$3/.changes/unreleased/.gitkeep" && $1 =~ ^100(644|755)\ blob\ e69de29bb2d1d6434b8b29ae775ad8c2e48c5391$ ]]
+}
+
 # fragments_of <package-dir>: set fragments to the changelog fragments of
 # <package-dir> that HEAD holds, in name order, for fold-check to render: regular .yaml files
-# directly in <package-dir>/.changes/unreleased/ in Git's tree, not the working tree. Any other
-# entry there is not rendered, so one ::error:: names every such entry of
-# the package, sorted, and the command fails.
+# directly in <package-dir>/.changes/unreleased/ in Git's tree, not the working tree. An empty
+# .gitkeep there is skipped (is_marker). Any other entry there is not rendered, so one ::error::
+# names every such entry of the package, sorted, and the command fails.
 fragments_of() {
   local dir=$1 entry meta path
   local -a unexpected=()
@@ -706,6 +712,7 @@ fragments_of() {
   if ! git ls-tree -z HEAD -- "$dir/.changes/unreleased/" |
     while IFS= read -r -d '' entry; do
       meta=${entry%%$'\t'*} path=${entry#*$'\t'}
+      ! is_marker "$meta" "$path" "$dir" || continue
       if ! is_fragment "${meta%% *}" "$path" "$dir"; then
         unexpected+=("$path")
         continue
@@ -737,6 +744,7 @@ unlisted_files() {
       path=${entry#*$'\t'}
       [[ $path == .changes/* || $path == */.changes/* ]] || continue
       package=${path%%/.changes/*}
+      ! is_marker "${entry%%$'\t'*}" "$path" "$package" || continue
       if [[ $path == .changes/* ]] || [ -z "${listed[$package]-}" ]; then
         unlisted+=("$path")
       elif ! is_fragment "${entry%% *}" "$path" "$package"; then
@@ -780,6 +788,42 @@ unlisted_message() {
 
 misplaced_message() {
   printf "%s at HEAD: each is under the .changes/ of a package this command was given, but a release renders only a regular file whose name ends in .yaml directly in the package's .changes/unreleased/, never a symbolic link or a file in a directory below it; make it such a file or remove it" "$(quote_all "${misplaced[@]}")"
+}
+
+# keep_in <set> <list>: drop from the array <list> each entry the associative array <set> lacks.
+keep_in() {
+  local -n keep_set=$1 keep_list=$2
+  local entry kept=()
+  for entry in "${keep_list[@]}"; do [ -z "${keep_set[$entry]-}" ] || kept+=("$entry"); done
+  keep_list=("${kept[@]}")
+}
+
+# keep_changed <base>: keep in what unlisted_files found only the files HEAD adds or changes since
+# <base> (a rename counts as an add), and only the configurations those files need.
+keep_changed() {
+  local path
+  local -A changed=() needed=()
+  if ! git diff --no-renames --name-only --diff-filter=AM -z "$1" HEAD -- |
+    while IFS= read -r -d '' path; do changed[$path]=1; done; then
+    fail_error "listing the files HEAD adds or changes since $1 failed, so none of them was read"
+  fi
+  keep_in changed unlisted
+  keep_in changed misplaced
+  keep_in changed unconfigured_fragments
+  for path in "${unconfigured_fragments[@]}"; do needed[${path%%/.changes/*}/.changie.yaml]=1; done
+  keep_in needed missing_configs
+}
+
+# orphan_report <notice|warning>: one line that counts and names, sorted, every file in HEAD under a
+# .changes/ directory that no release renders: all that fold-orphans with no option refuses.
+orphan_report() {
+  if [ ${#orphans[@]} -eq 0 ]; then
+    echo "release-push.sh $command: HEAD holds no changelog note that no release renders" >&2
+    return
+  fi
+  printf '%s\0' "${orphans[@]}" | LC_ALL=C sort -z | mapfile -d '' -t orphans ||
+    fail_error "sorting the changelog notes no release renders failed"
+  echo "::$1::release-push.sh $command: HEAD holds ${#orphans[@]} changelog notes that no release renders: $(quote_all "${orphans[@]}")" >&2
 }
 
 # render_notes <package-dir> <out> <fragment>...: run `changie batch 0.0.0` over
@@ -1074,7 +1118,20 @@ case "$command" in
     ;;
   fold-orphans)
     shift
-    check_configs=false
+    # --base <rev> refuses only what HEAD adds or changes since <rev>, then reports every orphan;
+    # --report only reports them (the release plan); with neither, every orphan is refused.
+    check_configs=false mode=${1-}
+    case $mode in
+      --base)
+        [ $# -eq 2 ] && [ -n "$2" ] ||
+          fail_error "--base was given no commit (is LEGION_BASE_SHA empty or unset?), so the notes the change adds were not read; this check never falls back to the whole tree or to no file"
+        base=$(git rev-parse --verify --quiet "$2^{commit}") ||
+          fail_error "the base $(quote_all "$2") is no commit this checkout can read, so the notes the change adds were not read"
+        set -- ;;
+      --report)
+        [ $# -eq 1 ] || fail_error "--report takes no argument"
+        set -- ;;
+    esac
     if [ $# -eq 0 ]; then
       check_configs=true
       package_list=$(changelog_package_list .)
@@ -1083,6 +1140,12 @@ case "$command" in
     fi
     check_package_dirs "$@"
     unlisted_files "$check_configs" "$@"
+    orphans=("${unlisted[@]}" "${misplaced[@]}" "${unconfigured_fragments[@]}")
+    if [ "$mode" = --report ]; then
+      orphan_report warning
+      exit 0
+    fi
+    [ "$mode" != --base ] || keep_changed "$base"
     if [ ${#unlisted[@]} -gt 0 ]; then
       echo "::error::release-push.sh $command: $(unlisted_message "$@")" >&2
     fi
@@ -1092,6 +1155,7 @@ case "$command" in
     if [ ${#missing_configs[@]} -gt 0 ]; then
       echo "::error::release-push.sh $command: HEAD needs regular configuration files at $(quote_all "${missing_configs[@]}") to render $(quote_all "${unconfigured_fragments[@]}")" >&2
     fi
+    [ "$mode" != --base ] || orphan_report notice
     [ ${#unlisted[@]} -eq 0 ] && [ ${#misplaced[@]} -eq 0 ] && [ ${#missing_configs[@]} -eq 0 ] || exit 1
     if [ "$check_configs" = true ]; then
       python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/changelog_publication.py" "$PWD"

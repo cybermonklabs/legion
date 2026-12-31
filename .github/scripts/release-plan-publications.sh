@@ -57,6 +57,11 @@ record_plan() {
   printf '%s_notes=%s\n' "$family" "$has_notes" >> "$GITHUB_OUTPUT"
 }
 
+# Once per release plan, this step's log lists the changelog notes no release renders, with a
+# warning on the run when there are any; a list that cannot be made does not stop the release.
+"$scripts/release-push.sh" fold-orphans --report ||
+  printf '::warning::The changelog notes no release renders could not be listed; see the error above.\n' >&2
+
 while IFS=$'\t' read -r family prefix package artifact; do
   file="$notes/$family/release-notes.md"
   if [ "$family" = envoy_infra ]; then

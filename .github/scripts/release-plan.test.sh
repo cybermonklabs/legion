@@ -583,6 +583,51 @@ ROWS
     fail 'expected a source older than every release to be refused'
 }
 
+# marker_commit <branch> <path> <content>: a commit on <next> that adds <path> with <content>.
+marker_commit() {
+  git -C "$work/seed" checkout -q -b "$1" "$next"
+  mkdir -p "$(dirname -- "$work/seed/$2")"
+  printf '%s' "$3" > "$work/seed/$2"
+  git -C "$work/seed" add -- "$2"
+  git -C "$work/seed" commit -qm 'chore: keep the notes directory'
+  git -C "$work/seed" push -q origin "$1"
+  git -C "$work/run" fetch -q origin "$1"
+  git -C "$work/seed" rev-parse HEAD
+  git -C "$work/seed" checkout -q main
+}
+
+an_empty_marker_holds_no_note() {
+  local marker kept nested
+  marker=$(marker_commit marker widget/.changes/unreleased/.gitkeep '')
+  kept=$(marker_commit kept widget/.changes/unreleased/.gitkeep 'kept')
+  nested=$(marker_commit nested widget/.changes/unreleased/nested/.gitkeep '')
+  remote "1.0.0:$newer:public"
+  plan_at "$marker"
+  expect_release 1.0.1 1.0.0 next
+  remote "1.0.0:$next:public"
+  plan_at "$marker"
+  expect_skip 1.0.0
+  for planted in "$kept" "$nested"; do
+    plan_at "$planted"
+    expect_failure
+    grep -Fq 'Not a Changie fragment: widget/.changes/unreleased/' "$work/error" || fail 'expected the planted marker to be named'
+  done
+}
+
+changie_renders_the_same_notes_beside_a_marker() {
+  local dir
+  for dir in plain marked; do
+    mkdir -p "$work/$dir/.changes/unreleased"
+    cp "$work/seed/widget/.changie.yaml" "$work/$dir/"
+    git -C "$work/seed" show "$next:widget/.changes/unreleased/next.yaml" > "$work/$dir/.changes/unreleased/next.yaml"
+    [ "$dir" = plain ] || : > "$work/$dir/.changes/unreleased/.gitkeep"
+    (cd "$work/$dir" && changie batch 1.0.1 > /dev/null) || fail "changie batch failed in $dir"
+  done
+  grep -Fxq -- '- next' "$work/plain/.changes/1.0.1.md" || fail 'expected the plain directory to render its note'
+  cmp -s "$work/plain/.changes/1.0.1.md" "$work/marked/.changes/1.0.1.md" ||
+    fail 'expected changie to render the same notes beside an empty .gitkeep'
+}
+
 scenarios=("$@")
 if [ "$#" -eq 0 ]; then
   scenarios=(
@@ -605,6 +650,8 @@ if [ "$#" -eq 0 ]; then
     the_walk_asks_github_once_for_a_hundred_tags
     a_far_behind_source_asks_a_hundred_tags_a_request
     a_refused_request_plans_nothing
+    an_empty_marker_holds_no_note
+    changie_renders_the_same_notes_beside_a_marker
   )
 fi
 for scenario in "${scenarios[@]}"; do

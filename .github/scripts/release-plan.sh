@@ -166,17 +166,24 @@ if $shipped; then skip_release true; fi
 unreleased="$package/.changes/unreleased"
 mkdir -p "$work/.changes/unreleased"
 if [ -n "$base" ]; then
-  git diff --name-only --diff-filter=A -z "$base" HEAD -- "$unreleased/" > "$work/fragments"
+  git diff --name-only --diff-filter=A -z "$base" HEAD -- "$unreleased/" > "$work/listed"
 else
-  git ls-files -z -- "$unreleased/" > "$work/fragments"
+  git ls-files -z -- "$unreleased/" > "$work/listed"
 fi
+: > "$work/fragments"
 while IFS= read -r -d '' path; do
+  # An empty .gitkeep keeps the directory in Git and holds no note.
+  if [[ $path == "$unreleased/.gitkeep" &&
+    $(git ls-tree --format='%(objectmode) %(objectname)' HEAD -- "$path") =~ ^100(644|755)\ e69de29bb2d1d6434b8b29ae775ad8c2e48c5391$ ]]; then
+    continue
+  fi
   [[ $path == "$unreleased/"*.yaml && ${path#"$unreleased/"} != */* ]] || {
     printf 'Not a Changie fragment: %s\n' "$path" >&2
     exit 1
   }
   git show "HEAD:$path" > "$work/.changes/unreleased/${path##*/}"
-done < "$work/fragments"
+  printf '%s\0' "$path" >> "$work/fragments"
+done < "$work/listed"
 
 version=''
 if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then

@@ -16,7 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # The merge commit and its parents: the first is the base the change is checked against.
+          fetch-depth: 2
           persist-credentials: false
       - name: Check changelog fragment ownership
-        run: bash .github/scripts/release-push.sh fold-orphans
+        run: bash .github/scripts/release-push.sh fold-orphans --base HEAD^1

@@ -329,7 +329,7 @@ jobs:
           done
 
       - name: Check changelog fragment ownership
-        run: bash .github/scripts/release-push.sh fold-orphans
+        run: bash .github/scripts/release-push.sh fold-orphans --base "$LEGION_BASE_SHA"
 
       - uses: ./.github/actions/setup-bazel
         with:
