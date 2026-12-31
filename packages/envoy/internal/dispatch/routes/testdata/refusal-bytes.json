@@ -1,23 +1,4 @@
 {
-  "api-v1-ended": {
-    "status": 410,
-    "content_type": "application/json",
-    "headers": {
-      "Deprecation": [
-        "@1795824000"
-      ],
-      "Link": [
-        "\u003c/api/v2\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"/api/v1 ended at 2027-01-01T09:00:00+09:00; GET /api/v2 lists every route\",\"hint\":\"GET /api/v2\"}\n"
-  },
-  "api-v1-ended-member": {
-    "status": 410,
-    "content_type": "",
-    "headers": {},
-    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"/api/v1 ended at 2027-01-01T09:00:00+09:00; GET /api/v2 lists every route\",\"hint\":\"GET /api/v2\"}"
-  },
   "auth-callback-unconfigured": {
     "status": 503,
     "content_type": "application/json",
@@ -501,7 +482,7 @@
     "body": "{\"code\":\"HOST_MISMATCH\",\"error\":\"request Host \\\"other.example.test\\\" is not the dashboard origin \\\"127.0.0.1:8777\\\"\"}\n"
   },
   "no-route/api/v1/x": {
-    "status": 404,
+    "status": 410,
     "content_type": "application/json",
     "headers": {
       "Deprecation": [
@@ -509,12 +490,9 @@
       ],
       "Link": [
         "\u003c/api/v2\u003e; rel=\"successor-version\""
-      ],
-      "Sunset": [
-        "Fri, 01 Jan 2027 00:00:00 GMT"
       ]
     },
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/v1/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"Dispatch does not serve GET /api/v1/x. If you typed this path, use its /api/v2 route: GET /api/v2 lists every route. If a dispatch command sent this request, update that command. In a Legion pod it comes with the pod's image, so install nothing there. Elsewhere, for Oh My Pi: omp plugin install @sjawhar/pi-envoy. For Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins. For Codex: codex plugin add codex-envoy@legion-plugins.\",\"hint\":\"GET /api/v2\"}\n"
   },
   "no-route/api/v2/x": {
     "status": 404,
@@ -526,31 +504,31 @@
     "status": 404,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "no-route/auth/start-former-host": {
     "status": 404,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /auth/start\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /auth/start\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "no-route/healthz/x": {
     "status": 404,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /healthz/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /healthz/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "no-route/v1/x": {
     "status": 404,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /v1/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /v1/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "no-route/ws/x": {
     "status": 404,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /ws/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /ws/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "not-ready/api/v1/issues": {
     "status": 503,
