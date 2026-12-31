@@ -95,9 +95,14 @@ func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, 
 	lazy.hold.Store(&viewer)
 }
 
-func ListedCredential(ctx context.Context, caller string) access.Credential {
+// ListedCredential is what caller covers for the request's viewer. A request that carries none has no
+// person whose sight could narrow it.
+func ListedCredential(ctx context.Context, caller ProjectTie) access.Credential {
 	viewer, held := ViewerFrom(ctx)
-	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted, Unseen: held && !viewer.Reads(caller)}
+	if !held {
+		viewer = *model.ServerViewer
+	}
+	return caller.Credential(viewer, nil)
 }
 
 func ViewerHidesRows(ctx context.Context) bool {

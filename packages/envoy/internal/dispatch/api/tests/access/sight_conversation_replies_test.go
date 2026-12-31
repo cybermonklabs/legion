@@ -169,8 +169,9 @@ func replyIDs(replies []plantedReply) []string {
 // TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead: when an agent of HIDDEN replaces a visible agent and answers what a
 // person had asked that one, its reply is no reply for a person off the project's list, in the rows, pages and counts of their
 // Inbox, in the marks that they set or that their own answer sets, in the count of a broadcast's answers and in the conversation's
-// own window, and a member reads and marks every one. A conversation where nobody else wrote stands like one that nobody answered.
-// The control makes the project public again, and both then read the same.
+// own window. No position in the dismissed conversations tells them of it, and a member reads and marks every one. A conversation
+// where nobody else wrote stands like one that nobody answered. The control makes the project public again, and both then read the
+// same.
 func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
@@ -583,11 +584,13 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 
 	for _, owner := range owners {
 		var want []string
+		dismissed := map[string]time.Time{}
 		for minute, name := range []string{anotherWroteLast, hiddenWroteAlone, hiddenWroteBetween} {
 			conversation := owner.named(t, name)
+			dismissed[name] = base.Add(time.Duration(30+minute) * time.Minute)
 			apitest.SeedExec(t, f.Rig.Database, "a dismissal of a time when "+owner.login+" read every reply",
 				`insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ($1, $2, $3)`,
-				model.CanonicalLogin(owner.login), conversation.root, base.Add(time.Duration(30+minute)*time.Minute))
+				model.CanonicalLogin(owner.login), conversation.root, dismissed[name])
 			if len(owner.read(conversation)) > 0 {
 				want = append(want, conversation.root)
 			}
@@ -614,6 +617,20 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("%s pages through their dismissed conversations with %s and finds %v, oldest first, want %v", owner.login, position, got, want)
+			}
+		}
+		apitest.SeedExec(t, f.Rig.Database, "leave the dismissal of the conversation where "+hiddenWroteAlone+" as the newest",
+			`delete from user_agent_thread_dismissed where login = $1 and message_id = $2`,
+			model.CanonicalLogin(owner.login), owner.named(t, hiddenWroteBetween).root)
+		for name, taken := range map[string]bool{anotherWroteLast: true, hiddenWroteAlone: owner.readsHidden, hiddenWroteBetween: false} {
+			after := dismissed[name].Format(time.RFC3339Nano) + "," + uuid.Nil.String()
+			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/threads?kind=agent&state=dismissed&after="+url.QueryEscape(after), nil, owner.login)
+			status := http.StatusOK
+			if !taken {
+				status = http.StatusBadRequest
+			}
+			if response.Code != status || !taken && apitest.ResponseCode(t, response) != "POSITION_INVALID" {
+				t.Errorf("%s asks from the time on when the conversation where %s was dismissed: %d %s, want %d", owner.login, name, response.Code, response.Body.String(), status)
 			}
 		}
 		reset(owner)

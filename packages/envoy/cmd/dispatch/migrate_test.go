@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -84,7 +85,7 @@ func migrateSQL(t *testing.T, db *store.Store, sql string, args ...any) {
 func migrateRead[T any](t *testing.T, db *store.Store, sql string, args ...any) T {
 	t.Helper()
 	var value T
-	if err := db.Pool.QueryRow(testwait.Context(t), sql, args...).Scan(&value); err != nil {
+	if err := db.Pool.QueryRow(testwait.ReadingContext(t), sql, args...).Scan(&value); err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
 	return value
@@ -504,6 +505,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				db = storetest.Open(t)
 				dsn = db.Pool.Config().ConnString()
 				seedReleaseFill(t, db, 2)
+				facts.LetRowsDiffer(t, db.Pool)
 				answered = seedReleasePassWork(t, db)
 				migrateSQL(t, db, migrateOwnerless)
 			} else {

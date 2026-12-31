@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
@@ -206,15 +205,27 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 				made := build(t, w, m)
-				testcleanup.Add(t, func() {
-					apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
-				})
 				return func(t *testing.T) callerBuilt {
 					w.tour.Project(t)
 					built := made(t)
 					w.placeSession(t, apitest.TourRecipient, built.target.project)
 					return built
 				}
+			}
+		}
+	}
+	if build, ok := requests[callerAgentMark]; ok {
+		requests[callerAgentMark] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+			made := build(t, w, m)
+			takeBackFilledPairs(t, w)
+			return func(t *testing.T) callerBuilt {
+				w.tour.Project(t)
+				built := made(t)
+				session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+				built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
+				built.target.session = session
+				w.placeSession(t, session, built.target.project)
+				return built
 			}
 		}
 	}

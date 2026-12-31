@@ -624,11 +624,10 @@ func agentConversationRoots(readable, activity, viewer string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(`m.issue_key is null or `+access.IssueProjectClause("m.issue_key", "$4"), `activity as (
+	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"), `activity as (
 			select root_id, max(created_at) as latest from descendants group by root_id
 		)`, "")
-	seenConversationRootsCTE = agentConversationRoots(`(select `+access.SessionClause("$3::text", "$4")+` and `+
-		access.SessionContentClause("$3::text", "$4")+`) and `+access.MessageClause("m", "$4"), `newest_reply as materialized (
+	seenConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"), `newest_reply as materialized (
 			select distinct on (root_id) root_id, id, created_at from descendants order by root_id, created_at desc
 		),
 		-- The order of the conversations follows the answers that the reader may read. Most newest answers are readable, so the
@@ -704,7 +703,7 @@ func conversationViewer(ctx context.Context, q store.Queryer) (model.Viewer, err
 }
 
 func (s *Server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -299,20 +299,11 @@ type txStatement struct {
 func (s txStatement) Query() (pgx.Rows, error)         { return s.tx.Query(s.ctx, s.sql, s.args...) }
 func (s txStatement) Exec() (pgconn.CommandTag, error) { return s.tx.Exec(s.ctx, s.sql, s.args...) }
 
-const (
-	statementCommitTimeout = 5 * time.Second
-	rollbackTimeout        = time.Second
-)
-
-func rollbackBounded(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-	defer cancel()
-	_ = tx.Rollback(rollback)
-}
+const statementCommitTimeout = 5 * time.Second
 
 func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	if failed != nil {
-		rollbackBounded(ctx, tx)
+		RollbackDetached(ctx, tx)
 		return failed
 	}
 	commit, cancel := context.WithTimeout(ctx, statementCommitTimeout)

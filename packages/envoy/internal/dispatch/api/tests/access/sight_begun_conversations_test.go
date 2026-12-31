@@ -259,6 +259,17 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 		t.Errorf("%s has not dismissed the conversation that the agent began for them", member.name)
 	}
 
+	fromTheStart := func(reader caller) string {
+		t.Helper()
+		response := serve(reader, http.MethodGet, "/api/v2/me/threads?kind=agent&state=dismissed&after=2000-01-01T00:00:00Z,00000000-0000-4000-8000-000000000000", nil)
+		return fmt.Sprintf("%d %s", response.Code, response.Body.String())
+	}
+	apitest.SeedExec(t, f.Rig.Database, "take each dismissal of the conversations back", `delete from user_agent_thread_dismissed where message_id = any($1::uuid[])`,
+		[]string{askedForTheOutsider.root, askedForTheMember.root, askedByHidden.root})
+	withoutThem := map[string]string{}
+	for _, reader := range readers {
+		withoutThem[reader.name] = fromTheStart(reader.caller)
+	}
 	for login, begun := range map[string][]string{
 		apitest.SightOutsider: {askedForTheOutsider.root},
 		apitest.SightControl:  {askedForTheMember.root, askedByHidden.root},
@@ -266,14 +277,21 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 		apitest.SeedExec(t, f.Rig.Database, "dismiss the conversations of "+login, `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) select $1, unnest($2::uuid[]), now() on conflict do nothing`,
 			model.CanonicalLogin(login), begun)
 	}
-	wantIn("/api/v1/me/replies?kind=agent&state=dismissed", "/api/v2/me/threads?kind=agent&state=dismissed",
-		"/api/v2/me/threads?kind=agent&state=dismissed&after=2000-01-01T00:00:00Z,00000000-0000-4000-8000-000000000000")
+	wantIn("/api/v1/me/replies?kind=agent&state=dismissed", "/api/v2/me/threads?kind=agent&state=dismissed")
 	for _, reader := range readers {
-		stored := serve(reader.caller, http.MethodGet, "/api/v2/me/marks?kind=message", nil)
+		stored, newer := serve(reader.caller, http.MethodGet, "/api/v2/me/marks?kind=message", nil), fromTheStart(reader.caller)
+		if len(reader.finds) == 0 && newer != withoutThem[reader.name] {
+			t.Errorf("a dismissal that %s may not read changes what it gets of the newer dismissals: %.500s, want %.500s", reader.name, newer, withoutThem[reader.name])
+		}
 		for _, conversation := range conversations {
 			finds := slices.Contains(reader.finds, conversation)
 			if strings.Contains(stored.Body.String(), conversation.root) != finds {
 				t.Errorf("%s reads the dismissal of %s: %t, want %t: %d %.500s", reader.name, conversation.root, !finds, finds, stored.Code, stored.Body.String())
+			}
+			for what, text := range map[string]string{"first message": conversation.root, "answer": conversation.answer, "answer's words": conversation.word} {
+				if strings.Contains(newer, text) != finds {
+					t.Errorf("%s reads the %s %s among the newer dismissals: %t, want %t: %.500s", reader.name, what, text, !finds, finds, newer)
+				}
 			}
 		}
 	}
