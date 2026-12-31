@@ -19,6 +19,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
+import { useReadPress } from "../../components/held-press";
 import {
   compactInboxRowAge,
   HostedRowContext,
@@ -556,13 +557,21 @@ export default function ThreadsTab({
   useLayoutEffect(() => {
     if (listElement === null || scroller === null) return;
     const reveal = () => {
-      const shown = heldNear(listElement, scroller.getBoundingClientRect());
-      if (shown.length === 0) return;
-      const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
-      flushSync(() => {
-        for (const id of shown) cards.show(id);
-      });
-      if (atEnd) scroller.scrollTop = scroller.scrollHeight;
+      const drawn = new Set<string>();
+      for (;;) {
+        const shown = heldNear(listElement, scroller.getBoundingClientRect()).filter(
+          (id) => !drawn.has(id)
+        );
+        if (shown.length === 0) return;
+        const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+        flushSync(() => {
+          for (const id of shown) {
+            drawn.add(id);
+            cards.show(id);
+          }
+        });
+        if (atEnd) scroller.scrollTop = scroller.scrollHeight;
+      }
     };
     const jump = (event: KeyboardEvent) => {
       if (event.key !== "Home" && event.key !== "End") return;
@@ -742,12 +751,13 @@ export default function ThreadsTab({
     selecting.current = (selectId) => open(recordOf(selectId));
   });
   const select = useCallback((selectId: string) => selecting.current(selectId), []);
+  const morePress = useReadPress(list.loadingMore, () => list.more?.());
   const showMore =
     list.more === undefined && !list.loadingMore ? null : (
       <div className="flex flex-wrap items-center gap-2">
         <Button
           data-issue-threads-more=""
-          onClick={list.more}
+          onClick={morePress.onClick}
           pending={list.loadingMore}
           variant="link"
         >
