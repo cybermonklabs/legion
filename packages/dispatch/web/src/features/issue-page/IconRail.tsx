@@ -14,6 +14,7 @@ import {
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { buildProjectPath } from "../refs/page-routes";
+import type { OpenNavigation } from "../shell/shell-navigation";
 
 export function IconRail({
   inboxCount,
@@ -24,7 +25,7 @@ export function IconRail({
 }: {
   inboxCount: number | undefined;
   navigationOpen: boolean;
-  onOpenNavigation: () => void;
+  onOpenNavigation: OpenNavigation;
   project: string | undefined;
   user: SignedInUser;
 }): ReactNode {

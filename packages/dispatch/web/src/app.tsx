@@ -109,7 +109,11 @@ import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs } from "./features/shell/ShellDialogs";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
-import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
+import {
+  type OpenNavigation,
+  type ShellNavigation,
+  ShellNavigationContext,
+} from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
   SignInChannel,
@@ -628,6 +632,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const menuButton = useRef<HTMLButtonElement>(null);
   const pageMenuButton = useRef<HTMLButtonElement>(null);
   const openedByMenu = useRef<HTMLButtonElement>(null);
+  const openNavigation = useCallback<OpenNavigation>(({ currentTarget }) => {
+    currentTarget.focus({ preventScroll: true });
+    setNavigationOpen(true);
+  }, []);
   const holdNavigation = useCallback((button: HTMLButtonElement) => {
     pageMenuButton.current = button;
     if (document.activeElement === menuButton.current) button.focus({ preventScroll: true });
@@ -715,9 +723,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
       (issueFrame && !railFits) || inboxOnPhone
-        ? { hold: holdNavigation, onOpen: () => setNavigationOpen(true), open: navigationOpen }
+        ? { hold: holdNavigation, onOpen: openNavigation, open: navigationOpen }
         : undefined,
-    [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, railFits]
+    [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, openNavigation, railFits]
   );
   const navigate = useNavigate();
   const goTo = (path: string) => {
@@ -1007,10 +1015,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                 <Button
                   aria-expanded={navigationOpen}
                   aria-label="Open navigation"
-                  onClick={({ currentTarget }) => {
-                    currentTarget.focus({ preventScroll: true });
-                    openedByMenu.current = currentTarget;
-                    setNavigationOpen(true);
+                  onClick={(press) => {
+                    openNavigation(press);
+                    openedByMenu.current = press.currentTarget;
                   }}
                   ref={menuButton}
                   variant="plain"
@@ -1046,7 +1053,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         {iconRailShown ? (
           <ShellIconRail
             navigationOpen={navigationOpen}
-            onOpenNavigation={() => setNavigationOpen(true)}
+            onOpenNavigation={openNavigation}
             project={routeProject}
             user={user}
           />

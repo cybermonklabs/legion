@@ -552,6 +552,21 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
   ).toBeTruthy();
 });
 
+function stubOutlineReads(): { mockRestore(): void }[] {
+  return [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: issue.key,
+      legion_registry: "ok",
+      people: [],
+    }),
+  ];
+}
+
 function openMenuBeforeInbox(): { bar: () => HTMLElement | null; read: () => Promise<void> } {
   const inbox = Promise.withResolvers<InboxRow[]>();
   api.getInbox = () => inbox.promise;
@@ -567,15 +582,47 @@ function openMenuBeforeInbox(): { bar: () => HTMLElement | null; read: () => Pro
   };
 }
 
-async function pressMenuAsSafari(user: UserEvent): Promise<void> {
-  const menu = await screen.findByRole("button", { name: "Open navigation" });
-  menu.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
-  await user.click(menu);
+async function opensDrawerAsSafari(user: UserEvent, opener: HTMLElement): Promise<void> {
+  opener.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+  await user.click(opener);
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus()
   );
+}
+
+async function pressMenuAsSafari(user: UserEvent): Promise<void> {
+  await opensDrawerAsSafari(user, await screen.findByRole("button", { name: "Open navigation" }));
   expect(document.querySelector("[data-inbox-phone-bar]")).toBeNull();
 }
+
+test.each([
+  { at: "/", bar: "[data-inbox-phone-bar]", on: "the Inbox" },
+  {
+    at: "/issues/CORE-1/conversation?issue_page=new",
+    bar: "[data-issue-header]",
+    on: "the new issue page",
+  },
+])(
+  "Open navigation on $on, pressed as Safari presses it, gets the focus back when Escape closes the drawer",
+  async ({ at, bar }) => {
+    const user = userEvent.setup();
+    api.getInbox = async () => [];
+    const reads = stubOutlineReads();
+    const opener = () =>
+      document.querySelector<HTMLElement>(`${bar} [aria-label='Open navigation']`);
+    try {
+      renderShellAt(390, 0, 0, [], at);
+      await waitFor(() => expect(opener()).not.toBeNull());
+      await opensDrawerAsSafari(user, opener() as HTMLElement);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+      expect(opener()).toHaveFocus();
+    } finally {
+      cleanup();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
 
 test.each(["while the drawer is open", "once Escape has closed it"])(
   "Menu, pressed as Safari presses it before the Inbox is read, gives the focus to the Inbox bar's Open navigation when the Inbox comes %s",
@@ -608,6 +655,24 @@ test.each([1100, 390])(
     expect(skip).toHaveFocus();
   }
 );
+
+test("Open navigation in the new issue page's rail, pressed as Safari presses it, gets the focus back when Escape closes the drawer", async () => {
+  const user = userEvent.setup();
+  const reads = stubOutlineReads();
+  try {
+    renderShellAt(1440, 0, 0, [], "/issues/CORE-1/conversation?issue_page=new");
+    const opener = within(await screen.findByTestId("icon-rail")).getByRole("button", {
+      name: "Open navigation",
+    });
+    await opensDrawerAsSafari(user, opener);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+    expect(opener).toHaveFocus();
+  } finally {
+    cleanup();
+    for (const read of reads) read.mockRestore();
+  }
+});
 
 test("a phone gives open agents their own sheet and sleeps a linked second pane", async () => {
   const user = userEvent.setup();
@@ -878,18 +943,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
       return answer.promise;
     }
   );
-  const outlineReads = [
-    ...stubReads(),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
-  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: issue.key,
-    legion_registry: "ok",
-    people: [],
-  });
+  const outlineReads = stubOutlineReads();
   try {
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
@@ -919,7 +973,6 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   } finally {
     cleanup();
     client.clear();
-    collaborators.mockRestore();
     for (const read of outlineReads) read.mockRestore();
   }
 });
