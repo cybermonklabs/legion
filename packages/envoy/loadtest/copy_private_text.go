@@ -313,7 +313,7 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 				if err != nil {
 					return err
 				}
-				frame["data"] = data
+				_ = data
 				out, err := json.Marshal(frame)
 				if err != nil {
 					return err
