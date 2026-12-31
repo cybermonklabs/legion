@@ -1041,7 +1041,8 @@ func roleThatLeavesAProcess(t *testing.T, roleInit string) *leftRole {
 	_ = unreadable.Close()
 
 	out := &lockedBuffer{}
-	m := &manager{role: "tester", namespaced: true, log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{}}
+	m := &manager{role: "tester", namespaced: true, guard: &pidGuard{}, scope: 1, cfg: Config{MicroVM: true},
+		log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{}}
 	_, m.stderr = m.log.writers("tester")
 	ready, started, err := os.Pipe()
 	if err != nil {
@@ -1057,7 +1058,9 @@ func roleThatLeavesAProcess(t *testing.T, roleInit string) *leftRole {
 	if _, err := ready.Read(make([]byte, 1)); err != nil {
 		t.Fatalf("read that role-init's stand-in is up: %v", err)
 	}
-	active := &child{generation: 1, pid: cmd.Process.Pid, process: cmd.Process, dir: t.TempDir(), user: unreadable,
+	space := &roleSpace{init: cmd.Process.Pid, user: unreadable}
+	m.spaces = map[*roleSpace]bool{space: true}
+	active := &child{generation: 1, pid: cmd.Process.Pid, process: cmd.Process, dir: t.TempDir(), space: space,
 		unproven: make(chan struct{}), done: make(chan struct{})}
 	m.child = active
 	go m.wait(cmd, active)
@@ -1088,9 +1091,9 @@ func TestAStopWhoseLookForWhatTheRoleLeftFailsIsNotAnsweredOK(t *testing.T) {
 		t.Fatalf("the launcher reports child %v and exit %+v, want generation 1 as both: it exited, and it may still run", child, exit)
 	}
 
-	role.active.userMu.Lock()
-	role.active.user = role.user
-	role.active.userMu.Unlock()
+	m.mu.Lock()
+	role.active.space.user = role.user
+	m.mu.Unlock()
 	testwait.Receive(t, "the launcher's next look to find the role ended", role.active.done)
 	if gone := role.left.gone(); gone != "yes" {
 		t.Fatalf("the process the role left is gone: %s, want yes once the look works", gone)
@@ -1137,9 +1140,12 @@ func TestUnheldRoleInitHelper(t *testing.T) {
 	if os.Getenv(unheldHelperEnv) == "" {
 		return
 	}
+	// The stand-in inherits this. Role-init catches SIGTERM; a program that does not can die of the one
+	// that comes after its SIGSTOP, because the kernel delivers the lower number first.
+	signal.Ignore(syscall.SIGTERM)
 	started := filepath.Join(t.TempDir(), "started")
 	out := &lockedBuffer{}
-	m := &manager{role: "tester", namespaced: true, private: t.TempDir(), log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{},
+	m := &manager{role: "tester", namespaced: true, private: t.TempDir(), guard: &pidGuard{}, log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{},
 		cfg: Config{RolesDir: t.TempDir(), MicroVM: true, StopGrace: time.Second, roleInitLaunch: func(RoleInitConfig) ([]string, []string, error) {
 			return []string{"/bin/sh", "-c", "/bin/sleep 600 >/dev/null 2>&1 3>&- & echo $! > " + started + ".new; mv " + started + ".new " + started + "; wait"}, nil, nil
 		}}}
@@ -1240,7 +1246,7 @@ func TestRoleEndHelper(t *testing.T) {
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: 0}); err != nil {
 		t.Fatal(err)
 	}
-	if in, err := inUserNamespace(left.Process.Pid, unix.Stat_t{}); err == nil {
+	if _, in, err := inUserNamespaces(left.Process.Pid, []unix.Stat_t{{}}); err == nil {
 		t.Fatalf("a process whose stat cannot be read is in the role's user namespace: %t with no error, want the error: it may be the role's", in)
 	}
 	if err := endRoleProcesses(RoleInitConfig{MicroVM: true, Stderr: os.Stderr}, true); errors.Is(err, ErrRoleLeft) {

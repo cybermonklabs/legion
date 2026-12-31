@@ -26,14 +26,16 @@ import (
 )
 
 type windowState struct {
-	tables map[string]string
-	proofs map[apitest.DpopProof]bool
-	owners map[string]bool
+	tables   map[string]string
+	proofs   map[apitest.DpopProof]bool
+	owners   map[string]bool
+	sessions map[string]string
 }
 
 func readWindowState(t *testing.T, database *store.Store) windowState {
 	t.Helper()
-	return windowState{tables: apitest.DatabaseFingerprint(t, database), proofs: apitest.DpopProofRows(t, database), owners: apitest.SessionOwnerRows(t, database)}
+	return windowState{tables: apitest.DatabaseFingerprint(t, database), proofs: apitest.DpopProofRows(t, database), owners: apitest.SessionOwnerRows(t, database),
+		sessions: apitest.AgentSessionRows(t, database)}
 }
 
 type keyWindow struct {
@@ -102,7 +104,7 @@ func partitionsOf(t *testing.T, database *store.Store, tables []string) []string
 	return parts
 }
 
-func (w *keyWindow) Problems(t *testing.T, sending *http.Request, tie, keptRun string) ([]string, windowState) {
+func (w *keyWindow) Problems(t *testing.T, sending *http.Request, writer, tie, keptRun string) ([]string, windowState) {
 	t.Helper()
 	if queued := w.drain(t); queued != "" {
 		return []string{queued}, windowState{}
@@ -113,6 +115,7 @@ func (w *keyWindow) Problems(t *testing.T, sending *http.Request, tie, keptRun s
 		delete(judgedBefore, table)
 		delete(judgedAfter, table)
 	}
+	apitest.AllowTheUseOf(writer, judgedBefore, judgedAfter, w.before.sessions, after.sessions)
 	var proof apitest.DpopProof
 	carried := false
 	if sending != nil {

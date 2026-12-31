@@ -14,10 +14,10 @@ func anchorToAMark(service *Service, artifactID, markID string, actor model.Acto
 	var snapshot VersionResult
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
 		ctx = WithCommentMarks(ctx)
-		if _, err := service.VerifyMark(ctx, artifactID, MarkComment, markID); err != nil {
+		if anchored, err = service.VerifyMark(ctx, artifactID, MarkComment, markID); err != nil {
 			return err
 		}
-		if anchored, err = service.JoinMark(ctx, artifactID, MarkComment, markID); err != nil {
+		if anchored, err = service.JoinMark(ctx, artifactID, MarkComment, markID, anchored); err != nil {
 			return err
 		}
 		if snapshot, err = service.SnapshotVersion(ctx, artifactID, actor); err != nil {

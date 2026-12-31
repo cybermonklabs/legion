@@ -11,22 +11,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error) {
+func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, error) {
 	if input == nil {
-		return nil, "", nil, nil
+		return nil, "", nil
 	}
 	artifact, err := s.anchorDocument(ctx, tx, owner, input)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", err
 	}
 	mutation := GoingMutation(ctx)
 	if mutation != nil && kind == docs.MarkSuggestion {
 		if input.Quote == nil {
-			return nil, "", nil, ErrGoingMutation
+			return nil, "", ErrGoingMutation
 		}
 		ctx, err = mutation.guardDocument(ctx, artifact)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", err
 		}
 	}
 
@@ -40,32 +40,52 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, inpu
 			By:   actor,
 		}, *input.Quote, input.Occurrence)
 		if err != nil {
-			return &anchor, artifact.Name, nil, err
+			return nil, "", err
 		}
 	} else {
 		anchor.MarkID = *input.MarkID
-		if _, err := s.Deps.Docs.VerifyMark(ctx, artifact.ID, kind, anchor.MarkID); err != nil {
-			return nil, "", nil, err
+		if anchored, err = s.Deps.Docs.VerifyMark(ctx, artifact.ID, kind, anchor.MarkID); err != nil {
+			return nil, "", err
 		}
-		anchored, err = s.Deps.Docs.JoinMark(ctx, artifact.ID, kind, anchor.MarkID)
+		anchored, err = s.Deps.Docs.JoinMark(ctx, artifact.ID, kind, anchor.MarkID, anchored)
 		if err != nil {
-			return &anchor, artifact.Name, nil, err
+			return nil, "", err
 		}
 	}
 	anchor.Quote = anchored.Quote
 	if anchored.BlockID != "" {
 		anchor.BlockID = &anchored.BlockID
 	}
+	return &anchor, artifact.Name, nil
+}
 
-	snapshot, err := s.Deps.Docs.SnapshotVersion(ctx, artifact.ID, actor)
+func (s *Server) snapshotAnchor(ctx context.Context, anchor *model.Anchor, actor model.Actor) (*docs.VersionResult, error) {
+	if anchor == nil {
+		return nil, nil
+	}
+	snapshot, err := s.Deps.Docs.SnapshotVersion(ctx, anchor.ArtifactID, actor)
 	if err != nil {
-		return &anchor, artifact.Name, nil, err
+		return nil, err
 	}
 	anchor.Version = snapshot.Version.Number
-	if snapshot.Wrote {
-		return &anchor, artifact.Name, &snapshot, nil
+	if !snapshot.Wrote {
+		return nil, nil
 	}
-	return &anchor, artifact.Name, nil, nil
+	return &snapshot, nil
+}
+
+// AnchorTheWriteLeft returns the anchor that the ledger's document writes leave on the row id, or anchor itself when they moved none.
+func AnchorTheWriteLeft(ledger *docs.Ledger, id string, anchor *model.Anchor) *model.Anchor {
+	if ledger == nil || anchor == nil {
+		return anchor
+	}
+	refreshed, moved := ledger.RefreshedAnchor(anchor.ArtifactID, id)
+	if !moved {
+		return anchor
+	}
+	left := *anchor
+	left.Quote, left.Orphaned, left.BlockID = refreshed.Quote, refreshed.Orphaned, refreshed.BlockID
+	return &left
 }
 
 func (s *Server) anchorDocument(ctx context.Context, q Queryer, owner Owner, input *model.AnchorInput) (model.Artifact, error) {

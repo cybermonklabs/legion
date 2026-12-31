@@ -70,6 +70,10 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`ParentStatusConflictOf`, or `createParentConflict` for a new issue, both in `internal/dispatch/api/core/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/core/issue_patch.go`)?
     Otherwise a child can break that rule.
 
+  - A write that changes a column which a read at a past time takes from the row (`internal/dispatch/asof`): does it append the event that dates the change, or does the same change teach the view to date it?
+    For a column of `issues` that `IssueUnchangedAfter` allows (`internal/dispatch/asof/shadows_issues.go`), does it raise `updated_at` too?
+    Otherwise past answers change.
+
   - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/core/issue_status_rights.go`)?
     Otherwise it can take the issue out of Legion.
 

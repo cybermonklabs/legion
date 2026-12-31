@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/delivery.go
++++ b/packages/envoy/cmd/listener/delivery.go
+@@ -306,7 +306,7 @@
+ 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
+ 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
+ 		}
+-		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
++		checked, refusal := copyrules.ReadStoredFrame("", msg.Data)
+ 		if refusal != "" {
+ 			if refuseDelivery(cfg, durableDelivery, msg, refusal) {
+ 				message.finalize(false)

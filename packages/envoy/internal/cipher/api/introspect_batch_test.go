@@ -100,6 +100,7 @@ func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
 	clock := &gateClock{}
 	access := projectaccess.New(dispatch.URL, account, nil)
 	access.UseClock(clock.now)
+	access.RequireDeadline = requireDeadline
 	tr := &batchStatementTracer{}
 	var traced *store.Store
 	var gate *hold.Gate
@@ -114,7 +115,7 @@ func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
 		t.Cleanup(traced.Close)
 		d.MachineLogin.Store = traced
 		access.Keep(traced, nil, nil)
-		gate = hold.New(hold.Config{Access: access, Now: clock.now, RequireDeadline: requireDeadline})
+		gate = hold.New(hold.Config{Access: access, Now: clock.now})
 		d.Hold = gate
 		withProvider(t, func(c *oauth.Config) { c.Exchange.Hold = gate })(d)
 		d.MachineLogin.OAuth = d.OAuth
@@ -124,7 +125,7 @@ func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))
 	client.UIToken, client.DPoP = ts.uiToken, cipherclient.NewDPoPTransport
 	return &batchBroker{
-		holdBroker: &holdBroker{testServer: ts, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client},
+		holdBroker: &holdBroker{testServer: ts, access: access, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client},
 		traced:     traced, trace: tr,
 	}
 }
