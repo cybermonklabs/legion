@@ -42,7 +42,9 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 	}
 }
 
-func TestMergeBotDoesNotReuseAnAffirmativeReadAfterTheBaseMoves(t *testing.T) {
+// The last conflict result before a push to the default branch chooses the group at the new base,
+// until a newer read replaces it.
+func TestMergeBotChoosesAGroupOnTheLastReadBeforeAPushToTheBase(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModePrint)
 	w.h.Pass()
@@ -66,15 +68,16 @@ func TestMergeBotDoesNotReuseAnAffirmativeReadAfterTheBaseMoves(t *testing.T) {
 	w.h.Pass()
 	w.bot.Step(t.Context())
 	groups := w.groups(t)
-	if len(groups) != 2 || groups[1].BaseSHA != nextBase || len(groups[1].Members) != 0 {
-		t.Fatalf("the old base's affirmative read was used after the base moved: %+v", groups)
+	if len(groups) != 2 || groups[1].BaseSHA != nextBase || !slices.Equal(botMembers(groups[1]), []int{1}) {
+		t.Fatalf("after the base moved the last read chose no group with #1: %+v", groups)
 	}
 
+	w.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableConflicting })
 	w.h.ReadGitHubSweep()
 	w.h.Pass()
 	w.bot.Step(t.Context())
-	if got := w.groups(t); len(got) != 3 || got[2].BaseSHA != nextBase || !slices.Equal(botMembers(got[2]), []int{1}) {
-		t.Fatalf("a fresh observation on the current base did not restore admission: %+v", got)
+	if got := w.groups(t); len(got) != 3 || got[2].BaseSHA != nextBase || len(got[2].Members) != 0 {
+		t.Fatalf("a conflict read on the current base did not replace the last read: %+v", got)
 	}
 }
 

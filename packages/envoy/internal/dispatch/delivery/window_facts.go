@@ -49,7 +49,8 @@ type PullRequestReview struct {
 // stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
 // or, in a row an event created, that no event or read has given yet, until a read or an event
 // carries it. Unread is sorted, each name once. UnreadCauses keeps the last failed answer.
-// GitHubReadiness is the observation from the independent readiness reader.
+// GitHubReadiness is the observation from the independent readiness reader. ReadinessBeforePush is
+// mergewindow.PullRequest's.
 type WindowFacts struct {
 	HeadSHA              string
 	Draft                *bool
@@ -72,6 +73,7 @@ type WindowFacts struct {
 	UnreadCauses         map[string]string
 	Labels               []string
 	GitHubReadiness      *mergewindow.GitHubReadiness
+	ReadinessBeforePush  bool
 }
 
 func (f *WindowFacts) addCause(fact, cause string) {
@@ -653,7 +655,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &p.readOwedAt,
 			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
-			&f.Labels, &f.GitHubReadiness); err != nil {
+			&f.Labels, &f.GitHubReadiness, &f.ReadinessBeforePush); err != nil {
 			return p, err
 		}
 		if factsHead == nil {
@@ -725,11 +727,11 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving, first.required_check_started_at,
 			` + linkedFrom + `, ` + claim + `,
 			f.labels,
-			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref then
-				case when w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
-					then f.github_readiness || jsonb_build_object('conflict', 'UNKNOWN', 'merge_checks', null)
-					else f.github_readiness end
-			end
+			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
+				then f.github_readiness end,
+			coalesce(w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
+				and not exists (select from (` + windowReadinessLandingMembers + `) l
+					where l.number = h.number and l.head = h.head_sha), false)
 		from pull_request_heads h
 		left join lateral (
 			select * from pull_request_window_facts

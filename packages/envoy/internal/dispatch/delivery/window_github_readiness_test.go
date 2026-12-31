@@ -1366,8 +1366,8 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessBasePushPreservesHeadEvidence masks the test merge on a base
-// push without masking the head rollup, rules or review.
+// TestGitHubReadinessBasePushPreservesHeadEvidence keeps the whole observation on a base push, and
+// says that it was read before the push.
 func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1381,12 +1381,15 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["merge_checks"] == nil {
-		t.Fatalf("a default-base push rewrote the whole observation instead of masking it on read: %v", got)
+		t.Fatalf("a default-base push rewrote the observation: %v", got)
 	}
-	observation := windowFactsOf(t, r, 7).Facts.GitHubReadiness
+	facts := windowFactsOf(t, r, 7).Facts
+	observation := facts.GitHubReadiness
 	if observation == nil || observation.Review != "APPROVED" || observation.HeadChecks == nil ||
-		observation.Rules == nil || observation.Conflict != "UNKNOWN" || observation.MergeChecks != nil {
-		t.Fatalf("base push hid unchanged head evidence or kept the old merge: %+v", observation)
+		observation.Rules == nil || observation.Conflict != "MERGEABLE" || observation.MergeChecks == nil ||
+		observation.Base != "base" || !facts.ReadinessBeforePush {
+		t.Fatalf("base push hid the last observation, or did not say that it was read before the push (%t): %+v",
+			facts.ReadinessBeforePush, observation)
 	}
 	repo, err := settingRepo("acme/widgets")
 	if err != nil {
