@@ -25,6 +25,12 @@ func Clone(t testing.TB, prefix string) string {
 	return shared.Clone(t, prefix)
 }
 
+// SeededCloner prepares and clones a fixture built on the package's migrated template.
+func SeededCloner(t, owner testing.TB, prefix string, seed func(string)) func(testing.TB) string {
+	t.Helper()
+	return shared.SeededCloner(t, owner, prefix, seed)
+}
+
 // PreparedName prepares this run's immutable template without making a spare clone.
 func PreparedName(t testing.TB) string {
 	t.Helper()
@@ -60,7 +66,12 @@ func CloneStore(t testing.TB, prefix string) *store.Store {
 
 func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	t.Helper()
-	config, err := pg.PoolConfig(Clone(t, prefix))
+	return OpenPool(t, Clone(t, prefix))
+}
+
+func OpenPool(t testing.TB, dsn string) *pgxpool.Pool {
+	t.Helper()
+	config, err := pg.PoolConfig(dsn)
 	if err != nil {
 		t.Fatalf("configure a pool on the cloned database: %v", err)
 	}
