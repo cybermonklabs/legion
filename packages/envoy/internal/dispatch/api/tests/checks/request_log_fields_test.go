@@ -3,12 +3,14 @@
 package checks_test
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -116,7 +118,12 @@ func newRequestReadRig(t *testing.T) (rig failedReadRig, settle func()) {
 	reader.Header = apitest.HeaderIdentity(database)
 	issue := testserver.IssueInRepository(t, handler, "LOGR", failedReadRepo, "Go on without a read that fails")
 	return failedReadRig{handler: handler, database: database, issue: issue.Key, gitHub: gitHub},
-		func() { testserver.WaitBackgroundOf(t, served) }
+		func() {
+			apitest.FinishTestServerCleanup(t, "wait for the setup's background work", func(context.Context) error {
+				api.ServerWaitBackgroundForTest(served)
+				return nil
+			})
+		}
 }
 
 func storeAListenerAnswerForARoutedIssue(t *testing.T, rig failedReadRig) {
