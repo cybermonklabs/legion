@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -235,7 +236,7 @@ func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
 	if err != nil {
 		return failed(err)
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer func() { _ = rollbackOnItsOwnContext(ctx, tx) }()
 	if _, err := tx.Exec(ctx, `
 		update pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3
 		where repo = $1 and number = $2 and head_sha = $3
@@ -275,9 +276,7 @@ func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unre
 }
 
 func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp bool) {
-	if hooks := r.hooks; hooks != nil && hooks.beforeClear != nil {
-		hooks.beforeClear(head)
-	}
+	r.hooks.runBeforeClear(head)
 	if _, err := r.Pool.Exec(ctx, `
 		update pull_request_heads set ci_record_expires_at = case when $5::boolean and ci_record_expires_at <= now() then `+passedForGood+` end,
 		  ci_read_sha = case when $5::boolean then null else ci_read_sha end
@@ -373,7 +372,7 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if err != nil {
 		return false, err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer func() { _ = rollbackOnItsOwnContext(ctx, tx) }()
 	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
 		return false, err
 	}
@@ -385,22 +384,23 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if err != nil || !current {
 		return false, err
 	}
-	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
-		hooks.headLocked(repo, number, sha)
-	}
+	r.hooks.runAfterHeadLocked(repo, number, sha)
 	_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
 		write(ctx)
 		return ctx.Err()
 	})
+	if err := rollbackOnItsOwnContext(ctx, tx); err != nil {
+		return false, fmt.Errorf("keep the lock of the pull request's head until the write ended: %w", err)
+	}
 	return true, nil
 }
 
 const headLockRelease = 2 * time.Second
 
-func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
+func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) error {
 	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), headLockRelease)
 	defer cancel()
-	_ = tx.Rollback(rollback)
+	return tx.Rollback(rollback)
 }
 
 type recordAge struct {
@@ -432,15 +432,6 @@ func (r *Reconciler) recordExpiry(writer Writer, created time.Time) pgtype.Times
 		return pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
 	}
 	return pgtype.Timestamptz{Time: created.Add(age), Valid: true}
-}
-
-type passHooks struct {
-	expiryChecked func()
-	headsListed   func(heads []unreadHead)
-	headLocked    func(repo string, number int, sha string)
-	beforeClear   func(head unreadHead)
-	answersWait   func(running int)
-	takenUp       func(head contracts.CIHead, read bool)
 }
 
 const leaveUnreadTimeout = 2 * time.Second
@@ -511,9 +502,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	now := r.clock()
 	c.marks = r.besideMarks(now)
 	expired := r.checkExpired(ctx, writer, &c, true)
-	if hooks := r.hooks; hooks != nil && hooks.expiryChecked != nil {
-		hooks.expiryChecked()
-	}
+	r.hooks.runAfterExpiryCheck()
 	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
 	var where string
 	at, where = r.takeUp(ctx, writer, heads, &c, expired)
@@ -540,9 +529,7 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 	if !r.startRead {
 		heads = r.readStart(ctx, writer, heads, c, marks)
 	}
-	if hooks := r.hooks; hooks != nil && hooks.headsListed != nil {
-		hooks.headsListed(heads)
-	}
+	r.hooks.runAfterHeadsListed(heads)
 	return heads
 }
 
@@ -662,7 +649,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		if !r.cutShort(ctx, c) {
 			c.failed++
 			retry := r.headFailed(head, r.clock())
-			r.Logger.Warn("ci reconcile wrote nothing of a head it read: it did not hold the lock of the pull request's head",
+			r.Logger.Warn("ci reconcile did not hold the lock of the pull request's head through the write of a head it read",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String(), "error", err)
 			r.leftUnstamped(ctx, writer, head, false)
 		}

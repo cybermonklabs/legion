@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A read of documents at a past time no longer gets slower with every document made since. For each of those documents it looked up when the first version was made. It now does so only for documents made within the hour after that time.
+time: 2026-12-31T05:20:00Z
+custom:
+  Issue: INFRA-7377

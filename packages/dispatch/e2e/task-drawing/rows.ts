@@ -336,9 +336,8 @@ export async function searchHit(
 ): Promise<SearchHit> {
   await answers.settled();
   const hits = answers.answers.flatMap(({ body }) => {
-    const results =
-      body !== null && typeof body === "object" && "results" in body ? body.results : [];
-    return (Array.isArray(results) ? (results as SearchHit[]) : []).filter(
+    const items = body !== null && typeof body === "object" && "items" in body ? body.items : [];
+    return (Array.isArray(items) ? (items as SearchHit[]) : []).filter(
       (result) => result.kind === kind && result.id === id
     );
   });
