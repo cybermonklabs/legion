@@ -1198,9 +1198,12 @@ func waitForAClosedClientsCheck(t *testing.T, store *Store) {
 		defer close(ended)
 		_, _ = client.Exec(ctx, "select pg_sleep(3600)")
 	}()
-	testwait.Until(t, fmt.Sprintf("backend %d to run its client's statement", pid), func() (string, bool) {
-		state := backendState(t, store, pid)
-		return state, state == "active"
+	testwait.Until(t, fmt.Sprintf("backend %d to sleep in its client's statement", pid), func() (string, bool) {
+		var waits string
+		if err := store.Pool.QueryRow(ctx, "select coalesce(wait_event, '') from pg_stat_activity where pid = $1", pid).Scan(&waits); err != nil {
+			t.Fatalf("read what backend %d waits for: %v", pid, err)
+		}
+		return waits, waits == "PgSleep"
 	})
 	if err := client.PgConn().Conn().Close(); err != nil {
 		t.Fatalf("close the client of backend %d: %v", pid, err)
