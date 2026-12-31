@@ -1125,6 +1125,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While a release rolls, an older relay or socket names no sending, and a withheld answer then counts for the last one.
   Two sockets of one session can differ in access, so the host's word on a sending outranks a socket's withheld answer to it: after the host's `received` that answer settles nothing, and where it came first, `received` puts the message on the record as owed until the host's `done`.
   A listener ends a mark on the record by what the bucket's leader holds, since its own copy can be behind the listener that wrote the mark.
+  A message that is still stored is sent, not told: where the server has removed a session's consumer and no resume record of the stream says what the session has read, the next consumer starts no later than the oldest stored message that the record names as owed.
+  The bucket's leader says what that is, and where it does not answer, no consumer is made, since a consumer never sends what lies before its start.
   One listener walks the stream for every session, and the walk's place and its lease hold the server's time, so a listener whose own clock is wrong neither passes mail early nor takes the walk from another.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.

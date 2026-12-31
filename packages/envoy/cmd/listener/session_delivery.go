@@ -533,7 +533,8 @@ const (
 // first message the stream holds for the session (bus.SessionConsumers.Ensure). The start this
 // passes is a caller's start to that call, so a create lowers it to the floor the session's
 // resume record holds plus one when that is lower and that resume record names the stream's
-// identity, and clamps a start past the sequence after the stream's last to the stream's first
+// identity, or without such a record to the oldest stored message that the session is owed, and
+// clamps a start past the sequence after the stream's last to the stream's first
 // sequence, so a start an earlier build or a restored stream left on the session's entry past
 // the stream's end creates no consumer past it.
 //
@@ -691,7 +692,9 @@ func versionPart(version string, i int) (int, bool) {
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
 // first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
 // the stream holds on one of the session's own subjects, or at the stream's end if it holds none
-// (bus.SessionConsumers.Ensure).
+// (bus.SessionConsumers.Ensure). Without that record, each of these starts, a resume point's
+// included, is lowered to the oldest stored message that the session is owed
+// (bus.SessionConsumers.SetOwed).
 // A resume point of the stream's identity whose seq is above the stream's last sequence is
 // answered gap: true wherever its consumer starts - clamped to the stream's first sequence
 // (bus.SessionConsumerStart.Clamped), lowered to the resume record's floor, or where the consumer

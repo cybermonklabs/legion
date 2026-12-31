@@ -352,6 +352,31 @@ func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID 
 	return prior, nil
 }
 
+// ReadExpiry is the expiry part of the record that the bucket's leader holds, read from all of its chunks, and nil
+// where the record has none. The listener's own copy can be behind the walk of another listener, and a consumer that
+// starts after a message which the copy does not name yet never sends it. The error is ErrKnownSessionsUnavailable where
+// the store is not open or the bucket is gone, and wraps kvchunk.ErrDamaged where the record cannot be read whole. Any
+// other error leaves it unknown what the record holds.
+func (s *KnownSessions) ReadExpiry(ctx context.Context, sessionID string) (*KnownExpiry, error) {
+	watcher := s.watch()
+	if watcher == nil {
+		return nil, ErrKnownSessionsUnavailable
+	}
+	kv, _ := watcher.Handle()
+	stored, err := kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		if knownBucketGone(ctx, kv) {
+			return nil, ErrKnownSessionsUnavailable
+		}
+		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+	}
+	prior, err := s.priorOf(ctx, kv, sessionID, stored)
+	if err != nil {
+		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+	}
+	return prior.record.Expiry, nil
+}
+
 // UpdateExpiry runs change on the record the bucket's leader holds and writes what it changed over
 // the revision that change is given. It runs change again on the newer record where another write
 // landed first. A session with no record is left without one. The listener's copy then holds the

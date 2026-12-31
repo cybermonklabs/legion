@@ -162,6 +162,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The inactive threshold (`inactiveThresholdFor`, `bus.InactiveThresholdFor`) is the longer of the session record's lifetime and the gone horizon, plus one reap interval, one sweep interval and `inactiveThresholdMargin`, with a floor of `bus.SessionConsumerInactiveThreshold`.
   That threshold lets the server remove a consumer the listener did not delete. That removal records no resume floor; only the listener records one, before a delete of its own.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
+  Where no resume record of this stream says what a session has read, its new consumer starts no later than the oldest message that the session's known-session record names as owed and that the stream still holds, whatever resume point the registration sends (`bus.SessionConsumers.SetOwed`).
+  So the session is sent that message and is not told of it as lost, and what it answered after that message comes again, which the plugin drops by identity.
+  A consumer that is made again at a start which was already answered to the session keeps that start.
 
 - A frame too large to publish: a frame carries the stored message's bytes under the relay's own headers, so a message stored with less room than those headers take cannot reach its session whole.
   When the session consumers' publish refuses a frame for its size (`bus.MessageTooLargeError`, from the bus's own check or from nats.go's refusal), the relay publishes a notice in the frame's place, under the frame's own headers and a reply subject of its own that maps to the frame (`noticeReply`), and goes on to the session's next message (`sessionRelays.publishFrame`, `publishTooLargeNotice` in `cmd/listener/relay_too_large.go`), so that message holds back none of the messages after it.
@@ -1566,6 +1569,12 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   With one copy, the default of `ENVOY_NATS_REPLICAS`, a session can be told of such a loss with nothing lost where its last message was over 48 hours old when it answered it.
   It is told once, about a day later, and at most once more at each return after a stop, until it answers a new message.
   The same holds after a young last message where the listener starts again within the minute after its answer, since the new relay does not know when that message was stored.
+
+- **Where a new consumer starts:** at the latest at the oldest owed message that the stream still holds, with those behind another one, unless a resume record of the stream says what the session has read (`sessionRelays.oldestOwed`).
+  The listener reads the session's record from the bucket's leader just before it makes the consumer, because its own copy can lack what the walk of another listener has just recorded, and a consumer never sends what lies before its start.
+  Where that read fails, no consumer is made: the registration is answered 503, and the session's next one asks again.
+  A listener whose known-session store is not open makes the consumer without the record, as it answers a registration without it, and an owed message before the start is told when it expires.
+  A record that cannot be read whole names nothing to start at, and the registration replaces it and tells the session once that messages can be missing.
 
 - **What lies before the start of a session's consumer:** nothing hands it out any more, and no answer can show that the session has read it, since a position speaks only for the mail from the consumer's own start on.
   So one notice stands for all of it once the session has caught up (`session.KnownExpiry.Reconcile`).

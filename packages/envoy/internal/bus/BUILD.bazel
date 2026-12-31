@@ -376,6 +376,7 @@ go_test(
         "session_consumer_data_loss_test.go",
         "session_consumer_delete_past_end_test.go",
         "session_consumer_loss_cuts_test.go",
+        "session_consumer_owed_test.go",
         "session_consumer_past_end_test.go",
         "session_consumer_record_rule_test.go",
         "session_consumer_scan_test.go",
