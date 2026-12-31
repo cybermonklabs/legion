@@ -4,4 +4,4 @@ body: >-
   status before the todo event arrives.
 time: 2026-12-31T18:41:51Z
 custom:
-    Issue: stopped-child-later-todo
+    Issue: INFRA-3570
