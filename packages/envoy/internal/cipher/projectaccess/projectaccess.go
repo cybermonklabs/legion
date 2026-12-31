@@ -73,7 +73,7 @@ var (
 	ErrUnknownMemberKind = errors.New("projectaccess: dispatch answered a member kind this broker does not know")
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
 	ErrUnchecked         = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
-	ErrKeptLimited       = errors.New("projectaccess: dispatch could not be asked, and last answered that the person is a restricted member")
+	ErrKeptLimited       = errors.New("projectaccess: dispatch gave no usable answer, and last answered that the person is a restricted member")
 	ErrNoHeldField       = errors.New("projectaccess: dispatch's answer for a person names no held")
 	errUnavailable       = errors.New("projectaccess: dispatch is unavailable")
 	errStillAsking       = errors.New("projectaccess: dispatch has not answered a call already in flight")

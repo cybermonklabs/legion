@@ -1,8 +1,6 @@
 # nats-loss-redirect-followed: a redirect takes the losses and the account token to another address, whose 204 deletes the notes
 # package: ./internal/dispatch/cipher/
 # must fail: TestOnlyA204OfTheBrokerItselfIsAYesToTheLosses
-# package: ./internal/dispatch/access/lossnotes/
-# must fail: TestAnEmptyAnswerOtherThan204LeavesTheNote
 --- a/packages/envoy/internal/dispatch/cipher/client.go
 +++ b/packages/envoy/internal/dispatch/cipher/client.go
 @@ -20,7 +20,6 @@
@@ -21,4 +19,4 @@
 +	patient := &Client{URL: c.URL, Account: c.Account, HTTP: &http.Client{Transport: c.HTTP.Transport, Timeout: LossesTimeout}}
  	status, _, err := patient.exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
  	if err == nil && status != http.StatusNoContent {
- 		return fmt.Errorf("agent-secrets: POST /v1/access-losses was answered with %d, want 204", status)
+ 		return &Error{Status: status}

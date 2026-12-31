@@ -54,6 +54,7 @@ func ReadGroup(ctx context.Context, q store.Queryer, name string) (model.AccessG
 // the owner is not. Each member it takes out of the group who no longer sees a project whose list
 // names the group leaves that project on every session tied to them as a project it reached
 // (accessrule.RecordReachedProjects), and the secrets broker gets a note of each (noteLostProject).
+// Only test builds hold PutGroup and DeleteGroup: no production build writes a group.
 func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, model.Event, error) {
 	if !ValidGroupName(name) {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)

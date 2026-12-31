@@ -30,9 +30,8 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 var start = time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 
 type brokerRoute struct {
-	asked           chan []cipherwire.AccessLoss
-	answer          chan int
-	page, elsewhere string
+	asked  chan []cipherwire.AccessLoss
+	answer chan int
 }
 
 func (b brokerRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -44,9 +43,8 @@ func (b brokerRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.asked <- body.Losses
 	select {
 	case status := <-b.answer:
-		w.Header().Set("Location", b.elsewhere)
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, b.page)
+		_, _ = io.WriteString(w, http.StatusText(status))
 	case <-r.Context().Done():
 	}
 }
@@ -62,7 +60,7 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	r := &rig{
-		T: t, brokerRoute: brokerRoute{asked: make(chan []cipherwire.AccessLoss, 1), answer: make(chan int), page: "a page"},
+		T: t, brokerRoute: brokerRoute{asked: make(chan []cipherwire.AccessLoss, 1), answer: make(chan int)},
 		database: storetest.Open(t), clock: clocktest.New(start), registry: metrics.New(), logs: &logtest.Recorder{},
 	}
 	logtest.SetDefault(t, r.logs)
@@ -159,16 +157,20 @@ func (r *rig) wantOldest(when string, seconds int) {
 	}
 }
 
-func (r *rig) failureLines() (ages []int64) {
+func (r *rig) failureLines() (lines []string) {
 	for _, record := range r.logs.Records() {
+		var fields []string
 		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key == "oldest_seconds" {
-				ages = append(ages, attr.Value.Int64())
+			if attr.Key != "site" {
+				fields = append(fields, attr.String())
 			}
 			return true
 		})
+		if line := strings.Join(fields, " "); strings.HasPrefix(line, "oldest_seconds=") {
+			lines = append(lines, line)
+		}
 	}
-	return ages
+	return lines
 }
 
 //nolint:paralleltest // logtest.SetDefault replaces the process's logger.
@@ -225,8 +227,9 @@ func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r.wantAsked("the request after a 404", first, second)
 	r.answered(http.StatusInternalServerError)
 	r.wantKept("after a 500", first, second)
-	if ages := r.failureLines(); !slices.Equal(ages, []int64{0}) {
-		t.Errorf("two failures within a minute wrote lines with the ages %v, want one line with 0", ages)
+	refused := "oldest_seconds=0 error_types=[*cipher.Error] upstream_status=404"
+	if lines := r.failureLines(); !slices.Equal(lines, []string{refused}) {
+		t.Errorf("two failures within a minute wrote %q, want only %q", lines, refused)
 	}
 
 	r.clock.Advance(time.Minute - time.Second)
@@ -234,8 +237,9 @@ func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r.wantOldest("a minute after the loss", 60)
 	r.answered(http.StatusOK)
 	r.wantKept("after a 200 with a page, which is no yes", first, second)
-	if ages := r.failureLines(); !slices.Equal(ages, []int64{0, 60}) {
-		t.Errorf("the failures of a minute wrote lines with the ages %v, want 0 and 60", ages)
+	noYes := "oldest_seconds=60 error_types=[*cipher.Error] upstream_status=200"
+	if lines := r.failureLines(); !slices.Equal(lines, []string{refused, noYes}) {
+		t.Errorf("the failures of a minute wrote %q, want %q and %q", lines, refused, noYes)
 	}
 
 	r.clock.Advance(time.Second)
@@ -249,30 +253,6 @@ func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r.answered(http.StatusNoContent)
 	r.wantKept("after each yes")
 	r.wantOldest("after each yes", 0)
-}
-
-//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
-func TestAnEmptyAnswerOtherThan204LeavesTheNote(t *testing.T) {
-	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer elsewhere.Close()
-	r := newRig(t)
-	r.page, r.elsewhere = "", elsewhere.URL
-	note := r.note(start)
-	r.run(r.broker())
-	for _, status := range []int{
-		http.StatusOK, http.StatusAccepted, http.StatusPartialContent, http.StatusMovedPermanently,
-		http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
-	} {
-		r.wantAsked(fmt.Sprintf("the request that gets an empty %d", status), note)
-		r.answered(status)
-		r.wantKept(fmt.Sprintf("after an empty %d", status), note)
-		r.clock.Advance(lookEvery)
-	}
-	r.wantAsked("the request that gets its yes", note)
-	r.answered(http.StatusNoContent)
-	r.wantKept("after the yes")
 }
 
 //nolint:paralleltest // logtest.SetDefault replaces the process's logger.
