@@ -96,12 +96,12 @@ func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after m
 func (s *Server) queueIssueChangeEvent(
 	ledger *docs.Ledger, kind model.EventPayload[model.IssueEventPayload], actor model.Actor, payload model.IssueEventPayload, logins *events.Logins,
 ) (*model.Event, error) {
-	return s.QueueLoggedEvent(ledger, kind.New(IssueOwner(payload.Key).Event("", actor, nil), actor, payload), logins, "", "")
+	return s.QueueLoggedEvent(ledger, kind.New(IssueOwner(payload.Key).Event(actor), actor, payload), logins, "", "")
 }
 
 func (s *Server) queueChildStatusEvent(ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
 	return s.QueueEvent(ledger, model.ChildStatus.New(
-		IssueOwner(*after.Parent).Event("", actor, nil), actor,
+		IssueOwner(*after.Parent).Event(actor), actor,
 		model.ChildStatusEventPayload{ChildKey: after.Key, From: previousStatus, To: after.Status},
 	))
 }

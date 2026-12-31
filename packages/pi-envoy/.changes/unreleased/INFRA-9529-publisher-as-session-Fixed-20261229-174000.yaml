@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A message whose `source_session` is a publisher's name, such as `slack` or `github` in any letter case and with white space at its ends, no longer shows that name as its sender. The card and `envoy_inbox` show instead the message's `source`, or `agent` where it has none, and the card offers no reply to the name. A card's note on another session in the body now names the same sender as its `from`, in place of `unknown`.
+time: 2026-12-29T17:40:00Z
+custom:
+    Issue: INFRA-9529
