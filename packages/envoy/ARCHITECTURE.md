@@ -989,6 +989,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A run of the command bar reads with the rights of the credential that started it, and nothing holds it to the project that it was asked in.
   So the project opens no run: once one is private, a run goes to its person at their own sign-in and to the personal token that asked it, each only while they see every project that the run, or a run that it continues, names.
+  The reply can hold a private project's words whatever the run names, so the token also loses its runs while its own list names a project that its person does not see.
   `visibleRun` (`internal/dispatch/goingrun/run.go`) is the one condition for that, and each function of `goingrun` that reads, locks, stops or follows a run for a caller takes the caller, not a login.
   A start about a project or an issue that its asker does not see is refused then, as one about a name that nobody made is (`RequireSeen`), and so is a question of the older bar about such a project.
   A run recorded about a hidden project would be missing for its own asker, and one about a made-up project would not, so the two would tell which of them exists.

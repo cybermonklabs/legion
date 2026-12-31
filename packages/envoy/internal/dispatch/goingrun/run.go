@@ -35,8 +35,9 @@ const (
 
 // visibleRun holds every read and lock of a run for a caller, whose parameters readBy binds. A run answers with all that
 // the credential which started it may read, whichever project it was asked in. So once a project is private, the run goes
-// only to its person at their own sign-in and to the personal token that asked it, and only while they see each project
-// that it, or a run that it continues, names.
+// only to its person at their own sign-in and to the agent or the personal token that asked it, and only while they see
+// each project that it, or a run that it continues, names. Its reply can hold the words of a project that nothing names,
+// so an agent or a token also loses it while its own list names a project that it doesn't see.
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
@@ -47,7 +48,8 @@ var visibleRun = keptRun + ` and (
 		from conversation left join going_runs earlier on earlier.id = conversation.continues
 		where conversation.continues is not null
 	)
-	select not ` + access.ViewerFlag("reading.viewer", "private") + ` or (($5::boolean or r.asked_by = $6::text) and not exists (
+	select not ` + access.ViewerFlag("reading.viewer", "private") + ` or (($5::boolean
+			or (r.asked_by = $6::text and not ` + access.MissesListedProjectClause("reading.viewer") + `)) and not exists (
 		select 1 from conversation where not conversation.stored
 			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", "reading.viewer") + `
 			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", "reading.viewer") + `))
