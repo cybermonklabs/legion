@@ -269,13 +269,24 @@ export function personMail(mail: PersonMail = {}): string {
   });
 }
 
+interface ListenerRequest {
+  readonly delivery?: { readonly confirmed_gap?: unknown };
+  readonly dir?: string;
+  readonly role?: string;
+  readonly session_id?: string;
+  readonly topics?: readonly string[];
+}
+
 export interface RecordedHostOptions {
   readonly tellsSaves?: boolean;
   readonly cwd?: string;
   readonly dispatch?: RecordedDispatch;
   readonly followedAtListener?: readonly string[];
   readonly leaving?: Promise<void>;
-  readonly meets?: (path: string) => Promise<Response | undefined> | undefined;
+  readonly meets?: (
+    path: string,
+    request: ListenerRequest
+  ) => Promise<Response | undefined> | undefined;
   readonly refusesRegistrations?: () => boolean;
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
@@ -343,19 +354,13 @@ export async function bootRecordedHost(
     const url = new URL(input.toString());
     const answered = dispatch.answer(url, init);
     if (answered !== undefined) return answered;
-    const met = options.meets?.(url.pathname);
+    const body = JSON.parse(init?.body?.toString() ?? "{}") as ListenerRequest;
+    const met = options.meets?.(url.pathname, body);
     if (met !== undefined) {
       const refusal = await met;
       if (refusal !== undefined) return refusal;
     }
     if (init?.method === "DELETE") await options.leaving;
-    const body = JSON.parse(init?.body?.toString() ?? "{}") as {
-      readonly delivery?: { readonly confirmed_gap?: unknown };
-      readonly dir?: string;
-      readonly role?: string;
-      readonly session_id?: string;
-      readonly topics?: readonly string[];
-    };
     const id = body.session_id ?? decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
     const row = { session_id: id, machine_id: "test", dir: body.dir ?? "/tmp" };
     if (url.pathname === "/v1/interests/subscribe") {
@@ -636,6 +641,7 @@ export async function bootRecordedHost(
       useTool(fixture, context, "envoy_subscribe", { topics: [topic].flat() }, signal),
     unfollow: (topic: string, signal?: AbortSignal) =>
       useTool(fixture, context, "envoy_unsubscribe", { topics: [topic] }, signal),
+    takeRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
       journal.leave();
       queued.length = 0;

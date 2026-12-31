@@ -211,7 +211,10 @@ test(
     expect(savedAtClaim).toContainEqual(
       expect.objectContaining({
         customType: ROLE_ASKED_ENTRY,
-        data: expect.objectContaining({ role: "reviewer", session_id: SESSION }),
+        data: expect.objectContaining({
+          asked: { role: "reviewer", since: expect.any(Number) },
+          session_id: SESSION,
+        }),
       })
     );
   })

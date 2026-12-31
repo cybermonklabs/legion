@@ -5086,8 +5086,8 @@ function installDelivery(
     if (drainingFollows.size === 0) return;
     const { follows, ended } = delivery.snapshot();
     for (const topic of drainingFollows) {
-      const until = ended?.[topic];
-      if (until !== undefined) yield [topic, { since: follows[topic] ?? 0, until }];
+      const since = follows[topic];
+      if (since !== undefined) yield [topic, { since, until: ended?.[topic] }];
     }
   }
   function* subagentFollows({ topics }: SubagentTopicTarget): Iterable<Follow> {
@@ -5113,13 +5113,19 @@ function installDelivery(
     vars.shortRegistry?.sessionID === id ? vars.shortRegistry.keys : undefined;
 
   const drainingFollows = new Set<string>();
+  const askedFollowSince = (subject: string): number | undefined => {
+    if (vars.relay === undefined || !drainingFollows.has(subject)) return undefined;
+    const { follows, ended } = vars.relay.delivery.snapshot();
+    return ended?.[subject] === undefined ? follows[subject] : undefined;
+  };
   const followNew = (topic: string): string[] => {
     const added: string[] = [];
     for (const subject of expandSubscriptionTopics([topic])) {
+      const since = askedFollowSince(subject) ?? Date.now();
       if (drainingFollows.delete(subject)) vars.relay?.delivery.resumeFollows([subject]);
       if (followed.has(subject)) continue;
       followed.add(subject);
-      if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, Date.now());
+      if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, since);
       added.push(subject);
     }
     return added;
@@ -6046,6 +6052,7 @@ function installDelivery(
     clearSubagentTopics,
     shortRegistryKeysFor,
     drainingFollows,
+    askedFollowSince,
     followNew,
     follow,
     dropFollow,
@@ -7937,7 +7944,10 @@ function installRegistration(
         for (const pending of pendingSubscriptions) pending.push(...topics);
         if (vars.sessionID !== registeringFor) return;
         const stillFollowed = topics.filter(dropFollow);
-        for (const topic of topics) directSubagents.delete(legacyTwin(topic) ?? topic);
+        for (const topic of topics) {
+          drainingFollows.delete(topic);
+          directSubagents.delete(legacyTwin(topic) ?? topic);
+        }
         for (const target of subagentTargets) {
           for (const topic of topics) target.topics.delete(topic);
         }
@@ -7963,21 +7973,32 @@ function installRegistration(
     });
   };
 
+  const savingRoleTopics = (id: string, saves: FollowSaves): Promise<void> | undefined => {
+    const { relay } = vars;
+    if (relay?.sessionID !== id || saves.isLate || !roleTopicFollows.owed()) return undefined;
+    relay.delivery.adoptFollows(roleTopicFollows.subjects(), Date.now());
+    return relay.records.timesSaving();
+  };
+
   const sendRegistration = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     sent: RegistrationSend,
-    relayMissing?: string
+    relayMissing?: string,
+    saves = new FollowSaves()
   ): Promise<SubscribeResult> => {
     const id = vars.sessionID;
     const removing = releasesOnWire.get(id);
     const reading = transcriptSources.reading();
-    if (removing === undefined && reading === undefined) {
+    const saving = savingRoleTopics(id, saves);
+    if (removing === undefined && reading === undefined && saving === undefined) {
       return sendRegistrationNow(send, sent, relayMissing);
     }
-    return Promise.all([removing, reading]).then(() => {
+    return Promise.all([removing, reading, saves.settle(saving)]).then(() => {
       if (vars.shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
       sent.check();
-      return sendRegistrationNow(send, sent, relayMissing);
+      return savingRoleTopics(id, saves) === undefined
+        ? sendRegistrationNow(send, sent, relayMissing)
+        : sendRegistration(send, sent, relayMissing, saves);
     });
   };
 
@@ -8113,6 +8134,7 @@ function installReconcile(
     registrationFollows,
     shortRegistryKeysFor,
     drainingFollows,
+    askedFollowSince,
     dropFollow,
     takesFollowedBase,
     unfollow,
@@ -8396,13 +8418,12 @@ function installReconcile(
     ) {
       roleTopicFollows.open(launchSpelling(former), vars.sessionID);
     }
-    const unended = Object.keys(saved?.follows ?? {}).filter(
-      (topic) =>
-        roleTopics.names(topic) && !followed.has(topic) && saved?.ended?.[topic] === undefined
-    );
     const claimedAt = Date.parse(stringField(branch.findLast(isRoleClaimEntry), "timestamp") ?? "");
-    vars.relay?.delivery.endFollowsAt(unended, Number.isNaN(claimedAt) ? Date.now() : claimedAt);
-    for (const topic of unended) drainingFollows.add(topic);
+    for (const [topic, since] of Object.entries(saved?.follows ?? {})) {
+      if (!roleTopics.names(topic) || followed.has(topic) || drainingFollows.has(topic)) continue;
+      vars.relay?.delivery.endFollowsAt([topic], claimedAt >= since ? claimedAt : Date.now());
+      drainingFollows.add(topic);
+    }
     vars.relay?.delivery.adoptFollows(
       expandSubscriptionTopics([...fates.keys()]).filter((topic) => followed.has(topic))
     );
@@ -8709,6 +8730,7 @@ function installReconcile(
       }
       vars.openingRecords = undefined;
       vars.relay = createRelay(host, records, opened.value, ledger);
+      followAskedTopics(vars.relay, context.sessionManager.getBranch?.() ?? []);
       void records.confirmLateRows().catch(() => undefined);
       void vars.relay.tellUntold();
       vars.relay.removals.start();
@@ -8829,18 +8851,52 @@ function installReconcile(
 
   let restoredRole: string | undefined;
 
-  const appendAskedRole = (host: string, role: string | null): void => {
-    const asked: RoleAsked = {
-      role,
+  const appendAskedRole = (host: string, asked: RoleAsked["asked"]): void => {
+    const entry: RoleAsked = {
+      asked,
       session_id: host,
       client_instance_id: registrationState.clientInstanceID,
     };
-    pi.appendEntry(ROLE_ASKED_ENTRY, asked);
+    pi.appendEntry(ROLE_ASKED_ENTRY, entry);
+  };
+
+  const openAsk = (
+    host: string,
+    branch: readonly unknown[],
+    holdsRole: boolean
+  ): AskedRole | undefined =>
+    askedRole(branch, {
+      lineage: continuedBy(host),
+      clientInstanceID: registrationState.clientInstanceID,
+      holdsRole,
+    });
+
+  const followAskedTopics = (relay: Relay, branch: readonly unknown[]): void => {
+    const asked = openAsk(relay.sessionID, branch, false);
+    if (asked === undefined) return;
+    const topics = expandSubscriptionTopics(roleTopics.topicsFor(asked.role));
+    relay.delivery.resumeFollows(topics);
+    relay.delivery.adoptFollows(topics, asked.since);
+    for (const topic of topics) drainingFollows.add(topic);
+  };
+
+  const endAskedFollows = (): void => {
+    endRoleFollows([...drainingFollows].filter((topic) => askedFollowSince(topic) !== undefined));
   };
 
   const settleAskedRole = (host: string): void => {
     restoredRole = undefined;
+    endAskedFollows();
     if (!vars.shuttingDown && later.sessionOpen(host)) appendAskedRole(host, null);
+  };
+
+  const followRoleTopics = async (
+    handle: TaskHandle,
+    host: string,
+    since: number
+  ): Promise<void> => {
+    vars.relay?.delivery.adoptFollows(roleTopicFollows.subjects(), since);
+    await registerRoleTopics(handle, host);
   };
 
   const claimNotedRole = async (
@@ -8850,7 +8906,8 @@ function installReconcile(
   ): Promise<RoleClaimOutcome> => {
     handle.check();
     const manager = vars.activeSessionContext?.sessionManager;
-    appendAskedRole(host, role);
+    const since = Date.now();
+    appendAskedRole(host, { role, since });
     try {
       if (manager !== undefined) {
         await confirmSessionSave(manager).catch((error: unknown) => {
@@ -8860,7 +8917,9 @@ function installReconcile(
           );
         });
       }
-      return await handle.claimRole(role);
+      const claimed = await handle.claimRole(role);
+      await followRoleTopics(handle, host, since);
+      return claimed;
     } finally {
       settleAskedRole(host);
     }
@@ -8898,8 +8957,8 @@ function installReconcile(
         return false;
       }
     }
+    await followRoleTopics(handle, host, asked.since);
     settleAskedRole(host);
-    await registerRoleTopics(handle, host);
     return true;
   };
 
@@ -8917,18 +8976,22 @@ function installReconcile(
   ): Promise<SettledRole> => {
     handle.actFor(host);
     const held = registrationState.heldRole();
-    const asked = askedRole(context.sessionManager.getBranch?.() ?? [], {
-      lineage: continuedBy(host),
-      clientInstanceID: registrationState.clientInstanceID,
-      holdsRole: held !== undefined && held !== restoredRole,
-    });
+    const asked = openAsk(
+      host,
+      context.sessionManager.getBranch?.() ?? [],
+      held !== undefined && held !== restoredRole
+    );
     let recorded: SettledRole;
     try {
       recorded = await settleRecordedRole(context, host, cause, registered, handle);
     } finally {
       restoredRole = asked === undefined ? undefined : registrationState.heldRole();
     }
-    if (asked === undefined || !registered || !inbound || vars.shuttingDown) return recorded;
+    if (asked === undefined) {
+      endAskedFollows();
+      return recorded;
+    }
+    if (!registered || !inbound || vars.shuttingDown) return recorded;
     if (!(await claimAskedRole(handle, host, asked))) return recorded;
     return { decided: true, role: registrationState.heldRole() };
   };
@@ -10551,7 +10614,6 @@ function installEnvoyToolExecute(
     registrations,
     sendRegistration,
     registerSession,
-    registerRoleTopics,
     claimNotedRole,
     sharedInterestTurns,
     inTopicTurns,
@@ -10850,7 +10912,6 @@ function installEnvoyToolExecute(
                 );
               }
               const claimed = await claimNotedRole(handle, target, role);
-              await registerRoleTopics(handle, target);
               return {
                 released: moving ? held : undefined,
                 warnings: claimed.claimed ? claimed.warnings : [],

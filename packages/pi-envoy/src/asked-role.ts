@@ -7,7 +7,7 @@ export const ROLE_ASKED_ENTRY = "envoy-role-asked";
 
 const RoleAskedSchema = /* @__PURE__ */ lazySchema("RoleAskedSchema", () =>
   z.object({
-    role: z.string().nullable(),
+    asked: z.object({ role: z.string(), since: z.number() }).nullable(),
     session_id: z.string(),
     client_instance_id: z.string(),
   })
@@ -19,6 +19,7 @@ const readAsked = (data: object): RoleAsked | undefined => RoleAskedSchema.safeP
 
 export interface AskedRole {
   readonly role: string;
+  readonly since: number;
   readonly sessionID: string;
 }
 
@@ -30,10 +31,10 @@ export function askedRole(
     readonly holdsRole: boolean;
   }
 ): AskedRole | undefined {
-  const asked = lastCustomEntry(branch, ROLE_ASKED_ENTRY, readAsked);
-  if (asked === undefined || asked.role === null) return undefined;
-  const { role, session_id: sessionID, client_instance_id: writer } = asked;
+  const entry = lastCustomEntry(branch, ROLE_ASKED_ENTRY, readAsked);
+  if (entry === undefined || entry.asked === null) return undefined;
+  const { asked, session_id: sessionID, client_instance_id: writer } = entry;
   if (writer === reader.clientInstanceID || !reader.lineage.includes(sessionID)) return undefined;
   if (!mayActOnRoleRecord(writer, reader.clientInstanceID, reader.holdsRole)) return undefined;
-  return { role, sessionID };
+  return { ...asked, sessionID };
 }

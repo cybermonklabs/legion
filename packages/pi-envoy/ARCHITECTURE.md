@@ -47,10 +47,12 @@ claude-envoy is the same design for Claude Code.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
-- Before `envoy_role_set` asks the listener for a role, the plugin saves a note of it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
-  Any answer settles the note with an entry that names no role; a Stop does not, and neither does a move to another session, whose file is not the note's.
+- Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role and the time in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
+  Any answer settles the note with an entry that names no role, and a granted role does so only after its topics are registered; a Stop does not settle it, and neither does a move to another session, whose file is not the note's.
   After a kill, the next process of the session first restores the role that the file records, then claims the noted role softly, with the note's session as the previous one.
   It asks again at each pass until the listener answers, and tells the agent if another session holds the role.
+  Until then it follows the noted role's topics from the noted time, from before the first message can come and beside those of the restored role: a post that the killed process was owed would otherwise be confirmed without showing.
+  A refusal ends these topics as the end of a role does, and a grant makes them the role's with the noted time.
   A process that holds a role by any other way than that restore leaves a note it did not write alone, since the writer may still run.
   The role of a Legion worker or controller gets no note, since the Legion plugin claims it only after it has registered with the daemon, and does both again after a restart.
 
@@ -75,7 +77,7 @@ claude-envoy is the same design for Claude Code.
   A session without a file yet gets a yes at once, so the store of each session calls `ensureOnDisk()` first.
   A session file takes a line without a sync of the disk, so a loss of power can still take the line, as on Claude Code and Codex.
   The function also rejects for a moment, such as at a late check of the session's lease, so neither a rejection nor the plugin's own time limit is an answer: the frame stays open with `progress`, and the plugin asks again for the same line and writes no second one.
-  Oh My Pi waits for the plugin's event handlers, so no handler waits for a save.
+  Oh My Pi waits for the plugin's event handlers, so no handler waits for a save without a limit.
 
 - Before Oh My Pi gets a card, the plugin saves a note that it hands the card over (`hand-over`); for a person's message the saved accept is that note.
   A start that finds the note and no line cannot tell whether the agent acted on the message, so the message shows again with the line that it may be a repeat (`MAY_BE_A_REPEAT`), also where it had only waited in Oh My Pi's queue or for its picture.
@@ -157,6 +159,11 @@ claude-envoy is the same design for Claude Code.
 - A role's topics stay registered after the role ends, with the end saved: a post stored before the end still shows, and a later one is confirmed without showing.
   The plugin takes none of them out of the listener's row, since it cannot know that nothing is owed any more (`packages/envoy-client/ARCHITECTURE.md`).
   The end is saved after the claim that causes it, so a process can die between the two: a start therefore ends, at the time of the last claim, each role topic that the saved position still follows and that no role holds, or the first registration would drop the topic with the posts it was owed.
+  A topic that is followed since later than that claim belongs to a claim that was not saved, so it ends at the start.
+
+- A registration names a role's topic for the first time only once the topic's start time is saved, whether the agent, the launch or the Legion plugin asked for the role.
+  After a kill between the two, the listener would send posts of a topic that no saved position names, and the next start would take the topic as new and confirm them without showing.
+  The wait ends at `FOLLOW_SAVE_WAIT_MS`, since every registration of the session waits behind it and a silent store must not leave the session unregistered.
 
 - The records are entries of the session's own Oh My Pi journal (`src/host-records.ts`), whose behaviour sets how they are read and saved.
   A copied journal, such as a fork's, also holds the records of the session it was copied from, and the projection passes over those.
