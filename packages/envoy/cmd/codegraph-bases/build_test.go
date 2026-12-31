@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -190,6 +191,106 @@ func TestRenderFetchProbePinsWorkerWithNativeSpotPlacement(t *testing.T) {
 				t.Fatalf("wrong placement for %s: %#v", workerFlag, pod)
 			}
 		})
+	}
+}
+
+// The usage line of `build` must name each kind that `build render` accepts.
+// The expected set comes from render's answer for each candidate name that this
+// test owns, not from the kind constants or the usage line's own text.
+func TestBuildUsageNamesEveryKindRenderAccepts(t *testing.T) {
+	t.Parallel()
+	var help bytes.Buffer
+	if err := run(t.Context(), []string{"build", "--help"}, &help, io.Discard); err != nil {
+		t.Fatalf("build --help: %v", err)
+	}
+	usage := strings.TrimSpace(help.String())
+	_, afterOpen, opened := strings.Cut(usage, "{")
+	choices, _, closed := strings.Cut(afterOpen, "}")
+	if !opened || !closed || choices == "" {
+		t.Fatalf("usage line has no {...} set of choices: %q", usage)
+	}
+	listed := strings.Split(choices, "|")
+
+	const runID = "00000000-0000-4000-8000-000000000031"
+	const buckets = `"buckets":{"west":"west-test","central":"central-test"},` +
+		`"testBuckets":{"west":"west-test","central":"central-test"},` +
+		`"productionBuckets":{"west":"west-prod","central":"central-prod"}`
+	repository := func(fields string) string {
+		return `{"repo":"github.com/example/input","repositoryId":1234,"attempt":1,"test":true,` +
+			`"engine":{"hash":"` + strings.Repeat("1", 64) + `","release":"v1.6.7","settings":{}},` +
+			`"sources":{"revision":1,"sources":[{"repo":"github.com/example/input","repositoryId":1234,"defaultBranch":"main"}]},` +
+			buckets + fields + `}`
+	}
+	build := repository(`,"defaultBranch":"main","commit":"` + strings.Repeat("2", 40) + `","run":"` + runID +
+		`","runSequence":1,"archiveSHA256":"` + strings.Repeat("3", 64) + `"`)
+	const bogus = "rebuild"
+	candidates := []struct {
+		name, request string
+		extra         []string
+	}{
+		{name: "update", request: build},
+		{name: "full", request: build},
+		{name: "initialize-index", request: repository(`,"defaultBranch":"main","run":"` + runID + `"`)},
+		{name: "list", request: `{"run":"` + runID + `","attempt":1,"test":true,"sources":{"revision":1,"sources":[]},` + buckets + `}`},
+		{name: "withdraw", request: repository(`,"withdrawGeneration":"00000000-0000-4000-8000-000000000032"`)},
+		{name: "bucket-gc", request: repository("")},
+		{name: "retire", request: repository("")},
+		{
+			name:    "fetch-probe",
+			request: repository(`,"commit":"` + strings.Repeat("2", 40) + `","brokerURL":"https://broker.example.test"`),
+			extra:   []string{"--worker", "central-worker"},
+		},
+		// The bogus name gets an update's valid inputs, so only its name can make render refuse it.
+		{name: bogus, request: build},
+	}
+	accepted := make(map[string]bool, len(candidates))
+	for _, tc := range candidates {
+		args := append([]string{
+			"build", "render", "--kind", tc.name, "--request", tc.request, "--job-name", "example-usage",
+			"--namespace", "builds", "--image", "example.test/builder@sha256:" + strings.Repeat("0", 64),
+			"--disk-profile", writeDiskProfile(t, tc.name, "fixture-class"),
+			"--service-account", "example-builder", "--chain", "fixture",
+			"--spot-class", "fixture-class", "--on-demand-class", "fixture-class",
+		}, tc.extra...)
+		var manifest, stderr bytes.Buffer
+		err := run(t.Context(), args, &manifest, &stderr)
+		switch {
+		case err == nil:
+			var job struct {
+				Spec struct {
+					Template struct {
+						Spec struct {
+							Containers []struct{ Args []string }
+						}
+					}
+				}
+			}
+			if err := json.Unmarshal(manifest.Bytes(), &job); err != nil {
+				t.Fatalf("render --kind %s wrote no Job: %v", tc.name, err)
+			}
+			containers := job.Spec.Template.Spec.Containers
+			if len(containers) != 1 || len(containers[0].Args) < 2 || containers[0].Args[1] != tc.name {
+				t.Fatalf("render --kind %s wrote a Job that does not run that kind: %s", tc.name, &manifest)
+			}
+			accepted[tc.name] = true
+		case strings.Contains(err.Error(), "unknown builder kind"):
+			if manifest.Len() != 0 {
+				t.Fatalf("render refused kind %s but wrote %d bytes", tc.name, manifest.Len())
+			}
+		default:
+			t.Fatalf("render --kind %s refused the test's inputs for another reason: %v (%s)", tc.name, err, &stderr)
+		}
+	}
+	if len(accepted) == 0 {
+		t.Fatal("render accepted no candidate, so the check saw no kind")
+	}
+	if accepted[bogus] {
+		t.Errorf("render accepted the bogus kind %q", bogus)
+	}
+	for _, tc := range candidates {
+		if accepted[tc.name] && !slices.Contains(listed, tc.name) {
+			t.Errorf("render accepts kind %q, but the usage line %q does not name it", tc.name, usage)
+		}
 	}
 }
 
