@@ -1978,7 +1978,7 @@ describe("executeDispatchTool", () => {
           return response(RUNBOOK);
         case "POST /api/v1/issues/DSP-42/comments":
           return response({ id: "comment-2", issue_key: "DSP-42", ask_id: null }, 201);
-        case "POST /api/v1/artifacts/doc-1/comments":
+        case "POST /api/v2/artifacts/doc-1/comments":
           return response({ id: "comment-2", issue_key: null, ask_id: null }, 201);
       }
       if (path.startsWith("/api/v2/projects/CORE/artifacts")) {
@@ -1987,7 +1987,7 @@ describe("executeDispatchTool", () => {
       throw new Error(`unexpected request: ${method} ${path}`);
     });
   const ON_ISSUE = { path: "/api/v1/issues/DSP-42/comments", id: NAMED_COMMENT };
-  const ON_DOCUMENT = { path: "/api/v1/artifacts/doc-1/comments", id: DOCUMENT_COMMENT };
+  const ON_DOCUMENT = { path: "/api/v2/artifacts/doc-1/comments", id: DOCUMENT_COMMENT };
 
   test.each([
     ["a unique start", { issue: "DSP-42", reply_to: "6f1d2c3b-4a" }, ON_ISSUE, undefined],
@@ -2245,8 +2245,8 @@ describe("executeDispatchTool", () => {
           ]);
         case "POST /api/v1/issues/ALP-8/comments":
           return response({ ...posted, issue_key: "ALP-8" }, 201);
-        case "POST /api/v1/artifacts/doc-1/comments":
-        case "POST /api/v1/artifacts/doc-2/comments":
+        case "POST /api/v2/artifacts/doc-1/comments":
+        case "POST /api/v2/artifacts/doc-2/comments":
           return response(posted, 201);
       }
       if (path.startsWith("/api/v2/projects/CORE/artifacts")) {
@@ -2320,21 +2320,21 @@ describe("executeDispatchTool", () => {
       "a document named another way",
       { project: "CORE", artifact: "runbook.md" },
       "dispatch://CORE/artifact/runbook/comment/c0000000",
-      "/api/v1/artifacts/doc-1/comments",
+      "/api/v2/artifacts/doc-1/comments",
       "c0000000-0000-4000-8000-000000000003",
     ],
     [
       "the document that --artifact alone names",
       { artifact: "runbook" },
       "dispatch://CORE/artifact/runbook/comment/c0000000",
-      "/api/v1/artifacts/doc-1/comments",
+      "/api/v2/artifacts/doc-1/comments",
       "c0000000-0000-4000-8000-000000000003",
     ],
     [
       "the document that --artifact alone names another way",
       { artifact: "runbook.md" },
       "dispatch://CORE/artifact/runbook/comment/c0000000",
-      "/api/v1/artifacts/doc-1/comments",
+      "/api/v2/artifacts/doc-1/comments",
       "c0000000-0000-4000-8000-000000000003",
     ],
     [

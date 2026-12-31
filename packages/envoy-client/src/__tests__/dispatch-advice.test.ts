@@ -259,7 +259,7 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/artifacts/artifact-42/asks" && method === "POST") {
+    if (target.pathname === "/api/v2/artifacts/artifact-42/asks" && method === "POST") {
       return response(
         withAdvice(
           {
