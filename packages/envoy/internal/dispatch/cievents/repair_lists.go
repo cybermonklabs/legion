@@ -151,8 +151,13 @@ func (k knownRuns) isOfFirstAttempt(job int64) bool {
 	return k.first[k.ofJob[job]].has(k.jobSince[job])
 }
 
-func (k knownRuns) mayComeFromTheHead(job int64) bool {
-	return k.ofJob[job] == 0 || k.isOfFirstAttempt(job)
+func mayComeFromTheHead(named, firstUnread bool, first firstAttempt, since time.Time) bool {
+	return !named || firstUnread || first.has(since)
+}
+
+func (k knownRuns) mayComeFromTheHead(job int64, firstUnread bool) bool {
+	run := k.ofJob[job]
+	return mayComeFromTheHead(run != 0, firstUnread, k.first[run], k.jobSince[job])
 }
 
 func (r *installationReads) noteAttempt(run int64, attempt int) {
@@ -406,9 +411,9 @@ func (sc *accountScan) unreadRun(known *knownHead, is func(run lanerepair.Object
 }
 
 func (sc *accountScan) mayComeFromTheHead(known *knownHead, job int64) bool {
-	return sc.reads.runs.mayComeFromTheHead(job) || sc.unreadRun(known, func(run lanerepair.Object) bool {
+	return sc.reads.runs.mayComeFromTheHead(job, sc.unreadRun(known, func(run lanerepair.Object) bool {
 		return run.ID == sc.reads.runs.ofJob[job] && run.Attempt == 1
-	}) != nil
+	}) != nil)
 }
 
 func (sc *accountScan) beside(d receiptDebt, interior bool) *readJob {
@@ -460,7 +465,7 @@ func (s *RepairStep) readList(ctx context.Context, sc *accountScan, list objectL
 	for _, j := range jobs {
 		o := j.debt.object
 		sc.reads.alone[receiptObjectKey(o)] = failed || list.request != listChecks || o.Kind != contracts.GithubWorkflowJob ||
-			sc.reads.runs.mayComeFromTheHead(o.ID)
+			sc.reads.runs.mayComeFromTheHead(o.ID, false)
 	}
 	if slices.Contains(jobs, lead) {
 		s.setAloneNext(lead.debt.object, true)

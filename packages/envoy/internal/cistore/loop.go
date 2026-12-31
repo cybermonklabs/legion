@@ -284,6 +284,8 @@ type summarizer struct {
 	verifying  map[string]verifyWait
 	reads      map[string]readAsk
 	owedReads  []owedRead
+
+	forgottenReads []forgottenRead
 }
 
 type heldMark struct {
@@ -359,6 +361,7 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 	}
 
 	z.logOwed(logger)
+	z.dropForgottenReads(ctx)
 	z.askOwedReads(ctx, logger, now)
 	z.mu.Lock()
 	defer z.mu.Unlock()
@@ -379,7 +382,7 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 	st, cached := z.store.cached(key)
 	if !cached {
 		delete(z.heldLogged, key)
-		delete(z.reads, key)
+		z.forgetReadLocked(key)
 		return cachedRecord{}, false
 	}
 	reason, at := schedule(st, now, z.debounce)
@@ -387,7 +390,7 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 	switch reason.verdict() {
 	case verdictIdle:
 		delete(z.heldLogged, key)
-		delete(z.reads, key)
+		z.forgetReadLocked(key)
 	case verdictWait:
 		z.queue.set(key, at)
 		if reason == reasonNotReady && st.rerun {

@@ -1,6 +1,7 @@
 package cievents
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,23 +49,31 @@ type needsRig struct {
 	metrics *metrics.Registry
 	applied uint64
 
-	mu      sync.Mutex
-	now     time.Time
-	answers map[string][]needAnswer
-	asked   []string
-	used    int
-	during  func(key string)
+	mu          sync.Mutex
+	now         time.Time
+	answers     map[string][]needAnswer
+	asked       []string
+	used        int
+	graphQLUsed int
+	limitsFail  bool
+	during      func(key string)
+	suitesOf    func(query []byte) (status int, answer []byte)
+	keepLooks   bool
 }
+
+const ownApp = 4242
+
+const secondInstallationsRepo = "second-org/second-repo"
 
 func newNeedsRig(t *testing.T) *needsRig {
 	t.Helper()
-	rig := &needsRig{world: newWorld(t), logs: &logtest.Buffer{}, metrics: metrics.New(), answers: map[string][]needAnswer{}, used: 1}
+	rig := &needsRig{world: newWorld(t), logs: &logtest.Buffer{}, metrics: metrics.New(), answers: map[string][]needAnswer{}, used: 1, graphQLUsed: 1}
 	client, js, epoch := needsLane(t)
 	rig.js, rig.epoch = js, epoch
 	rig.position(0, time.Now(), time.Now())
 	rig.github = githubtest.NewCounter(t, githubtest.Spec{Handle: rig.serve})
 	_, key := githubtest.Key(t)
-	app, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, rig.github.URL(),
+	app, err := githubapp.New(&auth.AppConfig{ID: ownApp, ClientID: "Iv1.cievents", PEM: key}, rig.github.URL(),
 		githubapp.WithHTTPClient(rig.github.HTTPClient(githubrate.CallerOf)), githubapp.WithRateCounter(githubrate.NewCounter()),
 		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
@@ -91,23 +100,51 @@ func (rig *needsRig) set(key string, answers ...needAnswer) {
 func (rig *needsRig) serve(w http.ResponseWriter, r *http.Request) {
 	key := r.Method + " " + r.URL.Path
 	switch {
+	case strings.HasSuffix(key, "/installation") && strings.Contains(key, "/repos/"+uninstalledRepo+"/"):
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+		return
 	case strings.HasSuffix(key, "/installation"):
-		fmt.Fprint(w, `{"id":1,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`)
+		id := 1
+		if strings.Contains(key, "/repos/"+secondInstallationsRepo+"/") {
+			id = 2
+		}
+		fmt.Fprintf(w, `{"id":%d,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`, id)
 		return
 	case strings.HasSuffix(key, "/access_tokens"):
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 			time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		return
+	case key == "GET /app/installations":
+		fmt.Fprint(w, `[]`)
+		return
 	case key == "GET /rate_limit":
+		rig.mu.Lock()
+		used, fail := rig.graphQLUsed, rig.limitsFail
+		rig.mu.Unlock()
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		reset := time.Now().Add(time.Hour).Unix()
-		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":%d,"remaining":%d,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`,
-			needsRigLimit, rig.used, needsRigLimit-rig.used, reset, reset)
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":%d,"remaining":%d,"reset":%d},"graphql":{"limit":12500,"used":%d,"remaining":%d,"reset":%d}}}`,
+			needsRigLimit, rig.used, needsRigLimit-rig.used, reset, used, 12500-used, reset)
 		return
 	case r.URL.Path == "/graphql":
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			rig.t.Errorf("read a GraphQL query: %v", err)
+		}
+		if bytes.Contains(body, []byte("checkSuites")) {
+			if rig.suitesOf == nil {
+				rig.t.Errorf("a pass asks about the suites of commits: %s", body)
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			status, answer := rig.suitesOf(body)
+			w.WriteHeader(status)
+			_, _ = w.Write(answer)
+			return
 		}
 		asked := askedStatuses(rig.t, body)
 		if asked[0].path[0] != "repository" {
@@ -168,6 +205,9 @@ func (rig *needsRig) passAt(at time.Time, lasts time.Duration) (read []string) {
 	rig.now = at
 	before := len(rig.asked)
 	rig.mu.Unlock()
+	if !rig.keepLooks {
+		rig.exec(`delete from ci_repair_looks`)
+	}
 	rig.step.Run(rig.t.Context(), time.Now().Add(lasts))
 	return rig.reads()[before:]
 }
@@ -235,9 +275,7 @@ func (w *world) rerunSuite(suite int64, sha string, latest int, first, second []
 // status marker by its name at the full commit. Each request counts under ci_repair. The pass reads
 // nothing of a resolved run, of a re-run suite whose newest attempt is whole, of a running suite, or
 // of a head with no evidence, and lists no commit's checks or statuses. The answers reach the
-// record, and the next pass reads nothing more. No head has been quiet for ten minutes at the pass, so
-// the quiet head's fallback reads for none of the five starts. Mutants: one of the five starts is off;
-// the head's check runs are listed; every held run is read; a suite's runs count over every attempt.
+// record, and the next pass reads nothing more. Mutants: one of the five starts is off; the head's check runs are listed; every held run is read; a suite's runs count over every attempt.
 func TestThePassReadsEachNeedOnceAndCountsItUnderCIRepair(t *testing.T) {
 	t.Parallel()
 	rig := newNeedsRig(t)
@@ -463,7 +501,7 @@ func TestAListingThatIsNotPublishedCountsAsFailedOnce(t *testing.T) {
 	}
 }
 
-// Two objects at quiet heads give up. The gauge counts both from the pass that finds them, and each
+// Two objects that stay open after their suites completed give up. The gauge counts both from the pass that finds them, and each
 // has one log line in the process's passes.
 func TestAPassReportsEachGiveUpOnce(t *testing.T) {
 	t.Parallel()
@@ -471,7 +509,9 @@ func TestAPassReportsEachGiveUpOnce(t *testing.T) {
 	for n := range 2 {
 		sha := headSHA(351 + n)
 		rig.openHead(testRepo, 351+n, sha)
-		rig.openRun(int64(1+n), int64(151+n), sha, otherApp, mins(0))
+		rig.openRun(int64(1+n), int64(151+n), sha, otherApp, mins(-1))
+		rig.suite(suiteSeed{id: int64(151 + n), app: otherApp, sha: sha, status: "completed", conclusion: "success", latest: 1, updatedAt: mins(0),
+			firstStored: mins(0), firstDelivery: new(mins(0)), lastDeliv: new(mins(0))})
 		rig.readRun(int64(1+n), mins(1430), 200)
 	}
 	for _, minute := range []int{1435, 1441, 1446} {
@@ -555,12 +595,14 @@ func (rig *needsRig) holds(when, query string, want int) {
 	}
 }
 
-func (rig *needsRig) quietRunGivenUp(n int) {
+func (rig *needsRig) quietRunGivenUp(n int, readAt time.Time) {
 	rig.t.Helper()
 	sha := headSHA(n)
 	rig.openHead(testRepo, n, sha)
-	rig.openRun(int64(n), int64(n), sha, otherApp, mins(0))
-	rig.readRun(int64(n), mins(1430), 200)
+	rig.openRun(int64(n), int64(n), sha, otherApp, mins(-1))
+	rig.suite(suiteSeed{id: int64(n), app: otherApp, sha: sha, status: "completed", conclusion: "success", latest: 1, updatedAt: mins(0),
+		firstStored: mins(0), firstDelivery: new(mins(0)), lastDeliv: new(mins(0))})
+	rig.readRun(int64(n), readAt, 200)
 }
 
 func (rig *needsRig) wantGaveUp(when string, objects, lines int) {
@@ -597,26 +639,20 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 	)
 	lost, unsettled, held := runRead(2), runRead(1001), statusRead(headSHA(761), "ci/old")
 	for _, row := range []struct {
-		name, lock             string
-		slow                   []string
-		fromPublish, toPublish bool
-		reads, left            []string
-		gaveUp, gaveUpLog      int
-		marked                 int
+		name, lock        string
+		slow              []string
+		reads, left       []string
+		gaveUp, gaveUpLog int
 	}{
-		{name: "the list of what is due", slow: []string{readOfDue}, lock: viewLock, toPublish: true,
-			reads: []string{lost}, left: []string{unsettled, held}, gaveUp: 2, gaveUpLog: 1},
-		{name: "the note of a gap's reads", slow: []string{readOfGapReads}, lock: gapsLock, toPublish: true,
-			reads: []string{lost, unsettled}, left: []string{held}, gaveUp: 2, gaveUpLog: 1},
-		{name: "the objects that gave up", slow: []string{readOfGaveUp}, lock: viewLock, fromPublish: true,
-			reads: []string{lost, unsettled, held}, gaveUp: 1, marked: 1},
-		{name: "both reads of the view", slow: []string{readOfDue, readOfGaveUp}, lock: viewLock,
+		{name: "each read of the view", slow: []string{readOfAllCommits, readOfComparison, readOfGapReads}, lock: viewLock,
 			reads: []string{lost}, left: []string{unsettled, held}, gaveUp: 1},
+		{name: "the note of a gap's reads", slow: []string{readOfGapReads}, lock: gapsLock,
+			reads: []string{lost, unsettled}, left: []string{held}, gaveUp: 2, gaveUpLog: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStreamRig(t, 0, 0)
-			rig.quietRunGivenUp(3001)
+			rig.quietRunGivenUp(3001, mins(1430))
 			rig.loseCopies(2)
 			rig.receipt(1, headSHA(7600), contracts.GithubCheckRun, 1, "", 0)
 			rig.set(runRead(1), rig.answer(1, headSHA(7600)))
@@ -634,30 +670,22 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 			rig.deliver(rig.openedHead, "ci/old", testStart, rig.at(-120))
 			rig.gap(rig.epoch, rig.at(-30), true)
 			rig.set(held, githubFailure("ci/old"))
-			rig.quietRunGivenUp(3002)
+			rig.quietRunGivenUp(3002, rig.at(-10))
 
 			failures, closed := rig.logs.Lines(`"level":"ERROR"`), rig.closedConnections()
 			rig.step.needsReads.limits = map[string]time.Duration{}
 			for _, read := range row.slow {
 				rig.step.needsReads.limits[read] = limit
 			}
-			var release func()
-			if !row.fromPublish {
-				release = rig.hold(row.lock)
-			}
+			release := rig.hold(row.lock)
+			published := false
 			unlock := sync.OnceFunc(func() {
 				rig.holds("while the lock stands", waitsForALock, 0)
 				release()
 			})
-			atPublish := func() {}
-			if row.fromPublish {
-				atPublish = sync.OnceFunc(func() { release = rig.hold(row.lock) })
-			} else if row.toPublish {
-				atPublish = unlock
-			}
-			rig.step.publishRefused = func() error { atPublish(); return nil }
+			rig.step.publishRefused = func() error { published = true; unlock(); return nil }
 			got := rig.passAt(rig.at(5), pass)
-			if release == nil {
+			if !published {
 				t.Fatalf("the pass published no stored answer\n%s", rig.logs)
 			}
 			unlock()
@@ -683,7 +711,7 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 				}
 			}
 			rig.wantGaveUp("after the slow read", row.gaveUp, row.gaveUpLog)
-			rig.holds("after the slow read", marked, row.marked)
+			rig.holds("after the slow read", marked, 0)
 
 			rig.applyWithReceipts()
 			left := rig.passAt(rig.at(10), time.Minute)
@@ -693,7 +721,7 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 			}
 			rig.wantGaveUp("after the next pass", 2, 1)
 			rig.holds("after the next pass", marked, 1)
-			for _, read := range []string{readOfDue, readOfGapReads, readOfGaveUp} {
+			for _, read := range []string{readOfAllCommits, readOfComparison, readOfGroup, readOfWaits, readOfGapReads, readOfReruns} {
 				rig.wantTimeouts(read, slices.Contains(row.slow, read))
 			}
 		})
@@ -720,11 +748,11 @@ func TestAPassThatEndsInAReadOfTheNeedsCountsNoLimit(t *testing.T) {
 	release := rig.hold(`alter view ci_repair_needs set (security_invoker = on)`)
 	rig.passAt(time.Now(), time.Second)
 	release()
-	if lines := rig.logs.Lines("dispatch ci repair: list the owed objects"); !strings.Contains(lines, "read the needs") {
-		t.Errorf("the pass did not end in the list of what is due:\n%s", rig.logs)
+	if rig.logs.Lines("dispatch ci repair: read the needs that no commit's change shows") == "" {
+		t.Errorf("the pass did not end in the read for all commits:\n%s", rig.logs)
 	}
 	if lines := rig.logs.Lines("ran out of time"); lines != "" {
 		t.Errorf("the pass logged a limit: %s", lines)
 	}
-	rig.wantTimeouts(readOfDue, false)
+	rig.wantTimeouts(readOfAllCommits, false)
 }

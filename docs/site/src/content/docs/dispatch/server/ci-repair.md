@@ -244,6 +244,14 @@ The pass leaves the receipts of a full limit out, and does not count them agains
 The range's cursor stays before the first of them, so once the limit has room they are read first, and none waits for the range to start again.
 A range that holds only such receipts is not finished, however old it is.
 
+### Known limits
+
+- The repair is made for up to 3,900 repositories in one installation.
+  Above that, the lookups of uncovered repositories can take more than 40 places of a pass, and from about 9,700 repositories on the App's own list takes the whole hundred in every pass.
+- An account whose installation is not known yet sends nothing in a pass in which another installation has already sent its hundred.
+- After the App was installed again, the new installation can get one request more than a hundred in a pass.
+- After a start, two owner names of one installation can send their first requests less than 100 ms apart.
+
 ### Lost commit statuses
 
 A pass asks GitHub for the lost commit statuses of an installation 20 to a GraphQL query, over all of its repositories.
@@ -298,7 +306,7 @@ Each object keeps its own receipt, claim and answer, and the answer is the one o
   The next list still goes out.
 
 The loop mints a repository's token, when it must, before its first read there.
-A read of one object may send up to 11 requests, more than the GitHub client's redirect limit lets one read send, and each of them takes its own place of the hundred.
+A read of one object may send up to 10 requests, where Go's HTTP client stops following redirects, and each of them takes its own place of the hundred.
 Each request of the read, a redirect's follow-up included, waits its turn and passes its own checks, so the pass's deadline, the check against the ceiling just before it goes out, or a recorded rate-limit hold can refuse a follow-up.
 A query for several statuses takes one of the pass's requests, and so does a page of a list.
 A redirect's follow-up that is refused leaves the read's object unrequested, so the read counts as not sent.

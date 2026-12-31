@@ -137,7 +137,9 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case inst == nil:
 		githubtest.Unexpected(g.t, w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
-		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":1,"remaining":%d}}}`, inst.limit, inst.limit-1)
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":%[1]d,"used":1,"remaining":%[2]d},"graphql":{"limit":%[1]d,"used":1,"remaining":%[2]d}}}`, inst.limit, inst.limit-1)
+	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+		g.writeSuiteStates(w, r)
 	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "commits":
 		head := g.heads[parts[4]]
 		if head == nil {
@@ -162,6 +164,36 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
+}
+
+var askedCommit = regexp.MustCompile(`(h\d+):object\(oid:\$(\w+)\)\{\.\.\. on Commit\{checkSuites\(`)
+
+func (g *backfillGitHub) writeSuiteStates(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Query     string            `json:"query"`
+		Variables map[string]string `json:"variables"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		g.t.Errorf("decode a GraphQL query: %v", err)
+	}
+	asked := askedCommit.FindAllStringSubmatch(request.Query, -1)
+	if len(asked) == 0 {
+		githubtest.Unexpected(g.t, w, r)
+		return
+	}
+	commits := map[string]any{}
+	for _, commit := range asked {
+		nodes := []any{}
+		if head := g.heads[request.Variables[commit[2]]]; head != nil {
+			for _, suite := range head.suites {
+				nodes = append(nodes, map[string]any{"databaseId": suite["id"], "status": strings.ToUpper(suite["status"].(string)),
+					"conclusion": strings.ToUpper(suite["conclusion"].(string)), "updatedAt": suite["updated_at"],
+					"app": map[string]any{"databaseId": suite["app"].(map[string]any)["id"]}})
+			}
+		}
+		commits[commit[1]] = map[string]any{"checkSuites": map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil}}}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"r0": commits, "rateLimit": map[string]any{"cost": 1}}})
 }
 
 func (g *backfillGitHub) rateHeaders(header http.Header, inst *fakeInstallation, request backfillRequest) {
