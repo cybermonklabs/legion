@@ -1,0 +1,31 @@
+import { lazy, useEffect, useSyncExternalStore } from "react";
+
+import { importWhenOnline } from "../../shell/DeploymentResilience";
+import { panelState, resumePanel, subscribePanel } from "./panel-store";
+import type { SidePanel } from "./SidePanel";
+
+let loading: Promise<{ default: typeof SidePanel }> | undefined;
+
+export function preloadSidePanel(): Promise<{ default: typeof SidePanel }> {
+  if (loading === undefined) {
+    loading = importWhenOnline(() => import("./SidePanel")).then((module) => ({
+      default: module.SidePanel,
+    }));
+    void loading.catch(() => undefined);
+  }
+  return loading;
+}
+
+export const LazySidePanel = lazy(preloadSidePanel);
+
+export function usePanelOpen(): boolean {
+  useEffect(() => resumePanel(), []);
+  return useSyncExternalStore(subscribePanel, () => panelState().open);
+}
+
+export function usePanelCovers(): boolean {
+  return useSyncExternalStore(subscribePanel, () => {
+    const state = panelState();
+    return state.open && state.width === "wide";
+  });
+}

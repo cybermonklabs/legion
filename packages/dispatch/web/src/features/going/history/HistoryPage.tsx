@@ -1,7 +1,7 @@
 import type { GoingConversation, GoingConversationRead } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { ApiError } from "../../../api/client";
@@ -32,7 +32,8 @@ import {
 } from "../../../theme/shell-classes";
 import { useDocumentTitle } from "../../shell/useDocumentTitle";
 import { keepAtSide } from "../panel/panel-store";
-import { RunView, TurnView } from "../plan-card/PlanCard";
+import { preloadSidePanel } from "../panel/side-panel-loader";
+import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { restingModel } from "../plan-card/usePlanBar";
 import { useRun } from "../plan-card/useRun";
 import {
@@ -162,12 +163,13 @@ function HistoryTurn({
 }): ReactNode {
   const live = useRun(id, login);
   const viewRef = useRef<HTMLDivElement>(null);
-  if (live.gone || live.run === undefined) return null;
+  const runView = useRunView();
+  if (live.gone || live.run === undefined || runView === undefined) return null;
   const model = restingModel(live, login, () => undefined, []);
   return newest ? (
-    <RunView model={model} viewRef={viewRef} />
+    <runView.RunView model={model} viewRef={viewRef} />
   ) : (
-    <TurnView model={model} turn={id} />
+    <runView.TurnView model={model} turn={id} />
   );
 }
 
@@ -205,6 +207,10 @@ function ConversationView({ id }: { readonly id: string }): ReactNode {
   const conversation = read.data;
   const turns = conversation?.turns ?? [];
   const gone = read.isError && read.error instanceof ApiError && read.error.status === 404;
+  useEffect(() => {
+    void loadRunView().catch(() => undefined);
+    void preloadSidePanel().catch(() => undefined);
+  }, []);
   return (
     <section aria-label="Conversation with the command bar" data-testid="command-bar-conversation">
       <header className={`mb-5 border-b pb-4 ${borderDefault}`}>

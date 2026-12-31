@@ -360,6 +360,7 @@ type answerRun struct {
 	named           []string
 	asked           []int64
 	aboutLinks      bool
+	onPage          string
 	input           string
 	prompt          int
 	paceFailed      atomic.Bool

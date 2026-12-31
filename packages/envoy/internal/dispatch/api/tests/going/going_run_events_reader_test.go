@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -134,12 +137,20 @@ func TestAnOpenStreamEndsWhenItsReadersCredentialEnds(t *testing.T) {
 	}
 }
 
+// A replay's statements do not grow with its events. Its sign-in identity holds the process's identity cache, as a
+// deployed server's does, on a clock that does not move: the stream asks for its caller before each frame
+// (TestAnEventStreamEndsOnceItsCallersSignInDoes), and the cache answers each of those questions with no statement.
 func TestAReplayJudgesABatchOfEventsInTheSameStatementsHoweverManyItHolds(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.RequestStatements{}
 	db := storetest.Open(t)
 	db.Pool = storetest.Traced(t, db.Pool, statements, nil)
-	w := testserver.NewCookieCommandWitness(t, db, false)
+	entries := identity.NewCache(clocktest.New(time.Now()))
+	w := testserver.NewCookieCommandWitness(t, db, false, func(options *testserver.TestServerOptions) {
+		person := options.Identity.(identity.CookieIdentity)
+		person.Cache = entries
+		options.Identity, options.IdentityCache = person, entries
+	})
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	sent := func() int {
 		statements.Mu.Lock()

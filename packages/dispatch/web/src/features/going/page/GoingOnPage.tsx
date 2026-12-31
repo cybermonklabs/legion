@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import { askOpenRun } from "../open-ask";
+import { panelRun, subscribePanel } from "../panel/panel-store";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { runEnded } from "../plan-card/run-api";
@@ -41,8 +42,12 @@ export function GoingOnPage({
   const kept = useSyncExternalStore(subscribeKeptRuns, keptRuns);
   const mine = login === undefined ? undefined : kept.find((run) => run.login === login);
   const id = mine?.id;
-  const live = useRun(barOpen ? undefined : id, login);
-  const read = useRunRead(barOpen ? id : undefined);
+  const atSide = useSyncExternalStore(subscribePanel, panelRun);
+  const hidden =
+    barOpen ||
+    (id !== undefined && atSide !== undefined && (atSide.id === id || atSide.earlier.includes(id)));
+  const live = useRun(hidden ? undefined : id, login);
+  const read = useRunRead(hidden ? id : undefined);
   const run = live.run ?? read.run;
   const plan = run?.plan ?? undefined;
   useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
@@ -65,7 +70,7 @@ export function GoingOnPage({
     });
   }, [drawn, inReview, named, pathname]);
   const drewThis = named !== undefined && drewHere?.named === named && drewHere.path === pathname;
-  if (barOpen || id === undefined || run === undefined) return null;
+  if (hidden || id === undefined || run === undefined) return null;
   if (plan !== undefined && drewThis && BAR_PHASES[live.phase] === true) {
     return (
       <PagePlanBar
