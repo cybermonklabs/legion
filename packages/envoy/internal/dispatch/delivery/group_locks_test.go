@@ -19,7 +19,7 @@ import (
 
 const queueRepo = "octo-org/octo-repo"
 
-var landedGroup, frontGroup, behindGroup, formedAgainGroup = sha("1"), sha("9"), sha("2"), sha("5")
+var landedGroup, frontGroup, behindGroup, formedAgainGroup = sha("f"), sha("9"), sha("2"), sha("5")
 
 func queueOfGroups(t *testing.T, stored ...string) *itemProtectionRig {
 	t.Helper()
@@ -93,8 +93,11 @@ func settlesLandings(ctx context.Context, pool *store.Pool) error {
 
 // Two groups stand on a commit that Dispatch knows nothing of, until a push tells that it has landed. The settlement of
 // that landing opens them, those behind them and the CI rows of all. A push to a pull request behind, and a batch of the
-// CI rows, take the same groups. So does a push to a pull request in front of them all. A third session holds the group
-// that both writes need last, or the one that they meet at, until both wait.
+// CI rows, take the same groups. So do a push to a pull request in front of them all, and its delivery. A third session
+// holds the group that both writes need last, or the one that they meet at, until both wait.
+//
+// The commit of the first group sorts last. Two writers meet at that group, so a statement that locks the groups by name
+// would pass here if it sorted first.
 //
 // The settlement steps back from a row that stays held for 200 ms. That ends a cycle before PostgreSQL looks for one, so
 // here the settlement waits for longer.
@@ -114,6 +117,13 @@ func TestTwoWritesThatChangeTheSameMergeGroupsDoNotDeadlock(t *testing.T) {
 		}}
 	}
 	pushInFront, pushBehind := push("the push in front", 6, 502, formerH3, sha("e")), push("the push behind", 8, 501, formerH1, formerH2)
+	deliveryInFront := crossingWriter{"the delivery in front", func(ctx context.Context, pool *store.Pool) error {
+		issue := "GDGT-502"
+		return UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+			Repo: queueRepo, Number: 6, Title: "the work", URL: firstSourceURL(6), Author: "octocat",
+			IssueKey: &issue, MergedAt: &firstSourceMerged, Attribution: ownHead(queueRepo, AttributionInputs{}),
+		})
+	}}
 	one, two := []string{frontGroup, behindGroup}, []string{frontGroup, behindGroup, formedAgainGroup}
 	for _, row := range []struct {
 		name       string
@@ -127,6 +137,7 @@ func TestTwoWritesThatChangeTheSameMergeGroupsDoNotDeadlock(t *testing.T) {
 		{"a landing and a batch of the CI rows of two branches of the queue", two, true, formedAgainGroup, settles, batch(behindGroup, formedAgainGroup)},
 		{"a landing and a push to a pull request with a group in both branches", two, true, formedAgainGroup, settles, pushBehind},
 		{"a push in front of both branches and one to a pull request with a group in each", append([]string{landedGroup}, two...), false, formedAgainGroup, pushInFront, pushBehind},
+		{"a delivery in front of both groups and a batch of their CI rows", append([]string{landedGroup}, one...), false, behindGroup, deliveryInFront, batch(frontGroup, behindGroup)},
 	} {
 		for _, swapped := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, swapped %t", row.name, swapped), func(t *testing.T) {
