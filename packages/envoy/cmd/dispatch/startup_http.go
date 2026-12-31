@@ -8,10 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -164,7 +163,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: agreedOnBuild(buildCommit, api.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit)),
+		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit)),
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
@@ -430,13 +429,8 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 
 func (state *startupState) listen() (net.Listener, error) {
 	listener, err := listenDispatch(state.boot)
-	if err == nil && state.serveFailure {
-		received := make(chan os.Signal, 1)
-		signal.Notify(received, syscall.SIGUSR2)
-		go func() {
-			<-received
-			_ = listener.Close()
-		}()
+	if err == nil {
+		state.holds.failServeOnSignal(listener)
 	}
 	return listener, err
 }
