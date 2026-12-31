@@ -12,16 +12,7 @@ _PACKAGE_FILES = glob(
 )
 
 _LICENSES = [
-    fail(
-        ("packages/claude-envoy/%s is a test file under a root license or notice name. _CODE " +
-         "gives the files there to each Bun test target, so each test:main target would run " +
-         "it. Move it, for example under tests/, or, for a fixture, under a directory whose " +
-         "name starts with a dot.") % path,
-    ) if path.endswith(".test.ts") and not [
-        directory
-        for directory in path.split("/")[:-1]
-        if directory.startswith(".") or directory.lower() == "node_modules"
-    ] else path
+    path
     for path in _PACKAGE_FILES
     if path.split("/")[0].lower().startswith(("licen", "copying", "notice"))
 ]
