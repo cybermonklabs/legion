@@ -158,7 +158,6 @@ case "$command" in
       { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }
     case "$accessor" in
       true)
-        # load-card-corpus refuses a step that makes a trigger, so psql loads what gives the corpus's rows their facts.
         pg_url_run "$DATABASE_URL" psql -X -q -1 -v ON_ERROR_STOP=1 \
           -f "${root}/packages/envoy/internal/dispatch/store/storetest/facts/hand_written_rows.sql" >"${workdir}/facts.log" 2>&1 ||
           { cat "${workdir}/facts.log" >&2; unknown "the facts of the corpus's rows could not be prepared"; }
