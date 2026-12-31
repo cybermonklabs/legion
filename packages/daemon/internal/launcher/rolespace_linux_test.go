@@ -185,9 +185,24 @@ func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
 	defer agent.close()
 	file := filepath.Join(t.TempDir(), "left")
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	ended := make(chan error, 1)
 	go func() { ended <- r.m.Run(ctx, roleCommand{Generation: 1, Argv: leaves(file)}) }()
 	job := left(t, file)
+	r.m.mu.Lock()
+	agentSpace := r.m.child.space
+	agentHeld := agentSpace != nil && r.m.spaces[agentSpace] && agentSpace.user != nil
+	var commandSpace *roleSpace
+	for space := range r.m.spaces {
+		if space != agentSpace && space.user != nil {
+			commandSpace = space
+		}
+	}
+	held := len(r.m.spaces)
+	r.m.mu.Unlock()
+	if held != 2 || !agentHeld || commandSpace == nil {
+		t.Fatalf("before lowering the file limit: %d namespaces, agent held %t, command held %t, want both held", held, agentHeld, commandSpace != nil)
+	}
 	var files syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
 		t.Fatal(err)
@@ -195,11 +210,18 @@ func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}); err != nil {
 		t.Fatal(err)
 	}
+	r.m.mu.Lock()
+	_, lookErr := r.m.guard.within([]*roleSpace{commandSpace})
+	r.m.mu.Unlock()
 	cancel()
 	err = testwait.Receive(t, "the end of the command", ended)
 	alive, agentAlive := job.alive(), agent.alive()
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
 		t.Fatal(err)
+	}
+	var pathErr *os.PathError
+	if !errors.Is(lookErr, syscall.EMFILE) || !errors.As(lookErr, &pathErr) || pathErr.Path != "/proc" {
+		t.Fatalf("look for the command's processes returned %v, want EMFILE from /proc", lookErr)
 	}
 	if err == nil || alive != "yes" {
 		t.Fatalf("the command ended with %v and what it left is alive: %s, want an error and yes: the case needs both", err, alive)
