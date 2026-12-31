@@ -10,6 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+const AfterMergeCurrencyText = "When a complete read finds no default-branch landing, an after_merge result can have commit_stands at_basis " +
+	"at the newest recorded merge or a descendant on that merge's base or the default branch. " +
+	"A verified landing also keeps descendant placement on the recorded bases of its proven sources. " +
+	"An inconclusive delivery or discovery read can still place an exact stored merge on its recorded non-default base, including after deletion or a squash. " +
+	"That exact match supplies no descendant, comparison, or pass_stands evidence. A deleted base does not carry a new commit. "
+
 type recordedBase struct {
 	branch, commit string
 	exactOnly      bool
