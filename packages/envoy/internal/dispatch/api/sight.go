@@ -141,7 +141,7 @@ func browserRefusedLater(route core.ApiRoute, human bool) bool {
 
 func (s *server) sightPassesUnread(route core.ApiRoute, key string, caller model.Actor, human bool, viewer model.Viewer, resolved bool) bool {
 	return !resolved || access.SeesEveryRow(viewer) ||
-		route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && core.ReadsExclusionRoster(caller, s.Deps.ExclusionRosterReaders[key]) ||
+		route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && s.ReadsExclusionRoster(caller, key) ||
 		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
 		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
 		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
@@ -242,6 +242,9 @@ func sightClassRefusals(routes []core.ApiRoute) []string {
 		case route.AccessAccountsReach && !slices.Contains(accessAccountsReachRows, reachPath(route)):
 			refused = append(refused, name+": AccessAccountsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's membership answer (accessAccountsReachRows)")
+		case route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && reachPath(route) != core.ExclusionRosterPattern:
+			refused = append(refused, name+": callerExclusionRosterReader lets a caller reach a project it does not see, "+
+				"and this route is not a project's exclusion roster")
 		case route.PrivacyStoresReach && (route.Caller.Kind != core.CallerPrivacyStoreForAPI || !rowHeld(privacyStoresReachRows, route.Method, reachPath(route))):
 			refused = append(refused, name+": PrivacyStoresReach is permitted only on the read of a project's privacy state and the write of an acknowledgement "+
 				"(privacyStoresReachRows) whose caller kind is callerPrivacyStore")
