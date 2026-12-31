@@ -37,6 +37,12 @@ begin
     ) part on part.request_id = e.request_id and part.sequence = e.sequence
     where e.request_id is null or part.request_id is null or (e.name, e.data) is distinct from (part.name, part.data)
     union all
+    select 'part ' || coalesce(stated.sequence::text, 'without a number') || ' of short answer ' || r.id || ' stands more than once in the graph'
+    from public.going_requests r
+    cross join lateral (
+      select p.sequence from public.going_request_parts p where p.request_id = r.id::text group by p.sequence having count(*) > 1
+    ) stated
+    union all
     select 'queued run ' || r.id || ' ' || case when copies.author_login is null then 'has no node' else 'differs from the graph: ' || concat_ws(', ',
         case when r.author_login is distinct from copies.author_login then 'author_login' end,
         case when r.created_at is distinct from copies.created_at then 'created_at' end,
