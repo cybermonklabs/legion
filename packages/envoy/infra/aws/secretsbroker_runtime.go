@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-go-provider/infer"
@@ -20,17 +21,39 @@ import (
 )
 
 const (
-	brokerFilesVolume  = "broker-files"
-	brokerFilesDir     = "/run/broker-files"
-	brokerFilesGroup   = "10000"
-	brokerMetricsPort  = 13382
-	brokerProxyPort    = 13381
-	brokerDrainSeconds = 5
-	brokerStopSeconds  = 90
+	brokerFilesVolume        = "broker-files"
+	brokerFilesDir           = "/run/broker-files"
+	brokerFilesGroup         = "10000"
+	brokerProcessVolume      = "broker-process"
+	brokerProcessDir         = "/run/broker-process"
+	brokerProcessLockSetting = "BROKER_PROCESS_LOCK_DIR"
+	brokerMetricsPort        = 13382
+	brokerProxyPort          = 13381
+	brokerDrainSeconds       = 5
+	brokerStopSeconds        = 90
 )
 
 //go:embed secretsbroker_files.sh
 var brokerFilesScript string
+
+type SecretsBrokerSecretVersionArgs struct {
+	SecretArn pulumi.StringInput `pulumi:"secretArn"`
+	VersionId pulumi.StringInput `pulumi:"versionId"`
+}
+
+func (*SecretsBrokerSecretVersionArgs) Annotate(a infer.Annotator) {
+	a.SetToken("aws", "SecretsBrokerSecretVersion")
+}
+
+type SecretsBrokerPolicyActivationArgs struct {
+	CandidateProfiles SecretsBrokerSecretVersionArgs  `pulumi:"candidateProfiles"`
+	CandidateSettings *SecretsBrokerSecretVersionArgs `pulumi:"candidateSettings,optional"`
+	Request           *SecretsBrokerSecretVersionArgs `pulumi:"request,optional"`
+}
+
+func (*SecretsBrokerPolicyActivationArgs) Annotate(a infer.Annotator) {
+	a.SetToken("aws", "SecretsBrokerPolicyActivation")
+}
 
 // SecretsBrokerMachineRoleArgs gives one AWS IAM role the broker's named machine service.
 type SecretsBrokerMachineRoleArgs struct {
@@ -211,7 +234,27 @@ func (a *SecretsBrokerArgs) checkPlainRuntimeValues() error {
 		return err
 	}
 	for _, file := range a.runtimeFiles() {
+		if file.secret == nil {
+			return core.InputErrorf(file.input, "%s is required", file.input)
+		}
 		if err := checkPlainString(file.secret, checkBrokerSecretARN(file.input)); err != nil {
+			return err
+		}
+		if file.versionInput != "" {
+			if file.version == nil {
+				return core.InputErrorf(file.versionInput, "%s is required", file.versionInput)
+			}
+			if err := checkPlainString(file.version, checkBrokerSecretVersionID(file.versionInput)); err != nil {
+				return err
+			}
+		}
+	}
+	checkRollbackARN := checkBrokerSecretARN("rollbackPolicySecretArns")
+	for _, secret := range a.RollbackPolicySecretArns {
+		if secret == nil {
+			return core.InputErrorf("rollbackPolicySecretArns", "each rollback policy secret must have an ARN")
+		}
+		if err := checkPlainString(secret, checkRollbackARN); err != nil {
 			return err
 		}
 	}
@@ -284,6 +327,12 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 	if a.ProjectAccessAudience != "" && a.ProjectAccessAudience == a.EnvoyAudience {
 		return core.InputErrorf("envoyAudience", "envoyAudience must differ from projectAccessAudience")
 	}
+	if a.PolicyActivation != nil && a.ProfilesSecretVersionId == nil {
+		return core.InputErrorf("profilesSecretVersionId", "policyActivation requires profilesSecretVersionId")
+	}
+	if a.ProfilesSecretVersionId != nil && a.ProfilesSecretArn == nil {
+		return core.InputErrorf("profilesSecretArn", "profilesSecretVersionId requires profilesSecretArn")
+	}
 	if proxy := a.Airlock; proxy != nil {
 		if a.CertificateArn == nil || a.ProfilesSecretArn == nil {
 			return core.InputErrorf("airlock", "airlock requires the broker's load-balanced mode and profilesSecretArn")
@@ -331,6 +380,8 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 type brokerTaskFile struct {
 	input, setting, name string
 	secret               pulumi.StringInput
+	versionInput         string
+	version              pulumi.StringInput
 }
 
 const (
@@ -342,19 +393,43 @@ const (
 func (a *SecretsBrokerArgs) runtimeFiles() []brokerTaskFile {
 	var files []brokerTaskFile
 	if a.ProfilesSecretArn != nil {
-		files = append(files, brokerTaskFile{"profilesSecretArn", "BROKER_PROFILES_FILE", "profiles.json", a.ProfilesSecretArn})
+		file := brokerTaskFile{input: "profilesSecretArn", setting: "BROKER_PROFILES_FILE", name: "profiles.json", secret: a.ProfilesSecretArn}
+		if a.ProfilesSecretVersionId != nil {
+			file.versionInput, file.version = "profilesSecretVersionId", a.ProfilesSecretVersionId
+		}
+		files = append(files, file)
+	}
+	if activation := a.PolicyActivation; activation != nil {
+		for _, file := range []struct {
+			input, setting, name string
+			ref                  *SecretsBrokerSecretVersionArgs
+		}{
+			{"candidateProfiles", "BROKER_CANDIDATE_PROFILES_FILE", "candidate-profiles.json", &activation.CandidateProfiles},
+			{"candidateSettings", "BROKER_CANDIDATE_POLICY_SETTINGS_FILE", "candidate-policy-settings.json", activation.CandidateSettings},
+			{"request", "BROKER_POLICY_ACTIVATION_FILE", "policy-activation.json", activation.Request},
+		} {
+			if file.ref != nil {
+				field := "policyActivation." + file.input
+				files = append(files, brokerTaskFile{
+					input: field + ".secretArn", setting: file.setting, name: file.name, secret: file.ref.SecretArn,
+					versionInput: field + ".versionId", version: file.ref.VersionId,
+				})
+			}
+		}
 	}
 	if p := a.Airlock; p != nil {
-		files = append(files, brokerTaskFile{"airlock.caCertificateSecretArn", "BROKER_AIRLOCK_CA_CERT_FILE", "ca.pem", p.CaCertificateSecretArn},
-			brokerTaskFile{"airlock.caKeySecretArn", "BROKER_AIRLOCK_CA_KEY_FILE", "ca.key", p.CaKeySecretArn})
+		files = append(files,
+			brokerTaskFile{input: "airlock.caCertificateSecretArn", setting: "BROKER_AIRLOCK_CA_CERT_FILE", name: "ca.pem", secret: p.CaCertificateSecretArn},
+			brokerTaskFile{input: "airlock.caKeySecretArn", setting: "BROKER_AIRLOCK_CA_KEY_FILE", name: "ca.key", secret: p.CaKeySecretArn})
 		if p.ReleaseRootsSecretArn != nil {
-			files = append(files, brokerTaskFile{"airlock.releaseRootsSecretArn", "BROKER_PROXY_RELEASE_ROOTS_FILE", "release-roots.pem", p.ReleaseRootsSecretArn})
+			files = append(files, brokerTaskFile{input: "airlock.releaseRootsSecretArn", setting: "BROKER_PROXY_RELEASE_ROOTS_FILE", name: "release-roots.pem", secret: p.ReleaseRootsSecretArn})
 		}
 	}
 	if n := a.Nats; n != nil {
-		files = append(files, brokerTaskFile{"nats.seedSecretArn", "BROKER_NATS_SEED_FILE", brokerNATSSeedFilename, n.SeedSecretArn},
-			brokerTaskFile{"nats.issuerSeedSecretArn", "BROKER_NATS_ISSUER_SEED_FILE", brokerNATSIssuerSeedFilename, n.IssuerSeedSecretArn},
-			brokerTaskFile{"nats.xkeySeedSecretArn", "BROKER_NATS_XKEY_SEED_FILE", brokerNATSXkeySeedFilename, n.XkeySeedSecretArn})
+		files = append(files,
+			brokerTaskFile{input: "nats.seedSecretArn", setting: "BROKER_NATS_SEED_FILE", name: brokerNATSSeedFilename, secret: n.SeedSecretArn},
+			brokerTaskFile{input: "nats.issuerSeedSecretArn", setting: "BROKER_NATS_ISSUER_SEED_FILE", name: brokerNATSIssuerSeedFilename, secret: n.IssuerSeedSecretArn},
+			brokerTaskFile{input: "nats.xkeySeedSecretArn", setting: "BROKER_NATS_XKEY_SEED_FILE", name: brokerNATSXkeySeedFilename, secret: n.XkeySeedSecretArn})
 	}
 	return files
 }
@@ -367,6 +442,14 @@ func (a *SecretsBrokerArgs) checkedRuntimeFiles() []brokerTaskFile {
 		case "airlock.caCertificateSecretArn", "airlock.releaseRootsSecretArn":
 			resolved = pulumi.All(resolved, a.Airlock.CaKeySecretArn).ApplyT(func(v []any) (string, error) {
 				return v[0].(string), checkAirlockSecretPair(file.input, v[0].(string), v[1].(string))
+			}).(pulumi.StringOutput)
+		}
+		if file.version != nil {
+			version := checkedString(file.version, checkBrokerSecretVersionID(file.versionInput))
+			files[i].version = version
+			// The task role grant must wait until both parts of a pinned reference are valid.
+			resolved = pulumi.All(resolved, version).ApplyT(func(v []any) string {
+				return v[0].(string)
 			}).(pulumi.StringOutput)
 		}
 		files[i].secret = resolved
@@ -392,6 +475,9 @@ func (b *brokerBuild) runtimeVolumes() ecs.TaskDefinitionVolumeArray {
 	if len(b.args.runtimeFiles()) != 0 {
 		volumes = append(volumes, ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(brokerFilesVolume)})
 	}
+	if b.args.ProfilesSecretVersionId != nil {
+		volumes = append(volumes, ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(brokerProcessVolume)})
+	}
 	for _, token := range b.args.roleTokens() {
 		volumes = append(volumes, ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(b.s.logical(token.name))})
 	}
@@ -409,6 +495,9 @@ func (b *brokerBuild) runtimeInputs(inputs pulumi.StringMap, files []brokerTaskF
 	}
 	for _, file := range files {
 		inputs[file.setting] = file.secret
+		if file.version != nil {
+			inputs[file.versionInput] = file.version
+		}
 	}
 	if n := b.args.Nats; n != nil {
 		urls := make(pulumi.StringArray, 0, len(n.Urls))
@@ -458,9 +547,12 @@ func (b *brokerBuild) runtimeEnvironment(v map[string]string, files []brokerTask
 		return nil, err
 	}
 	for _, file := range files {
-		if file.input == "airlock.releaseRootsSecretArn" {
+		if file.input == "airlock.releaseRootsSecretArn" || strings.HasPrefix(file.input, "policyActivation.") {
 			env[file.setting] = path.Join(brokerFilesDir, file.name)
 		}
+	}
+	if a.ProfilesSecretVersionId != nil {
+		env[brokerProcessLockSetting] = brokerProcessDir
 	}
 	if len(a.AwsMachineRoles) != 0 {
 		roles, err := a.machineRoleBindings()
@@ -478,19 +570,31 @@ func (b *brokerBuild) runtimeContainers(group, region string, v map[string]strin
 		name := b.s.logical("broker-files")
 		env := []core.Object{environment("AWS_REGION", region), environment("BROKER_FILES_DIR", brokerFilesDir), environment("BROKER_FILES_GID", brokerFilesGroup)}
 		script := brokerFilesScript
+		initMounts := []core.Object{mountAt(brokerFilesVolume, brokerFilesDir, false)}
+		mounts = append(mounts, mountAt(brokerFilesVolume, brokerFilesDir, true))
+		if b.args.ProfilesSecretVersionId != nil {
+			env = append(env, environment(brokerProcessLockSetting, brokerProcessDir))
+			initMounts = append(initMounts, mountAt(brokerProcessVolume, brokerProcessDir, false))
+			mounts = append(mounts, mountAt(brokerProcessVolume, brokerProcessDir, false))
+		}
 		for i, file := range files {
 			variable := fmt.Sprintf("BROKER_FILE_ARN_%d", i)
 			env = append(env, environment(variable, v[file.setting]))
-			script += fmt.Sprintf("\nwrite_file \"$%s\" %s\n", variable, file.name)
+			script += fmt.Sprintf("\nwrite_file \"$%s\" %s", variable, file.name)
+			if file.version != nil {
+				version := fmt.Sprintf("BROKER_FILE_VERSION_ID_%d", i)
+				env = append(env, environment(version, v[file.versionInput]))
+				script += fmt.Sprintf(" \"$%s\"", version)
+			}
+			script += "\n"
 		}
 		containers = append(containers, core.Object{
 			{Key: "name", Value: name}, {Key: "image", Value: awsCliImage}, {Key: "essential", Value: false},
 			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}}, {Key: "command", Value: []string{script}},
 			{Key: "environment", Value: env},
-			{Key: "mountPoints", Value: []core.Object{mountAt(brokerFilesVolume, brokerFilesDir, false)}},
+			{Key: "mountPoints", Value: initMounts},
 			{Key: "logConfiguration", Value: awslogs(group, region, name)},
 		})
-		mounts = append(mounts, mountAt(brokerFilesVolume, brokerFilesDir, true))
 		waits = append(waits, core.Object{{Key: "containerName", Value: name}, {Key: "condition", Value: "SUCCESS"}})
 	}
 	var tokenMounts []roleTokenMount
@@ -532,6 +636,20 @@ func checkBrokerSecretARN(field string) func(string) error {
 	return func(value string) error {
 		if !brokerSecretARN(value) {
 			return core.InputErrorf(field, "%s requires a full Secrets Manager ARN", field)
+		}
+		return nil
+	}
+}
+
+func checkBrokerSecretVersionID(field string) func(string) error {
+	return func(value string) error {
+		n := utf8.RuneCountInString(value)
+		if n < 32 || n > 64 || !utf8.ValidString(value) || strings.TrimSpace(value) == "" || strings.ContainsFunc(value, unicode.IsControl) {
+			return core.InputErrorf(field, "%s requires a Secrets Manager version ID of 32 to 64 characters", field)
+		}
+		// The AWS CLI loads file:// and fileb:// arguments from disk.
+		if strings.HasPrefix(value, "file://") || strings.HasPrefix(value, "fileb://") {
+			return core.InputErrorf(field, "%s requires a literal Secrets Manager version ID", field)
 		}
 		return nil
 	}

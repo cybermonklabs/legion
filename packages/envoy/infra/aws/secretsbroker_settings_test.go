@@ -128,6 +128,315 @@ func TestSecretsBrokerFileGrantKeepsExactAWSARNSyntax(t *testing.T) {
 	}
 }
 
+func TestSecretsBrokerStagesPinnedCandidateWithoutAnActivationRequest(t *testing.T) {
+	const profiles = "arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"
+	m, _, err := constructBroker(t, map[string]property.Value{
+		"profilesSecretArn":       fromUpstream(profiles),
+		"profilesSecretVersionId": fromUpstream("00000000-0000-4000-8000-000000000001"),
+		"policyActivation": brokerObject(map[string]property.Value{
+			"candidateProfiles": brokerObject(map[string]property.Value{
+				"secretArn": fromUpstream(profiles),
+				"versionId": fromUpstream("00000000-0000-4000-8000-000000000002"),
+			}),
+		}),
+	}, false)
+	require.NoError(t, err)
+	children := brokerConstructChildren(t, m)
+	broker := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker")
+	env := broker.env()
+	require.Equal(t, "/run/broker-files/profiles.json", env["BROKER_PROFILES_FILE"])
+	require.True(t, filepath.IsAbs(env["BROKER_CANDIDATE_PROFILES_FILE"]), "the candidate needs its own mounted file")
+	require.NotEqual(t, env["BROKER_PROFILES_FILE"], env["BROKER_CANDIDATE_PROFILES_FILE"])
+	require.NotContains(t, env, "BROKER_POLICY_ACTIVATION_FILE")
+	policy := children["agent-secrets-broker-task-read-files"].Inputs["policy"].StringValue()
+	var grant struct {
+		Statement []struct{ Resource []string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(policy), &grant))
+	require.Len(t, grant.Statement, 1)
+	require.Equal(t, []string{profiles}, grant.Statement[0].Resource,
+		"two pinned versions of one secret need only the existing resource grant")
+}
+
+func TestSecretsBrokerKeepsPreviousPolicyFilesReadableForRollback(t *testing.T) {
+	const (
+		active   = "arn:aws:secretsmanager:us-west-2:123456789012:secret:example/active-AbCdEf"
+		previous = "arn:aws:secretsmanager:us-west-2:123456789012:secret:example/request-AbCdEf"
+		key      = "arn:aws:kms:us-west-2:123456789012:key/01234567-89ab-cdef-0123-456789abcdef"
+	)
+	m, _, err := constructBroker(t, map[string]property.Value{
+		"profilesSecretArn":        fromUpstream(active),
+		"profilesSecretVersionId":  fromUpstream("00000000-0000-4000-8000-000000000001"),
+		"rollbackPolicySecretArns": property.New([]property.Value{fromUpstream(previous)}),
+		"fileKmsKeyArns":           property.New([]property.Value{fromUpstream(key)}),
+	}, false)
+	require.NoError(t, err)
+	children := brokerConstructChildren(t, m)
+	broker := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker")
+	require.NotContains(t, broker.env(), "BROKER_POLICY_ACTIVATION_FILE")
+	init := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-files")
+	for _, value := range init.env() {
+		require.NotEqual(t, previous, value, "only the previous task reads its former request")
+	}
+	require.JSONEq(t, `{"Version":"2012-10-17","Statement":[
+		{"Effect":"Allow","Action":["secretsmanager:GetSecretValue"],"Resource":["`+active+`","`+previous+`"]},
+		{"Effect":"Allow","Action":"kms:Decrypt","Resource":["`+key+`"],"Condition":{"StringEquals":{
+			"kms:ViaService":"secretsmanager.us-west-2.amazonaws.com",
+			"kms:EncryptionContext:SecretARN":["`+active+`","`+previous+`"]
+		}}}
+	]}`, children["agent-secrets-broker-task-read-files"].Inputs["policy"].StringValue())
+}
+
+func TestSecretsBrokerRunsVersionedPolicyFileInit(t *testing.T) {
+	const (
+		prefix           = "arn:aws:secretsmanager:us-west-2:123456789012:secret:example/"
+		profilesARN      = prefix + "profiles-AbCdEf"
+		settingsARN      = prefix + "settings-AbCdEf"
+		requestARN       = prefix + "request-AbCdEf"
+		activeVersion    = "00000000-0000-4000-8000-000000000001"
+		candidateVersion = "00000000-0000-4000-8000-000000000002"
+		settingsVersion  = "00000000-0000-4000-8000-000000000003"
+		requestVersion   = "00000000-0000-4000-8000-000000000004"
+		wrongVersion     = "00000000-0000-4000-8000-000000000005"
+		taskName         = "agent-secrets-broker-task"
+		brokerName       = "agent-secrets-broker"
+		initName         = "agent-secrets-broker-files"
+	)
+	ref := func(arn, version string) property.Value {
+		return brokerObject(map[string]property.Value{"secretArn": fromUpstream(arn), "versionId": fromUpstream(version)})
+	}
+	m, _, err := constructBroker(t, map[string]property.Value{
+		"profilesSecretArn":       fromUpstream(profilesARN),
+		"profilesSecretVersionId": fromUpstream(activeVersion),
+		"policyActivation": brokerObject(map[string]property.Value{
+			"candidateProfiles": ref(profilesARN, candidateVersion),
+			"candidateSettings": ref(settingsARN, settingsVersion),
+			"request":           ref(requestARN, requestVersion),
+		}),
+	}, false)
+	require.NoError(t, err)
+	children := brokerConstructChildren(t, m)
+	broker := renderedContainerOf(t, children, taskName, brokerName)
+	init := renderedContainerOf(t, children, taskName, initName)
+	require.Equal(t, "envoy:10000", broker.User)
+	require.Empty(t, init.Secrets)
+	require.Empty(t, broker.Secrets)
+	policy := children["agent-secrets-broker-task-read-files"].Inputs["policy"].StringValue()
+	for _, arn := range []string{profilesARN, settingsARN, requestARN} {
+		requireEventStoreGrant(t, policy, "secretsmanager:GetSecretValue", arn, true)
+		requireEventStoreGrant(t, policy, "secretsmanager:PutSecretValue", arn, false)
+	}
+	requireEventStoreGrant(t, policy, "secretsmanager:GetSecretValue", prefix+"unrelated-AbCdEf", false)
+
+	appEnv, initEnv := broker.env(), init.env()
+	const filesDir, processDir = "/run/broker-files", "/run/broker-process"
+	require.Equal(t, processDir, appEnv["BROKER_PROCESS_LOCK_DIR"])
+	require.Equal(t, processDir, initEnv["BROKER_PROCESS_LOCK_DIR"])
+	require.Contains(t, inputsOf(t, children, taskName)["volumes"], map[string]any{"name": "broker-process"})
+	for _, container := range containerDefinitions(t, children, taskName) {
+		switch container["name"] {
+		case brokerName, initName:
+			require.Contains(t, container["mountPoints"], map[string]any{
+				"containerPath": filesDir, "sourceVolume": "broker-files", "readOnly": container["name"] == brokerName,
+			})
+			require.Contains(t, container["mountPoints"], map[string]any{
+				"containerPath": processDir, "sourceVolume": "broker-process", "readOnly": false,
+			})
+		}
+		if container["name"] == brokerName {
+			require.Contains(t, container["dependsOn"], map[string]any{"containerName": initName, "condition": "SUCCESS"})
+			require.Equal(t, map[string]any{"enabled": true, "restartAttemptPeriod": float64(60)}, container["restartPolicy"])
+			require.Equal(t, float64(90), container["stopTimeout"])
+		} else {
+			require.NotContains(t, container, "restartPolicy")
+		}
+	}
+
+	dir := t.TempDir()
+	vault, files, process := filepath.Join(dir, "vault"), filepath.Join(dir, "files"), filepath.Join(dir, "process")
+	for _, directory := range []string{vault, files, process} {
+		require.NoError(t, os.Mkdir(directory, 0700))
+	}
+	payloads := []struct {
+		secret, version, setting, file, body string
+	}{
+		{"profiles", activeVersion, "BROKER_PROFILES_FILE", "profiles.json", "{\"generation\":1,\"profiles\":[]}\n\n"},
+		{"profiles", candidateVersion, "BROKER_CANDIDATE_PROFILES_FILE", "candidate-profiles.json", "{\"generation\":2,\"profiles\":[]}\n"},
+		{"settings", settingsVersion, "BROKER_CANDIDATE_POLICY_SETTINGS_FILE", "candidate-policy-settings.json", "{}"},
+		{"request", requestVersion, "BROKER_POLICY_ACTIVATION_FILE", "policy-activation.json", "{\"activate\":2}\n"},
+	}
+	for _, p := range payloads {
+		require.Equal(t, filepath.Join(filesDir, p.file), appEnv[p.setting])
+		require.NoError(t, os.WriteFile(filepath.Join(vault, p.secret+"."+p.version), []byte(p.body), 0600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "aws"), []byte(`#!/bin/sh
+set -eu
+[ "$# $1 $2 $3" = '9 secretsmanager get-secret-value --secret-id' ]
+case "$4" in
+    "$TEST_PROFILES_ARN") name=profiles ;;
+    "$TEST_SETTINGS_ARN") name=settings ;;
+    "$TEST_REQUEST_ARN") name=request ;;
+    *) exit 81 ;;
+esac
+case "$5" in
+    --version-id=*) version=${5#*=} ;;
+    *) exit 82 ;;
+esac
+[ "$6 $7 $8 $9" = '--query SecretString --output text' ]
+cat "$TEST_VAULT/$name.$version"
+printf '\n'
+`), 0700))
+	initEnv["TEST_PROFILES_ARN"], initEnv["TEST_SETTINGS_ARN"], initEnv["TEST_REQUEST_ARN"] = profilesARN, settingsARN, requestARN
+	initEnv["TEST_VAULT"], initEnv["PATH"] = vault, dir+":"+os.Getenv("PATH")
+	initEnv["BROKER_FILES_DIR"], initEnv["BROKER_PROCESS_LOCK_DIR"] = files, process
+	initEnv["BROKER_FILES_GID"] = strconv.Itoa(os.Getgid())
+	var candidateVersionInput string
+	for name, value := range initEnv {
+		if value == candidateVersion {
+			candidateVersionInput = name
+		}
+	}
+	require.NotEmpty(t, candidateVersionInput)
+	run := func() ([]byte, error) {
+		cmd := exec.CommandContext(t.Context(), init.EntryPoint[0], append(slices.Clone(init.EntryPoint[1:]), init.Command...)...)
+		for k, v := range initEnv {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		return cmd.CombinedOutput()
+	}
+	initEnv[candidateVersionInput] = wrongVersion
+	out, err := run()
+	require.Error(t, err)
+	require.Contains(t, string(out), "could not read the pinned version for candidate-profiles.json")
+	require.NotContains(t, string(out), wrongVersion)
+	written, err := os.ReadDir(files)
+	require.NoError(t, err)
+	require.Len(t, written, 1, "a failed read leaves neither a candidate nor a temporary file")
+	require.Equal(t, "profiles.json", written[0].Name())
+
+	initEnv[candidateVersionInput] = candidateVersion
+	out, err = run()
+	require.NoError(t, err, "%s", out)
+	require.Empty(t, out)
+	for _, p := range payloads {
+		file := filepath.Join(files, p.file)
+		body, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.Equal(t, p.body+"\n", string(body), p.setting)
+		info, err := os.Stat(file)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0440), info.Mode().Perm())
+	}
+	info, err := os.Stat(process)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0770), info.Mode().Perm())
+}
+
+func TestSecretsBrokerPinnedLauncherExportsTheFullTaskARN(t *testing.T) {
+	const taskName, brokerName = "agent-secrets-broker-task", "agent-secrets-broker"
+	const taskARN = "arn:aws:ecs:us-west-2:123456789012:task/trial/0123456789abcdef0123456789abcdef"
+	legacy, _, err := constructBroker(t, nil, true)
+	require.NoError(t, err)
+	legacyBroker := renderedContainerOf(t, brokerConstructChildren(t, legacy), taskName, brokerName)
+	require.Equal(t, []string{"exec /usr/local/bin/envoy-broker"}, legacyBroker.Command)
+
+	pinned, _, err := constructBroker(t, map[string]property.Value{
+		"profilesSecretArn":       fromUpstream("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"),
+		"profilesSecretVersionId": fromUpstream("00000000-0000-4000-8000-000000000001"),
+	}, true)
+	require.NoError(t, err)
+	broker := renderedContainerOf(t, brokerConstructChildren(t, pinned), taskName, brokerName)
+	require.Equal(t, "envoy:10000", broker.User)
+	for _, setting := range []string{"BROKER_CANDIDATE_PROFILES_FILE", "BROKER_CANDIDATE_POLICY_SETTINGS_FILE", "BROKER_POLICY_ACTIVATION_FILE"} {
+		require.NotContains(t, broker.env(), setting)
+	}
+	require.Len(t, broker.Command, 1)
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"envoy-infra": `#!/bin/sh
+[ "$# $1" = "1 ecs-task-arn" ] || exit 81
+[ -n "$TEST_TASK_ARN" ] || exit 82
+printf '%s\n' "$TEST_TASK_ARN"
+`,
+		"broker": "#!/bin/sh\nprintf '%s\\n' \"$HOSTNAME\"\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0700))
+	}
+	program := strings.Replace(broker.Command[0], "/usr/local/bin/envoy-broker", `"$TEST_BROKER"`, 1)
+	run := func(value string) ([]byte, error) {
+		cmd := exec.CommandContext(t.Context(), broker.EntryPoint[0], append(slices.Clone(broker.EntryPoint[1:]), program)...)
+		cmd.Env = []string{
+			"PATH=" + dir + ":" + os.Getenv("PATH"), "HOSTNAME=ecs-default-hostname",
+			"TEST_TASK_ARN=" + value, "TEST_BROKER=" + filepath.Join(dir, "broker"),
+		}
+		return cmd.CombinedOutput()
+	}
+	out, err := run("")
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 82, exit.ExitCode())
+	require.Empty(t, out)
+	out, err = run(taskARN)
+	require.NoError(t, err, "%s", out)
+	require.Equal(t, taskARN+"\n", string(out))
+}
+
+func TestSecretsBrokerRefusesIncompleteOrInvalidPolicySecretReferences(t *testing.T) {
+	const (
+		arn     = "arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"
+		version = "00000000-0000-4000-8000-000000000001"
+		private = "fixture-private-value"
+	)
+	candidate := func(arn, version property.Value) property.Value {
+		return brokerObject(map[string]property.Value{
+			"candidateProfiles": brokerObject(map[string]property.Value{"secretArn": arn, "versionId": version}),
+		})
+	}
+	for _, tc := range []struct {
+		name, field string
+		overrides   map[string]property.Value
+		resolved    bool
+	}{
+		{"stage without active version", "profilesSecretVersionId", map[string]property.Value{
+			"profilesSecretArn": property.New(arn), "policyActivation": candidate(property.New(arn), property.New(version)),
+		}, false},
+		{"active version without ARN", "profilesSecretArn", map[string]property.Value{
+			"profilesSecretVersionId": property.New(version),
+		}, false},
+		{"malformed active version", "profilesSecretVersionId", map[string]property.Value{
+			"profilesSecretArn": property.New(arn), "profilesSecretVersionId": property.New(private),
+		}, false},
+		{"file URI in active version", "profilesSecretVersionId", map[string]property.Value{
+			"profilesSecretArn": property.New(arn), "profilesSecretVersionId": property.New("file:///tmp/test-fixture/" + private),
+		}, false},
+		{"malformed candidate ARN", "policyActivation.candidateProfiles.secretArn", map[string]property.Value{
+			"profilesSecretArn": property.New(arn), "profilesSecretVersionId": property.New(version),
+			"policyActivation": candidate(fromUpstream(private), property.New(version)),
+		}, true},
+		{"empty candidate version", "policyActivation.candidateProfiles.versionId", map[string]property.Value{
+			"profilesSecretArn": property.New(arn), "profilesSecretVersionId": property.New(version),
+			"policyActivation": candidate(property.New(arn), fromUpstream("")),
+		}, true},
+		{"wildcard rollback ARN", "rollbackPolicySecretArns", map[string]property.Value{
+			"profilesSecretArn":        property.New(arn),
+			"profilesSecretVersionId":  property.New(version),
+			"rollbackPolicySecretArns": property.New([]property.Value{fromUpstream(arn + "*")}),
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, err := constructBroker(t, tc.overrides, false)
+			require.ErrorContains(t, err, tc.field)
+			require.NotContains(t, err.Error(), private)
+			if !tc.resolved {
+				require.Empty(t, m.Registrations())
+			}
+			for _, r := range m.Registrations() {
+				require.NotContains(t, []string{"agent-secrets-broker-task-read-files", "agent-secrets-broker-task"}, r.Name)
+			}
+		})
+	}
+}
+
 func loadRenderedBroker(env map[string]string) (config.Config, error) {
 	return config.Load(func(name string) string {
 		if name == "BROKER_DATABASE_URL" {

@@ -25,9 +25,10 @@ const (
 	brokerPort                 = 13380
 	brokerSignInSecretFile     = "/home/envoy/signin-client-secret"
 	brokerSignInSecretVariable = "AGENT_SECRETS_SIGNIN_CLIENT_SECRET"
-	brokerStartWithSignIn      = "set -eu; umask 077; printf '%s' \"$" + brokerSignInSecretVariable + "\" > " + brokerSignInSecretFile +
-		"; unset " + brokerSignInSecretVariable + "; exec /usr/local/bin/envoy-broker"
+	brokerSignInSetup          = "set -eu; umask 077; printf '%s' \"$" + brokerSignInSecretVariable + "\" > " + brokerSignInSecretFile +
+		"; unset " + brokerSignInSecretVariable + "; "
 	brokerStart                = "exec /usr/local/bin/envoy-broker"
+	brokerProcessHostname      = "hostname=$(envoy-infra ecs-task-arn)\nexport HOSTNAME=\"$hostname\"\n"
 	brokerRDSCABundle          = "/etc/ssl/rds/global-bundle.pem"
 	googleIssuer               = "https://accounts.google.com"
 	brokerPolicyRefusedPattern = `{ ($.severity = "ERROR") && (($.message = "agent secret policy refused") || ($.message = "agent secret policy load failed; previous policy kept")) }`
@@ -487,8 +488,11 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 			env = append(env, environment(name, settings[name]))
 		}
 		command, secrets := brokerStart, []core.Object{}
+		if args.ProfilesSecretVersionId != nil {
+			command = brokerProcessHostname + command
+		}
 		if args.SignInClientSecretArn != nil {
-			command = brokerStartWithSignIn
+			command = brokerSignInSetup + command
 			secrets = append(secrets, secretFrom(brokerSignInSecretVariable, str("signin")))
 		}
 		env = append(env, signIn...)
@@ -518,6 +522,12 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 		}
 		if len(files) != 0 {
 			container = append(container, core.Field{Key: "user", Value: "envoy:" + brokerFilesGroup})
+		}
+		if args.ProfilesSecretVersionId != nil {
+			container = append(container, core.Field{Key: "restartPolicy", Value: core.Object{
+				{Key: "enabled", Value: true},
+				{Key: "restartAttemptPeriod", Value: 60},
+			}})
 		}
 		if len(mounts) != 0 {
 			container = append(container, core.Field{Key: "mountPoints", Value: mounts})

@@ -114,6 +114,15 @@ func TestVersionStandsAlone(t *testing.T) {
 	}
 }
 
+func TestECSTaskARNRefusesMissingMetadata(t *testing.T) {
+	t.Setenv("ECS_CONTAINER_METADATA_URI_V4", "")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"ecs-task-arn"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t))
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "ECS_CONTAINER_METADATA_URI_V4") {
+		t.Fatalf("ecs-task-arn outside ECS = exit %d, stdout %q, stderr %q, want exit 1 with a missing metadata error", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 0 {

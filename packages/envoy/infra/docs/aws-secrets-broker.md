@@ -264,6 +264,43 @@ The `metricNamespace` and `environment` identify the new time series.
 For the database outage trial, ECS may replace targets judged unhealthy by its load balancer even when the container liveness probe still answers.
 Read ECS service events and the separate readiness and liveness results when diagnosing a replacement.
 
+## Change a policy generation
+
+First roll out an image containing both an `envoy-broker` that supports policy activation and `envoy-infra ecs-task-arn`.
+Pin `profilesSecretVersionId` to the currently committed profiles.
+Verify that the replacement tasks pass their load balancer checks and serve the current policy before staging the next generation.
+Keep the active version available throughout the rollout.
+
+Set `policyActivation.candidateProfiles` to the next profiles file's `secretArn` and immutable `versionId`.
+Set `policyActivation.candidateSettings` in the same form if the candidate has its own settings file.
+Leave `policyActivation.request` unset for this apply.
+Replacement tasks serve the committed policy while preparing the candidate.
+The file initializer reads the named versions into separate files under a read-only broker mount and refuses startup if a version cannot be read.
+
+Use the same `envoy-broker` binary for the checks. Run its database commands from a private host that can reach Aurora, with `BROKER_DATABASE_URL` set for `agent_secrets_broker`, the RDS CA, and the AWS credentials allowed to connect as that user.
+Run `envoy-broker policy-addresses --json` to get the recorded origins and the prepared generation, profile digest and configuration digest of each process.
+Check the profile digest against the mounted bytes from the version-pinned AWS CLI read with `--query SecretString --output text`, including its trailing newline.
+Use `envoy-broker policy-config settings` to list the policy inputs and `envoy-broker policy-config descriptor --settings-json <file>` to compute the configuration digest from the rendered deployment settings.
+Render the candidate as the active policy for this check too. Before publishing a request, verify that the rendered active-only task reproduces the candidate's configuration digest and effective authorization settings at each origin.
+Check the account bindings, issuers, audiences, and private proxy destinations in `accessSettings` as well as the configuration descriptor. For example, matching service names alone does not establish matching `BROKER_SERVICES` account bindings. [Authorization settings](../../internal/cipher/config/policyinputs.go)
+
+Prepare one activation request with `request_version: 1`, a unique `request_id`, the decimal `generation` as a string, `profile_file_digest`, `configuration_digest`, and all recorded broker origins in `addresses`.
+The request's `apply` object records `repository`, `commit`, `workflow_run` and `attempt` as strings.
+Run `envoy-broker policy-addresses --json --prepared-for <request-file>` and require `prepared: true`.
+Match its process inventory to the Elastic Container Service tasks and the application target group, plus the Airlock target group when enabled.
+Each inventory process has its own ID and identifies its task by the full task ARN.
+Activation waits for every process that can still answer to hold the exact candidate or to have finished draining.
+A missing task or an expired heartbeat alone leaves the process in the activation check.
+
+Once the candidate is prepared, set `policyActivation.request` to the exact activation request's `secretArn` and `versionId` and apply again.
+Keep the active and candidate versions pinned during this apply.
+Read the committed revision with `envoy-broker policy-activation --request-file <request-file>` and confirm adoption with `envoy-broker policy-addresses --served <request-file>`.
+In the next apply, set `profilesSecretArn` and `profilesSecretVersionId` to the committed candidate and set the component inputs that reproduced its configuration digest and authorization settings in the preflight.
+Remove `policyActivation` in that apply and keep both versions available until the new tasks serve the committed policy.
+In that apply, use `rollbackPolicySecretArns` for any file secrets used only by previous task definitions eligible for rollback.
+Keep their keys in `fileKmsKeyArns` when they use customer-managed encryption.
+Remove those rollback grants and secret versions once the deployment can no longer roll back to a task definition that reads them.
+
 ## Remove a trial
 
 Set `disposable: true` when creating a separate trial stack. Keep the normal database and backup protections on stacks with data to retain.

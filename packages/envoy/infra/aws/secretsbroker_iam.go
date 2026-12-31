@@ -113,17 +113,27 @@ func secretsManagerDecrypt(region string, keys, secrets any) core.Object {
 
 func (b *brokerBuild) runtimePolicies() ([]pulumi.Resource, error) {
 	var policies []pulumi.Resource
-	if files := b.args.checkedRuntimeFiles(); len(files) != 0 {
-		arns := make(pulumi.StringArray, 0, len(files))
+	if files := b.args.checkedRuntimeFiles(); len(files)+len(b.args.RollbackPolicySecretArns) != 0 {
+		arns := make(pulumi.StringArray, 0, len(files)+len(b.args.RollbackPolicySecretArns))
 		for _, file := range files {
 			arns = append(arns, file.secret)
+		}
+		checkRollbackARN := checkBrokerSecretARN("rollbackPolicySecretArns")
+		for _, secret := range b.args.RollbackPolicySecretArns {
+			arns = append(arns, checkedString(secret, checkRollbackARN))
 		}
 		keys := make(pulumi.StringArray, 0, len(b.args.FileKmsKeyArns))
 		for _, key := range b.args.FileKmsKeyArns {
 			keys = append(keys, checkedString(key, checkBrokerFileKeyARN))
 		}
 		doc := pulumi.All(arns, keys, b.region).ApplyT(func(v []any) string {
-			secrets, keys, region := v[0].([]string), v[1].([]string), v[2].(string)
+			fileARNs, keys, region := v[0].([]string), v[1].([]string), v[2].(string)
+			secrets := make([]string, 0, len(fileARNs))
+			for _, fileARN := range fileARNs {
+				if !slices.Contains(secrets, fileARN) {
+					secrets = append(secrets, fileARN)
+				}
+			}
 			statements := []core.Object{allow([]string{"secretsmanager:GetSecretValue"}, secrets)}
 			if len(keys) != 0 {
 				statements = append(statements, secretsManagerDecrypt(region, keys, secrets))

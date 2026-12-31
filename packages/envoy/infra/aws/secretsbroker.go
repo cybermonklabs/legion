@@ -95,10 +95,13 @@ type SecretsBrokerArgs struct {
 	EnvoyUrl              pulumi.StringInput `pulumi:"envoyUrl,optional"`
 	EnvoyAudience         string             `pulumi:"envoyAudience,optional"`
 
-	ProfilesSecretArn pulumi.StringInput        `pulumi:"profilesSecretArn,optional"`
-	FileKmsKeyArns    []pulumi.StringInput      `pulumi:"fileKmsKeyArns,optional"`
-	Airlock           *SecretsBrokerAirlockArgs `pulumi:"airlock,optional"`
-	Nats              *SecretsBrokerNatsArgs    `pulumi:"nats,optional"`
+	ProfilesSecretArn        pulumi.StringInput                 `pulumi:"profilesSecretArn,optional"`
+	ProfilesSecretVersionId  pulumi.StringInput                 `pulumi:"profilesSecretVersionId,optional"`
+	PolicyActivation         *SecretsBrokerPolicyActivationArgs `pulumi:"policyActivation,optional"`
+	RollbackPolicySecretArns []pulumi.StringInput               `pulumi:"rollbackPolicySecretArns,optional"`
+	FileKmsKeyArns           []pulumi.StringInput               `pulumi:"fileKmsKeyArns,optional"`
+	Airlock                  *SecretsBrokerAirlockArgs          `pulumi:"airlock,optional"`
+	Nats                     *SecretsBrokerNatsArgs             `pulumi:"nats,optional"`
 
 	SignInClientId        string             `pulumi:"signInClientId,optional"`
 	SignInClientSecretArn pulumi.StringInput `pulumi:"signInClientSecretArn,optional"`
