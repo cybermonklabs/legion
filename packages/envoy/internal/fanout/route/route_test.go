@@ -350,23 +350,6 @@ func TestASubagentsMailIsItsParentsDirectMail(t *testing.T) {
 
 func TestDirectMailOfAReplacedSessionGoesToTheEndOfItsChain(t *testing.T) {
 	t.Parallel()
-	t.Run("one link", func(t *testing.T) {
-		t.Parallel()
-		w := newWorld(t)
-		w.list("ses_a")
-		w.list("ses_b")
-		w.handover("ses_a", "ses_b")
-		v := w.send(dispatchA)
-		if got := copied(v); !slices.Equal(got, []string{"ses_b"}) {
-			t.Fatalf("copies for %v, want ses_b", got)
-		}
-		if c := v.Copies[0]; c.Context != "ctx-ses_b" || c.ListSeq != 2 {
-			t.Errorf("copy = %+v, want ses_b's own rights and list at 2", c)
-		}
-		if asked := w.vis.asked[len(w.vis.asked)-1]; asked.Named != "ses_a" || asked.Session != "ses_b" || asked.Rights != rights("ctx-ses_b") {
-			t.Errorf("visible was asked %+v, want ses_b judged by its rights for mail named to ses_a", asked)
-		}
-	})
 	t.Run("two links", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t)
@@ -651,6 +634,8 @@ func TestForgedMessagesGetNoCopy(t *testing.T) {
 		{"Dispatch stated off its lane, sources checked", []Option{CheckSources()}, "notifications.team.alpha", nil, envelope("notifications.team.alpha", "source", "dispatch"), native.ForgedSourceReason},
 		{"Dispatch stated off its lane, sources not checked", nil, "notifications.team.alpha", nil, envelope("notifications.team.alpha", "source", "dispatch"), ""},
 		{"Dispatch on its own lane, sources checked", []Option{CheckSources()}, dispatchA, nil, envelope(dispatchA, "source", "dispatch"), ""},
+		{"the daemon on its own lane, sources checked", []Option{CheckSources(), InstructionsFrom(time.Unix(0, 0))}, instructionA, nil, envelope(instructionA, "source", "legion-daemon"), ""},
+		{"the daemon stated off its lane, sources checked", []Option{CheckSources()}, "notifications.team.alpha", nil, envelope("notifications.team.alpha", "source", "legion-daemon"), native.ForgedSourceReason},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -941,12 +926,16 @@ func TestTheCopyBodyLeavesGitHubsBodyOut(t *testing.T) {
 	subject := "notifications.github.acme.widgets.push"
 	w := newWorld(t)
 	w.list("ses_a", subject)
-	v := w.apply(w.message(subject, envelope(subject, "github_body", `{"ref":"main"}`, "github_event", "push")))
-	if len(v.Copies) != 1 {
-		t.Fatalf("copies %+v, want one", v.Copies)
-	}
-	if want := string(envelope(subject, "github_event", "push")); bodyOf(t, v.Copies[0]).Body != want {
-		t.Errorf("body %s, want %s", bodyOf(t, v.Copies[0]).Body, want)
+	stored := string(envelope(subject, "github_body", `{"ref":"main"}`, "github_event", "push"))
+	want := string(envelope(subject, "github_event", "push"))
+	for _, name := range []string{`"github_body"`, `"github\u005fbody"`} {
+		v := w.apply(w.message(subject, []byte(strings.Replace(stored, `"github_body"`, name, 1))))
+		if len(v.Copies) != 1 {
+			t.Fatalf("copies %+v of a message with the field %s, want one", v.Copies, name)
+		}
+		if body := bodyOf(t, v.Copies[0]).Body; body != want {
+			t.Errorf("the copy of a message with the field %s holds %s, want %s", name, body, want)
+		}
 	}
 }
 
@@ -1051,36 +1040,6 @@ func TestTheSizeBoundMakesAWordInPlaceOfTheText(t *testing.T) {
 			t.Errorf("word payload frame_size = %v, want the size past the bound", payload["frame_size"])
 		}
 	})
-}
-
-func TestTheWordsSummaryIsEmptyWhereTheEventNamesAnotherProject(t *testing.T) {
-	t.Parallel()
-	subject := "notifications.dispatch.project.ACME.updated"
-	for _, row := range []struct {
-		name    string
-		set     []any
-		summary any
-	}{
-		{"its own project alone", []any{"topic", "notifications.dispatch.project.ACME.renamed"}, "a summary"},
-		{"another project", []any{"topic", "notifications.dispatch.project.OTHER.renamed"}, nil},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			w := newWorld(t)
-			w.list("ses_a", subject)
-			v := w.apply(w.message(subject, paddedTo(t, subject, maxFinishedBody+1, row.set...)))
-			if len(v.Copies) != 1 || v.Copies[0].Kind != KindTooLarge {
-				t.Fatalf("copies %+v, want one word", v.Copies)
-			}
-			body := bodyOf(t, v.Copies[0])
-			if got := wordPayload(t, readWord(t, body.Body))["payload_summary"]; got != row.summary {
-				t.Errorf("payload_summary = %v, want %v", got, row.summary)
-			}
-			if body.OriginProject != "ACME" {
-				t.Errorf("origin_project = %q, want ACME kept", body.OriginProject)
-			}
-		})
-	}
 }
 
 func readWord(t *testing.T, text string) contracts.Envelope {

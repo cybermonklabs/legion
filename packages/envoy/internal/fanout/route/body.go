@@ -73,11 +73,14 @@ func (msg *mail) load() error {
 		FirstAt:           uint64(msg.StoredAt / 1e6),
 		PublicationDigest: digest.String(),
 		Publisher:         publisherOf(msg.Subject),
-		MentionDedupeKeys: msg.envelope.MentionDedupeKeys,
 		OriginSubject:     msg.Subject,
 		OriginProject:     project,
 	}
 	return nil
+}
+
+func (msg *mail) fromTheDaemon() bool {
+	return msg.common.Publisher == native.CopyPublisherLegionDaemon && msg.envelope.Source == native.CopyPublisherLegionDaemon
 }
 
 func (msg *mail) copyFor(id string, judge *ListEntry, text []byte) (Copy, bool) {
@@ -119,7 +122,10 @@ func (msg *mail) shown(text []byte) built {
 			return built{err: err}
 		}
 	}
-	return msg.build(withoutGithubBody(text), item)
+	if text, err = withoutGithubBody(text, item); err != nil {
+		return built{err: err}
+	}
+	return msg.build(text, item)
 }
 
 func (msg *mail) build(text []byte, item contracts.Envelope) built {
@@ -128,17 +134,17 @@ func (msg *mail) build(text []byte, item contracts.Envelope) built {
 		return built{err: err}
 	}
 	if !tooLarge {
-		if body, err := msg.encode(KindMessage, string(text)); err == nil {
+		if body, err := msg.encode(KindMessage, string(text), item); err == nil {
 			return built{kind: KindMessage, body: body}
 		}
 	}
-	body, err := msg.word(size)
+	body, err := msg.word(size, item)
 	return built{kind: KindTooLarge, body: body, err: err}
 }
 
-func (msg *mail) encode(kind, text string) ([]byte, error) {
+func (msg *mail) encode(kind, text string, item contracts.Envelope) ([]byte, error) {
 	body := msg.common
-	body.Body = text
+	body.Body, body.MentionDedupeKeys = text, item.MentionDedupeKeys
 	encoded, err := body.Encode(kind)
 	if err != nil && len(body.MentionDedupeKeys) > 0 {
 		body.MentionDedupeKeys = map[string]string{}
@@ -147,23 +153,23 @@ func (msg *mail) encode(kind, text string) ([]byte, error) {
 	return encoded, err
 }
 
-func withoutGithubBody(text []byte) []byte {
-	if !bytes.Contains(text, []byte(`"github_body"`)) {
-		return text
+func withoutGithubBody(text []byte, item contracts.Envelope) ([]byte, error) {
+	if item.GithubBody == "" && !bytes.Contains(text, []byte(`"github_body"`)) {
+		return text, nil
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(text, &fields) != nil {
-		return text
+	if err := json.Unmarshal(text, &fields); err != nil {
+		return nil, fmt.Errorf("route: the message's fields without github_body: %w", err)
 	}
 	if _, held := fields["github_body"]; !held {
-		return text
+		return text, nil
 	}
 	delete(fields, "github_body")
 	kept, err := contracts.EncodeInStoredOrder(text, fields)
 	if err != nil {
-		return text
+		return nil, fmt.Errorf("route: the message's text without github_body: %w", err)
 	}
-	return kept
+	return kept, nil
 }
 
 const tooLargeReason = "too_large"
@@ -193,8 +199,8 @@ type wordTexts struct {
 	holderEpoch                                                         *int64
 }
 
-func (msg *mail) word(frameSize int64) ([]byte, error) {
-	held := msg.heldTexts()
+func (msg *mail) word(frameSize int64, item contracts.Envelope) ([]byte, error) {
+	held := msg.heldTexts(item)
 	var err error
 	for _, carried := range []wordTexts{held.carried(msg.Subject), {topic: msg.Subject}} {
 		var text []byte
@@ -202,21 +208,20 @@ func (msg *mail) word(frameSize int64) ([]byte, error) {
 			return nil, err
 		}
 		var body []byte
-		if body, err = msg.encode(KindTooLarge, string(text)); err == nil {
+		if body, err = msg.encode(KindTooLarge, string(text), item); err == nil {
 			return body, nil
 		}
 	}
 	return nil, err
 }
 
-func (msg *mail) heldTexts() wordTexts {
-	e := msg.envelope
+func (msg *mail) heldTexts(item contracts.Envelope) wordTexts {
 	held := wordTexts{
-		eventID: e.EventID, topic: e.Topic, source: e.Source, sourceSession: e.SourceSession,
-		holderEpoch: e.HolderEpoch, role: e.Role, traceID: e.TraceID,
+		eventID: item.EventID, topic: item.Topic, source: item.Source, sourceSession: item.SourceSession,
+		holderEpoch: item.HolderEpoch, role: item.Role, traceID: item.TraceID,
 	}
 	if !msg.namesAnotherProject() {
-		held.summary = e.PayloadSummary
+		held.summary = item.PayloadSummary
 	}
 	if _, repo, named := contracts.SubjectProject(msg.Subject); named {
 		held.repo = repo
