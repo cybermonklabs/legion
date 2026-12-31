@@ -631,6 +631,9 @@ func TestPublicationSourcesRevisionRaceThenEqualAndDelayedList(t *testing.T) {
 	}
 }
 
+// Ruling 208: initialize-index creates an absent index with a create-only write. When another writer
+// creates the index between the Job's first read and that write, the Job refuses with the HTTP 412,
+// keeps that index unchanged, and a rerun accepts it.
 func TestIndexInitializationCreatesEmptyOrKeepsConcurrentHistory(t *testing.T) {
 	for _, concurrentHistory := range []bool{false, true} {
 		name := "empty"
@@ -657,7 +660,25 @@ func TestIndexInitializationCreatesEmptyOrKeepsConcurrentHistory(t *testing.T) {
 				Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
 			}, stderr: io.Discard}
 			ops := backend.operations(jobspec.Kind("initialize-index"), "", "", "")
-			if err := ops.maintain(t.Context(), publicationWest); err != nil {
+			err := ops.maintain(t.Context(), publicationWest)
+			if concurrentHistory {
+				var lost *googleapi.Error
+				if !errors.As(err, &lost) || lost.Code != http.StatusPreconditionFailed || !strings.Contains(err.Error(), publicationWest) {
+					t.Errorf("initialize-index after another writer created the index = %v, want a refusal in %s that wraps the HTTP 412", err, publicationWest)
+				}
+				observed, _ := fake.object(publicationWest, key)
+				if observed.generation != history.generation || !bytes.Equal(observed.body, history.body) ||
+					fake.preconditions(publicationWest, key) != 1 {
+					t.Errorf("initialize-index left index generation %d (other writer's %d) after %d precondition failures, want the other writer's index unchanged after one",
+						observed.generation, history.generation, fake.preconditions(publicationWest, key))
+				}
+				if t.Failed() {
+					return
+				}
+				if err := ops.maintain(t.Context(), publicationWest); err != nil {
+					t.Fatalf("initialize-index rerun after the lost create: %v", err)
+				}
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			index, version, err := store.ReadIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine.Hash)
@@ -671,7 +692,7 @@ func TestIndexInitializationCreatesEmptyOrKeepsConcurrentHistory(t *testing.T) {
 				observed, _ := fake.object(publicationWest, key)
 				if version != history.generation || !bytes.Equal(observed.body, history.body) ||
 					fake.preconditions(publicationWest, key) != 1 {
-					t.Fatal("initialize-index did not refuse overwriting concurrent index history")
+					t.Fatal("initialize-index rerun did not keep the concurrent index history")
 				}
 			} else if len(index.Retired) != 0 || len(index.Withdrawn) != 0 {
 				t.Fatalf("fresh index carried history: %+v", index)
