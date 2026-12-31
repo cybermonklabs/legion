@@ -258,7 +258,7 @@ func testFreshGrantAfterDispatchChange(t *testing.T, probe freshGrantCase) {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Changed grant dependency"}, nil)
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
 		map[string]string{"default_repository": "acme/widgets"}, nil)
@@ -498,7 +498,7 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Returned task capacity"}, nil)
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
 		map[string]string{"default_repository": "acme/widgets"}, nil)
@@ -861,7 +861,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	t.Cleanup(envoy.Close)
 	cfg.EnvoyURL = envoy.URL
 
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Task wait capacity"}, nil)
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
 		map[string]string{"default_repository": "acme/widgets"}, nil)

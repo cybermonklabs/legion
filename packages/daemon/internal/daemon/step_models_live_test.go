@@ -941,7 +941,7 @@ func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 func (r *stepModelsLive) setUpDispatch() {
 	t := r.t
 	t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/projects",
+	r.dispatch.user(http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": r.cfg.Project, "name": "Step models chain"}, http.StatusCreated, nil)
 	r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project,
 		map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
