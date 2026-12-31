@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
@@ -22,7 +23,13 @@ type RecordedUnsubscribeRequest struct {
 	Open        bool
 }
 
-func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any) ([]RecordedUnsubscribeRequest, error) {
+// UnsubscribeRequests reads the unsubscribe requests whose column equals value, oldest first. With
+// sight, a visibility argument, it reads only those of the issues and documents that sight sees.
+func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any, sight ...[]byte) ([]RecordedUnsubscribeRequest, error) {
+	seen, args := "", []any{value}
+	if len(sight) > 0 {
+		seen, args = ` and `+access.ItemOwnerClause("issue_key", "artifact_id", "$2"), append(args, sight[0])
+	}
 	rows, err := q.Query(ctx, `
 		with subscription as (
 			select id, type, payload, created_at,
@@ -32,7 +39,7 @@ func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value an
 					and payload -> 'pending' is not distinct from 'true'::jsonb as half_done
 			from events
 			where `+column+` = $1
-			  and type in ('subscription.removed', 'subscription.remove_requested')
+			  and type in ('subscription.removed', 'subscription.remove_requested')`+seen+`
 		)
 		select request.id, request.payload ->> 'session_id', request.payload -> 'topics', request.created_at,
 			not exists (
@@ -44,7 +51,7 @@ func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value an
 		from subscription request
 		where not request.is_report
 		order by request.created_at, request.id
-	`, value)
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the unsubscribe requests: %w", err)
 	}

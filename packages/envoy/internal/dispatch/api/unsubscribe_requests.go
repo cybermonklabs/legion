@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -40,21 +41,21 @@ type unsubscribeRequestsV2Query struct {
 
 const subscriptionSessionColumn = "payload ->> 'session_id'"
 
-func (s *server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
+func (s *server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, model.Actor, bool) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
-		return model.Actor{}, false
+		return model.Actor{}, model.Actor{}, false
 	}
 	session, err := s.BearerSessionActor(r, caller, named)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.Actor{}, false
+		return model.Actor{}, model.Actor{}, false
 	}
-	return session, true
+	return caller, session, true
 }
 
 func (s *server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Request) {
-	session, ok := s.unsubscribeRequestsSession(w, r, &model.Actor{
+	caller, session, ok := s.unsubscribeRequestsSession(w, r, &model.Actor{
 		Kind: "session", ID: cmp.Or(core.RequestSession(r), r.PathValue("session_id")),
 	})
 	if !ok {
@@ -65,7 +66,18 @@ func (s *server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	requests, err := core.UnsubscribeRequests(r.Context(), pool, subscriptionSessionColumn, session.ID)
+	// A credential that proves no session only names the one it acts as, so it reads the
+	// requests of the issues and documents it sees; a session reads its own of every project.
+	var sight [][]byte
+	if !core.CredentialProvesSession(caller) {
+		viewer, err := s.ViewerAt(r.Context(), caller)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		sight = append(sight, access.VisibilityArgument(viewer))
+	}
+	requests, err := core.UnsubscribeRequests(r.Context(), pool, subscriptionSessionColumn, session.ID, sight...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -82,7 +94,7 @@ func (s *server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Request) {
-	session, ok := s.unsubscribeRequestsSession(w, r, core.V2Body[core.ActorInput](r).Actor)
+	_, session, ok := s.unsubscribeRequestsSession(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}

@@ -807,6 +807,62 @@ func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 	requireStatus(t, "the session's own token records its reminder", itself(http.MethodPost, "/api/v2/check-ins/"+view.ID+"/reminders"), http.StatusCreated, "")
 }
 
+// TestAnUnprovenTokenListsNoUnsubscribeRequestOfAProjectItCannotSee: GET
+// /agents/{session_id}/unsubscribe-requests shares the session list's caller rule, so a
+// credential that proves no session reads it only for the issues and documents it sees. mallory
+// reads the public project's request and none of the private project's; alice, with the same kind
+// of token, reads all three.
+func TestAnUnprovenTokenListsNoUnsubscribeRequestOfAProjectItCannotSee(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	requireStatus(t, "create PUB", apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": "PUB", "name": "A public project"}, "alice"), http.StatusCreated, "")
+	created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "PUB", "title": "A public issue", "spec": "The public issue's spec."}, "alice")
+	requireStatus(t, "create the public issue", created, http.StatusCreated, "")
+	public := apitest.DecodeBody[model.Issue](t, created).Key
+	posted := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/projects/ANS/artifacts",
+		map[string]any{"name": "guide.md", "content": "# Guide\n"}, "alice")
+	requireStatus(t, "add a document to ANS", posted, http.StatusCreated, "")
+	document := apitest.DecodeBody[struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}](t, posted).Artifact.ID
+	user := model.Actor{Kind: "user", ID: "alice"}
+	at := checkInStart
+	request := func(own core.OwnerForTest, topic string) string {
+		t.Helper()
+		at = at.Add(time.Minute)
+		return events.EnvelopeEventID(testserver.SeedUnsubscribeEvent(t, f.Database, own, "subscription.removed", user, map[string]any{
+			"session_id": apitest.AnswersSession, "by": user, "topics": []string{topic},
+		}, at).ID)
+	}
+	hiddenIssue := request(core.IssueOwnerForTest(f.Issue), contracts.LegacyDispatchIssueSubject(f.Issue, ">"))
+	hiddenDocument := request(core.DocumentOwnerForTest(document), "notifications.dispatch.artifact."+document+".>")
+	shown := request(core.IssueOwnerForTest(public), contracts.LegacyDispatchIssueSubject(public, ">"))
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	listed := func(who, token string) []string {
+		t.Helper()
+		response := f.bearer(t, token, http.MethodGet, "/api/v2/agents/"+apitest.AnswersSession+"/unsubscribe-requests", "", "")
+		requireStatus(t, who+" lists the session's unsubscribe requests", response, http.StatusOK, "")
+		var ids []string
+		for _, item := range apitest.DecodeBody[core.PageForTest[struct {
+			EventID string `json:"event_id"`
+		}]](t, response).Items {
+			ids = append(ids, item.EventID)
+		}
+		return ids
+	}
+	if got, want := listed("alice", personTokenListing(t, f, "alice", "ANS")), []string{hiddenIssue, hiddenDocument, shown}; !slices.Equal(got, want) {
+		t.Fatalf("alice, who owns ANS, lists the requests %v, want %v", got, want)
+	}
+	if got, want := listed("mallory", personTokenListing(t, f, "mallory", "ANS")), []string{shown}; !slices.Equal(got, want) {
+		t.Fatalf("mallory, whom ANS does not name, lists the requests %v, want only the public project's %v", got, want)
+	}
+}
+
 func TestAReopenThatOpensTheParentStartsTheParentsInterval(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{ParentStatusRuleProjects: []string{"ANS"}})
