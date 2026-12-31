@@ -1215,21 +1215,40 @@ const assetTrailKept = 6;
 
 const missedReported = 20;
 
+function traceColdWalk(label: string) {
+  const started = performance.now();
+  const times: { phase: string; url?: string; ms: number }[] = [];
+  return {
+    async time<T>(phase: string, work: () => Promise<T>, url?: string): Promise<T> {
+      const start = performance.now();
+      try {
+        return await work();
+      } finally {
+        times.push({ phase, url, ms: performance.now() - start });
+      }
+    },
+    print(visits: readonly { url: string }[]) {
+      console.log(`cold walk timings ${JSON.stringify({ label, ms: performance.now() - started, visits: visits.map(({ url }) => url), times })}`);
+    },
+  };
+}
+
 async function walk(
   browser: Browser,
   pageProcess: DispatchProcess,
   assetProcess: DispatchProcess,
   part: WalkPart
 ): Promise<void> {
+  const timeline = traceColdWalk(`${pageProcess} -> ${assetProcess} ${part}`);
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(dist), dist).filter(
+  const planned = walkOf(await timeline.time("seed", () => seedEveryRoute(dist)), dist).filter(
     (visit) => partOf(visit) === part
   );
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
-  await signIn(context, "alice");
+  await timeline.time("sign in", () => signIn(context, "alice"));
   await withAnswerCard(context, "alice");
   await asAdministrator(context);
   const offOriginRum = new Set<string>();
@@ -1322,21 +1341,22 @@ async function walk(
       let reads = watched.visit();
       const shows = visit.shows(page);
       try {
-        if (visit.outline) await withIssuePage(page.context(), "alice");
+        if (visit.outline) await timeline.time("outline", () => withIssuePage(page.context(), "alice"), visit.url);
         awaitingCommit = true;
         watched.leave();
         if (visit === planned[0]) {
-          await measuredLoad(page, dist, pageProcess, assetProcess, "walk first page", () =>
-            page.goto(visit.url)
+          await timeline.time("document", () =>
+            measuredLoad(page, dist, pageProcess, assetProcess, "walk first page", () => page.goto(visit.url)),
+            visit.url
           );
         } else {
-          await page.goto(visit.url);
+          await timeline.time("document", () => page.goto(visit.url), visit.url);
         }
         reads = watched.visit();
         const { ended } = reads;
         await unlessEnded(reads, async () => {
-          await pressFor(page, visit);
-          await expect
+          await timeline.time("press", () => pressFor(page, visit), visit.url);
+          await timeline.time("landmarks", () => expect
             .poll(
               async () => {
                 if (problems.length + ended.length > 0) return true;
@@ -1346,16 +1366,16 @@ async function walk(
               },
               { intervals: [20, 50, 100] }
             )
-            .toBe(true);
+            .toBe(true), visit.url);
         });
         if (problems.length + uncaughtBeside(reads, uncaught).length === 0) {
-          await expect(page.locator("#root")).not.toBeEmpty();
-          await unlessEnded(reads, () => visit.after?.(page));
+          await timeline.time("root", () => expect(page.locator("#root")).not.toBeEmpty(), visit.url);
+          await timeline.time("after", async () => unlessEnded(reads, () => visit.after?.(page)), visit.url);
           problems.push(...(await refusedBeside(page, reads)));
           if (visit.route === "/" && startsRum(pageProcess)) {
-            await expectInboxRum(page, rumReplies, pageProcess);
+            await timeline.time("rum", () => expectInboxRum(page, rumReplies, pageProcess), visit.url);
           }
-          await expect.poll(() => pending.size).toBe(0);
+          await timeline.time("assets idle", () => expect.poll(() => pending.size).toBe(0), visit.url);
         }
       } catch (error) {
         for (const locator of shows) {
@@ -1379,7 +1399,8 @@ async function walk(
       );
     }
   } finally {
-    await context.close();
+    await timeline.time("close context", () => context.close());
+    timeline.print(planned);
   }
 
   sayExcused(`${part}, page from Dispatch ${pageProcess.toUpperCase()}`, excused);
