@@ -3,11 +3,13 @@ package claudecode_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,7 +27,10 @@ const conversation = "162655f5-d0d9-4808-a794-129605d48102"
 
 func prepare(t *testing.T) (*claudecode.Claude, claudecode.Settings) {
 	t.Helper()
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	settings := claudecode.Settings{
 		Adapter:     []string{"/opt/node/bin/node", "/opt/adapter/dist/index.js"},
 		Claude:      "/opt/claude/bin/claude",
@@ -540,5 +545,102 @@ func TestUpdateOfASubagentIsNested(t *testing.T) {
 		if got := new(claudecode.Claude).Nested(acpclient.Update{Raw: json.RawMessage(raw)}); got != want {
 			t.Errorf("Nested(%s) = %t, want %t", raw, got, want)
 		}
+	}
+}
+
+func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
+	t.Parallel()
+	const prompt = `{"type":"user","message":{"role":"user","content":"Do it."},"uuid":"r1","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
+	for _, at := range []string{"a symlink at its name", "a symlink at projects", "a fifo at its name", "a symlink beside the directory that holds it"} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			claude, settings := prepare(t)
+			projects := filepath.Join(settings.ConfigDir, "projects")
+			name := filepath.Join(projects, "-scripted", conversation+".jsonl")
+			apart := t.TempDir()
+			if err := os.WriteFile(filepath.Join(apart, conversation+".jsonl"), []byte(prompt+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			want := ""
+			switch at {
+			case "a symlink at its name":
+				if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
+					err = os.Symlink(filepath.Join(apart, conversation+".jsonl"), name)
+				}
+				want = name + " is a symlink"
+			case "a symlink at projects":
+				keep(t, settings, prompt)
+				if err = os.Rename(projects, filepath.Join(apart, "projects")); err == nil {
+					err = os.Symlink(filepath.Join(apart, "projects"), projects)
+				}
+				want = projects + " is a symlink"
+			case "a fifo at its name":
+				if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
+					err = syscall.Mkfifo(name, 0o600)
+				}
+				want = name + " is a fifo"
+			default:
+				keep(t, settings, prompt)
+				err = os.Symlink(apart, filepath.Join(projects, "-a"))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			type answer struct {
+				shown        bool
+				place        agentrun.Place
+				shows, found error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				var got answer
+				got.shown, got.shows = claude.Shows(conversation, agentrun.Sought{ID: "r1"})
+				got.place, got.found = claude.Place(conversation, agentrun.Sought{ID: "r1"})
+				done <- got
+			}()
+			var got answer
+			select {
+			case got = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("with %s the conversation is still being read after 10s", at)
+			}
+			if want == "" {
+				if !got.shown || got.shows != nil || got.place.Row != "r1" || got.found != nil {
+					t.Errorf("with %s: shown %t (%v), place %+v (%v), want the prompt r1", at, got.shown, got.shows, got.place, got.found)
+				}
+				return
+			}
+			if got.shown || got.place != (agentrun.Place{}) {
+				t.Errorf("with %s: shown %t, place %+v, want nothing of the file there", at, got.shown, got.place)
+			}
+			for _, failed := range []error{got.shows, got.found} {
+				if failed == nil || failed.Error() != want {
+					t.Errorf("with %s the conversation is read with the error %v, want %q", at, failed, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAnIDThatIsNoSessionIDNamesNoConversation(t *testing.T) {
+	t.Parallel()
+	const prompt = `{"type":"user","message":{"role":"user","content":"Do it."},"uuid":"r1","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
+	claude, settings := prepare(t)
+	keep(t, settings, prompt)
+	if err := os.WriteFile(filepath.Join(settings.ConfigDir, "notes.jsonl"), []byte(prompt+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", "notes", "../../notes"} {
+		want := fmt.Sprintf("%q is no ID of a Claude Code conversation", id)
+		if shown, err := claude.Shows(id, agentrun.Sought{ID: "r1"}); shown || err == nil || err.Error() != want {
+			t.Errorf("Shows of the ID %q = %t, %v, want no prompt and the error %q", id, shown, err, want)
+		}
+		if place, err := claude.Place(id, agentrun.Sought{ID: "r1"}); place != (agentrun.Place{}) || err == nil || err.Error() != want {
+			t.Errorf("Place of the ID %q = %+v, %v, want no place and the error %q", id, place, err, want)
+		}
+	}
+	if shown, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"}); !shown || err != nil {
+		t.Errorf("Shows of the conversation's own ID = %t, %v, want the prompt", shown, err)
 	}
 }
