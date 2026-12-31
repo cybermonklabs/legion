@@ -208,7 +208,7 @@ func (m *manager) roleOutput() (stdout, stderr io.Writer) {
 }
 
 func (m *manager) runInGroup(ctx context.Context, command roleCommand) error {
-	cmd := exec.Command(command.Argv[0], command.Argv[1:]...)
+	cmd := exec.CommandContext(ctx, command.Argv[0], command.Argv[1:]...)
 	cmd.Env, cmd.Stdout, cmd.Stderr = command.Env, command.Stdout, command.Stderr
 	cmd.Dir = command.Directory
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -265,7 +265,7 @@ func (m *manager) startHeld(cmd *exec.Cmd) (func(), error) {
 		}
 		return func() {}, nil
 	}
-	pid, err := m.guard.start(cmd)
+	pid, err := m.guard.startOfRun(cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -323,6 +323,14 @@ func (m *manager) releaseRoleCommand(hold *roleCommandHold) {
 }
 
 func (m *manager) endRoleCommands(generation uint64) {
+	for _, hold := range m.cancelRoleCommands(generation) {
+		<-hold.done
+	}
+}
+
+// cancelRoleCommands ends the commands of generation and lets no other one start. It returns the ones
+// it has cancelled and waits for none.
+func (m *manager) cancelRoleCommands(generation uint64) []*roleCommandHold {
 	m.mu.Lock()
 	if m.commandsEnded == nil {
 		m.commandsEnded = map[uint64]bool{}
@@ -338,7 +346,5 @@ func (m *manager) endRoleCommands(generation uint64) {
 	for _, hold := range holds {
 		hold.cancel()
 	}
-	for _, hold := range holds {
-		<-hold.done
-	}
+	return holds
 }

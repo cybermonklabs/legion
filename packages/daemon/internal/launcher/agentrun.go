@@ -82,15 +82,17 @@ func (p *agentProcess) Wait() error {
 // End ends every process of the role, also one that outlived the program, as a stop does. It returns
 // nil only when nothing of the role is left. In a microVM the launcher holds the role's user
 // namespace and sweeps it; outside one role-init is the init of a PID namespace of its own, so its
-// end ends the role with it; with no namespaces at all the role is a process group of its own.
+// end ends the role with it. With no namespaces at all the launcher ends every process below itself
+// (endScope); as the first process of its container it ends the program's group here, and
+// the rest once the program has ended (cleanExitedGeneration).
 func (p *agentProcess) End(ctx context.Context) error {
 	active := p.active
 	if active.process == nil {
 		return errors.New("the agent program has no process, so nothing of it was ended")
 	}
 	_ = active.process.Signal(os.Interrupt)
-	if p.m.namespaced && p.m.cfg.MicroVM {
-		return active.sweep()
+	if p.m.namespaced && p.m.cfg.MicroVM || p.m.cfg.ReapOrphans {
+		return p.m.sweep(active)
 	}
 	go func() { _ = p.Wait() }()
 	if p.m.namespaced {
@@ -390,6 +392,13 @@ func (d *agentDaemon) DeclareWait(context.Context, launcherwire.SavedWait) (int,
 	return 0, "", errors.New("this launcher has no line for a declared wait yet")
 }
 
+// Opened takes the orders that the agent follows from now on.
+func (d *agentDaemon) Opened(orders agentrun.Orders) {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	d.active.orders = orders
+}
+
 // Changed takes the conversation and the turn of the run. It waits for nothing: the state goes to
 // the daemon in a goroutine of its own.
 func (d *agentDaemon) Changed(state agentrun.State) {
@@ -397,7 +406,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	if state.Conversation == "" {
 		d.active.agentRun = nil
 	} else {
-		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn}
+		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn, WantsTask: state.WantsTask}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -560,7 +569,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, filepath.Dir(clients))
+		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
 	}
 	for _, each := range kept {
 		if err := os.MkdirAll(each, 0o700); err != nil {
@@ -659,7 +668,13 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		case <-mark.stopped:
 			endRun()
 		case <-life.Done():
+			if ctx.Err() == nil {
+				return
+			}
 		}
+		// The answer to a stop and the launcher's own end wait for this start, and a slow disk can hold the
+		// start up. What the login or the installer left must not go on for as long.
+		_ = m.endScope(command.Generation)
 	}()
 	running := false
 	defer func() {
@@ -683,7 +698,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true
-	m.startBeside(life, command, own, settings)
+	leave := m.startBeside(life, command, own, settings)
 	go func() {
 		err := m.agentRunner()(life, settings, program, host, daemon)
 		endRun()
@@ -694,6 +709,12 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			active.forcedExit = &code
 		}
 		m.mu.Unlock()
+		select {
+		case <-active.agentSpawned:
+			leave(besideLeaves)
+		default:
+			leave(0)
+		}
 		close(active.runEnded)
 		started <- err
 	}()
