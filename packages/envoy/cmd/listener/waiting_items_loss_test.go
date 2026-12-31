@@ -14,7 +14,7 @@ import (
 
 func TestAFrameThatTheWaitingStoreTookIsNoLoss(t *testing.T) {
 	t.Parallel()
-	access := newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()})
+	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
 	access.relays.setOwned(false)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")

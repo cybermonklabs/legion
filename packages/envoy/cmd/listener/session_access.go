@@ -382,7 +382,7 @@ func (cfg listenerDeliveryHandlerConfig) judgePrivateProjects(sessionID string, 
 	case frameDrop:
 		return recipientRefused, nil
 	}
-	if !verdict.unanswered {
+	if !verdict.unanswered || cfg.private == nil && !record {
 		return recipientUndecided, nil
 	}
 	if cfg.private != nil {
