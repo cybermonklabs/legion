@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
@@ -259,6 +259,114 @@ test("the badge's sizes beside the badge add no control, name, words, descriptio
     expect(document.activeElement).toBe(badge);
     await user.tab();
     expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the framed badge of a failed rewrite holds its reason and its press in the panel it opens", async () => {
+  const user = userEvent.setup();
+  const onRetry = mock(() => {});
+  const reason = "A rewrite keeps each option's label.";
+  const view = render(
+    <RewriteBadge
+      onRetry={onRetry}
+      onToggle={() => {}}
+      reasonPanel
+      rewrite={{ instructions: "Rename the option Go to Ship.", reason, state: "failed" }}
+      showingOriginal={false}
+      toggleKey="w"
+    />
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewrite failed" });
+    expect(badge).toHaveAttribute("aria-haspopup", "dialog");
+    expect(badge).toHaveAttribute("aria-expanded", "false");
+    expect(badge).toHaveAttribute("title", `${reason} Change the instructions (Shift+R)`);
+    expect(document.body.textContent).not.toContain(reason);
+
+    await user.click(badge);
+    const panel = await screen.findByRole("dialog", { name: "Rewrite failed" });
+    expect(badge).toHaveAttribute("aria-expanded", "true");
+    expect(within(panel).getByText(reason)).toBeTruthy();
+
+    await user.click(
+      within(panel).getByRole("button", { name: "Change the instructions (Shift+R)" })
+    );
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  } finally {
+    disarm();
+    view.unmount();
+  }
+});
+
+test("the framed badge of a rewritten question holds the rule it kept and the toggle in its panel", async () => {
+  const user = userEvent.setup();
+  const onToggle = mock(() => {});
+  const reason = "A rewrite keeps each option's label.";
+  const view = render(
+    <RewriteBadge
+      onToggle={onToggle}
+      reasonPanel
+      rewrite={{ reason, state: "rewritten" }}
+      showingOriginal={false}
+      toggleKey="w"
+    />
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewritten" });
+    expect(badge).not.toHaveAttribute("aria-pressed");
+    await user.click(badge);
+    const panel = await screen.findByRole("dialog", { name: "Rewritten" });
+    expect(within(panel).getByText(reason)).toBeTruthy();
+    const toggle = within(panel).getByRole("button", { name: "Show the original wording (w)" });
+    expect(toggle, "a press whose words change says no pressed state").not.toHaveAttribute(
+      "aria-pressed"
+    );
+    await user.click(toggle);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(badge).toHaveFocus();
+    view.rerender(
+      <RewriteBadge
+        onToggle={onToggle}
+        reasonPanel
+        rewrite={{ reason, state: "rewritten" }}
+        showingOriginal
+        toggleKey="w"
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "Original" }));
+    const shown = await screen.findByRole("dialog", { name: "Original" });
+    expect(
+      within(shown).getByRole("button", { name: "Show the rewrite (w)" }),
+      "the same press, the original shown"
+    ).not.toHaveAttribute("aria-pressed");
+  } finally {
+    disarm();
+    view.unmount();
+  }
+});
+
+test("the framed badge of a rewrite with no rule to give keeps its own press", async () => {
+  const user = userEvent.setup();
+  const onToggle = mock(() => {});
+  const view = render(
+    <RewriteBadge
+      onToggle={onToggle}
+      reasonPanel
+      rewrite={{ state: "rewritten" }}
+      showingOriginal={false}
+      toggleKey="w"
+    />
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewritten" });
+    expect(badge).not.toHaveAttribute("aria-haspopup");
+    await user.click(badge);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
   } finally {
     view.unmount();
   }
