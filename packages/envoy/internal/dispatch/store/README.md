@@ -51,7 +51,7 @@ A source that names an agent has to be written before the one of the issue, and 
 
 **A transaction that deletes a row after the rows below it takes that row for itself first.**
 A trigger shares the row that it takes keys from (`for key share`). That conflicts with the delete of the row and with a change of a unique key of it, and with no other update.
-The removal of a document (`api/artifact_removal.go`) is the one place that deletes in this order.
+The removal of a document (`api/documents/artifact_removal.go`) is the one place that deletes in this order.
 
 The digests in `testdata/older_migration_bodies.txt` are `migrationBodyChecksum` of each file that `testdata/older_migrations.txt` lists, at commit `8e961beb11c11a026ebb7451afc514909a70033c`; never refresh one to make a changed migration pass.
 
@@ -102,7 +102,7 @@ The migration-lock test's held list (`heldRelations`) names tables that long rea
 
 The migration-lock test permits ACCESS EXCLUSIVE on the `graph_edges` view because a production sample found no holder in 66.5% of samples, with unheld gaps up to 9.2 seconds.
 That test passes over an ordinary migration only when the older release held an identity that it accepts and the same body, because a replaces line alone also accepts rewritten SQL, whose locks the test must check.
-It digests the body itself: `pgmigrate.WithoutComments` and `pgmigrate.Statements` read a dollar-quoted string as SQL and can erase a changed literal in it.
+It digests the body itself: `pgmigrate.WithoutComments` reads a dollar-quoted string as SQL and can erase a changed literal in it, while `pgmigrate.Statements` preserves quoted bodies.
 PostgreSQL ends a `--` comment at a carriage return too, so the digest treats what follows one as SQL.
 
 A migration that creates, replaces, renames or drops a function can change which functions write or lock: run `go generate ./internal/dispatch/store` from `packages/envoy` and commit `sqlfunctions_generated.go` ([Statement classes](#statement-classes)).
@@ -430,8 +430,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 - To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
   Fill the stored rows and apply the narrowing in a later release.
 
-- Raise the block schema's `version` alone, and move no `creatable_since` or `issue_tree_creatable_since` of a stored element.
-  The previous build serves those numbers and closes every open document connection where they change, so whoever types is cut off while the migration runs; the new build holds a creation back by its own `pmdoc/schema/blocks.json` ([Stored documents](../../../../../docs/site/src/content/docs/dispatch/server/processes.md)).
+- A migration that raises the block schema raises `version` alone, by the rule in [`processes.md`](../../../../../docs/site/src/content/docs/dispatch/server/processes.md), under "Stored documents: the block schema".
   Name a migration that writes a block type in `quietTypeMigrations`, so that no running server reads the types while the release rolls out.
 
 - Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store, in a process whose roles include `worker` once it serves, rather than in a migration ([Retired indexes](#retired-indexes)).
@@ -692,7 +691,8 @@ Each process reads every few seconds how many segments each index has.
 After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
 
 One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
-PostgreSQL ends the session of a step that sits idle inside its transaction for 30 seconds (`store.SearchIndexStepIdleTimeout`), so a process that freezes between two statements keeps the lease no longer than that.
+PostgreSQL ends the session of a step that sits idle inside its transaction for 15 seconds, as it does each session of the store (`store.IdleTransactionTimeout`), and a session whose statement still runs is not idle.
+So a process that freezes between two statements of a step keeps the lease for about 15 seconds, and one that freezes while a statement runs keeps it until 15 seconds after that statement ends, up to about 4 minutes and 15 seconds in all.
 `pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
 Add nothing to a step's transaction that writes a row, because the reads that wait for the open transactions of all clients, or count them, pass over a session with that name and that lease (`store.WritingClientBackend`).
 
@@ -700,7 +700,8 @@ A step of more than five seconds logs `dispatch: joined segments of a search ind
 A step that is cut off logs a warning, and its join starts again from the beginning.
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
 A step that gives up on a lock before it joins anything logs an INFO line, and a later poll tries again.
-One that fails otherwise logs an ERROR line, and the process goes on with the other indexes.
+Where an index's segments cannot be counted, or its question or its step fails otherwise, an ERROR line names the index, and the process goes on with the other indexes.
+It leaves the failed index alone for a minute and takes it up again at its next read of the counts, also while other indexes still have segments to join.
 
 PostgreSQL ends an automatic `VACUUM` or `ANALYZE` that blocks another session for longer than `deadlock_timeout` (1 second by default), unless it prevents a transaction ID wraparound, and the next one starts from the beginning.
 A `VACUUM` of `search_items` takes a bm25 index's lock for each round of dead rows and in the clean-up of the index, and an `ANALYZE` takes it in the same clean-up.
@@ -713,7 +714,12 @@ A step can still end an automatic one in two moments, and a later poll then sees
 
 After 30 minutes in which a process has left one index to them, a WARN line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
-A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`); a build within the run's 30-second budget can give up first, and is then recorded as owed.
+A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too.
+The build of an owed index waits with the longest bound that PostgreSQL takes, almost 25 days ([Background index builds](background-index-builds.md)).
+A small build of a migration run waits no longer than what is left of the run's 30-second budget, and is then recorded as owed.
+Every other concurrent build gives up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`), and a step normally ends before that, because its join has at most 4 minutes (`store.SearchIndexStepTimeout`).
+But no limit holds for the whole step: the 4 minutes hold for each of its statements alone, 40 seconds for each wait for a lock, and 15 seconds for each gap between two statements.
+So in a rare case a step lasts longer than 5 minutes, and a build that has that limit and waits for the step gives up.
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
 Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
 
@@ -776,7 +782,7 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 
 No server runs a statement as `dispatch_app` yet: each request works on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
 `Open` gives that pool the whole shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so a server that opens a request pool must first give its system pool the smaller part that `divideShared` names.
-That server must then check each size against the part that it bounds: the floor of 3 (`minimumPoolSizes`) against the system part, where the meaning graphs build, and `DISPATCH_MEANING_SLOTS` against the request part, where searches read.
+That server must then check each size against the part that it bounds: the floor of 3 (the shared pool's `Floor` in `role_pools.go`) against the system part, where the meaning graphs build, and `DISPATCH_MEANING_SLOTS` against the request part, where searches read.
 In a system part of fewer than 3 connections, no meaning graph builds.
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
@@ -804,6 +810,11 @@ Declare a function `parallel safe` where it and each function that it calls only
 They run only under an `OwnerRule` that the route declares, and a transaction that they cannot give back to `dispatch_app` is rolled back.
 A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's role and runs a rule without switching to the owner.
 `dispatch_app` cannot execute the raw inheritance traversal, because that returns hidden ancestors; `dispatch_issue_inherited_values` returns only values derived for subjects that the viewer can read.
+It can execute `search_upkeep_issue_classes`, which answers keys of issues and so must keep its caller's rights: as its owner it would answer the keys of hidden issues.
+
+The functions that leave the search upkeep's worker its work after a write run as their owner.
+Those that mark a change leave no mark and raise no error where they do not see the row of `search_upkeep_state`, so with a policy that hid it from the writer, search would keep the old text.
+A request writes the windows of a text through `search_upkeep_slot`, `search_upkeep_touch_slots`, `embedding_windows_enqueue` and `embedding_windows_dequeue`, so it needs no right on `embedding_queue` or `search_upkeep_window_slots`.
 
 Set `security_invoker` on each view, also on one that a later migration replaces, because a view otherwise reads its tables as its owner, past every policy.
 In a migration that makes a `security definer` function, revoke `EXECUTE` from `PUBLIC`, which PostgreSQL grants on each new function, and pin `search_path` to `pg_catalog, public, pg_temp`.
@@ -880,7 +891,7 @@ Queue `refs.ClearExcerpts` after the index gives its bound back, because it wait
 The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.MarkStaleExcerpts` have bounds of their own, because each can write every mention row of a document: at 150,000 rows the last two took up to 20.6 s and 12.0 s, past a third of the default.
 The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
 
-The counts fill of an activation of search upkeep (`fillCounts`) locks the tables of `upkeepInputTables` before its first read, because that read takes the one snapshot of the whole fill.
+The counts fill of an activation of search upkeep (`fillCounts`) locks its tables with `upkeep.LockInputs` before its first read, because that read takes the one snapshot of the whole fill.
 Keep that order.
 With the read first, the fill would miss what another session commits between the snapshot and the lock, and a table that the session truncates, or rewrites with `alter table`, would read as empty.
 
@@ -1366,8 +1377,11 @@ Entries that are gone mean that another server has finished the owner, and it co
 An error from PostgreSQL in one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
 A lost connection ends it.
 When the turn of an unfinished or a failed owner ends, its entries go to the end of the queue at once, also when the pass is cancelled during that turn.
-That write has 2 s of its own, also after the end of the pass, and waits up to a second for the entries' rows, because a cancelled batch lets go of them a moment after the cancel, and `skip locked` would leave the owner first.
+That write has 2 s of its own, also after the end of the repair's own pass, and waits up to a second for the entries' rows, because a cancelled batch lets go of them a moment after the cancel, and `skip locked` would leave the owner first.
 They get a new `queued_at` too, because the warning about a stalled repair takes an old one as a sign that an open transaction holds it up.
+No statement of the repair starts after its caller's deadline, which is one interval of the maintenance sweep after the pass began.
+So the turns end at least 4.5 s before that deadline: the last batch can take 2 s, and the write that puts its owner last 2 s more.
+A repair that begins with less time than that starts nothing and leaves the queue to the next pass.
 An owner whose read the end of the pass cuts off keeps its place, so that a later pass has more time for it.
 If the read had half of the pass already, the owner goes last and the pass ends with an error, because an owner whose read never fits into a pass would keep all others out.
 How far a pass reads a long owner depends on what the database has in its cache.
