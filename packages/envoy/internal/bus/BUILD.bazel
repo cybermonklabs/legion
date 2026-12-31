@@ -229,6 +229,7 @@ go_test(
         "drain_late_bind_test.go",
         "drain_test.go",
         "duplicate_in_process_test.go",
+        "epoch_proof_test.go",
         "error_identity_test.go",
         "exact_absence_test.go",
         "expect_empty_writes_test.go",

@@ -547,7 +547,7 @@ func (c *CIIntake) readCopyGapAbsence(ctx context.Context, reading ciStreamReadi
 		return nil, err
 	}
 	candidates := findCIGapsFrom(stored, reading, c.frontier, reading.now).gaps
-	binding := bus.SequenceBinding{Stream: c.stream, Epoch: reading.epoch}
+	binding := bus.SequenceBinding{Epoch: reading.epoch}
 	for _, gap := range candidates {
 		if !gap.proved || gap.reason != ciGapRetentionPrefix {
 			continue
@@ -558,7 +558,7 @@ func (c *CIIntake) readCopyGapAbsence(ctx context.Context, reading ciStreamReadi
 			for seq := first; seq <= last; seq++ {
 				targets = append(targets, bus.SequenceTarget{Sequence: seq})
 			}
-			for _, result := range c.nats.ReadSequencePresence(ctx, binding, targets) {
+			for _, result := range c.nats.ReadSequencePresence(ctx, c.stream, binding, targets) {
 				if result.Presence == bus.SequenceAbsent {
 					absent = append(absent, result.Sequence)
 				}
