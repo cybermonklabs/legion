@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
@@ -244,6 +245,6 @@ func StartSearchItemsWorker(t *testing.T, database *store.Store) {
 	t.Helper()
 	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
 	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
-		api.RunSearchItemsWorker(ctx, database, wake)
+		search.RunSearchItemsWorker(ctx, database, wake)
 	})
 }

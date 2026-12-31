@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -282,7 +283,7 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
+		apiMoveSearch.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
 	}()
 	query := url.Values{"q": {"orrery"}, "project": {"RIDXT"}, "keywords_only": {"true"}}.Encode()
 	for try := 1; try <= 2; try++ {
@@ -345,7 +346,7 @@ func TestTheSearchIndexTaskRetriesAtInfoWhileGraphsBuild(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
+		apiMoveSearch.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
 	}()
 	fake.AwaitArmed(t, "the background build's wait after the try that graph builds stopped", 1)
 	if missing, err := database.MissingSearchIndexes(ctx); err != nil || missing == 0 {
@@ -384,16 +385,16 @@ func TestTheSearchIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(records), database, retry)
+		apiMoveSearch.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(records), database, retry)
 	}()
 	fake.AwaitArmed(t, "the background build's wait after the round beside S", 1)
 	if found, _ := apitest.IndexStands(t, database, "search_items_kind_written_at"); found {
 		t.Fatal("search_items_kind_written_at stands after the round beside S; want no build started")
 	}
-	if waits := apitest.LinesOf(records, slog.LevelInfo, api.SearchIndexBuildDeferredLineForTest); len(waits) != 1 {
+	if waits := apitest.LinesOf(records, slog.LevelInfo, apiMoveSearch.SearchIndexBuildDeferredLineForTest); len(waits) != 1 {
 		t.Fatalf("the round beside S wrote %d wait lines at INFO; want 1", len(waits))
 	}
-	for _, line := range []string{api.SearchIndexBuildFailedLineForTest, api.SearchIndexReadyFailedLineForTest} {
+	for _, line := range []string{apiMoveSearch.SearchIndexBuildFailedLineForTest, apiMoveSearch.SearchIndexReadyFailedLineForTest} {
 		if failed := apitest.LinesOf(records, slog.LevelError, line); len(failed) != 0 {
 			t.Fatalf("the round beside S wrote %q at ERROR; want no failure", line)
 		}
@@ -404,7 +405,7 @@ func TestTheSearchIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
 	if ready, err := database.SearchIndexesReady(ctx); err != nil || !ready {
 		t.Fatalf("after the background build ended, SearchIndexesReady answered %t, %v; want true", ready, err)
 	}
-	if built := apitest.LinesOf(records, slog.LevelInfo, api.SearchIndexesBuiltLineForTest); len(built) != 1 {
+	if built := apitest.LinesOf(records, slog.LevelInfo, apiMoveSearch.SearchIndexesBuiltLineForTest); len(built) != 1 {
 		t.Fatalf("the task wrote %d built lines; want 1", len(built))
 	}
 }
@@ -447,18 +448,18 @@ func TestTheSearchIndexBuildGetsItsTurnBeforeTheMeaningGraphs(t *testing.T) {
 	}()
 	go func() {
 		defer close(graphsDone)
-		api.RunMeaningVectorIndexBuildOnForTest(loops, graphs, database, store.GraphBuildBudget{})
+		apiMoveSearch.RunMeaningVectorIndexBuildOnForTest(loops, graphs, database, store.GraphBuildBudget{})
 	}()
 	graphs.AwaitArmed(t, "the graph loop's wait after its first pass", 1)
 	if names := standing(); len(names) != 0 {
 		t.Fatalf("after the graph loop's first pass %q stand, want no graph beside a missing search index", names)
 	}
-	if lines := apitest.LinesOf(records, slog.LevelInfo, api.MeaningVectorIndexBuildDeferredLineForTest); len(lines) != 1 {
+	if lines := apitest.LinesOf(records, slog.LevelInfo, apiMoveSearch.MeaningVectorIndexBuildDeferredLineForTest); len(lines) != 1 {
 		t.Errorf("the graph loop's first pass wrote %d lines that it waits, want 1", len(lines))
 	}
 	go func() {
 		defer close(searchDone)
-		api.RunSearchIndexBuildOnForTest(loops, search, slog.New(records), database, time.Minute)
+		apiMoveSearch.RunSearchIndexBuildOnForTest(loops, search, slog.New(records), database, time.Minute)
 	}()
 	testwait.Receive(t, "the search build to end with every index built", searchDone)
 	if names := standing(); !slices.Equal(names, []string{"search_items_kind_written_at"}) {
