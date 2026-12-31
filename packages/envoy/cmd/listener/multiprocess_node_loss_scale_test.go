@@ -29,6 +29,7 @@ const (
 	mpNodeLossPullExpires  = "ENVOY_TEST_NODE_LOSS_PULL_EXPIRES"
 	mpNodeLossAdoptMargin  = time.Second
 	mpNodeLossBuiltExpires = 30 * time.Second
+	mpNodeLossInMemory     = 128
 )
 
 // The node of the active pod of a pair on three NATS servers, whose stores replicate three times,
@@ -42,7 +43,9 @@ const (
 // session's consumer again makes the servers' disks the queue of both. With
 // ENVOY_TEST_NODE_LOSS_PULL_EXPIRES set, the pods' pull requests last that long and their adoption
 // margin is mpNodeLossAdoptMargin, so the standby adopts within a CI test's minute; a request then
-// still outlives the take-over.
+// still outlives the take-over. The servers' stores are in memory only with requests set shorter
+// and at most mpNodeLossInMemory sessions, and otherwise on the disk: at 950 sessions and 30 s
+// requests they hold about 27 MB, past what a test cluster may keep in /dev/shm.
 func TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession(t *testing.T) {
 	mpIdleSessionsAtScaleTakenOver(t, mpNodeLoss)
 }
@@ -75,7 +78,11 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 	} else {
 		binary = cmdtest.Build(t, "envoy-listener")
 	}
-	cluster := testnats.StartCluster(t, 3)
+	start := testnats.StartClusterOnDisk
+	if expires < mpNodeLossBuiltExpires && count <= mpNodeLossInMemory {
+		start = testnats.StartCluster
+	}
+	cluster := start(t, 3)
 	urls := cluster.URLs()
 	listenertest.Provision(t, strings.Join(urls, ","), []string{"ENVOY_NATS_REPLICAS=3"})
 	link := startListenerRelay(t, urls[0])

@@ -49,11 +49,22 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 	return cluster
 }
 
+// StartClusterOnDisk starts a cluster whose stores are on the disk, for a test that writes more to
+// them than a cluster in memory may keep there (memoryStoreRoom).
+func StartClusterOnDisk(t testing.TB, n int) *Cluster {
+	t.Helper()
+	t.Logf("testnats: the cluster's stores are on the disk, since its test starts it with StartClusterOnDisk")
+	cluster := noFileStoreLimit.startCluster(t, "", n, "")
+	cluster.awaitInitial(t)
+	return cluster
+}
+
 // StartClusterPart boots a hub that can grow during a test. Only the first running members
 // start and route to each other, so JetStream can elect a leader without the absent members.
 // Start on a remaining member joins it through the routes it already has.
 func StartClusterPart(t testing.TB, n, running int) *Cluster {
 	t.Helper()
+	t.Logf("testnats: the cluster's stores are on the disk, since its test starts it with StartClusterPart")
 	cluster := noFileStoreLimit.startClusterMembers(t, "", n, running, "")
 	cluster.AwaitReady(t)
 	return cluster

@@ -684,13 +684,14 @@ image whose listener does all of this:
   (cybermonklabs/legion#6206).
 - Its relay restart keeps the session's consumer (cybermonklabs/legion#14818), and a restart that
   still deletes the consumer stores the session's floor first.
-- After a take-over from a lost node, an idle session gets its next message in time and in order: the
-  lost pod's pull request takes none (`packages/envoy/cmd/listener/README.md`, "Hard stop"). No build
-  does this yet.
+- After a take-over from a lost node, an idle session gets its next message in time and in order:
+  the lost pod's pull requests deliver to the new holder (`packages/envoy/cmd/listener/README.md`,
+  "A lost pod's relay pull requests").
 
-This repository's listener does the first alone, so keep one replica per machine id. A pod that
-stops while it restarts a relay can leave that session without messages until its next registration
-(`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
+This repository's listener does not do the second yet (cybermonklabs/legion#6206 is open), so keep
+one replica per machine id. A pod that stops while it restarts a relay can leave that session
+without messages until its next registration (`packages/envoy/cmd/listener/README.md`, "Two builds
+of the listener").
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (The pods).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
