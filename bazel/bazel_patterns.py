@@ -290,6 +290,28 @@ def built_gotags(gotags):
 Rule = namedtuple("Rule", "kind attrs line")
 
 
+def record_problem(record):
+    """Why record is no record of a query's answer that RuleGraph reads, or None: an object, whose rule, where its type
+    is RULE, is an object with a name and a ruleClass that are strings, a list of attributes that each have a name,
+    and lists of labels as its ruleInput and ruleOutput, where it has them."""
+    if not isinstance(record, dict):
+        return "it is no object"
+    if record.get("type") != "RULE":
+        return None
+    rule = record.get("rule")
+    if not isinstance(rule, dict) or not isinstance(rule.get("name"), str) or not isinstance(rule.get("ruleClass"), str):
+        return "its rule is no object with a name and a ruleClass"
+    attributes = rule.get("attribute", [])
+    if not isinstance(attributes, list) or not all(isinstance(each, dict) and isinstance(each.get("name"), str)
+                                                   for each in attributes):
+        return "its attribute is no list of attributes that each have a name"
+    for key in ("ruleInput", "ruleOutput"):
+        held = rule.get(key, [])
+        if not isinstance(held, list) or not all(isinstance(label, str) for label in held):
+            return f"its {key} is no list of labels"
+    return None
+
+
 class RuleGraph:
     """Every rule of the main repository as one query prints it (`bazel query //...
     --output=streamed_jsonproto`): its class, the attributes asked for, its direct inputs
@@ -326,11 +348,14 @@ class RuleGraph:
              f"--proto:output_rule_attrs={','.join(ATTRIBUTES)}")
 
     def __init__(self, lines):
+        """ValueError for a line that is no JSON, or no record of the shape record_problem reads."""
         self.rules = {}
         self.dependencies = {}
         self.dependents = defaultdict(list)
         for line in lines:
             record = json.loads(line)
+            if problem := record_problem(record):
+                raise ValueError(f"the rule graph holds {line[:80]!r}, which is no record of a query's answer: {problem}")
             if record.get("type") != "RULE":
                 continue
             rule = record["rule"]

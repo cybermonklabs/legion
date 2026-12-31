@@ -36,8 +36,8 @@ RACE = {(): 'auto', ('auto',): 'auto', ('off',): 'off', ('on',): 'on'}
 RACE_NAMES = {'auto': '', 'off': ' under race=off', 'on': ' under -race'}
 DIFFERENCES = ('lost', 'doubled', 'added', 'moved')
 REPORT_LIMITS = '''\
-The report never fails: a family that it cannot read prints UNKNOWN and each reason, and a count of no case
-prints UNKNOWN, never 0. Its open limits:
+The report never fails: it exits 0, a family that it cannot read prints UNKNOWN and each reason, and a count of
+no case prints UNKNOWN, never 0. A usage error, such as a missing BASE or HEAD, exits 2. Its open limits:
   - A family, and the Go package of a target's cases, are named by Bazel directory, not by Go import path: a change
     that keeps a package's directory and moves its import path reads as the same package.
   - A case is named by its function name alone: tests of one name in two packages are one case, so two families
@@ -126,7 +126,8 @@ def check_splits(moves, base_tests, head_rules, base_graph, ledger):
 
 def aliases(graph):
     """{label: the labels that its actual may name} of each alias rule of graph. ValueError where there is no graph,
-    or where an alias's inputs are no list of labels."""
+    or where an alias's inputs are no list of labels that names its actual: an alias always names one, so an empty
+    list (or none, which a graph reads as empty) is one that the check cannot read."""
     if graph is None:
         raise ValueError('no rule graph of the change base')
     found = {}
@@ -134,9 +135,9 @@ def aliases(graph):
         if rule.kind != 'alias':
             continue
         inputs = graph.dependencies.get(label)
-        if not isinstance(inputs, list) or not all(isinstance(each, str) for each in inputs):
+        if not isinstance(inputs, list) or not inputs or not all(isinstance(each, str) for each in inputs):
             raise ValueError(f'the alias {label} gives its inputs as {shown_answer(json.dumps(inputs))}, which is no '
-                             'list of labels')
+                             'list of labels that names its actual')
         found[label] = inputs
     return found
 
@@ -710,8 +711,9 @@ def shown_answer(line):
 def ledger_moves(base, head):
     """Each (target, source) of a row of the ledgers at commit head that names source as moved from, where the ledger
     at commit base holds no such row: a row of bazel/test-size-exceptions.tsv with a from, and a target row of
-    bazel/slow-tests.tsv with the note `moved from <label>`. A ledger that a commit does not hold has no row.
-    ValueError where a commit is no commit, or where a ledger cannot be read."""
+    bazel/slow-tests.tsv with the note `moved from <label>`. A ledger that a commit does not hold (its tree has no
+    entry at the path) has no row. ValueError where a commit is no commit, where a ledger cannot be read, and where the
+    tree has the path but git cannot read its object."""
     import size_ratchet as size
     import slow_tests as slow
 
@@ -721,9 +723,19 @@ def ledger_moves(base, head):
             raise ValueError(f'{commit} is no commit of this repository')
 
     def held(commit, path):
+        listed = subprocess.run(['git', '--no-replace-objects', 'ls-tree', '--full-tree', '-z', commit, '--', str(path)],
+                                capture_output=True, check=False)
+        if listed.returncode:
+            raise ValueError(f'git ls-tree cannot read the tree of {commit}: '
+                             f'{listed.stderr.decode(errors="replace").strip()}')
+        if not listed.stdout:
+            return None
         result = subprocess.run(['git', '--no-replace-objects', 'show', f'{commit}:{path}'], capture_output=True,
                                 check=False)
-        return result.stdout if result.returncode == 0 else None
+        if result.returncode:
+            raise ValueError(f'{commit} holds {path}, and git cannot read it: '
+                             f'{result.stderr.decode(errors="replace").strip()}')
+        return result.stdout
 
     moves = set()
     rows = {commit: held(commit, size.EXCEPTIONS) for commit in (base, head)}
@@ -782,7 +794,8 @@ def report(base, head, scratch):
 
 
 def report_main(argv):
-    """Print the report of BASE and HEAD that argv gives, and give 0: a report that stops prints UNKNOWN."""
+    """Print the report of BASE and HEAD that argv gives, and give 0: a report that stops, its scratch directory too,
+    prints UNKNOWN. A usage error, such as a missing BASE or HEAD, exits 2, as argparse does."""
     parser = argparse.ArgumentParser(
         prog='bazel/ratchet_moves.py report',
         description='Print the case report of the splits and moves that the change from BASE to HEAD makes in the '
@@ -794,13 +807,13 @@ def report_main(argv):
     parser.add_argument('base', metavar='BASE', help='the change base commit')
     parser.add_argument('head', metavar='HEAD', help='the head commit')
     args = parser.parse_args(argv)
-    with tempfile.TemporaryDirectory(prefix='ratchet-report-', ignore_cleanup_errors=True) as scratch:
-        try:
+    try:
+        with tempfile.TemporaryDirectory(prefix='ratchet-report-', ignore_cleanup_errors=True) as scratch:
             lines = report(args.base, args.head, Path(scratch))
-        except Exception as error:
-            lines = [f'UNKNOWN: the report stopped: {type(error).__name__}: {error}']
-        for line in lines:
-            print(line)
+    except Exception as error:
+        lines = [f'UNKNOWN: the report stopped: {type(error).__name__}: {error}']
+    for line in lines:
+        print(line)
     return 0
 
 

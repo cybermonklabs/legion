@@ -510,12 +510,22 @@ class CaseGraphTests(unittest.TestCase):
                 self.assertEqual(req["Tags"], built)
 
     def test_go_census_request_reads_only_a_shard_that_the_wrapper_runs(self):
-        req = go_request(wrapped("--shard", "1", "3", INNER), A, [A, "//a:test_inner"], "amd64")
-        self.assertEqual((req["Shard"], req["Shards"]), (1, 3))
+        """The bounds are bazel/go/wrapper.sh's: lines 49-52 read `--shard <index> <count>`, and a later --shard
+        replaces an earlier one; valid_shard, lines 108-112, takes a count of digits with no leading 0 that `[ -ge 2 ]`
+        reads, and an index of digits with no leading 0 but "0" that `[ -lt <count> ]` reads. Its /bin/sh (dash, as
+        bash) reads a whole number up to 2^63 - 1 and refuses a larger one with exit 2."""
+        for operands, read in ((("1", "3"), (1, 3)), (("0", str(2**63 - 1)), (0, 2**63 - 1)),
+                               ((str(2**63 - 2), str(2**63 - 1)), (2**63 - 2, 2**63 - 1))):
+            with self.subTest(operands=operands):
+                req = go_request(wrapped("--shard", *operands, INNER), A, [A, "//a:test_inner"], "amd64")
+                self.assertEqual((req["Shard"], req["Shards"]), read)
         for operands in (("1",), ("0", "0"), ("0", "1"), ("2", "2"), ("00", "2"), ("0", "02"), ("-1", "2"),
-                         ("1", "x")):
+                         ("1", "x"), ("0", str(2**63)), ("0", "9" * 20)):
             with self.subTest(operands=operands), self.assertRaisesRegex(ValueError, "which bazel/go/wrapper.sh refuses"):
                 go_request(wrapped(INNER, "--shard", *operands), A, [A, "//a:test_inner"], "amd64")
+        for args in (("--shard", "0", "2", "--shard", "1", "2", INNER), ("--shard", "0", "2", INNER, "--shard", "1", "2")):
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "--shard 2 times, and the census reads one"):
+                go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
 
     def test_go_census_request_reads_only_a_model_whose_run_is_a_string(self):
         model = {"MODELS_GO_TEST_BINARY": '{"run": "^TestA$$"}'}

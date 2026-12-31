@@ -13,6 +13,7 @@ def reference(owner, word):
 
 
 GO_INPUT_KINDS = {"go_test", "go_test_binary", "go_library", "filegroup"}
+SHELL_INTEGER_MAX = 2**63 - 1
 
 
 def go_inputs(graph, label):
@@ -94,7 +95,9 @@ def test_binary(graph, label, chain, rule_args):
 def go_request(graph, label, chain, architecture):
     """The variant a public target runs. The model manifest selects the tests of a model target,
     which repeats that selection as the `run` of its MODELS_GO_TEST_BINARY. Go reads a flag
-    given as --test.run as it reads -test.run."""
+    given as --test.run as it reads -test.run. ValueError for a --shard that bazel/go/wrapper.sh
+    refuses (its valid_shard, and its shell's whole numbers, which end at SHELL_INTEGER_MAX), and for
+    --shard given more than once, where the wrapper runs the last one."""
     rule_args = chain_args(graph, label, chain)
     args = tuple(re.sub(r"^--test\.", "-test.", arg) for rule in chain for arg in rule_args[rule])
     model = next((json.loads(env["MODELS_GO_TEST_BINARY"]) for rule in chain
@@ -111,13 +114,17 @@ def go_request(graph, label, chain, architecture):
             if reference(rule, word) == executable:
                 named.extend(named_test_args(rule_args[rule][:at]))
     shard, shards, tag = 0, 1, ""
+    if args.count("--shard") > 1:
+        raise ValueError(f"{label}: its args give --shard {args.count('--shard')} times, and the census reads one")
     if "--shard" in args:
         offset = args.index("--shard")
         operands = args[offset + 1 : offset + 3]
         if (len(operands) != 2 or not re.fullmatch(r"0|[1-9][0-9]*", operands[0])
-                or not re.fullmatch(r"[1-9][0-9]*", operands[1]) or not 2 <= int(operands[1]) > int(operands[0])):
+                or not re.fullmatch(r"[1-9][0-9]*", operands[1])
+                or not 2 <= int(operands[1]) <= SHELL_INTEGER_MAX or int(operands[0]) >= int(operands[1])):
             raise ValueError(f"{label}: its args give --shard {list(operands)}, which bazel/go/wrapper.sh refuses: the "
-                             "count is a whole number of 2 or more, and the index one from 0 to the count less one")
+                             f"count is a whole number from 2 to {SHELL_INTEGER_MAX}, and the index one from 0 to the "
+                             "count less one")
         shard, shards = map(int, operands)
     if "--tagged" in args:
         offset = args.index("--tagged")

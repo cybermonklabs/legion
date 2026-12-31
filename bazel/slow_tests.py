@@ -46,7 +46,8 @@ reads no case: which cases each new target runs is a report in the pull request'
 (`python3 bazel/ratchet_moves.py report BASE HEAD`), which the reviewer from another model family
 reads. A split's rows count against its source alone: no other removed test frees a limit for them.
 The row of a newly moved target covers its _shard_<n> parts, one for each further slow target that
-the change removes or cuts; a new part of a split row's target only with that target's limit. One
+the change removes or cuts; a new part of a split row's target only where it runs that target's
+inner test (runs_inner_of), with that target's limit. One
 target moved from a source may keep that source's shard_count above 1. An added part of a family with
 a whole-target row at the change base needs its own moved allowance. Case limits always name the
 whole family.
@@ -607,6 +608,18 @@ def public_tests(graph):
     return ratchet_public_tests(graph)
 
 
+def runs_inner_of(graph, label, whole):
+    """Whether label and whole hold one inner test in their data: a rule tagged manual and ci-inner, the Go test binary
+    that each _shard_<n> part of a go_test of bazel/go/defs.bzl runs, as the target does."""
+    def inners(name):
+        if name not in graph.rules:
+            return set()
+        return {held for held in graph.values(name, "data")
+                if held in graph.rules and {"manual", "ci-inner"} <= set(graph.values(held, "tags"))}
+
+    return bool(inners(label) & inners(whole))
+
+
 def budgets(graph, caps, problems):
     """{label: (size, timeout, seconds)} of each public test: seconds is the CI limit of its timeout,
     which Bazel enforces. A deadline: tag counts for nothing here: no check shows a runner enforces it."""
@@ -911,14 +924,14 @@ def check(graph, base_graph, head=None, base=None):
         if not above(now[label]) or label in added:
             continue
         whole = unshard(label)
-        if whole != label and whole in split.rows:
+        if whole != label and whole in split.rows and runs_inner_of(graph, label, whole):
             if now.get(whole) != now[label]:
                 size, timeout, limit = now[label]
                 problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s), a _shard_<n> "
-                                f"part of {whole}, whose row names the source of a split: it keeps that target's "
-                                "limit, or needs a row of its own")
+                                f"part of {whole} that runs its inner test, whose row names the source of a split: it "
+                                "keeps that target's limit, or needs a row of its own")
             continue
-        if whole in added and now.get(whole) == now[label] and freed > 0:
+        if whole in added and whole not in split.rows and now.get(whole) == now[label] and freed > 0:
             freed -= 1
         else:
             size, timeout, limit = now[label]

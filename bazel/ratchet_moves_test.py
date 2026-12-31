@@ -168,12 +168,23 @@ class CheckSplitsTest(unittest.TestCase):
     def test_aliases_the_check_cannot_read_make_each_split_unknown(self):
         unknown = (f"L: {self.SOURCE}, the from of {self.ONE} and {self.TWO}, is UNKNOWN as the source of a split, so "
                    "the split is refused: the aliases of the change base cannot be read: ")
+        def given(inputs):
+            """A graph whose alias //k:k holds inputs, which a graph read from a query never holds."""
+            graph = RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", ["//x:x"])])
+            graph.dependencies["//k:k"] = inputs
+            return graph
+
         for name, graph, reason in (
             ("no rule graph", None, "no rule graph of the change base"),
-            ("inputs that are no list", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", self.SOURCE)]),
-             f"the alias //k:k gives its inputs as '\"{self.SOURCE}\"', which is no list of labels"),
-            ("an input that is no label", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", [7])]),
-             "the alias //k:k gives its inputs as '[7]', which is no list of labels"),
+            ("inputs that are no list", given(self.SOURCE),
+             f"the alias //k:k gives its inputs as '\"{self.SOURCE}\"', which is no list of labels that names its "
+             "actual"),
+            ("an input that is no label", given([7]),
+             "the alias //k:k gives its inputs as '[7]', which is no list of labels that names its actual"),
+            ("no input", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", [])]),
+             "the alias //k:k gives its inputs as '[]', which is no list of labels that names its actual"),
+            ("no ruleInput", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias")]),
+             "the alias //k:k gives its inputs as '[]', which is no list of labels that names its actual"),
         ):
             with self.subTest(name=name):
                 found = ratchet_moves.check_splits({self.ONE: self.SOURCE, self.TWO: self.SOURCE}, {self.SOURCE},
@@ -181,6 +192,43 @@ class CheckSplitsTest(unittest.TestCase):
                 self.assertEqual((found.problems, found.sources), ([unknown + reason], set()))
                 one = ratchet_moves.check_splits({self.ONE: self.SOURCE}, {self.SOURCE}, {self.ONE}, graph, "L")
                 self.assertEqual(one.problems, [])
+
+
+class RuleGraphShapeTest(unittest.TestCase):
+    """A rule graph of records of another shape is refused where it is read, so the gate and the inventory print
+    UNKNOWN for it."""
+
+    BAD = ("[]", '{"type": "RULE", "rule": []}', '{"type": "RULE", "rule": {"name": "//a:a"}}',
+           '{"type": "RULE", "rule": {"name": "//a:a", "ruleClass": "alias", "ruleInput": "//a:b"}}',
+           '{"type": "RULE", "rule": {"name": "//a:a", "ruleClass": "alias", "ruleInput": [7]}}',
+           '{"type": "RULE", "rule": {"name": "//a:a", "ruleClass": "sh_test", "attribute": [{"stringValue": "x"}]}}',
+           '{"type": "RULE", "rule": {"name": "//a:a", "ruleClass": "genrule", "ruleOutput": [7]}}')
+
+    def test_a_record_of_another_shape_is_refused_as_a_value_error(self):
+        RuleGraph([rule("//a:a_test"), '{"type": "SOURCE_FILE", "sourceFile": {}}'])
+        for line in self.BAD:
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "which is no record of a query's answer"):
+                RuleGraph([rule("//a:a_test"), line])
+
+    def test_the_inventory_prints_unknown_for_a_saved_graph_that_it_cannot_read(self):
+        """bazel/test-inventory.sh run on a saved graph of one record, []: no traceback, an UNKNOWN, exit 1."""
+        here = Path(ratchet_moves.__file__).resolve().parent
+        files = ("test-inventory.sh", "bazel_patterns.py", "ratchet_moves.py", "size_ratchet.py", "slow_tests.py",
+                 "casecap/bun_timeouts.py", "casecap/go_census.py", "casecap/graph.py", "casecap/stale.py",
+                 "go/go_build_tags.py", "go/go_name_lists.py")
+        with tempfile.TemporaryDirectory() as top:
+            for name in files:
+                (Path(top) / "bazel" / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(top) / "bazel" / name).write_bytes((here / name).read_bytes())
+            rules = Path(top).resolve() / "bad.rules"
+            rules.write_text("[]\n")
+            git("-C", top, "init", "-q")
+            shown = subprocess.run(["bash", "bazel/test-inventory.sh", "--rules", str(rules)], cwd=top,
+                                   capture_output=True, text=True, check=False, timeout=60)
+        self.assertEqual(shown.returncode, 1, shown.stdout + shown.stderr)
+        self.assertNotIn("Traceback", shown.stdout + shown.stderr)
+        self.assertIn(f"::error::the rule graph {rules} is UNKNOWN", shown.stderr)
+        self.assertIn("which is no record of a query's answer: it is no object", shown.stderr)
 
 
 class ReportTest(unittest.TestCase):
@@ -521,7 +569,8 @@ class GoCasesTest(unittest.TestCase):
             "name": "//a:generate", "ruleClass": "genrule", "ruleOutput": ["//a:generated_test.go"], "attribute": [],
         }})
         shard = (f"the census cannot read its request: {self.GO}: its args give --shard {{}}, which bazel/go/wrapper.sh "
-                 "refuses: the count is a whole number of 2 or more, and the index one from 0 to the count less one")
+                 "refuses: the count is a whole number from 2 to 9223372036854775807, and the index one from 0 to the count "
+                 "less one")
         for name, graph, reason in (
             ("a count below 1", self.graph(args=["-test.count=0"]),
              "it passes -test.count 0; the census reads each case as run once, so the check refuses any other count"),
@@ -764,6 +813,29 @@ class CommandLineTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "expected label, case, seconds and note"):
                 ratchet_moves.ledger_moves(base, git("rev-parse", "HEAD"))
 
+    def test_a_ledger_whose_object_git_cannot_read_is_unknown_and_an_absent_ledger_has_no_row(self):
+        slow_rows = "# label\tcase\tseconds\tnote\n//old:old_test\t-\t-\tslow\n"
+        with tempfile.TemporaryDirectory() as top, contextlib.chdir(top):
+            Path("bazel").mkdir()
+            Path("bazel/slow-tests.tsv").write_text(slow_rows)
+            git("init", "-q")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            Path("bazel/slow-tests.tsv").write_text(
+                slow_rows + "//a:a_test\t-\t-\tmoved from //old:old_test\n//b:b_test\t-\t-\tmoved from //old:old_test\n")
+            git("commit", "-q", "-am", "head")
+            head = git("rev-parse", "HEAD")
+            self.assertEqual(ratchet_moves.ledger_moves(base, head),
+                             {("//a:a_test", "//old:old_test"), ("//b:b_test", "//old:old_test")})
+            blob = git("rev-parse", f"{head}:bazel/slow-tests.tsv")
+            (Path(".git/objects") / blob[:2] / blob[2:]).unlink()
+            with self.assertRaisesRegex(ValueError, f"{head} holds bazel/slow-tests.tsv, and git cannot read it"):
+                ratchet_moves.ledger_moves(base, head)
+            [line] = ratchet_moves.report(base, head, Path(top) / "scratch")
+            self.assertTrue(line.startswith(f"UNKNOWN: the ledgers cannot be read: {head} holds bazel/slow-tests.tsv"),
+                            line)
+
     def test_the_report_reads_each_side_from_a_worktree_of_its_commit(self):
         graphs = {"base": RuleGraph(wrapped_go_test(FAMILY, "family_test.go")),
                   "head": RuleGraph(wrapped_go_test(READS, "reads_test.go"))}
@@ -831,13 +903,24 @@ class CommandLineTest(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 self.assertEqual(ratchet_moves.report_main([BASE, HEAD]), 0)
         self.assertEqual(output.getvalue(), "UNKNOWN: the report stopped: KeyError: '//x:x_test'\n")
+        output = io.StringIO()
+        with (patch.object(ratchet_moves.tempfile, "TemporaryDirectory", side_effect=OSError("no space left")),
+              patch.object(ratchet_moves, "report") as report):
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(ratchet_moves.report_main([BASE, HEAD]), 0)
+        report.assert_not_called()
+        self.assertEqual(output.getvalue(), "UNKNOWN: the report stopped: OSError: no space left\n")
         script = Path(ratchet_moves.__file__).resolve()
         shown = subprocess.run([sys.executable, "-I", str(script), "report", "--help"], capture_output=True, text=True,
                                check=False)
         self.assertEqual(shown.returncode, 0, shown.stderr)
         for limit in ("by Bazel directory, not by Go import path", "named by its function name alone",
-                      'race = "auto" follows --config=race', "A select() on srcs", "UNKNOWN, never 0"):
+                      'race = "auto" follows --config=race', "A select() on srcs", "UNKNOWN, never 0",
+                      "A usage error, such as a missing BASE or HEAD, exits 2"):
             self.assertIn(limit, " ".join(shown.stdout.split()))
+        usage = subprocess.run([sys.executable, "-I", str(script), "report", BASE], capture_output=True, text=True,
+                               check=False)
+        self.assertEqual(usage.returncode, 2, usage.stderr)
 
 
 if __name__ == "__main__":

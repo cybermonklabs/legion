@@ -148,6 +148,11 @@ except QueryFailed as error:
           "whether the Go test name lists hold:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
+except (OSError, ValueError) as error:
+    print(f"::error::the rule graph {sys.argv[2]} is UNKNOWN, so this check cannot say which test files a target holds, "
+          f"how the wrappers hold their inner tests, what the Bun tests read, what budgets the tests declare or whether "
+          f"the Go test name lists hold: {error}", file=sys.stderr)
+    sys.exit(1)
 names_started = time.monotonic()
 with open(scratch / "go-name-problems", "w") as names_out, open(scratch / "go-name-errors", "w") as names_err:
     go_names = subprocess.Popen([sys.executable, "bazel/go/go_name_lists.py", "--rules", sys.argv[2],

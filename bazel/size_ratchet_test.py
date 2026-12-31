@@ -1194,15 +1194,19 @@ class SizeRatchetTest(unittest.TestCase):
             self.split(base=(alias_rule(alias, FAMILY_PARTS[2]),))
 
     def test_a_split_whose_change_base_aliases_cannot_be_read_is_unknown(self):
-        self.split(
-            base=(alias_rule("//pkg:odd_alias", FAMILY_PARTS[2], inputs=FAMILY_PARTS[2]),),
-            errors=(
-                f"{FAMILY_PARTS[2]}, the from of {READS} and {WRITES}, is UNKNOWN as the source of a split, so the "
-                f"split is refused: the aliases of the change base cannot be read: the alias //pkg:odd_alias gives its "
-                f"inputs as '\"{FAMILY_PARTS[2]}\"', which is no list of labels",
-                f"{WRITES}: from {FAMILY_PARTS[2]}: source already moved to {READS}",
-            ),
-        )
+        for name, alias in (("an empty ruleInput", alias_rule("//pkg:odd_alias", FAMILY_PARTS[2], inputs=[])),
+                            ("no ruleInput", rule("//pkg:odd_alias", kind="alias"))):
+            with self.subTest(name=name):
+                self.split(
+                    rules=(rule(WRITES, deadline=180), rule("//pkg:odd_alias", kind="alias")),
+                    base=(alias,),
+                    errors=(
+                        f"{FAMILY_PARTS[2]}, the from of {READS} and {WRITES}, is UNKNOWN as the source of a split, so "
+                        f"the split is refused: the aliases of the change base cannot be read: the alias "
+                        f"//pkg:odd_alias gives its inputs as '[]', which is no list of labels that names its actual",
+                        f"{WRITES}: from {FAMILY_PARTS[2]}: source already moved to {READS}",
+                    ),
+                )
 
     def test_a_split_row_above_its_sources_budget_fails(self):
         self.split(

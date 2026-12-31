@@ -779,9 +779,11 @@ class CaseTimes(unittest.TestCase):
                 self.assertIn("no whole number of milliseconds", output.getvalue())
 
 
-def rule(label, size=None, timeout=None, shards=None, tags=(), kind="sh_test"):
+def rule(label, size=None, timeout=None, shards=None, tags=(), kind="sh_test", data=()):
     attrs = [{"name": name, "stringValue": value} for name, value in (("size", size), ("timeout", timeout)) if value]
     attrs.append({"name": "tags", "stringListValue": list(tags)})
+    if data:
+        attrs.append({"name": "data", "stringListValue": list(data)})
     if shards is not None:
         attrs.append({"name": "shard_count", "intValue": shards})
     return json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attrs}})
@@ -849,6 +851,9 @@ FAMILY = "//pkg:family_test"
 FAMILY_PARTS = (FAMILY, FAMILY + "_shard_2", FAMILY + "_shard_3")
 READS, WRITES, DEFAULT_BUDGET = "//reads:reads_test", "//writes:writes_test", "//small:small_test"
 SPLIT_ROWS = LISTED + f"{READS}\t-\t-\tmoved from {FAMILY_PARTS[2]}\n{WRITES}\t-\t-\tmoved from {FAMILY_PARTS[2]}\n"
+READS_INNER = READS + "_inner"
+READS_PARTS = [rule(READS, data=[READS_INNER]), rule(READS + "_shard_2", data=[READS_INNER]),
+               rule(READS_INNER, tags=("manual", "ci-inner"))]
 
 
 class Limits(unittest.TestCase):
@@ -1036,8 +1041,7 @@ class Limits(unittest.TestCase):
         """One family of three targets above 60 s: two stay, and the third moves to two new rows, a part of one of
         them and a new target on the default budget, unless the case changes it. base adds rules to the change
         base."""
-        head = head or [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(READS), rule(READS + "_shard_2"), rule(WRITES),
-                        rule(DEFAULT_BUDGET, "small")]
+        head = head or [rule(FAMILY), rule(FAMILY_PARTS[1]), *READS_PARTS, rule(WRITES), rule(DEFAULT_BUDGET, "small")]
         rc = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
         return self.check(head, [*(rule(label) for label in FAMILY_PARTS), *base], {**rc, ROWS_FILE: rows}, rc)
 
@@ -1050,8 +1054,7 @@ class Limits(unittest.TestCase):
         alias = "//pkg:family_alias"
         refused = (f"bazel/slow-tests.tsv: {FAMILY_PARTS[2]}, the from of {READS} and {WRITES}, is no source of a split "
                    "while the head keeps")
-        rest = [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(READS), rule(READS + "_shard_2"), rule(WRITES),
-                rule(DEFAULT_BUDGET, "small")]
+        rest = [rule(FAMILY), rule(FAMILY_PARTS[1]), *READS_PARTS, rule(WRITES), rule(DEFAULT_BUDGET, "small")]
         for name, head, base, kept in (
             ("the source, cut to 60 s", [*rest, rule(FAMILY_PARTS[2], "small")], (), FAMILY_PARTS[2]),
             ("its label, now an alias of another test", [*rest, rule(FAMILY_PARTS[2], kind="alias")], (),
@@ -1069,21 +1072,37 @@ class Limits(unittest.TestCase):
             self.assertEqual(self.split(base=(alias_rule(alias, FAMILY_PARTS[2]),)), [])
 
     def test_a_split_row_above_its_sources_limit_fails(self):
-        head = [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(READS), rule(READS + "_shard_2"),
-                rule(WRITES, "medium", "long"), rule(DEFAULT_BUDGET, "small")]
+        head = [rule(FAMILY), rule(FAMILY_PARTS[1]), *READS_PARTS, rule(WRITES, "medium", "long"),
+                rule(DEFAULT_BUDGET, "small")]
         self.assertEqual(self.split(head=head), [
             f"bazel/slow-tests.tsv: {WRITES} (medium, 910 s) is above {FAMILY_PARTS[2]} (medium, 310 s), the target "
             "it moves from"])
 
     def test_a_shard_of_a_split_target_keeps_that_targets_limit_and_never_the_freed_pool(self):
         donors = [rule(f"//other:donor_{index}_test") for index in range(3)]
-        head = [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(READS), rule(READS + "_shard_2", "medium", "long"),
-                rule(WRITES), rule(DEFAULT_BUDGET, "small")]
+        head = [rule(FAMILY), rule(FAMILY_PARTS[1]), *READS_PARTS[::2], rule(WRITES), rule(DEFAULT_BUDGET, "small"),
+                rule(READS + "_shard_2", "medium", "long", data=[READS_INNER])]
         self.assertEqual(self.split(head=head, base=donors), [
-            f"{READS}_shard_2: a new test above 60 s (medium, long, 910 s), a _shard_<n> part of {READS}, whose row "
-            "names the source of a split: it keeps that target's limit, or needs a row of its own",
+            f"{READS}_shard_2: a new test above 60 s (medium, long, 910 s), a _shard_<n> part of {READS} that runs its "
+            "inner test, whose row names the source of a split: it keeps that target's limit, or needs a row of its own",
         ])
         self.assertEqual(self.split(base=donors), [])
+
+    def test_a_rowless_test_named_as_a_part_of_a_split_target_needs_a_row_of_its_own(self):
+        """One removed donor funds two rows. New 310 s tests named as their _shard_<n> parts that run no inner test of
+        theirs are refused as main refuses any new test above 60 s, though another removed test frees a limit; the
+        part that runs the target's inner test shares its row. A rule of the target's data that is no inner test (a
+        filegroup both hold) links no part."""
+        strangers = [READS + "_shard_3", READS + "_shard_4", WRITES + "_shard_2"]
+        fixtures = "//reads:fixtures"
+        head = [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(READS, data=[READS_INNER, fixtures]), *READS_PARTS[1:],
+                rule(fixtures, kind="filegroup"), rule(WRITES), rule(DEFAULT_BUDGET, "small"),
+                rule(strangers[0], data=[fixtures]), *(rule(label) for label in strangers[1:])]
+        self.assertEqual(self.split(head=head, base=[rule("//other:spare_test")]), [
+            f"{label}: a new test above 60 s (medium, moderate, 310 s): make it size = \"small\" with timeout "
+            f"\"short\", or move a test's limit in {slow_tests.EXCEPTIONS}" for label in sorted(strangers)])
+        self.assertEqual(self.split(head=[*head[:-3], rule(strangers[0], data=[READS_INNER])],
+                                    base=[rule("//other:spare_test")]), [])
 
     def test_a_split_frees_no_limit_for_another_new_test(self):
         """A split's source counts against its rows alone: a part of another new row's target takes the limit of a
