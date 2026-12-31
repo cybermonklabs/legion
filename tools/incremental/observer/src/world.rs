@@ -231,8 +231,6 @@ pub struct World {
     pub twice: AtomicU64,
     /// How many of them asked something that was not asked before.
     pub first: AtomicU64,
-    /// How many of them can change what is at a path. Each counts before anybody acts on it.
-    changes: AtomicUsize,
     /// Keeps each call of a process that a signal could end for good. Only a kernel that holds the calls needs one.
     pub guard: OnceLock<Guard>,
     /// Whether some process of the work took rights from itself that the client has.
@@ -356,7 +354,6 @@ impl World {
             calls: AtomicU64::new(0),
             twice: AtomicU64::new(0),
             first: AtomicU64::new(0),
-            changes: AtomicUsize::new(0),
             guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
             links_to_proc: AtomicBool::new(false),
@@ -778,17 +775,17 @@ impl World {
             let is_given = state.spans.is_given(target);
             let asked = known.filter(|place| state.answers[*place].by != target && (is_given || !has));
             // Others wait for the state, so the look at what somebody was told before comes without it. It is as good as one that comes
-            // now if that version is still open, no call came since that can change anything, and the clock of the files stands
-            // where it stood.
-            let from = || (asked, self.changes.load(SeqCst), mem::tick());
+            // now while the clock of the files stands. A call of the work that changes something there closes the version first.
             if ahead.is_none() && asked.is_some() && right(kind).is_none() {
-                let from = from();
+                let at = mem::tick();
                 drop(state);
-                ahead = Some((from, answer::stat(path, false)));
+                ahead = Some((at, answer::stat(path, false)));
+                #[cfg(test)]
+                tests::comes_after_the_look(path, at);
                 state = self.state();
                 continue;
             }
-            let mut there = ahead.filter(|(at, _)| asked.is_some() && *at == from()).map(|(_, there)| there);
+            let mut there = ahead.filter(|(at, _)| asked.is_some() && *at == mem::tick()).map(|(_, there)| there);
             if let Some(place) = asked
                 && state.leads_elsewhere(place, path, kind, began, &mut there)
             {
@@ -2248,9 +2245,6 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
-        if !order::only_asks(call) {
-            self.changes.fetch_add(1, SeqCst);
-        }
         self.doings.takes();
         // A program in Go sets some sixty handlers at its start, and one call in four of its tests is such a one. It asks for nothing
         // and changes nothing that a record is about, so it does not wait for its turn beside the others. After a rename the call
@@ -5199,6 +5193,113 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What happens once after a look at a path without the state, before the one that looked has the state again.
+    type After = (Vec<u8>, Box<dyn FnOnce((i64, i64)) + Send>);
+    static AFTER: Mutex<Vec<After>> = Mutex::new(Vec::new());
+
+    pub fn comes_after_the_look(path: &[u8], at: (i64, i64)) {
+        let mut all = AFTER.lock().unwrap();
+        if let Some(number) = all.iter().position(|(of, _)| of == path) {
+            let (_, does) = all.remove(number);
+            drop(all);
+            does(at);
+        }
+    }
+
+    /// The look without the state is no longer good once the clock of the files went on, since a stranger can have come. What a process
+    /// between the units used is in a record once a unit ends, and nobody looks at it again after that. So with an old look the next
+    /// record has what was there before, and no gap. Where another unit changes something there, the clock can stand meanwhile.
+    #[test]
+    fn what_changes_right_after_a_look_without_the_state_is_asked_anew() {
+        const MARK: &str = "/of-the-old-look";
+        // A change waits for the looks that are under way, and here that takes until it waits no longer. So the cases go side by side.
+        let cases = [
+            ("a stranger writes to it", None, "f", 0),
+            ("a unit writes to it", Some(SYS_open), "f", (O_WRONLY | O_TRUNC) as u64),
+            ("a unit gives it other rights", Some(SYS_chmod), "f", 0o600),
+            ("a unit takes it away", Some(SYS_unlink), "f", 0),
+            ("a unit puts another file there", Some(SYS_rename), "other", 0),
+            ("a unit puts a link there", Some(SYS_rename), "link", 0),
+        ];
+        let goes_wrong = |(n, (what, nr, of, how)): (usize, (&'static str, Option<c_long>, &str, u64))| {
+            let root = std::env::temp_dir().join(format!("observer-old-look-{n}-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let root = root.canonicalize().unwrap();
+            for (name, what) in [("f", "before"), ("other", "after it"), ("end", "by the link")] {
+                std::fs::write(root.join(name), what).unwrap();
+            }
+            std::os::unix::fs::symlink("end", root.join("link")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30)); // so that their stamps stand for them
+            let text = |name: &str| std::ffi::CString::new(root.join(name).as_os_str().as_encoded_bytes()).unwrap();
+            let (asked, first) = (Arc::new(text("f")), text(of));
+            let settings = Settings { mark: Some(MARK.into()), ..Settings::default() };
+            let world = Arc::new(World::new(settings, &[], String::new()));
+            world.state().canary = true; // here nobody watches
+            let me = std::process::id().cast_signed();
+            world.begins(me);
+            let says = |what: &str| drop(world.state().mark(me, format!("{MARK}/{what}").as_bytes()));
+            fn makes(world: &World, of: usize, nr: c_long, args: [u64; 2]) {
+                let tid = unsafe { gettid() };
+                world.state().spans.starts(tid, Some(of));
+                let args = [args[0], args[1], 0, 0, 0, 0];
+                world.take(&Call { tid, nr: nr as i32, arch: ARCH_X86_64, args });
+            }
+            // A process that is no unit's reads the file, and then a unit does. Both uses are in the record of that unit.
+            says("begin/a");
+            let a = world.state().spans.span_of("a").expect("the unit began");
+            let reads = |of| makes(&world, of, SYS_open, [asked.as_ptr() as u64, O_RDONLY as u64]);
+            [SHARED, a].iter().for_each(|of| std::thread::scope(|scope| drop(scope.spawn(|| reads(*of)).join())));
+            says("end/a");
+            drop(world.seen_of(Some("a"), &[], &[]));
+            assert!(world.state().spans.is_given(SHARED), "the use is in no record, so this shows nothing");
+            // It reads the file again, and right after the look somebody else changes what is there.
+            says("begin/b");
+            let b = world.state().spans.span_of("b").expect("the unit began");
+            let was_made = Arc::new(AtomicBool::new(false));
+            let (other, to, made) = (world.clone(), asked.clone(), was_made.clone());
+            let changes = move |at| {
+                let another_thread = || {
+                    let second = if nr == Some(SYS_rename) { to.as_ptr() as u64 } else { how };
+                    if let Some(nr) = nr {
+                        makes(&other, b, nr, [first.as_ptr() as u64, second]);
+                    }
+                    let gave = match nr {
+                        None | Some(SYS_open) => unsafe {
+                            let fd = open(first.as_ptr(), O_WRONLY | O_TRUNC);
+                            write(fd, c"after it".as_ptr().cast(), 8) - 8 + close(fd) as isize
+                        },
+                        Some(nr) => unsafe { syscall(nr, first.as_ptr(), second) as isize },
+                    };
+                    assert_eq!(gave, 0, "{what}");
+                };
+                std::thread::scope(|scope| drop(scope.spawn(another_thread)));
+                if nr.is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                } else {
+                    mem::STANDS.set(Some(at));
+                }
+                made.store(true, SeqCst);
+            };
+            AFTER.lock().unwrap().push((asked.as_bytes().to_vec(), Box::new(changes)));
+            std::thread::scope(|scope| drop(scope.spawn(|| reads(SHARED)).join()));
+            assert!(was_made.load(SeqCst), "nobody looked at the file without the state, so this shows nothing");
+            says("end/b");
+            let seen = world.seen_of(Some("b"), &[], &[]);
+            let now = answer::file(asked.as_bytes(), &answer::stat(asked.as_bytes(), true));
+            let facts = || seen.asked.iter().chain(seen.shared.iter().flat_map(|(_, facts)| facts));
+            let is_there = facts().any(|(ask, got)| matches!(ask, Ask::File(_)) && *got == now);
+            let says =
+                format!("{what}: the record has not what was read: {:?} {:?}", facts().collect::<Vec<_>>(), seen.gaps);
+            std::fs::remove_dir_all(&root).unwrap();
+            (!is_there).then_some(says)
+        };
+        let wrong: Vec<String> = std::thread::scope(|scope| {
+            let all: Vec<_> = cases.into_iter().enumerate().map(|one| scope.spawn(move || goes_wrong(one))).collect();
+            all.into_iter().filter_map(|one| one.join().unwrap()).collect()
+        });
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// The record of a unit is made while the others go on. What one of them changes right before the look at the end is no change by a

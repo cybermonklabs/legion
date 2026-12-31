@@ -635,8 +635,18 @@ pub fn now() -> u64 {
     now.tv_sec.unsigned_abs() * ticks + now.tv_nsec.unsigned_abs() * ticks / 1_000_000_000
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// What the clock says to this thread in a test, once.
+    pub static STANDS: std::cell::Cell<Option<(i64, i64)>> = const { std::cell::Cell::new(None) };
+}
+
 /// The time by the clock that goes on in ticks of the kernel and costs no call.
 pub fn tick() -> (i64, i64) {
+    #[cfg(test)]
+    if let Some(at) = STANDS.take() {
+        return at;
+    }
     let mut now: timespec = unsafe { std::mem::zeroed() };
     unsafe { clock_gettime(CLOCK_MONOTONIC_COARSE, &raw mut now) };
     (now.tv_sec, now.tv_nsec)
