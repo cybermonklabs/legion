@@ -73,6 +73,11 @@ func (row RouteRow) Keyed() KeyedRoute {
 	}
 }
 
+// JudgesStoredSuccess is whether the route itself decides who gets this kept success.
+func (route KeyedRoute) JudgesStoredSuccess(held HeldRequestKey) bool {
+	return route.authorizeStoredSuccess != nil && held.Kept && held.Succeeded()
+}
+
 func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route KeyedRoute, err error, recovery json.RawMessage) {
 	if route.Refuse != nil {
 		route.Refuse(s, w, r, err, recovery)
@@ -306,7 +311,10 @@ type HeldRequestKey struct {
 	Lapsed           bool                              `json:"-" dispatch:"private"`
 	Expired          bool                              `json:"-" dispatch:"private"`
 	ChargedSession   string                            `json:"-" dispatch:"private"`
+	Writer           string                            `json:"-" dispatch:"private"`
 
+	// AnsweredBeforeReadCheck is whether the answer went to somebody who had not been let through to the row of the
+	// path, or from whom the gate had marked it as hidden, so that it tells nothing of that row.
 	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
 }
 
@@ -390,17 +398,26 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
 	if held.Kept && !ended {
-		if route.authorizeStoredSuccess != nil && held.Succeeded() &&
-			!route.authorizeStoredSuccess(w, r, held.Response) {
+		if route.JudgesStoredSuccess(held) && !route.authorizeStoredSuccess(w, r, held.Response) {
 			return
 		}
 		body, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, held.Response, held.keptForm())
+		if err == nil {
+			body, err = s.projectKeptRefusal(r.Context(), *held.Status, body)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		headers := held.Headers
-		body = s.refreshWriteRecipients(r.Context(), body)
+		body = s.RefreshWriteRecipients(r.Context(), body)
+		if *held.Status >= http.StatusBadRequest {
+			body, err = s.withoutHiddenHolder(r, body)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		form := RequestRefusalForm(r)
 		replayed := body
 		if held.Problem != nil {
@@ -445,21 +462,28 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		}
 		return
 	}
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", KeyedAnswerKept)
 	if ended {
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
 	}
+	s.RefuseAnswerNotKept(w, r, route, held, cause)
+}
+
+// RefuseAnswerNotKept answers a repeat whose first answer isn't given back, for cause, and says whether the request
+// wrote.
+func (s *Server) RefuseAnswerNotKept(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, cause string) {
 	if held.Committed {
 		message := fmt.Sprintf("Dispatch ran this request and answered %d, but that answer is not replayed, since %s: read what the request wrote to see it", *held.Status, cause)
-		s.refuseAnswerNotKept(w, r, route, held, message)
+		s.RefuseAnswerSaying(w, r, route, held, message)
 		return
 	}
 	message := fmt.Sprintf("Dispatch answered %d to this request, but that answer is not kept, since %s: the request wrote nothing, so it may be sent again under a new %s", *held.Status, cause, contracts.IdempotencyKeyHeader)
-	s.refuseAnswerNotKept(w, r, route, held, message)
+	s.RefuseAnswerSaying(w, r, route, held, message)
 }
 
-func (s *Server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, message string) {
+// RefuseAnswerSaying refuses a repeat with ANSWER_NOT_KEPT and the first answer's status.
+func (s *Server) RefuseAnswerSaying(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, message string) {
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if route.Refuse == nil {
 		writeErrorAt(w, r, apicode.AnswerNotKept, *held.Status, message)
 		return
@@ -477,7 +501,8 @@ func OutlivingTheClient(r *http.Request) context.Context {
 }
 
 type RecoveryPoint interface {
-	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
+	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
+		NodeOperationsRecovery | AskRecovery
 }
 
 const requestKeyRecoveryUpdate = `

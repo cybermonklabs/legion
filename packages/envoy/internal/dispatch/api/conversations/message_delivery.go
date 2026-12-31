@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -143,8 +144,9 @@ func messageRetryProvenance(ctx context.Context, tx pgx.Tx, message model.Messag
 		var event *int64
 		var seq int64
 		err := tx.QueryRow(ctx, `select dedupe_id, event_id, coalesce(event_seq, 0)
-			from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1 and dedupe_id like $2 || '%'`,
-			message.ID, core.TaskFixFindingIntentPrefix).Scan(&key, &event, &seq)
+			from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
+				and (starts_with(dedupe_id, $2) or starts_with(dedupe_id, $3))`,
+			message.ID, core.TaskFixFindingIntentPrefix, core.CheckDefectNoticeKeyPrefix).Scan(&key, &event, &seq)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return key, event, seq, err
 		}
@@ -465,6 +467,7 @@ type PendingMessageDelivery struct {
 	frame         []byte
 	project       string
 	message       model.Message
+	anyPrivate    bool
 }
 
 func (s *Server) recordPendingMessageDelivery(
@@ -659,7 +662,7 @@ func messageDeliveryReceipt(
 func (s *Server) storedSessionTitle(ctx context.Context, sessionID string) string {
 	titles, err := delivery.ResolveSessionTitles(ctx, s.Deps.Store.Pool, []string{sessionID})
 	if err != nil {
-		slog.Warn("dispatch: read the title of the session a role publish reached; its attempt names none",
+		slog.Warn("dispatch: read the stored title of a delivery's session; its delivery line names none",
 			"session", sessionID, "error", err)
 		return ""
 	}
@@ -669,14 +672,8 @@ func (s *Server) storedSessionTitle(ctx context.Context, sessionID string) strin
 const roleHolderWait = roleholder.KeptRoleWindow
 
 type MessageReplyInput struct {
-	Actor          *model.Actor                       `json:"actor"`
-	Attempt        int                                `json:"attempt" required:"true"`
-	Body           *string                            `json:"body"`
-	Error          *string                            `json:"error"`
-	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
-	InReplyToBlock *string                            `json:"in_reply_to_block"`
-	Quote          *string                            `json:"quote"`
-	Occurrence     *int                               `json:"occurrence"`
+	posts.MessageReply
+	Actor *model.Actor `json:"actor"`
 }
 
 type messageReplyPlan struct {
@@ -727,6 +724,12 @@ func (s *Server) replyMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input MessageReplyInput, followUp bool, followUpErr error) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.answerMessageDelivery(w, r, input, followUp, followUpErr)
+		})
+		return
+	}
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -969,7 +972,7 @@ func ReplyInputRefusal(input MessageReplyInput, body bool) error {
 	if err := core.ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return err
 	}
-	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
+	if input.CommandOutcome != nil && !model.SessionAnswerCommandOutcome(*input.CommandOutcome).Terminal() {
 		return core.Errorf(apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
 	}
 	return nil

@@ -2,6 +2,7 @@ import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-ap
 
 import {
   ApiError,
+  alwaysUnderKey,
   goesUnderKey,
   type SentRequest,
   WRITE_METHODS,
@@ -9,6 +10,8 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import {
+  endingOfRequest,
+  isKeyOfAnotherRequest,
   keySpent,
   leftOpenBy,
   SendAnewError,
@@ -56,10 +59,7 @@ export type KeptField =
   | { readonly name: string; readonly value: string }
   | { readonly name: string; readonly file: true };
 
-export type KeptRequest = Pick<
-  WriteRequest,
-  "ifMatch" | "messageSource" | "method" | "path" | "underKey"
-> &
+export type KeptRequest = Pick<WriteRequest, "ifMatch" | "messageSource" | "method" | "path"> &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
 export interface KeptWrite {
@@ -109,7 +109,6 @@ const keptRequestFields = {
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,
-  underKey: shape.optional(shape.oneOf(true)),
 };
 
 const keptRequestShape = shape.either(
@@ -159,10 +158,15 @@ export function refusalFrom(
   key: string,
   carried: SentRequest | null,
   now: number,
-  unseen?: Unseen
+  unseen?: Unseen,
+  planned: SentRequest | null = carried
 ): Error {
-  const refusal = rebuiltRefusal(kept, key, carried, now, unseen);
-  return unseen === undefined ? refusal : leftOpenBy(refusal, unseen);
+  const refusal = endingOfRequest(
+    rebuiltRefusal(kept, key, carried, now, unseen, planned),
+    planned
+  );
+  const open = isKeyOfAnotherRequest(refusal) ? "elsewhere" : unseen;
+  return open === undefined ? refusal : leftOpenBy(refusal, open);
 }
 
 function rebuiltRefusal(
@@ -170,15 +174,16 @@ function rebuiltRefusal(
   key: string,
   carried: SentRequest | null,
   now: number,
-  unseen: Unseen | undefined
+  unseen: Unseen | undefined,
+  planned: SentRequest | null
 ): Error {
   switch (kept.kind) {
     case "interrupted":
     case "stopped":
-      if (keySpent(carried, key, now)) return new SendExpiredError();
+      if (keySpent(carried, key, now)) return new SendExpiredError(carried);
       if (carried !== null) return stoppedErrorFor(carried);
       if (unseen === "elsewhere") return new SendAnewError();
-      return kept.kind === "interrupted" ? new SendInterruptedError() : new SendStoppedError();
+      return kept.kind === "interrupted" ? new SendInterruptedError() : stoppedErrorFor(planned);
     case "api":
       return new ApiError(kept.status, { code: kept.code ?? undefined, error: kept.message });
     case "error":
@@ -194,6 +199,26 @@ export function keptRequest({ body, ...request }: WriteRequest): KeptRequest {
     form.push(typeof value === "string" ? { name, value } : { file: true, name });
   }
   return { ...request, form };
+}
+
+function sentWithoutTheKeyItsRouteReads(
+  { request }: Pick<KeptWrite, "request">,
+  carried: WriteMethod | null,
+  keyed: boolean
+): boolean {
+  return (
+    !keyed &&
+    request !== null &&
+    carried !== null &&
+    !alwaysUnderKey(carried) &&
+    goesUnderKey({ method: carried, path: request.path })
+  );
+}
+
+function refusedOutright(state: KeptState): boolean {
+  return (
+    state.status === "refused" && (state.refusal.kind === "api" || state.refusal.kind === "error")
+  );
 }
 
 export function requestFrom(kept: KeptRequest, file?: File): WriteRequest | undefined {
@@ -250,6 +275,21 @@ export class WriteStorage {
     this.#confirm(key, true);
   }
 
+  holds(key: string): boolean {
+    return this.#storage !== undefined && readEntry(this.#storage, `${ENTRY_PREFIX}${key}`) != null;
+  }
+
+  forgetWritesOf(gone: (login: string) => boolean): void {
+    const storage = this.#storage;
+    if (storage === undefined) return;
+    for (const name of entryNames(storage, ENTRY_PREFIX)) {
+      const entry = readEntry(storage, name);
+      if (keptEntryShape(entry) && gone(entry.login)) {
+        this.forget(name.slice(ENTRY_PREFIX.length));
+      }
+    }
+  }
+
   holdsUnconfirmed(): boolean {
     return this.#unconfirmed.size > 0;
   }
@@ -268,16 +308,20 @@ export class WriteStorage {
         removeEntry(storage, name);
         continue;
       }
-      const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
+      const { carried: keptCarried, made, subject, version: _version, ...write } = entry;
       const derived = write.sent && write.request !== null ? write.request.method : null;
       const carried = keptCarried === undefined ? derived : keptCarried;
-      const request = write.request ?? (carried === null ? null : { method: carried });
+      const method = write.request?.method ?? carried;
+      const keyed = write.keyed ?? (method === null || alwaysUnderKey(method));
+      const withoutKey = sentWithoutTheKeyItsRouteReads(write, carried, keyed);
+      const unseen = withoutKey && !refusedOutright(write.state) ? "elsewhere" : write.unseen;
       loaded.push({
         ...write,
-        carried,
-        keyed: keyed ?? (request === null || goesUnderKey(request)),
+        carried: withoutKey ? null : carried,
+        keyed,
         made: made ?? DEFAULT_MADE,
         ...(subject === undefined ? {} : { subject }),
+        ...(unseen === undefined ? {} : { unseen }),
       });
     }
     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);

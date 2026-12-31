@@ -151,9 +151,15 @@ func watchLocks(q any, owners []Owner) {
 	}
 }
 
-func watchWait(q any, sql string) {
-	if watch := watchedTurns.Load(); watch != nil && openingTurn(q) != nil && strings.Contains(sql, "pg_advisory") {
-		watch.fault(q, "waits in its opening for "+sql)
+func watchWaits(q any, queued []*pgx.QueuedQuery) {
+	watch := watchedTurns.Load()
+	if watch == nil || openingTurn(q) == nil {
+		return
+	}
+	for _, query := range queued {
+		if strings.Contains(query.SQL, "pg_advisory") {
+			watch.fault(q, "waits in its opening for "+query.SQL)
+		}
 	}
 }
 
@@ -191,7 +197,7 @@ func (q *turnQueue) holds(t *turn, lock turnLock) bool {
 }
 
 var (
-	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn|BeginInTurnLoading|beginWith)$)`)
+	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn|BeginInTurnLoading|beginWith)$|internal/dispatch/api/core\.fencedInTurn$)`)
 	turnClosure = regexp.MustCompile(`(\.func\d+|\.gowrap\d+|\.\d+|-range\d+|-fm)+$`)
 )
 

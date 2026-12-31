@@ -239,6 +239,7 @@ import {
 } from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
+import { useNotedPresses } from "./second-press";
 import {
   EVERYONE_FILTER_VALUE,
   type InboxSection,
@@ -818,14 +819,7 @@ const EVERY_ROW_READ: RowsRead = { failed: false, more: false, reading: false };
  *  non-empty `q`, so an address carrying only spaces narrows nothing and says nothing about it.
  *  A field filter, or an assignee filter on anyone but the reader, comes next, in the words the
  *  app's other lists use for a filtered list, with **Clear filters** under it.
- *  Done is about one thing only, so it says that and nothing else. An agent filter's
- *  line is about that agent's asks alone, naming it in plain text (`useAgentText`): the empty
- *  state is a message, not a byline. Otherwise the credential requests above the bands wait on
- *  the viewer as much as an ask whose turn is theirs, so it says nothing until their list has
- *  come back with none waiting: while the list loads, or after it fails, the Inbox cannot say that
- *  nothing needs them. An expired request waits on nobody (`awaitsDecision`), so a list holding
- *  only expired ones still lets it say so, above which the section lists them for dismissal. The
- *  two assignee lines left differ because only the reader's own list is about them: a cleared
+ *  The two assignee lines left differ because only the reader's own list is about them: a cleared
  *  filter is about everyone. Nothing is drawn under the line: the Inbox view lists every thread
  *  the reader has not dismissed, read or not, so no thread waits anywhere else for a line to
  *  point at. */
@@ -862,9 +856,10 @@ function emptyStateMessage({
   if (show === "done" && more) return DONE_WORDS.emptyLoaded;
   if (words.length > 0) return "Nothing matches this text";
   if (show === "done") {
-    // Every answered ask is the reader's own record, and every thread too, so only a field, a
-    // choice of Answered by, or a selection that leaves the reader out can narrow Done to nothing.
-    return fields || answeredBy.length > 0 || (selection.length > 0 && !selection.includes(viewer))
+    return agent !== undefined ||
+      fields ||
+      answeredBy.length > 0 ||
+      (selection.length > 0 && !selection.includes(viewer))
       ? NOTHING_MATCHES_FILTERS
       : DONE_WORDS.empty;
   }
@@ -1020,6 +1015,7 @@ export function Inbox({
  * component alone: what it draws re-renders only when the writes it provides change.
  */
 export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
+  useNotedPresses();
   const handOns = useAskHandOnWrites();
   const answers = useOutstandingAnswerWrites();
   const declines = useOutstandingAnswerWrites();
@@ -4286,16 +4282,10 @@ function InboxBody({
       phone={
         phonePage
           ? {
-              leading: phoneReading ? (
-                // Square corners make the whole 44×44 px box a touch target.
-                <div className="flex shrink-0 items-center [&_button]:rounded-none">
-                  <PhoneBackButton onBack={paneSelection.close} />
-                  <span className="flex shrink-0 items-center" ref={setPhoneItemControlsHost} />
-                </div>
-              ) : undefined,
+              lead: phoneReading,
               overflowAction: allRows ? undefined : { label: "Select all", run: selectAll },
               overflowActions: phoneReading
-                ? [snoozeAction, dismissAction].filter((action) => action !== undefined)
+                ? [snoozeAction, dismissAction].flatMap((action) => action?.id ?? [])
                 : undefined,
               overflowRef: phoneReading ? phoneOverflow : undefined,
             }
@@ -4323,6 +4313,25 @@ function InboxBody({
       size={BAR_SIZE}
       state={barState}
     >
+      {(place) => {
+        if (place.at === "line") return barControls;
+        if (place.at === "overflow") {
+          return [snoozeAction, dismissAction]
+            .find((action) => action?.id === place.id)
+            ?.draw(place.close);
+        }
+        return (
+          // Square corners make the whole 44×44 px box a touch target.
+          <div className="flex shrink-0 items-center [&_button]:rounded-none">
+            <PhoneBackButton onBack={paneSelection.close} />
+            <span className="flex shrink-0 items-center" ref={setPhoneItemControlsHost} />
+          </div>
+        );
+      }}
+    </SelectionBar>
+  );
+  const barControls = (
+    <>
       {phoneReading ? null : snoozeAction?.draw()}
       {phoneReading ? null : dismissAction?.draw()}
       {phonePage || allRows ? null : (
@@ -4349,7 +4358,7 @@ function InboxBody({
           Clear selection
         </button>
       )}
-    </SelectionBar>
+    </>
   );
 
   // Everything above the list under the header line, the same whether or not any band has a row,
