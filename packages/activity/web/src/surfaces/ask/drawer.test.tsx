@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { z } from "zod";
 import type { AskResult } from "../../../../shared/ask";
@@ -1158,17 +1159,69 @@ test("a busy server offers to send the question again", async () => {
   ]);
 });
 
+/**
+ * Holds each timer of a positive delay on a clock that moves only when `next` runs the earliest
+ * one, so a test passes the drawer's check delays and the waits that a Retry-After asks for
+ * without waiting for them. `ran` lists the delays of the timers that `next` ran. A timer of no
+ * delay runs as before, and React DOM keeps Bun's own timers (see registerDom).
+ */
+function holdTimers() {
+  const arm = globalThis.setTimeout;
+  const disarm = globalThis.clearTimeout;
+  const held = new Map<object, { due: number; ms: number; run: () => void }>();
+  const ran: number[] = [];
+  let now = 0;
+  spyOn(globalThis, "setTimeout").mockImplementation(((
+    run: (...args: unknown[]) => void,
+    ms = 0,
+    ...args: unknown[]
+  ) => {
+    if (!(ms > 0)) return arm(run, ms, ...args);
+    const timer = {};
+    held.set(timer, { due: now + ms, ms, run: () => run(...args) });
+    return timer;
+  }) as unknown as typeof setTimeout);
+  spyOn(globalThis, "clearTimeout").mockImplementation(((timer: unknown) => {
+    if (!held.delete(timer as object)) disarm(timer as Parameters<typeof clearTimeout>[0]);
+  }) as typeof clearTimeout);
+  return {
+    ran,
+    next() {
+      let earliest: [object, { due: number; ms: number; run: () => void }] | undefined;
+      for (const entry of held) if (!earliest || entry[1].due < earliest[1].due) earliest = entry;
+      if (!earliest) return;
+      const [timer, { due, ms, run }] = earliest;
+      held.delete(timer);
+      now = due;
+      ran.push(ms);
+      run();
+    },
+  };
+}
+
 // Fails if a 503 busy answer while the drawer checks a running question stops the question: the
-// status stays busy longer than the shared retries last, and the drawer must keep checking.
+// status stays busy longer than the shared retries last, and the drawer must keep checking. The
+// held clock passes each delay, so the row takes no real time for them.
 test("a busy status read keeps checking the question", async () => {
-  replaceFetch(({ path }, index) => {
+  const sent = replaceFetch(({ path }, index) => {
     if (path === "/api/ask") return json({ id: firstJob, status: "planning", elapsedMs: 0 });
     return index <= 4 ? busy() : json({ id: firstJob, status: "complete", elapsedMs: 300, answer });
   });
+  const clock = holdTimers();
   const page = renderDrawer({ selection });
   ask("How many issues are in scope?");
-  await page.findByText("3 issues are in the selection.", undefined, { timeout: 4_500 });
+  await until("the answer or an alert", () => {
+    if (page.queryByText("3 issues are in the selection.") || page.queryByRole("alert"))
+      return true;
+    clock.next();
+    return false;
+  });
+  page.getByText("3 issues are in the selection.");
   expect(page.queryByRole("alert")).toBeNull();
+  // The first check, the three waits that the busy answers name before the shared retries end,
+  // and the check that the drawer starts again after them.
+  expect(clock.ran).toEqual([250, 1_000, 1_000, 1_000, 250]);
+  expect(sent.filter(({ path }) => path === "/api/ask/status")).toHaveLength(5);
 });
 
 // Fails if a transcript read that the service answers busy once shows an error instead of being

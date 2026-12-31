@@ -1213,10 +1213,15 @@ test("the chart's values give each point's time to the minute with its full time
   for (const time of list) expect(time?.getAttribute("title")).toMatch(/\d\d:\d\d:\d\d UTC$/);
 });
 
-test("each gap of a partial figure appears once on the page, in the line under the figures, unless an unknown figure gives it as its reason", () => {
-  const sentence = /(?<=[.!?])\s+(?=[A-Z0-9])/;
-  const seen: string[] = [];
-  for (const [name, page] of Object.entries(pages)) {
+const sentence = /(?<=[.!?])\s+(?=[A-Z0-9])/;
+const gapsSeen = new Map<string, string[]>();
+
+// One row per page: each row renders its page once, the costly step of the check.
+test.each(Object.keys(pages))(
+  "each gap of a partial figure appears once on the %s page, in the line under the figures, unless an unknown figure gives it as its reason",
+  (name) => {
+    const page = pages[name as keyof typeof pages];
+    const seen: string[] = [];
     const container = show(page);
     for (const panel of container.querySelectorAll(".coverage")) panel.remove();
     const text = container.textContent ?? "";
@@ -1234,7 +1239,14 @@ test("each gap of a partial figure appears once on the page, in the line under t
         expect([name, gap, text.split(gap).length - 1]).toEqual([name, gap, 1]);
         expect([name, gap, gaps.includes(gap)]).toEqual([name, gap, true]);
       }
+    gapsSeen.set(name, seen);
   }
+);
+
+// Reads what the rows above saw, so it fails when they did not all run before it.
+test("the rows of each page check more than three gaps, among them each gap that the loading pull requests share", () => {
+  expect([...gapsSeen.keys()]).toEqual(Object.keys(pages));
+  const seen = [...gapsSeen.values()].flat();
   const loading = pages.pullsLoading.checkin.claims;
   const shared = loading.merged.detail ?? expect.unreachable();
   expect(
