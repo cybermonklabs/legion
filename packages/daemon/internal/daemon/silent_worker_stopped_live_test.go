@@ -118,6 +118,12 @@ func newSilentProof(t *testing.T) *silentProof {
 		configure:   p.configure,
 		Clock:       supervise.RealClock{},
 		launchTools: p.launchTools,
+		// Each row's implementer reports its task before the row starts (silentProofRow.begin), and a plan with no
+		// unfinished task makes the daemon ask Dispatch to close the issue (core/taskgraph/decide.go:79-80), which would
+		// stop the claim the row works on. So its task merges its own work, as Dispatch takes an implementer's task that
+		// no other task needs (envoy dispatch/workflowstore/task_dependency_graph.go:89-102): such a task stays
+		// unfinished from its report until Dispatch shows its merge delivered (task_reconcile.go:2813-2817).
+		MergingRole: claim.RoleImplementer,
 		BeforeBoot:  p.beforeBoot,
 	}, nil, silentProofRetire, silentProofAnswer, silentProofTaskTurn, silentProofOwnTurn)
 	cfg := p.rig.cfg
@@ -481,6 +487,10 @@ func (p *silentProof) row(name string, body func(*silentProofRow)) {
 
 func (r *silentProofRow) begin() {
 	r.t.Helper()
+	// The implementer's task ends with its report before the row, as in a real run: until that report the claim keeps
+	// its task launch's delivery and refuses every other delivery (reportTask), so it never holds no task. The report's
+	// waits are the row's own, each bounded by silentProofWithin.
+	r.rig.reportTask(r.t, r.api, r.issue, func(what string, done func() bool) { r.within("the report", what, done) })
 	held := r.settle("before the row")
 	r.arrivals = r.control.script(r.issue.key, r.role, true)
 	processes := r.control.processesOf(r.issue.key, r.role)
