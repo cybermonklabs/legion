@@ -5119,7 +5119,47 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
         isDone: isSettled(each),
       };
     }
-    const seen = { winner, hasWon, firstPlugin, holders, stoppedForMs, sessions: { older: host.id, next: session }, socket, clearedAfterMs: clearedAt - at, namedAfterMs, standsAtTheOldSocket: listens(host), stages, refusals: [...new Set(refusals)], tries: refusals.length + 1, personTakenAfterMs, missing, messages };
+    // The first terminal's server may still stand at the older session's socket. It has to leave once a terminal opens that session.
+    let openedAgain: Json | null = null;
+    if (hasEnded) {
+      const third = scenarios.host(join(own, "opened-again"), true, host.id, undefined, host.root);
+      third.isBeside = true;
+      third.pluginData = host.pluginData;
+      const socketsBefore = serverStandings(host).flatMap(({ listens: sockets }) => sockets);
+      await third.start(true, scenarios.rig.plugin, false);
+      await orRefuse("The terminal that opens the older session again starts no server", () => serversOf(third).length > 0);
+      await orRefuse("The listener does not list the older session again", async () => (await registered(scenarios, host.id)) !== null);
+      const mails = { older: tag("to-the-older-session-opened-again"), newer: tag("to-the-new-session-after-that") };
+      const mailedAt = Date.now();
+      await relay.publish(host.id, mails.older);
+      await relay.publish(session, mails.newer);
+      await soon(() => Object.values(mails).every((each) => readBy(each).length > 0), SHOWS_WITHIN_MS);
+      await Bun.sleep(QUIET_MS);
+      await third.capture("final");
+      const conversations = { older: await host.stored("transcript"), newer: await next.stored("transcript").catch(() => "") };
+      const screens = { older: unspaced(await third.file("output")), newer: unspaced(await host.file("output")) };
+      const inOne = (which: "older" | "newer", words: string): number => (conversations[which] === "" ? 0 : matching(conversations[which], which === "older" ? host.id : session, words).length);
+      openedAgain = {
+        sockets: { before: socketsBefore, first: serverStandings(host).flatMap(({ listens: sockets }) => sockets), third: serverStandings(third).flatMap(({ listens: sockets }) => sockets) },
+        messages: Object.fromEntries(
+          (["older", "newer"] as const).map((which) => {
+            const other = which === "older" ? ("newer" as const) : ("older" as const);
+            const each = mails[which];
+            return [
+              which,
+              {
+                readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - mailedAt,
+                rows: { its: inOne(which, each), others: inOne(other, each) },
+                screens: { its: screens[which].includes(each), others: screens[other].includes(each) },
+                most: whatTheAgentHad(scenarios, each, asked),
+                isDone: isSettled(each),
+              },
+            ];
+          })
+        ),
+      };
+    }
+    const seen = { openedAgain, winner, hasWon, firstPlugin, holders, stoppedForMs, sessions: { older: host.id, next: session }, socket, clearedAfterMs: clearedAt - at, namedAfterMs, standsAtTheOldSocket: listens(host), stages, refusals: [...new Set(refusals)], tries: refusals.length + 1, personTakenAfterMs, missing, messages };
     record(join(dir, "two-terminals-after-a-lost-server.jsonl"), { at: Date.now(), ...seen });
     const said = JSON.stringify(seen);
     for (const [name, { rows, requests, most, isDone }] of Object.entries(messages) as [string, Json][]) {
@@ -5133,7 +5173,12 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     // A repair may keep a plugin from another terminal's server. The messages then come right, and this order is not tested.
     if (!hasWon) throw new Refusal(`The plugin that the row lets win did not have the server until the /clear: ${said}`);
     if (hasEnded) {
-      assert(!seen.standsAtTheOldSocket, `The server stays at the socket of a session that no terminal has: ${said}`);
+      for (const [which, each] of Object.entries((openedAgain as Json).messages) as [string, Json][]) {
+        assert(each.readAfterMs !== null && each.rows.its > 0 && each.screens.its, `A message to the ${which} session never shows once that session is open again: ${said}`);
+        assert(each.rows.others === 0 && !each.screens.others, `A message to the ${which} session shows in the other terminal: ${said}`);
+        assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent has a message to the ${which} session twice: ${said}`);
+        assert(each.isDone, `A message to the ${which} session shows and is never settled: ${said}`);
+      }
       if (namedAfterMs > 24_500) throw new Refusal(`The /clear came too late for the first plugin's third post: ${said}`);
     }
   } finally {
