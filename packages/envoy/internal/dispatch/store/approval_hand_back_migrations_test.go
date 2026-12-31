@@ -47,6 +47,12 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	if _, err := store.Pool.Exec(ctx, `
+		update asks set approval = jsonb_set(approval, '{requested_version}', '6'::jsonb)
+		where kind = 'approval' and question = 'Approve spec.md (version 7)?'
+	`); err != nil {
+		t.Fatalf("store the wrong approval request version: %v", err)
+	}
 	var requestedVersion *int
 	if err := store.Pool.QueryRow(ctx, `
 		select (approval->>'requested_version')::integer
