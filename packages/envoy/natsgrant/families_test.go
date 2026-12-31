@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/natslevel"
 )
 
-// An unreached row is one that no grant built on the listener grant allows, so none takes its deny.
 type earlyFamilyRow struct {
 	capture, deny string
 	writers       []string
