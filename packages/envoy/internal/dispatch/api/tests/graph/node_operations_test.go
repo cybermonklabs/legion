@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -437,6 +438,66 @@ func TestARequirementPlacedUnderAMessageStandsUnderItsComment(t *testing.T) {
 		rig.write("move it away and back", "alice", map[string]any{"op": "move", "node": older.Address, "under": under})
 	}
 	requireOrder("moved away and back", next, last, older)
+}
+
+// TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten: an older build's message is a comment at once,
+// and a pass writes its graph node later. Until then a requirement stands after the post, under it
+// and names it in informed_by, an ask moves under it, and the post itself moves, each as with its
+// node. Production change that fails it: a check that asks for the node of a comment.
+func TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	ctx := context.Background()
+	var post string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Every write keeps its order.') returning id::text`,
+		rig.issue).Scan(&post); err != nil {
+		t.Fatalf("write the older build's message: %v", err)
+	}
+	holds := func(when string, want bool) {
+		t.Helper()
+		var held bool
+		if err := rig.database.Pool.QueryRow(ctx, `select exists (select from graph_nodes where kind = 'comment' and id = $1)`, post).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if held != want {
+			t.Fatalf("%s the store holds a node of the post: %t, want %t", when, held, want)
+		}
+	}
+	holds("before the writes", false)
+	here := "dispatch://" + rig.issue + "/message/" + post
+	after := rig.create("a requirement after the post", "alice", map[string]any{
+		"kind": "requirement", "text": "Writes keep their order.", "under": "dispatch://" + rig.issue, "after": here,
+	})
+	under := rig.create("a requirement under the post, informed by it", "alice", map[string]any{
+		"kind": "requirement", "text": "Reads keep it too.", "under": here, "informed_by": []string{here},
+	})
+	ask := rig.item("ask", "/api/v1/issues/"+rig.issue+"/asks", map[string]any{"question": "Which order?", "type": "text", "actor": apitest.SessionActor()}, nodeOperationsAgent)
+	rig.write("an ask moves under the post", "alice", map[string]any{"op": "move", "node": "dispatch://" + rig.issue + "/ask/" + ask, "under": here})
+	moved := rig.write("the post moves", "alice", map[string]any{"op": "move", "node": here, "under": "dispatch://" + rig.issue, "after": after.Address})
+	holds("after the writes", false)
+	if len(moved) != 1 || moved[0].State != graphstore.StateLive || moved[0].Revision == "" {
+		t.Errorf("the post's move answers %+v, want it live at a revision", moved)
+	}
+	events := nodeChangedEvents(t, rig.database, rig.issue)
+	if last := describeAll(events[len(events)-1].payload.Nodes); !slices.Equal(last, []string{"moved comment live->live under dispatch://" + rig.issue}) {
+		t.Errorf("the post's move is told as %q", last)
+	}
+	parents := map[string]string{}
+	var roots []string
+	for _, node := range conversationOf(t, rig.handler, rig.issue, "alice") {
+		if node.Parent == nil || node.Parent.Kind == graphstore.KindIssue {
+			roots = append(roots, node.ID)
+			continue
+		}
+		parents[node.ID] = node.Parent.ID
+	}
+	if want := []string{addressedNode(after.Address).ID, post}; !slices.Equal(roots, want) {
+		t.Errorf("the tree's first level is %v, want %v", roots, want)
+	}
+	if want := map[string]string{addressedNode(under.Address).ID: post, ask: post}; !maps.Equal(parents, want) {
+		t.Errorf("the nodes beneath stand under %v, want %v", parents, want)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

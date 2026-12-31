@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,11 +29,12 @@ const MovedPostsLockBound = 500 * time.Millisecond
 const (
 	movedPostsCopyLockRetry    = 20 * time.Millisecond
 	movedPostsCopyLockRetryMax = time.Second
-	copyBatchRetries           = 10
 	movedPostsBatchLockTimeout = "500ms"
 )
 
 const movedPostsCopyHold = 500 * time.Millisecond
+
+const movedPostsPatience = time.Minute
 
 func nextMovedPostsCopyBatch(rows int, held, target time.Duration, floor, ceiling int) int {
 	switch {
@@ -104,8 +106,11 @@ var movedPostsCopySteps = []copyStep{
 
 // MovedPostsCopy is how CopyMovedPosts runs. The zero value is production's: each step's batches
 // sized by their holds from its measured size (movedPostsCopyHold), to the copy's end, with no hook.
+// Patience is how long one batch may meet held locks before the copy ends with an error, a minute
+// where it is zero (movedPostsPatience).
 type MovedPostsCopy struct {
 	BatchRows  int
+	Patience   time.Duration
 	StopAt     MovedPostsCopyStop
 	AfterBatch func(ctx context.Context, step MovedPostsCopyStep, batches, attempts int) error
 }
@@ -164,7 +169,7 @@ func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (do
 	}
 	lastStep := movedPostsCopySteps[len(movedPostsCopySteps)-1].name
 	for {
-		result, attempts, err := copyMovedPostsBatch(ctx, pool, size)
+		result, attempts, err := copyMovedPostsBatch(ctx, pool, cmp.Or(options.Patience, movedPostsPatience), size)
 		if err != nil {
 			return false, err
 		}
@@ -328,9 +333,9 @@ type copyBatchResult struct {
 	size, ceiling int
 }
 
-func copyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep) int) (result copyBatchResult, attempts int, err error) {
+func copyMovedPostsBatch(ctx context.Context, pool *Pool, patience time.Duration, size func(copyStep) int) (result copyBatchResult, attempts int, err error) {
 	bounded := true
-	attempts, err = retryMovedPostsBatch(ctx, "the copy of the moved posts", func() error {
+	attempts, err = retryMovedPostsBatch(ctx, "the copy of the moved posts", patience, func() error {
 		result, err = tryCopyMovedPostsBatch(ctx, pool, size, bounded)
 		if errors.Is(err, ErrLockBound) {
 			bounded = result.size > 1
@@ -355,11 +360,11 @@ func copyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep) in
 
 // InMovedPostsBatch runs batch in a transaction that it commits, under the bound of a batch of the
 // copy of the moved posts: a wait for a lock past half a second, a deadlock, or ErrLockBound from
-// batch gives back every lock the transaction holds and runs batch again in a new one, up to
-// copyBatchRetries times in all. batch takes its locks within MovedPostsLockBound. of names what the
+// batch gives back every lock the transaction holds and runs batch again in a new one, for a minute
+// at most (movedPostsPatience). batch takes its locks within MovedPostsLockBound. of names what the
 // batch is a part of, for the log and the error.
 func InMovedPostsBatch(ctx context.Context, pool *Pool, of string, batch func(tx pgx.Tx) error) error {
-	_, err := retryMovedPostsBatch(ctx, of, func() error {
+	_, err := retryMovedPostsBatch(ctx, of, movedPostsPatience, func() error {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			return err
@@ -376,8 +381,8 @@ func InMovedPostsBatch(ctx context.Context, pool *Pool, of string, batch func(tx
 	return err
 }
 
-func retryMovedPostsBatch(ctx context.Context, of string, try func() error) (attempts int, err error) {
-	pause := movedPostsCopyLockRetry
+func retryMovedPostsBatch(ctx context.Context, of string, patience time.Duration, try func() error) (attempts int, err error) {
+	began, pause := time.Now(), movedPostsCopyLockRetry
 	for attempt := 1; ; attempt++ {
 		err := try()
 		if err == nil {
@@ -387,8 +392,8 @@ func retryMovedPostsBatch(ctx context.Context, of string, try func() error) (att
 		if !errors.Is(err, ErrLockBound) && !state.Is(pgerrcode.LockNotAvailable) && !state.Is(pgerrcode.DeadlockDetected) {
 			return attempt, err
 		}
-		if attempt >= copyBatchRetries {
-			return attempt, fmt.Errorf("a batch of %s met a held lock %d times: %w", of, attempt, err)
+		if stood := time.Since(began); stood >= patience {
+			return attempt, fmt.Errorf("a batch of %s met a held lock %d times in %s: %w", of, attempt, stood.Round(time.Second), err)
 		}
 		slog.Info("dispatch: a batch of the moved posts met a held lock; it runs again", "of", of, "error", err, "attempt", attempt, "pause", pause)
 		if err := clock.Real().Sleep(ctx, pause); err != nil {

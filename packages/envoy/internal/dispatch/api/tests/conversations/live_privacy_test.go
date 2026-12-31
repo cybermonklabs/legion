@@ -197,6 +197,12 @@ func directMessage(agent, body string) model.Event {
 	}}}
 }
 
+func directComment(agent, body string) model.Event {
+	payload := commentPayload(body)
+	payload.ID, payload.DirectSessionID = "8d0f3f1e-6b8e-4a53-9a5b-0d6b3c1f2a12", &agent
+	return model.Event{Type: "comment.created", Payload: payload}
+}
+
 type writtenEvent struct {
 	name          string
 	event         model.Event
@@ -222,6 +228,8 @@ func (rig *privacyRig) everyKind() []writtenEvent {
 		{"an event of a public issue that reached no session", model.Event{IssueKey: open, Type: model.RoleUndeliveredEventType, Payload: model.RoleUndeliveredEventPayload{EventID: 1, EventType: contracts.DispatchChildStatus, Role: vaultWords}}, false, false},
 		{"a conversation with a hidden agent", directMessage(vaultAgent, vaultWords), false, false},
 		{"a conversation with a public agent", directMessage(openAgent, "hello"), true, false},
+		{"a direct post to a hidden agent", directComment(vaultAgent, vaultWords), false, false},
+		{"a direct post to a public agent", directComment(openAgent, "hello"), true, false},
 		{"another person's mark on a hidden agent", mark(bob, vaultAgent), false, false},
 		{"a full member's own mark on a hidden agent", mark(carol, vaultAgent), true, false},
 		{"a limited member's own mark on a hidden agent", mark(dave, vaultAgent), false, true},

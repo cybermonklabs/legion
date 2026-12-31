@@ -200,7 +200,11 @@ func writtenState(ctx context.Context, tx pgx.Tx, key nodeKey) (string, error) {
 		return held.State, err
 	}
 	var state string
-	if err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, key.kind, key.id).Scan(&state); err != nil {
+	err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, key.kind, key.id).Scan(&state)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) && key.kind == graphstore.KindComment:
+		return graphstore.StateLive, nil
+	case err != nil:
 		return "", fmt.Errorf("read the state of the %s %s: %w", key.kind, key.id, err)
 	}
 	return state, nil
@@ -737,9 +741,9 @@ func treeNodeOf(issue, address string) (nodeKey, bool) {
 
 // AfterNode is the node a write's after names in issue's conversation tree, other than the
 // parent the write names: a requirement, a check, a constraint, or an ask or a comment of issue,
-// deleted or not, that every reader of the issue sees (its graph row is of the project's
-// visibility, with no parties). ok is false for any other address. Whether the node stands right
-// under the parent is graphstore.PlaceRank's to answer.
+// deleted or not, that every reader of the issue sees (seenByEveryReaderSQL). ok is false for any
+// other address. Whether the node stands right under the parent, or stands at all, is
+// graphstore.PlaceRank's to answer.
 func AfterNode(ctx context.Context, q store.Queryer, issue, after string) (kind, id string, ok bool, err error) {
 	named, ok := treeNodeOf(issue, after)
 	if !ok {
@@ -751,12 +755,19 @@ func AfterNode(ctx context.Context, q store.Queryer, issue, after string) (kind,
 	return named.kind, named.id, true, nil
 }
 
+// seenByEveryReaderSQL is whether every reader of its issue sees the node of the kind and the id that
+// the two expressions name: its graph row is of the project's visibility, with no parties, and its
+// state is none that states names. A comment with no graph row is seen, as refs.VisibleKind reads
+// one: the copy of the moved posts writes comments before their nodes, and every comment that only
+// some readers see is written with its node.
+func seenByEveryReaderSQL(kind, id, states string) string {
+	return `coalesce((select n.visibility = '` + graphstore.VisibilityProject + `' and coalesce(cardinality(n.parties), 0) = 0
+		and n.state not in (` + states + `) from graph_nodes n where n.kind = ` + kind + ` and n.id = ` + id + `), ` + kind + ` = '` + graphstore.KindComment + `')`
+}
+
 func seenByEveryReader(ctx context.Context, q store.Queryer, node nodeKey) (bool, error) {
 	var shown bool
-	if err := q.QueryRow(ctx, `
-		select exists (select from graph_nodes n
-			where n.kind = $1 and n.id = $2 and n.visibility = $3 and coalesce(cardinality(n.parties), 0) = 0)
-	`, node.kind, node.id, graphstore.VisibilityProject).Scan(&shown); err != nil {
+	if err := q.QueryRow(ctx, `select `+seenByEveryReaderSQL(`$1::text`, `$2::text`, `''`), node.kind, node.id).Scan(&shown); err != nil {
 		return false, fmt.Errorf("read who sees the %s %s: %w", node.kind, node.id, err)
 	}
 	return shown, nil
@@ -816,21 +827,23 @@ var informedByKinds = []string{graphstore.KindAsk, graphstore.KindComment, graph
 var informedBySQL = `
 	select key.kind, key.id
 	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
-	where not exists (
-		select 1 from graph_nodes n
-		where n.kind = key.kind and n.id = key.id and n.state <> '` + graphstore.StateGone + `'
-		  and ` + refs.VisibleRow("n", "$4") + `
-		  and case key.kind
-			when '` + graphstore.KindAsk + `' then exists (
-				select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = key.id::uuid and a.issue_key = $3)
-			when '` + graphstore.KindComment + `' then exists (
-				select 1 from comments c where c.id = key.id::uuid and c.issue_key = $3 and c.deleted_at is null)
-			else coalesce((
-				select p.asserted from graph_tuples p
-				where p.from_kind = n.kind and p.from_id = n.id and p.kind = '` + graphstore.TuplePartOf + `'
-				  and p.to_kind = '` + graphstore.KindIssue + `' and p.to_id = $3
-				order by p.seq desc limit 1), false)
-		  end)
+	where not case key.kind
+		when '` + graphstore.KindComment + `' then ` + refs.VisibleKind(graphstore.KindComment, "key.id", "$4") + ` and exists (
+			select 1 from comments c where c.id = key.id::uuid and c.issue_key = $3 and c.deleted_at is null)
+		else exists (
+			select 1 from graph_nodes n
+			where n.kind = key.kind and n.id = key.id and n.state <> '` + graphstore.StateGone + `'
+			  and ` + refs.VisibleRow("n", "$4") + `
+			  and case key.kind
+				when '` + graphstore.KindAsk + `' then exists (
+					select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = key.id::uuid and a.issue_key = $3)
+				else coalesce((
+					select p.asserted from graph_tuples p
+					where p.from_kind = n.kind and p.from_id = n.id and p.kind = '` + graphstore.TuplePartOf + `'
+					  and p.to_kind = '` + graphstore.KindIssue + `' and p.to_id = $3
+					order by p.seq desc limit 1), false)
+			  end)
+	end
 	order by key.position
 	limit 1`
 

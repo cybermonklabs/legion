@@ -346,6 +346,28 @@ func TestASessionsAnswerBringsBackADismissedConversation(t *testing.T) {
 	b.want("the dismissals after it took its own back", "0", dismissed, id)
 }
 
+// TestAPersonsReplyOfTheReleaseBeforeGoesToItsThreadsAgent: the reply reaches the agent that the
+// thread's first post was sent to, and one written as a line of the issue's tree reaches only the
+// agents that it names, here none.
+func TestAPersonsReplyOfTheReleaseBeforeGoesToItsThreadsAgent(t *testing.T) {
+	t.Parallel()
+	b := newMessageBridge(t)
+	head := b.message(bridgeIssue, "session:s1", "Which key does the writer read?", "")
+	b.attempt(head, 1, "s1", "sent")
+	for name, row := range map[string]struct{ under, want string }{
+		"a reply":            {"", "session:s1 1 pending"},
+		"a line of the tree": {`, "under": "dispatch://BRIDGE-1/comment/` + head + `"`, "null"},
+	} {
+		reply := uuid.NewString()
+		b.exec(`insert into comments (id, issue_key, author, body, reply_to) values ($1, $2, '{"kind":"user","id":"alice"}', 'The new one.', $3)`,
+			reply, bridgeIssue, head)
+		b.exec(`insert into events (issue_key, seq, type, actor, payload, notify)
+			select $1, (select count(*) + 1 from events where issue_key = $1), 'comment.created', '{"kind":"user","id":"alice"}', $2::jsonb, true`,
+			bridgeIssue, `{"id": "`+reply+`", "issue_key": "BRIDGE-1", "reply_to": "`+head+`", "mentions": []`+row.under+`}`)
+		b.want(name+"'s attempts", row.want, commentAttempts, reply)
+	}
+}
+
 func (b *messageBridge) answerOfThisRelease(post, body string) string {
 	b.Helper()
 	id := uuid.NewString()

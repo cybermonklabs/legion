@@ -14,11 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const postSeenSQL = `exists (select from graph_nodes n where n.kind = $2 and n.id = p.id::text
-	and n.visibility = $3 and coalesce(cardinality(n.parties), 0) = 0)`
-
-const postShownSQL = `exists (select from graph_nodes n where n.kind = $2 and n.id = p.id::text
-	and n.visibility = $3 and coalesce(cardinality(n.parties), 0) = 0 and n.state <> $4)`
+var (
+	postSeenSQL  = seenByEveryReaderSQL(`$2::text`, `p.id::text`, `''`)
+	postShownSQL = seenByEveryReaderSQL(`$2::text`, `p.id::text`, `'`+graphstore.StateGone+`'`)
+)
 
 var movedPostSQL = map[string]string{
 	graphstore.KindAsk: `select p.issue_key, ` + postSeenSQL + `, false, false,
@@ -32,8 +31,8 @@ var movedPostSQL = map[string]string{
 
 var parentPostSQL = map[string]string{
 	graphstore.KindAsk: `select exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` p
-		where p.id = $1::uuid and p.issue_key = $5 and ` + postShownSQL + `)`,
-	graphstore.KindComment: `select exists (select from comments p where p.id = $1::uuid and p.issue_key = $5 and p.deleted_at is null and ` + postShownSQL + `)`,
+		where p.id = $1::uuid and p.issue_key = $3 and ` + postShownSQL + `)`,
+	graphstore.KindComment: `select exists (select from comments p where p.id = $1::uuid and p.issue_key = $3 and p.deleted_at is null and ` + postShownSQL + `)`,
 }
 
 func postNodeOf(issue, address string) (nodeKey, bool) {
@@ -134,7 +133,7 @@ func (b *batch) lockPost(ctx context.Context, key nodeKey, address string) error
 	}
 	var issue *string
 	var seen, deleted, reply, onText, shown bool
-	err := b.tx.QueryRow(ctx, movedPostSQL[key.kind], key.id, key.kind, graphstore.VisibilityProject, graphstore.StateGone).
+	err := b.tx.QueryRow(ctx, movedPostSQL[key.kind], key.id, key.kind).
 		Scan(&issue, &seen, &deleted, &reply, &onText, &shown)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -195,7 +194,7 @@ func treeParentShown(ctx context.Context, q store.Queryer, issue string, node no
 		return false, nil
 	}
 	var shown bool
-	if err := q.QueryRow(ctx, statement, node.id, node.kind, graphstore.VisibilityProject, graphstore.StateGone, issue).Scan(&shown); err != nil {
+	if err := q.QueryRow(ctx, statement, node.id, node.kind, issue).Scan(&shown); err != nil {
 		return false, fmt.Errorf("read whether every reader of %s sees the %s %s: %w", issue, node.kind, node.id, err)
 	}
 	return shown, nil

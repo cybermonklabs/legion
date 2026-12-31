@@ -29,26 +29,28 @@ type directPostReader struct {
 	socket  func(t *testing.T) http.Header
 	given   bool
 	outside bool
+	sees    bool
 }
 
 // TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages: a direct post, S's take of
 // it and S's answer, which quotes it, each append events. GET /api/v1/events/log, GET /api/v2/events
 // and the events view of GET /ws/live give those events, their texts whole, to exactly the callers
-// that main gives a direct message's events to, with and without a private project. Beside them the
-// log holds the four events main appends of such a message, so each caller's reads show both.
+// that a direct message's events go to, with and without a private project. Beside them the log
+// holds the four events of such a message, so each caller's reads show both.
 //
-// Main holds neither surface to the message it names. Each signed-in caller is given every event but
-// a step's or a plan's record of a project it does not see, message.* events are redacted for nobody
-// (contracts.ProjectableDispatchEvent), and only a restricted member is refused, 403
-// RESTRICTED_MEMBER (sightUntilPrivate; testdata/access_cases.tsv, row 7). So the person who cannot
-// read the private project, whose read of the post by id is refused there, and the same person's
-// other sessions are given the events too. Another person's session, whose token holds no person
-// scope, is given none of them (directConversationEventVisibleSQL).
+// The event log gives each signed-in caller every event but a step's or a plan's record of a project
+// it does not see, and refuses a restricted member alone, 403 RESTRICTED_MEMBER (sightUntilPrivate;
+// testdata/access_cases.tsv, row 7). The live socket gives a conversation's events to the callers
+// that see its session (liveEventVisibleSQL): once S worked in the private project, not to the person
+// who cannot read that project, to another session of alice or to the credential with no session.
+// Another person's session, whose token holds no person scope, is given none of them on either
+// (directConversationEventVisibleSQL).
 //
 // Production changes that fail it: an event log or a live socket that leaves a direct post's events
 // out, or that takes the text of the post that an answer quotes out of comment.answered, for a
-// caller outside the conversation; one that gives them to another person's session; and a surface
-// that answers the restricted member.
+// caller that sees the conversation's session; a live socket that gives them to a caller that does
+// not; one that gives them to another person's session; and a surface that answers the restricted
+// member.
 func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -81,14 +83,16 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 	bobs.Session, bobs.Person = "s-of-bob", "bob"
 	rig.Broker.Says(bobsToken, bobs)
 	sToken := rig.SessionToken(apitest.DirectSession, false)
+	alice, session := browser("the person who wrote the post", "alice", true), bearer("the session of the conversation", sToken)
+	alice.sees, session.sees = true, true
 	bob := browser("a person who cannot read the private project", "bob", true)
 	outsider := bearer("another person's session", bobsToken)
 	outsider.outside = true
 	readers := []directPostReader{
-		browser("the person who wrote the post", "alice", true),
+		alice,
 		bob,
 		browser("a restricted member", apitest.AccessRestricted, false),
-		bearer("the session of the conversation", sToken),
+		session,
 		bearer("another session of the same person", rig.SessionToken(apitest.StrangerSession, false)),
 		outsider,
 		{name: "a credential with no session", given: true,
@@ -169,13 +173,13 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 					t.Fatalf("the log holds no %s of the two posts, so the row shows nothing of it: %+v", kind, written)
 				}
 			}
-			requireGiven := func(t *testing.T, surface string, reader directPostReader, given []apitest.FeedEvent) {
+			requireGiven := func(t *testing.T, surface string, hidden bool, given []apitest.FeedEvent) {
 				t.Helper()
 				for _, event := range written {
 					at := slices.IndexFunc(given, func(one apitest.FeedEvent) bool { return one.ID == event.ID })
-					if reader.outside {
+					if hidden {
 						if at >= 0 {
-							t.Errorf("%s gives the %s (event %d) of another person's session: %s", surface, event.Type, event.ID, given[at].Payload)
+							t.Errorf("%s gives the %s (event %d) of a session the caller does not see: %s", surface, event.Type, event.ID, given[at].Payload)
 						}
 						continue
 					}
@@ -199,7 +203,7 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 							apitest.RequireDirectRefusal(t, "GET "+log, reader.read(t, path), http.StatusForbidden, "RESTRICTED_MEMBER", text)
 							continue
 						}
-						requireGiven(t, "GET "+log, reader, apitest.AwaitHorizonRead(t, rig.Database, path, func() []apitest.FeedEvent {
+						requireGiven(t, "GET "+log, reader.outside, apitest.AwaitHorizonRead(t, rig.Database, path, func() []apitest.FeedEvent {
 							response := reader.read(t, path)
 							apitest.RequireTaken(t, "GET "+path, response, http.StatusOK)
 							if log == "/api/v2/events" {
@@ -218,7 +222,7 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 						_, event := testserver.NextEvent(t, client, "events")
 						fed = append(fed, event)
 					}
-					requireGiven(t, "the live socket", reader, fed)
+					requireGiven(t, "the live socket", reader.outside || private && !reader.sees, fed)
 				})
 			}
 		})

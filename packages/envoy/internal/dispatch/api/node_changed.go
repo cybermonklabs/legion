@@ -37,7 +37,7 @@ func (n nodeSnapshot) parent(issue string) conversationKey {
 }
 
 var nodeSnapshotSQL = `
-	select key.kind, key.id, node.state, coalesce(post.author, node.made_by),
+	select key.kind, key.id, coalesce(node.state, '` + graphstore.StateLive + `'), coalesce(post.author, node.made_by),
 	       coalesce((select t.to_id from graph_tuples t
 	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.AttributeText + `'
 	                   and t.to_kind = '` + graphstore.KindValue + `' and t.asserted
@@ -63,7 +63,7 @@ var nodeSnapshotSQL = `
 	                 order by t.to_kind, t.to_id, t.seq desc) i where i.asserted), '{}'::text[]),
 	       coalesce(` + graphstore.NodeRevisionSQL("key.kind", "key.id") + `, '')
 	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
-	join graph_nodes node on node.kind = key.kind and node.id = key.id
+	left join graph_nodes node on node.kind = key.kind and node.id = key.id
 	left join lateral (
 		select c.body as words, c.author from comments c
 		where c.id = (case when key.kind = '` + graphstore.KindComment + `' then key.id end)::uuid
@@ -80,6 +80,7 @@ var nodeSnapshotSQL = `
 		order by placed.seq desc
 		limit 1
 	) place on true
+	where node.id is not null or post.author is not null
 	order by key.position`
 
 func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversationKey) (map[conversationKey]nodeSnapshot, error) {

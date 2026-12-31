@@ -701,8 +701,8 @@ func TestOnePostsWorkCanOutlastTheLockBound(t *testing.T) {
 	}
 }
 
-// TestAStuckSinglePostNamesItsOwnerAndResumes leaves its owner's row held through every
-// attempt, then releases it and resumes the copy without skipping the post.
+// TestAStuckSinglePostNamesItsOwnerAndResumes leaves its owner's row held past the copy's
+// patience, then releases it and resumes the copy without skipping the post.
 func TestAStuckSinglePostNamesItsOwnerAndResumes(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -715,7 +715,7 @@ func TestAStuckSinglePostNamesItsOwnerAndResumes(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select from issues where key = 'MOVED-1' for update`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{BatchRows: 1})
+	_, err = store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{BatchRows: 1, Patience: 2 * time.Second})
 	if err == nil || !strings.Contains(err.Error(), movedFirstPost) || !strings.Contains(err.Error(), "issue:MOVED-1") {
 		t.Errorf("the stuck post's error is %v, want post %s and owner issue:MOVED-1", err, movedFirstPost)
 	}

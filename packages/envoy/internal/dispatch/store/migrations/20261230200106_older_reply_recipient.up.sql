@@ -19,8 +19,9 @@
 -- The recipient is that of core.ThreadDelivery: the one target of the first post's attempts that queue
 -- for a session nobody knows. The mode is that of the reply's own mentions, which one post gives to
 -- each of them. A reply that names nobody goes in the mode of the newest attempt to that recipient in
--- the thread, or in steer. A reply in an ask's thread, one with an anchor and one below a post that
--- was sent to nobody stay as they are.
+-- the thread, or in steer. A reply in an ask's thread, one with an anchor, one written in the issue's
+-- tree (`under`), which goes only to the agents that it names, and one below a post that was sent to
+-- nobody stay as they are.
 --
 -- Nothing stored tells why a reply leaves the recipient out. So one whose writer took the agent's name
 -- out on that build's page, and one whose request gives a list of mentions without the agent, reach
@@ -87,5 +88,5 @@ create trigger name_recipient_of_older_reply before insert on events
   for each row when (
     new.type = 'comment.created' and new.issue_key is not null and new.actor ->> 'kind' = 'user'
     and not new.payload ? 'direct_session_id' and new.payload ->> 'reply_to' is not null
-    and new.payload ->> 'ask_id' is null and new.payload ->> 'anchor' is null)
+    and new.payload ->> 'ask_id' is null and new.payload ->> 'anchor' is null and new.payload ->> 'under' is null)
   execute function name_recipient_of_older_reply();
