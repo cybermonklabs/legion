@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, isArtifactDeleted } from "../../api/client";
 import type { PageRead } from "../../api/page-error";
 import { PageError, useErrorControl } from "../../components/PageError";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -10,12 +9,7 @@ import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-
 export interface ArtifactQueryStatesProps {
   query: PageRead;
   loadingLabel: string;
-  notFoundLabel: string;
-  notFoundTo: string;
-  notFoundLinkText: string;
-  notFoundBeside?: ReactNode;
   errorMessage: string;
-  deleted?: ReactNode;
 }
 
 export function ArtifactNotFound({
@@ -50,30 +44,10 @@ export function ArtifactNotFound({
 export function ArtifactQueryStates({
   query,
   loadingLabel,
-  notFoundLabel,
-  notFoundTo,
-  notFoundLinkText,
-  notFoundBeside,
   errorMessage,
-  deleted,
 }: ArtifactQueryStatesProps): ReactNode {
   if (query.kind === "loading") {
     return <p className={textMutedOnCanvas}>{loadingLabel}</p>;
-  }
-  if (query.error instanceof ApiError && query.error.status === 404) {
-    return (
-      <ArtifactNotFound
-        label={notFoundLabel}
-        linkText={notFoundLinkText}
-        reads={[query]}
-        to={notFoundTo}
-      >
-        {notFoundBeside}
-      </ArtifactNotFound>
-    );
-  }
-  if (deleted !== undefined && isArtifactDeleted(query.error)) {
-    return deleted;
   }
   return <PageError message={errorMessage} reads={[query]} />;
 }

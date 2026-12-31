@@ -51,7 +51,13 @@ import {
   usePageAddress,
 } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import {
+  dangerText,
+  pressClearance,
+  pressClearanceAbove,
+  pressClearanceStack,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -715,7 +721,7 @@ export function IssuesTable({
       onFocusCapture={notePriorityFocus}
       ref={sectionRef}
     >
-      <div className="space-y-3" ref={attachAbove}>
+      <div className={`space-y-3 ${pressClearanceStack}`} ref={attachAbove}>
         {loaded ? (
           <>
             {missing === undefined ? null : (
@@ -778,7 +784,7 @@ export function IssuesTable({
         />
 
         {loaded ? (
-          <div className="space-y-3" ref={noticesRef}>
+          <div className={`space-y-3 ${pressClearanceStack}`} ref={noticesRef}>
             <p
               aria-live="polite"
               role={notice ? (notice.kind === "error" ? "alert" : "status") : undefined}
@@ -794,7 +800,7 @@ export function IssuesTable({
                 {...HAND_OFF_CONTAINER}
               >
                 <p>{interruptedDescription}</p>
-                <div className="flex gap-2">
+                <div className={`flex gap-2 ${pressClearanceAbove}`}>
                   <Button data-acts-at-once="" onClick={finish}>
                     Finish
                   </Button>
@@ -816,7 +822,9 @@ export function IssuesTable({
             {duplicateEpic && newEpic ? (
               <div role="alert" className={textSecondaryOnCanvas} {...HAND_OFF_CONTAINER}>
                 <p>{duplicateEpic.message}</p>
-                <div className="flex flex-wrap items-center gap-x-3 xl:any-pointer-coarse:min-h-11">
+                <div
+                  className={`flex flex-wrap items-center gap-x-3 xl:any-pointer-coarse:min-h-11 ${pressClearance}`}
+                >
                   <Button
                     onClick={() =>
                       void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })

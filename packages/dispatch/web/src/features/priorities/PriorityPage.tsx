@@ -97,11 +97,9 @@ function PriorityView({ id }: { id: string }): ReactNode {
     return <PageError error={read.error} message="Could not load the priority." reads={[read]} />;
   if (item === undefined)
     return (
-      <EmptyState
-        action={<BackLink />}
-        label="Priority empty state"
-        message="No priority of that id is written."
-      />
+      <EmptyState label="Priority empty state" message="No priority of that id is written.">
+        <BackLink />
+      </EmptyState>
     );
   return (
     <>

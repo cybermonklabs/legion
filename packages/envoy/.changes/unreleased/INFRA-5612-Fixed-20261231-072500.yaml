@@ -1,0 +1,5 @@
+kind: Fixed
+body: The player of an audio or video file stays, and plays on, when a later read of the file gets no answer. The page says that it could not refresh and offers Retry. The player goes when Dispatch refuses the read.
+time: 2026-12-31T07:25:00Z
+custom:
+    Issue: INFRA-5612

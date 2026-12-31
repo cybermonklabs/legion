@@ -13,6 +13,8 @@ import {
   dangerText,
   linkHoverText,
   linkText,
+  pressClearance,
+  pressClearanceStack,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -135,12 +137,15 @@ export function BroadcastSends({
       aria-label="Sends"
       className={`max-h-28 overflow-y-auto rounded-xl border px-3 py-2 text-sm narrow-or-short:text-xs ${card} ${borderDefault} ${className}`}
     >
-      <ul className="space-y-1">
+      <ul className={`space-y-1 ${pressClearanceStack}`}>
         {rows.map((row) => {
           const count = agentCount(row.send.input.session_ids.length);
           const restoreReasonId = `${reasonId}-${row.id}`;
           return (
-            <li className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1" key={row.id}>
+            <li
+              className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
+              key={row.id}
+            >
               <span
                 className={row.status === "failed" ? dangerText : textSecondaryOnSurface}
                 role="status"

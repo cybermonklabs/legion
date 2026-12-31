@@ -72,7 +72,6 @@ import {
   useInboxCount,
   useInboxCountReads,
 } from "./features/inbox/useInboxCount";
-import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
@@ -112,6 +111,7 @@ import { PageReadTogether, usePageReadsPending } from "./features/refs/reference
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
+import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
@@ -122,7 +122,7 @@ import {
 } from "./features/shell/keymap";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
-import { ShortcutHelp } from "./features/shell/ShortcutHelp";
+import { ShellDialogs } from "./features/shell/ShellDialogs";
 import {
   reloadAfterSave,
   SAVE_BOUND_MS,
@@ -766,7 +766,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
   useEffect(() => {
-    setTimeout(() => void loadPanelParts().catch(() => undefined), 0);
+    setTimeout(() => {
+      void loadPanelParts().catch(() => undefined);
+      void loadDialogParts().catch(() => undefined);
+    }, 0);
   }, []);
   const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
@@ -1260,8 +1263,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             </Suspense>
           </ErrorBoundary>
         ) : null}
-        <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? <CreateIssueDialog onClose={() => setCreateOpen(false)} /> : null}
+        <ShellDialogs
+          creating={createOpen}
+          onCreateClose={() => setCreateOpen(false)}
+          onHelpClose={() => setHelpSnapshot(null)}
+          shortcuts={helpSnapshot}
+        />
         <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />

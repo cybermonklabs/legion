@@ -24,6 +24,7 @@ import {
   pageLineBorder,
   pageMutedText,
   pageQuietText,
+  pressClearance,
 } from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
@@ -413,7 +414,7 @@ function ItemControls({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only note which of these controls the focus is on and whether the reader pressed it, so they need no role of their own.
     <div
-      className="mt-2 flex min-w-0 flex-col gap-1"
+      className={`mt-2 flex min-w-0 flex-col gap-1 ${pressClearance}`}
       onClick={hear}
       onFocus={(event) => {
         if (held.current?.control === event.target) return;
@@ -422,7 +423,7 @@ function ItemControls({
       }}
       onKeyDown={hear}
     >
-      <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
+      <p className={`flex flex-wrap items-center gap-2 ${pressClearance}`} data-focused-controls="">
         <PageButton
           data-acts-at-once=""
           aria-pressed={pinned}
@@ -490,12 +491,15 @@ function ItemControls({
         </div>
       )}
       {deliveries.length === 0 ? null : (
-        <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
+        <ul
+          className={`flex flex-col gap-1 text-xs ${pressClearance} ${pageMutedText}`}
+          data-deliveries=""
+        >
           {deliveries.map((delivery) => {
             const guidance = failureGuidance(delivery, delivery.surface);
             return (
               <li
-                className="flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]"
+                className={`flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere] ${pressClearance}`}
                 key={delivery.key}
                 {...authorText}
               >

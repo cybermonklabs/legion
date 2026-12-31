@@ -5,7 +5,7 @@ import { ListGroupRow } from "../../components/list/ListFrame";
 import { focusGoesTo } from "../../components/press-focus";
 import type { InboxGroup } from "./grouping";
 import { ROW_ATTRIBUTE } from "./inbox-row";
-import { type InboxListRow, rowId } from "./list-row";
+import { rowId } from "./list-row";
 
 export const GROUP_PAGE = 50;
 
@@ -15,7 +15,6 @@ export function groupItems({
   held,
   onShowMore,
   onToggleFold,
-  renderRow,
   rows,
 }: {
   folded: boolean;
@@ -23,8 +22,7 @@ export function groupItems({
   held: number;
   onShowMore: (key: string) => void;
   onToggleFold: (key: string) => void;
-  renderRow: (row: InboxListRow) => ReactNode;
-  rows: readonly InboxListRow[];
+  rows: readonly ReactNode[];
 }): ReactNode[] {
   const heading =
     group.label === undefined ? null : (
@@ -39,7 +37,7 @@ export function groupItems({
   const next = group.rows[rows.length];
   return [
     heading,
-    ...rows.map((row) => renderRow(row)),
+    ...rows,
     held > 0 && !folded ? (
       <li key={`more-${group.key}`}>
         <Button

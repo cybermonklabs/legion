@@ -232,12 +232,14 @@ export function ProjectPage(): ReactNode {
               Checking for an architecture…
             </span>
           ) : sources.data === undefined ? (
-            <QueryError
-              error={sourcesRead.error}
-              message="Could not check for an architecture."
-              onRetry={() => void sourcesRead.refetch()}
-              reads={[sourcesRead]}
-            />
+            <div className="any-pointer-coarse:[&_button]:min-h-11 any-pointer-coarse:[&_button]:min-w-11">
+              <QueryError
+                error={sourcesRead.error}
+                message="Could not check for an architecture."
+                onRetry={() => void sourcesRead.refetch()}
+                reads={[sourcesRead]}
+              />
+            </div>
           ) : null}
         </div>
         {activeTab === "issues" ? (

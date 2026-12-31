@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { ApiError } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { usePageAddress } from "../../lib/page-address";
 import { agentArtifactQuery } from "../refs/reference-target";
@@ -9,7 +10,7 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
-import { ArtifactQueryStates } from "./ArtifactQueryStates";
+import { ArtifactNotFound, ArtifactQueryStates } from "./ArtifactQueryStates";
 import { FilePageReads } from "./FileView";
 import { useFilePageReads } from "./useFileBytes";
 
@@ -32,13 +33,20 @@ export function AgentArtifactPage(): ReactNode {
     return <NotFoundPage backLabel="Back to agents" backTo="/agents" />;
   }
   if (artifact.data === undefined || read.replaced) {
+    if (read.error instanceof ApiError && read.error.status === 404) {
+      return (
+        <ArtifactNotFound
+          label="Artifact not found"
+          linkText="Back to agents"
+          reads={[read]}
+          to="/agents"
+        />
+      );
+    }
     return (
       <ArtifactQueryStates
         errorMessage="Could not load this artifact."
         loadingLabel="Loading artifact…"
-        notFoundLabel="Artifact not found"
-        notFoundLinkText="Back to agents"
-        notFoundTo="/agents"
         query={read}
       />
     );
