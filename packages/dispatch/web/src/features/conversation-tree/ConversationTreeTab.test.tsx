@@ -487,6 +487,35 @@ test("keys alone answer a question as in the Inbox: a digit picks that option an
   }
 });
 
+test("an editor the reader opens right after a line closes keeps the focus, however late the next frame comes", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.activeElement?.closest("[data-tree-line]")).not.toBeNull());
+    const held: FrameRequestCallback[] = [];
+    const frames = spyOn(globalThis, "requestAnimationFrame").mockImplementation((run) =>
+      held.push(run)
+    );
+    try {
+      await user.keyboard("{Escape}");
+      expect(document.querySelector("[data-tree-line]")).toBeNull();
+      act(() => row(R3).focus());
+      await user.keyboard("e");
+      const editor = within(row(R3)).getByRole("textbox");
+      expect(document.activeElement).toBe(editor);
+      expect(held.length, "the closed line asked for a frame").toBeGreaterThan(0);
+      act(() => {
+        for (const run of held.splice(0)) run(performance.now());
+      });
+      expect(within(row(R3)).queryByRole("textbox"), "the editor stays open").toBe(editor);
+      expect(document.activeElement).toBe(editor);
+    } finally {
+      frames.mockRestore();
+    }
+  });
+});
+
 test("a read again keeps the selection, the folds, the open field with its words, and the focus", async () => {
   const given = server();
   await withTree(given, async ({ client, row, user }) => {
