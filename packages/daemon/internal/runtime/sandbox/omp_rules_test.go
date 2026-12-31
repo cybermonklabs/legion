@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
@@ -112,6 +114,55 @@ func TestNoPodManifestCarriesTheLaunchRule(t *testing.T) {
 			if strings.Contains(string(encoded), word) {
 				t.Errorf("%s's manifest holds %q; the rule reaches a pod only in a role's start", name, word)
 			}
+		}
+	}
+}
+
+// TestTheLauncherTakesEachStartTheDaemonSendsAndRefusesOneWithoutTheRuleOrItsExtension holds the
+// daemon's start frames to the launcher's check of the launch rules: every start launcherCommand
+// builds passes it, an Oh My Pi role's with the rule and one's without, the controller's and a
+// Claude Code role's, and the Oh My Pi start with its rule taken out, or with its rule extension
+// taken out of its argv, is refused naming both the rule and the extension.
+func TestTheLauncherTakesEachStartTheDaemonSendsAndRefusesOneWithoutTheRuleOrItsExtension(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts := map[string]shimwire.LauncherStart{}
+	for name, tc := range map[string]struct {
+		spec  runtime.SpawnSpec
+		rules bool
+	}{
+		"an Oh My Pi worker's":                      {workerSpec(t), true},
+		"an Oh My Pi worker's to an older launcher": {workerSpec(t), false},
+		"the controller's":                          {controllerSpec(t), true},
+		"a Claude Code worker's":                    {claudeWorkerSpec(t), true},
+	} {
+		l := launchOf(t, r, tc.spec)
+		l.ompRules = tc.rules
+		starts[name] = launcherCommand(l, r)
+	}
+	for name, start := range starts {
+		if err := launcher.CheckLaunchRules(start, generationDir(start.Generation)); err != nil {
+			t.Errorf("the launcher refuses %s start: %v", name, err)
+		}
+	}
+	omp := starts["an Oh My Pi worker's"]
+	extension := generationDir(omp.Generation) + "/" + omprules.Dir
+	noRule := omp
+	noRule.Files = maps.Clone(omp.Files)
+	delete(noRule.Files, budgetRule)
+	noExtension := omp
+	at := slices.Index(omp.Argv, extension)
+	if at < 1 || omp.Argv[at-1] != "--extension" {
+		t.Fatalf("the Oh My Pi start's argv %q names no --extension %s", omp.Argv, extension)
+	}
+	noExtension.Argv = slices.Delete(slices.Clone(omp.Argv), at-1, at+1)
+	for name, start := range map[string]shimwire.LauncherStart{"without its rule": noRule, "without its rule extension": noExtension} {
+		err := launcher.CheckLaunchRules(start, generationDir(start.Generation))
+		if err == nil || !strings.Contains(err.Error(), budgetRule) || !strings.Contains(err.Error(), extension) {
+			t.Errorf("the launcher's check of the Oh My Pi start %s = %v; want a refusal that names %s and %s", name, err, budgetRule, extension)
 		}
 	}
 }
