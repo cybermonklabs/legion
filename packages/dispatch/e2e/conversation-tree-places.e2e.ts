@@ -308,14 +308,21 @@ test("tree-line-two-tabs-typing: a new row opened again before its save is answe
     await page.keyboard.press("Enter");
     const field = treeOf(page).getByRole("textbox");
     await expect(field).toBeFocused();
+    const edits: (string | null)[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PATCH") edits.push(request.postData());
+    });
     await page.keyboard.type(more, { delay: 40 });
     held.resolve();
     await page.keyboard.type(rest, { delay: 40 });
     await page.waitForTimeout(500);
     await expect(field, "each letter stays").toHaveValue(`${begun}${more}${rest}`);
     await expect(field).toBeFocused();
+    expect(edits, "half of the words went out while they were typed").toEqual([]);
     await page.keyboard.press("Escape");
     await expect.poll(written).toEqual([`${begun}${more}${rest}`]);
+    expect(edits).toHaveLength(1);
+    await expect(rowWith(page, begun)).not.toContainText("not saved");
     await expect(treeOf(other)).toContainText(`${begun}${more}${rest}`);
   } finally {
     await context.close();

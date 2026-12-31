@@ -618,8 +618,10 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (!isLive(key)) putBack(key);
     const held = lineOf(key);
     if (held?.stored === undefined) return;
-    const later = pages.size > 0 && unsaved(held) && (savesAtPause(held) || !isLive(key));
-    if (askedAgain || later) save(key);
+    const isTyping = isLive(key) && pauses.has(key);
+    const more = pages.size > 0 && unsaved(held);
+    if ((askedAgain && !isTyping) || (more && !isLive(key))) save(key);
+    else if (more && !isTyping) restartPause(key);
     const waiting = lines().filter(
       (each) =>
         (each.parent === key || each.after === key) &&
