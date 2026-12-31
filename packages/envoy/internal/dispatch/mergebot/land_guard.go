@@ -55,8 +55,8 @@ var errNoDefaultBranch = errors.New("the judged snapshot names no default branch
 // starts a staging, the bot reads them again (Rules), once per step, and before each write of a
 // landing (landingRulesCurrent): a read that fails is unknown, so the bot starts and lands nothing;
 // rules whose Version differs from the judged ones changed since the judgment, so the bot waits for
-// the window to judge again under them. Where Rules is nil the judged rules answer. A judgment that
-// read no rules answers false.
+// the window to judge again under them. A bot with no reader of the rules (Rules nil) holds them
+// never current, and a judgment that read no rules answers false.
 func (b *Bot) currentRules(ctx context.Context, repo string, seen evaluated) (mergewindow.BranchRules, bool) {
 	judged := seen.snapshot.Rules
 	if !judged.Read {
@@ -67,7 +67,11 @@ func (b *Bot) currentRules(ctx context.Context, repo string, seen evaluated) (me
 		return mergewindow.BranchRules{}, false
 	}
 	if b.Rules == nil {
-		return judged, true
+		b.noticeRules(repo, "no reader", func(log *slog.Logger) {
+			log.Warn("dispatch: merge bot starts and lands nothing: it has no reader of the rules of the default branch",
+				"repo", repo)
+		})
+		return mergewindow.BranchRules{}, false
 	}
 	branch := seen.snapshot.DefaultBranch
 	read := b.stepRead(ctx, repo, branch)
