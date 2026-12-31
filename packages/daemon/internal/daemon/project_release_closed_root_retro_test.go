@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,16 +20,23 @@ import (
 // tree, which a project release stopped while the tree takes a retro, first to the release's forecast of the next
 // boot (bootLeaves) and then to that boot. The daemon's own check before an architect's process starts
 // (checkArchitectProcessStart) guards the start, and Dispatch holds the root done, as it holds every closed root.
-// The forecast says the boot starts the architect for the retro's wake, and the boot starts its process once.
+// The forecast says the boot starts the architect for the retro's wake, and the boot starts its process once. A
+// machine keeps the supervisor's Deps it was made with, so the check goes in before the claim's machine is made,
+// and the test counts its calls.
 func TestTheBootStartsTheReleasedRootArchitectOfAClosedTreeOnceForItsRetrosWake(t *testing.T) {
 	t.Parallel()
 	root := checkRoot()
 	r := newRetroOutboxRig(t, []record.Issue{root})
-	machine, token := releaseStoppedClaimOf(r, root, claim.RoleArchitect)
-	r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
 	board := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Project: root.Project, Status: root.Status, HandedOver: true}}
 	r.runner.dispatch = board
-	r.sup.deps.CheckProcessStart = (&workflowRuntime{pool: r.pool, records: r.records, dispatch: board}).checkArchitectProcessStart
+	gate := &workflowRuntime{pool: r.pool, records: r.records, dispatch: board}
+	var checks atomic.Int32
+	r.sup.deps.CheckProcessStart = func(ctx context.Context, c supervise.Claim) error {
+		checks.Add(1)
+		return gate.checkArchitectProcessStart(ctx, c)
+	}
+	machine, token := releaseStoppedClaimOf(r, root, claim.RoleArchitect)
+	r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
 
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
@@ -45,6 +54,9 @@ func TestTheBootStartsTheReleasedRootArchitectOfAClosedTreeOnceForItsRetrosWake(
 		t.Fatalf("the boot's start of %s's architect = %v, want it started", root.Key, err)
 	}
 	machine.Wait()
+	if n := checks.Load(); n == 0 {
+		t.Fatal("the premise: the daemon's check before an architect's process starts ran 0 times, want it to guard the boot's start")
+	}
 	if got := machine.Claim(); got.State == supervise.StateQueued || got.LastStartRow != rows[0].ID {
 		t.Fatalf("the architect after the boot's row %d = %s (release mark %t, last start row %d, last start failure %q), want it started by that row",
 			rows[0].ID, got.State, got.ProjectReleaseStopped, got.LastStartRow, got.LastStartFailure)
