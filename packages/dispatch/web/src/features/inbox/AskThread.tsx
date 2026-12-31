@@ -50,7 +50,7 @@ import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { AskAnswerArea } from "./AskAnswerArea";
+import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
@@ -354,43 +354,7 @@ export function AskReplyComposer({
     >
       {question.reads}
       <AskAnswerArea
-        actions={({ reasonId, refusedPress }) => (
-          <RefusableButton
-            busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
-            className="self-start"
-            held={held}
-            look="secondary-compact"
-            onRefusedPress={refusedPress.reply}
-            refusal={refusal}
-            refusalShownBy={reasonId.reply}
-            type="submit"
-          >
-            Reply
-          </RefusableButton>
-        )}
         draft={draft.text}
-        field={(props) => (
-          <MentionField
-            {...props}
-            held={held}
-            fieldRef={fieldHandle}
-            issueKey={ask.issue_key ?? undefined}
-            label="Reply"
-            labelClassName={
-              tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
-            }
-            onDrop={(event) => {
-              if (replyHeld()) event.preventDefault();
-              else props.onDrop?.(event);
-            }}
-            onPaste={(event) => {
-              if (replyHeld()) event.preventDefault();
-              else props.onPaste?.(event);
-            }}
-            sharedDraft={{ askId: ask.id, store: "reply" }}
-            writing={dispatchWritingBox("ask-thread-reply", "comment")}
-          />
-        )}
         keySends="reply"
         onDraftChange={setDraft}
         readOnly={held}
@@ -398,7 +362,45 @@ export function AskReplyComposer({
         upload={upload}
         uploadDraft={{ askId: ask.id, settled }}
         uploadOwner={uploadOwner}
-      />
+      >
+        {({ field, notes, reasonId, refusedPress }) => (
+          <>
+            <MentionField
+              {...field}
+              held={held}
+              fieldRef={fieldHandle}
+              issueKey={ask.issue_key ?? undefined}
+              label="Reply"
+              labelClassName={
+                tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
+              }
+              onDrop={(event) => {
+                if (replyHeld()) event.preventDefault();
+                else field.onDrop?.(event);
+              }}
+              onPaste={(event) => {
+                if (replyHeld()) event.preventDefault();
+                else field.onPaste?.(event);
+              }}
+              sharedDraft={{ askId: ask.id, store: "reply" }}
+              writing={dispatchWritingBox("ask-thread-reply", "comment")}
+            />
+            <AskAnswerNotes {...notes} />
+            <RefusableButton
+              busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
+              className="self-start"
+              held={held}
+              look="secondary-compact"
+              onRefusedPress={refusedPress.reply}
+              refusal={refusal}
+              refusalShownBy={reasonId.reply}
+              type="submit"
+            >
+              Reply
+            </RefusableButton>
+          </>
+        )}
+      </AskAnswerArea>
       {unsettled !== undefined ? (
         <QueryError message={`${INBOX_NOT_REFRESHED} ${unsettled}.`} />
       ) : null}

@@ -11,7 +11,6 @@ import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import { TitleForm } from "./TitleForm";
@@ -113,7 +112,6 @@ function useDocumentCreate({
       <TitleForm
         busyLabel="Creating…"
         formLabel={NEW_DOCUMENT_LABEL}
-        idle={idle}
         onCancel={close}
         onTitleChange={takenBy === undefined ? undefined : () => setTakenBy(undefined)}
         onTitleSubmit={submit}
@@ -124,12 +122,11 @@ function useDocumentCreate({
         refusal={refusal}
         refusalShownBy={refusalShownBy}
         submitLabel="Create"
+        unanswered={
+          create.unanswered === undefined ? undefined : `Document ${create.unanswered.variables}`
+        }
       >
-        {create.unanswered === undefined ? null : (
-          <div className="w-full">
-            <LandedWithoutAnswer what={`Document ${create.unanswered.variables}`} />
-          </div>
-        )}
+        {idle}
       </TitleForm>
     ),
     open: creating,

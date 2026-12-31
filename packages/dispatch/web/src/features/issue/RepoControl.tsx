@@ -2,6 +2,7 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
+import { Field, Input, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
@@ -14,16 +15,12 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   badgeLow,
   badgePrimary,
-  focusBorder,
   pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
   dangerText,
   focusVisibleRing,
-  inputClasses,
   pageInkText,
   pageMutedText,
   pageQuietText,
@@ -47,7 +44,6 @@ const INHERIT = "";
 type RepoLayoutMode = "page-details" | "page-inline" | "today";
 
 interface RepoLayout {
-  readonly box: string;
   readonly clear: string;
   readonly line: string;
   readonly place: string;
@@ -56,24 +52,19 @@ interface RepoLayout {
 
 const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
   today: {
-    box: "w-full min-w-0 text-ellipsis",
-    clear: "absolute inset-y-0 right-0 inline-flex w-8",
+    clear: "inline-flex min-h-11 w-8 shrink-0 md:min-h-7",
     line: "w-full min-w-0 flex-wrap",
     place: "inline-flex w-full min-w-0 max-w-md",
     placeText: "inline-flex w-full min-w-0",
   },
-  /* Chromium keeps the datalist indicator's width in the room an input gives its text even where
-     the indicator is not drawn. */
   "page-details": {
-    box: "w-full min-w-0 [&::-webkit-calendar-picker-indicator]:hidden [&::-webkit-calendar-picker-indicator]:w-0",
     clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
     line: "w-full min-w-0 max-w-full flex-wrap",
     place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1",
     placeText: "inline-flex min-w-0 max-w-full",
   },
   "page-inline": {
-    box: "w-full min-w-0",
-    clear: "absolute inset-y-0 right-0 inline-flex w-8",
+    clear: "inline-flex min-h-11 w-8 shrink-0 md:min-h-7",
     line: "min-w-0 max-w-full flex-wrap",
     place: "inline-flex w-[200px] min-w-0 max-w-full",
     placeText: "inline-flex min-w-0 max-w-full",
@@ -83,7 +74,6 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
 const CLEAR_EXPLAINS = "Clear it, and the issue inherits a repository again";
 
 const ON_PAGE = {
-  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   clear: `${pageMutedText} hover:text-page-ink`,
   inherited: pageQuietText,
   none: `${pageQuietText} hover:text-page-muted`,
@@ -111,6 +101,7 @@ export type RepoControlFailure = {
 };
 
 export function RepoControl({
+  children,
   disabled = false,
   inRow = false,
   issueKey,
@@ -118,8 +109,8 @@ export function RepoControl({
   projectsFreshness,
   repo,
   resolvedRepo,
-  sayFailure,
 }: {
+  children?: (failure: RepoControlFailure) => ReactNode;
   disabled?: boolean;
   inRow?: boolean;
   issueKey: string;
@@ -127,18 +118,14 @@ export function RepoControl({
   projectsFreshness?: typeof EVENT_FRESH;
   repo: string | null;
   resolvedRepo: string | null;
-  sayFailure?: (failure: RepoControlFailure) => ReactNode;
 }): ReactNode {
   const shared = { disabled, issueKey, project, repo, resolvedRepo };
   return useTooltips() ? (
     <RepositoryList {...shared} />
   ) : (
-    <RepositoryBox
-      {...shared}
-      inRow={inRow}
-      projectsFreshness={projectsFreshness}
-      sayFailure={sayFailure}
-    />
+    <RepositoryBox {...shared} inRow={inRow} projectsFreshness={projectsFreshness}>
+      {children}
+    </RepositoryBox>
   );
 }
 
@@ -263,6 +250,7 @@ function RepositoryList({
 }
 
 function RepositoryBox({
+  children: sayFailure,
   disabled = false,
   inRow = false,
   issueKey,
@@ -270,8 +258,8 @@ function RepositoryBox({
   projectsFreshness,
   repo: hostRepo,
   resolvedRepo: hostResolvedRepo,
-  sayFailure,
 }: {
+  children?: (failure: RepoControlFailure) => ReactNode;
   disabled?: boolean;
   inRow?: boolean;
   issueKey: string;
@@ -279,7 +267,6 @@ function RepositoryBox({
   projectsFreshness?: typeof EVENT_FRESH;
   repo: string | null;
   resolvedRepo: string | null;
-  sayFailure?: (failure: RepoControlFailure) => ReactNode;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -428,49 +415,60 @@ function RepositoryBox({
             </button>
           ) : (
             <>
-              <input
-                aria-describedby={descriptionId}
-                aria-invalid={refused || undefined}
-                aria-label={repoControlName(issueKey)}
-                autoComplete="off"
-                className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null || inDetails ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
-                disabled={disabled}
-                list={suggestionsId}
-                onBlur={(event) => {
-                  if (
-                    page === null ||
-                    (document.hasFocus() && place.current?.contains(event.relatedTarget) !== true)
-                  ) {
-                    focusHeld.current = false;
-                    setOpened(false);
-                  }
-                  commit();
-                }}
-                onChange={(event) => {
-                  setDraft(event.target.value);
-                  setRefused(false);
-                }}
-                onFocus={() => {
-                  focusHeld.current = true;
-                }}
-                onKeyDown={(event) => {
-                  if (inputMethodKey(event)) return;
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    commit();
-                  } else if (event.key === "Escape" && page === null) {
-                    restore();
-                  }
-                }}
-                onMouseDown={(event) => event.stopPropagation()}
-                onPointerDown={(event) => event.stopPropagation()}
-                onTouchStart={(event) => event.stopPropagation()}
-                pattern={GITHUB_REPOSITORY_NAME_PATTERN}
-                placeholder={resolvedRepo ?? "owner/name"}
-                ref={box}
-                spellCheck={false}
-                value={draft ?? repo ?? ""}
-              />
+              <span
+                className={`grid min-h-11 w-full min-w-0 content-center md:min-h-7 ${disabled ? "opacity-50" : ""}`}
+              >
+                <PaletteScope name={page === null ? null : "page"}>
+                  <Field
+                    describedBy={descriptionId}
+                    invalid={refused}
+                    label={repoControlName(issueKey)}
+                    labelHidden
+                  >
+                    <Input
+                      autoComplete="off"
+                      disabled={disabled}
+                      list={suggestionsId}
+                      mono
+                      onBlur={(event) => {
+                        if (
+                          page === null ||
+                          (document.hasFocus() &&
+                            place.current?.contains(event.relatedTarget) !== true)
+                        ) {
+                          focusHeld.current = false;
+                          setOpened(false);
+                        }
+                        commit();
+                      }}
+                      onChange={(event) => {
+                        setDraft(event.target.value);
+                        setRefused(false);
+                      }}
+                      onFocus={() => {
+                        focusHeld.current = true;
+                      }}
+                      onKeyDown={(event) => {
+                        if (inputMethodKey(event)) return;
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          commit();
+                        } else if (event.key === "Escape" && page === null) {
+                          restore();
+                        }
+                      }}
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onTouchStart={(event) => event.stopPropagation()}
+                      pattern={GITHUB_REPOSITORY_NAME_PATTERN}
+                      placeholder={resolvedRepo ?? "owner/name"}
+                      ref={box}
+                      spellCheck={false}
+                      value={draft ?? repo ?? ""}
+                    />
+                  </Field>
+                </PaletteScope>
+              </span>
               {repo === null ? null : (
                 <button
                   aria-describedby={page === null ? undefined : clearDescriptionId}

@@ -4293,7 +4293,7 @@ function InboxBody({
     </p>
   );
   // The bar's Snooze and Dismiss, drawn in the bar's line, or, on a phone over an opened item,
-  // in its More selection actions (`draw` then takes the panel's `close`).
+  // in its More selection actions (each then takes the panel's `close`).
   //
   // The picker stays while its own write is out. While Snoozed is folded, the optimistic moment
   // takes every marked ask out of the asks the selection counts (`selectedAsks`), and under the
@@ -4305,56 +4305,48 @@ function InboxBody({
   // to leave and no way back to the bar. The focus arriving on it records the row it came from,
   // for Escape to go back to; the list handing the focus back to it records nothing, so the row
   // outlives a pick (`onTriggerFocus`).
-  const snoozeAction =
-    selectedAsks.length === 0 && bulkSnoozing.size === 0
-      ? undefined
-      : {
-          id: "snooze",
-          draw: (close?: () => void) => (
-            <SnoozePick
-              badge="Snooze"
-              held={bulkSnoozeHeld}
-              label="Snooze selected asks"
-              marks={BULK_PICKER_MARKS}
-              onPick={(until) => {
-                close?.();
-                // The reader is handed on to the item after the last of the asks once Dispatch
-                // has taken them: the write's settling lands the hand-off (`settleBarSnooze`).
-                barAction.current = "snooze";
-                paneSelection.snoozeFromBar(selectedAsks, () => void snoozePick(until));
-              }}
-              onTriggerFocus={(from) => {
-                pickerOrigin.current = rowAround(from)?.dataset.inboxRow ?? null;
-              }}
-            />
-          ),
-        };
-  const dismissAction =
-    selectedThreads.length === 0
-      ? undefined
-      : {
-          id: "dismiss",
-          draw: (close?: () => void) => (
-            <button
-              aria-label={`${dismissLabel} selected threads`}
-              className={BAR_CONTROL_CLASS}
-              data-inbox-bulk-dismiss=""
-              // The reader is handed on to the item after the threads at once, and the bar's own
-              // landing gives that item's row the focus once they have gone (`returnFocus`).
-              onClick={() => {
-                close?.();
-                barAction.current = "dismiss";
-                paneSelection.dismissFromBar(
-                  selectedThreads.map(({ id }) => id),
-                  dismissPick
-                );
-              }}
-              type="button"
-            >
-              {dismissLabel}
-            </button>
-          ),
-        };
+  const snoozeControl = (close?: () => void) => (
+    <SnoozePick
+      badge="Snooze"
+      held={bulkSnoozeHeld}
+      label="Snooze selected asks"
+      marks={BULK_PICKER_MARKS}
+      onPick={(until) => {
+        close?.();
+        // The reader is handed on to the item after the last of the asks once Dispatch
+        // has taken them: the write's settling lands the hand-off (`settleBarSnooze`).
+        barAction.current = "snooze";
+        paneSelection.snoozeFromBar(selectedAsks, () => void snoozePick(until));
+      }}
+      onTriggerFocus={(from) => {
+        pickerOrigin.current = rowAround(from)?.dataset.inboxRow ?? null;
+      }}
+    />
+  );
+  const dismissControl = (close?: () => void) => (
+    <button
+      aria-label={`${dismissLabel} selected threads`}
+      className={BAR_CONTROL_CLASS}
+      data-inbox-bulk-dismiss=""
+      // The reader is handed on to the item after the threads at once, and the bar's own
+      // landing gives that item's row the focus once they have gone (`returnFocus`).
+      onClick={() => {
+        close?.();
+        barAction.current = "dismiss";
+        paneSelection.dismissFromBar(
+          selectedThreads.map(({ id }) => id),
+          dismissPick
+        );
+      }}
+      type="button"
+    >
+      {dismissLabel}
+    </button>
+  );
+  const barActions = [
+    ...(selectedAsks.length === 0 && bulkSnoozing.size === 0 ? [] : ["snooze"]),
+    ...(selectedThreads.length === 0 ? [] : ["dismiss"]),
+  ];
   const selectionBar = (
     <SelectionBar
       barRef={bulkBarRef}
@@ -4374,17 +4366,9 @@ function InboxBody({
       phone={
         phonePage
           ? {
-              leading: phoneReading ? (
-                // Square corners make the whole 44×44 px box a touch target.
-                <div className="flex shrink-0 items-center [&_button]:rounded-none">
-                  <PhoneBackButton onBack={paneSelection.close} />
-                  <span className="flex shrink-0 items-center" ref={setPhoneItemControlsHost} />
-                </div>
-              ) : undefined,
+              lead: phoneReading,
               overflowAction: allRows ? undefined : { label: "Select all", run: selectAll },
-              overflowActions: phoneReading
-                ? [snoozeAction, dismissAction].filter((action) => action !== undefined)
-                : undefined,
+              overflowActions: phoneReading ? barActions : undefined,
               overflowRef: phoneReading ? phoneOverflow : undefined,
             }
           : undefined
@@ -4411,32 +4395,50 @@ function InboxBody({
       size={BAR_SIZE}
       state={barState}
     >
-      {phoneReading ? null : snoozeAction?.draw()}
-      {phoneReading ? null : dismissAction?.draw()}
-      {phonePage || allRows ? null : (
-        <button
-          className={BAR_CONTROL_CLASS}
-          data-inbox-select-all=""
-          onClick={selectAll}
-          type="button"
-        >
-          Select all
-        </button>
-      )}
-      {phonePage ? (
-        <button
-          aria-label="Clear selection"
-          className={phoneControl}
-          onClick={clearSelection}
-          type="button"
-        >
-          <PhoneShape shape="close" />
-        </button>
-      ) : (
-        <button className={BAR_CONTROL_CLASS} onClick={clearSelection} type="button">
-          Clear selection
-        </button>
-      )}
+      {(place) => {
+        if (place.at === "lead") {
+          return (
+            // Square corners make the whole 44×44 px box a touch target.
+            <div className="flex shrink-0 items-center [&_button]:rounded-none">
+              <PhoneBackButton onBack={paneSelection.close} />
+              <span className="flex shrink-0 items-center" ref={setPhoneItemControlsHost} />
+            </div>
+          );
+        }
+        if (place.at === "overflow") {
+          return place.id === "snooze" ? snoozeControl(place.close) : dismissControl(place.close);
+        }
+        return (
+          <>
+            {phoneReading || !barActions.includes("snooze") ? null : snoozeControl()}
+            {phoneReading || !barActions.includes("dismiss") ? null : dismissControl()}
+            {phonePage || allRows ? null : (
+              <button
+                className={BAR_CONTROL_CLASS}
+                data-inbox-select-all=""
+                onClick={selectAll}
+                type="button"
+              >
+                Select all
+              </button>
+            )}
+            {phonePage ? (
+              <button
+                aria-label="Clear selection"
+                className={phoneControl}
+                onClick={clearSelection}
+                type="button"
+              >
+                <PhoneShape shape="close" />
+              </button>
+            ) : (
+              <button className={BAR_CONTROL_CLASS} onClick={clearSelection} type="button">
+                Clear selection
+              </button>
+            )}
+          </>
+        );
+      }}
     </SelectionBar>
   );
 

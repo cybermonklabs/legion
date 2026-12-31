@@ -37,11 +37,11 @@ const COMPACT_RECIPIENTS_SHOWN = 1;
 export function BroadcastComposer({
   agents,
   body,
+  children: issuePicker,
   chosenOpen: pageChosenOpen,
   delivery,
   fieldRef,
   held = false,
-  issuePicker,
   mode,
   onBody,
   onDelivery,
@@ -52,11 +52,11 @@ export function BroadcastComposer({
 }: {
   agents: readonly Agent[];
   body: string;
+  children?: ReactNode;
   chosenOpen?: boolean;
   delivery: MessageDeliveryMode;
   fieldRef?: Ref<MentionFieldHandle | null>;
   held?: boolean;
-  issuePicker?: ReactNode;
   mode:
     | {
         kind: "broadcast";
@@ -173,7 +173,8 @@ export function BroadcastComposer({
   return (
     <section
       aria-label={isBroadcast ? "Broadcast" : "Issue comment"}
-      className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
+      // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the composer lies over the rows that scroll under it
+      className={`max-h-[50vh] overflow-y-auto rounded-lg border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
       ref={sectionRef}
     >
       <h2

@@ -882,6 +882,66 @@ for (const width of [1440, 1024]) {
   });
 }
 
+for (const width of [390, 1024]) {
+  // SLOW(>=2s): Details' seed and a load of the issue on a touch screen
+  test(`on a touch screen ${width} px wide a section's heading and the repository's box in Details take a press over 44 px`, async ({
+    browser,
+  }) => {
+    const seeded = await seedDetailsIssue();
+    const { one } = seeded.keys;
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, `/issues/${one}/conversation`);
+      await openDetails(page);
+      const tap = async (control: Locator, across: number, away: number) => {
+        await control.scrollIntoViewIfNeeded();
+        const box = await control.boundingBox();
+        if (box === null) throw new Error("Details lost a control");
+        await page.touchscreen.tap(box.x + box.width * across, box.y + box.height / 2 + away);
+      };
+
+      const heading = marginSectionDisclosure(page, "development");
+      let open = true;
+      await expect(heading).toHaveAttribute("aria-expanded", "true");
+      for (const across of [0.1, 0.98]) {
+        for (const away of [-21, 21]) {
+          await tap(heading, across, away);
+          open = !open;
+          await expect(
+            heading,
+            `a tap ${away} px from the heading's middle, ${across} of its width along, does not work it`
+          ).toHaveAttribute("aria-expanded", String(open));
+        }
+      }
+
+      const row = detailsRow(page, PROPERTY_LABELS.repository);
+      await row
+        .getByRole("button", {
+          exact: true,
+          name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: { CONTROL_LABELS } }),
+        })
+        .tap();
+      const repository = row.getByRole("combobox", { exact: true, name: repoControlName(one) });
+      await expect(repository).toBeFocused();
+      for (const away of [-21, 21]) {
+        await tap(repository, 0.5, away);
+        await nextFrames(page);
+        await expect(
+          repository,
+          `a tap ${away} px from the middle of the repository's box takes the focus out of it`
+        ).toBeFocused();
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 test("with a mouse in a low window Add's menu keeps its entries 34 px high and scrolls to the last", async ({
   browser,
 }) => {
