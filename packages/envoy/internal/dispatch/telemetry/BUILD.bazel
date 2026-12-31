@@ -841,7 +841,6 @@ _PART_CASE_CAPS = {
         "one_record",
         "timeline_refresh",
         "timeline_volume",
-        "two_replicas",
     ]
 }
 
