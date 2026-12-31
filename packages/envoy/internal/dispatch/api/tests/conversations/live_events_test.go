@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -19,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
+	dispatchaccess "github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -28,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -138,11 +143,78 @@ func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T)
 	}
 }
 
+func publishController(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "publish the controller record of "+project, `
+		insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+		values ($1, null, now(), 1, null)`, project)
+}
+
+func fileIssueItsControllerHears(t *testing.T, handler http.Handler, database *store.Store, project, login string) (issue string, created, feed int64) {
+	t.Helper()
+	before := apitest.EventHead(t, database)
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": project, "title": "An issue the controller of " + project + " hears of"}, login)
+	apitest.RequireTaken(t, "create an issue of "+project, response, http.StatusCreated)
+	issue = apitest.DecodeBody[model.Issue](t, response).Key
+	if err := database.Pool.QueryRow(t.Context(), `
+		select c.id, coalesce((select f.id from events f where f.id > c.id and f.project_key = $3 and f.type = $4
+			and f.payload->'write'->>'event_id' = c.id::text), 0)
+		from events c where c.id > $1 and c.issue_key = $2 and c.type = 'issue.created'
+	`, before, issue, project, model.ControllerFeedEventType).Scan(&created, &feed); err != nil {
+		t.Fatalf("read the stored create of %s and its controller feed: %v", issue, err)
+	}
+	if feed == 0 {
+		t.Fatalf("the create %d of %s stored no %s event that names it", created, issue, model.ControllerFeedEventType)
+	}
+	return issue, created, feed
+}
+
+func lastUpdate(t *testing.T, database *store.Store, issue string) int64 {
+	t.Helper()
+	return apitest.CountRows(t, database, `select coalesce(max(id), 0) from events where issue_key = $1 and type = 'issue.updated'`, issue)
+}
+
+func appendRepositoryInvalidation(t *testing.T, database *store.Store, broker *events.Broker, actor model.Actor) int64 {
+	t.Helper()
+	apitest.AccessWrite(t, database, "append a repository's invalidation as "+actor.ID, func(tx pgx.Tx) error {
+		_, err := broker.Append(t.Context(), tx, model.Event{Type: wireevents.GitHubRepositoryInvalidatedEvent, Actor: actor,
+			Payload: wireevents.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{"3130"}}})
+		return err
+	})
+	return apitest.CountRows(t, database, `select coalesce(max(id), 0) from events where type = $1`, wireevents.GitHubRepositoryInvalidatedEvent)
+}
+
+func ordinaryIDs(t *testing.T, database *store.Store, after, through int64) []int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select id from events where id > $1 and id <= $2 and type <> $3 order by id`,
+		after, through, model.ControllerFeedEventType)
+	if err != nil {
+		t.Fatalf("read the ids after %d through %d but the controller feeds: %v", after, through, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("collect the ids after %d through %d but the controller feeds: %v", after, through, err)
+	}
+	return ids
+}
+
+func eventCreatedAt(t *testing.T, database *store.Store, id int64) time.Time {
+	t.Helper()
+	var at time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select created_at from events where id = $1`, id).Scan(&at); err != nil {
+		t.Fatalf("read when event %d was written: %v", id, err)
+	}
+	return at
+}
+
 // The commit of an issue created in a project whose controller a daemon published stores a
-// controller.feed event, and no events view sends it, live or in a replay: not to a reader who sees
-// every row, while every project is open, and not to one whose events a private project makes Dispatch
-// judge one by one. The issue's create and a later rename, the events before and after the feed, reach
-// both readers.
+// controller.feed event, in an open project and in VAULT alike, and no events view sends one, live or
+// in a replay: not to a reader who sees every row, while every project is open, and not to one whose
+// events a private VAULT makes Dispatch judge one by one; not to a person, the shared token, a service
+// account, or a token that lists one project. Each reader is sent, of each project it sees, the
+// issue's create and the renames after its feed, and every github_repository.invalidated event, the
+// one whose actor is the feed's own among them.
 func TestTheEventFeedLeavesOutEveryControllerFeedLiveAndInItsReplay(t *testing.T) {
 	t.Parallel()
 	for _, layout := range []struct {
@@ -151,19 +223,37 @@ func TestTheEventFeedLeavesOutEveryControllerFeedLiveAndInItsReplay(t *testing.T
 	}{{name: "every project open"}, {name: "a private project", private: true}} {
 		t.Run(layout.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newLostProjectRig(t, false)
+			issuer := apitest.NewServiceTokenIssuer(t)
+			rig := newLostProjectRigOn(t, storetest.Open(t), false, testserver.TestServerOptions{Oidc: issuer.Verifier(t)}, nil)
+			everyone := []string{"OPEN", "VAULT"}
 			if layout.private {
 				rig.hideVault(t)
+				rig.list(t, dispatchaccess.PrincipalPerson, bob)
+				everyone = []string{"OPEN"}
 			}
-			apitest.SeedExec(t, rig.Database, "publish the controller record of OPEN", `
-				insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
-				values ('OPEN', null, now(), 1, null)`)
+			for _, project := range []string{"OPEN", "VAULT"} {
+				publishController(t, rig.Database, project)
+			}
+			serviceToken := issuer.MintMethod(t, apitest.ServiceTokenAudience)
+			openToken := apitest.MintListingToken(t, rig.Handler, bob, "lists OPEN", []string{"OPEN"})
+			vaultToken := apitest.MintListingToken(t, rig.Handler, bob, "lists VAULT", []string{"VAULT"})
+			bearer := func(token string) func() *testserver.SocketClient {
+				return func() *testserver.SocketClient { return rig.DialBuild(t, "dev", apitest.WithBearer(token)) }
+			}
+			person := func(login string) func() *testserver.SocketClient {
+				return func() *testserver.SocketClient { return rig.DialBuild(t, "dev", apitest.AsUser(login)) }
+			}
 			readers := []struct {
 				name string
+				sees []string
 				dial func() *testserver.SocketClient
 			}{
-				{name: "the shared token", dial: func() *testserver.SocketClient { return rig.Dial(t, apitest.WithBearer("agent-token")) }},
-				{name: "a member", dial: func() *testserver.SocketClient { return rig.DialBuild(t, "dev", apitest.AsUser(bob)) }},
+				{name: "the shared token", sees: everyone, dial: bearer("agent-token")},
+				{name: "a service account", sees: everyone, dial: bearer(serviceToken)},
+				{name: "bob, who reads VAULT", sees: []string{"OPEN", "VAULT"}, dial: person(bob)},
+				{name: "carol", sees: everyone, dial: person(carol)},
+				{name: "bob's token that lists OPEN", sees: []string{"OPEN"}, dial: bearer(openToken)},
+				{name: "bob's token that lists VAULT", sees: []string{"VAULT"}, dial: bearer(vaultToken)},
 			}
 			live := make([]*testserver.SocketClient, len(readers))
 			for index, reader := range readers {
@@ -171,77 +261,78 @@ func TestTheEventFeedLeavesOutEveryControllerFeedLiveAndInItsReplay(t *testing.T
 				testserver.SubscribeEvents(t, live[index], "live", nil)
 			}
 			since := apitest.EventHead(t, rig.Database)
-			created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
-				map[string]string{"project": "OPEN", "title": "An issue its controller hears of"}, "alice")
-			apitest.RequireTaken(t, "create an issue of OPEN", created, http.StatusCreated)
-			issue := apitest.DecodeBody[model.Issue](t, created).Key
-			apitest.RenameIssue(t, rig.Handler, issue, "Renamed after its feed")
-			var create, feed, rename int64
-			if err := rig.Database.Pool.QueryRow(t.Context(), `
-				select coalesce((select id from events where id > $1 and issue_key = $2 and type = 'issue.created'), 0),
-					coalesce((select id from events where id > $1 and project_key = 'OPEN' and type = $3), 0),
-					coalesce((select id from events where id > $1 and issue_key = $2 and type = 'issue.updated'), 0)
-			`, since, issue, model.ControllerFeedEventType).Scan(&create, &feed, &rename); err != nil {
-				t.Fatalf("read the stored create, its controller feed and the rename: %v", err)
+			type stored struct {
+				issue                        string
+				created, feed, renamed, tail int64
 			}
-			if feed == 0 {
-				t.Fatalf("the create of %s stored no %s event for OPEN", issue, model.ControllerFeedEventType)
+			written := map[string]*stored{}
+			var feeds []int64
+			for _, project := range []string{"OPEN", "VAULT"} {
+				at := &stored{}
+				at.issue, at.created, at.feed = fileIssueItsControllerHears(t, rig.Handler, rig.Database, project, "alice")
+				apitest.RenameIssue(t, rig.Handler, at.issue, "Renamed after its feed")
+				at.renamed = lastUpdate(t, rig.Database, at.issue)
+				written[project], feeds = at, append(feeds, at.feed)
 			}
-			if create == 0 || rename == 0 || create > feed || feed > rename {
-				t.Fatalf("want the create, then the feed %d, then the rename; got the create %d and the rename %d", feed, create, rename)
+			system := []int64{
+				appendRepositoryInvalidation(t, rig.Database, rig.broker(), model.Actor{Kind: "system", ID: "github-events"}),
+				appendRepositoryInvalidation(t, rig.Database, rig.broker(), model.ControllerFeedActor),
 			}
-			requireSent := func(what string, client *testserver.SocketClient, sub string) {
+			for _, project := range []string{"OPEN", "VAULT"} {
+				apitest.RenameIssue(t, rig.Handler, written[project].issue, "Renamed after every feed")
+				written[project].tail = lastUpdate(t, rig.Database, written[project].issue)
+			}
+			requireSent := func(what string, client *testserver.SocketClient, sub string, sees []string) {
 				t.Helper()
+				want := slices.Clone(system)
+				for _, project := range sees {
+					want = append(want, written[project].created, written[project].renamed, written[project].tail)
+				}
+				owesTail := func(ids []int64) bool {
+					return slices.ContainsFunc(sees, func(project string) bool { return !slices.Contains(ids, written[project].tail) })
+				}
 				var ids []int64
-				for len(ids) < access.MaxLiveReplayForTest && !slices.Contains(ids, rename) {
+				for len(ids) < access.MaxLiveReplayForTest && owesTail(ids) {
 					_, event := testserver.NextEvent(t, client, sub)
-					if event.ID == feed || event.Type == model.ControllerFeedEventType {
-						t.Errorf("%s sent the controller feed: %+v", what, event)
+					if slices.Contains(feeds, event.ID) || event.Type == model.ControllerFeedEventType {
+						t.Errorf("%s sent a controller feed: %+v", what, event)
 					}
 					ids = append(ids, event.ID)
 				}
-				if !slices.Contains(ids, create) || !slices.Contains(ids, rename) {
-					t.Errorf("%s sent events %v, want the create %d and the rename %d", what, ids, create, rename)
+				if slices.ContainsFunc(want, func(id int64) bool { return !slices.Contains(ids, id) }) {
+					t.Errorf("%s sent events %v, want %v among them", what, ids, want)
 				}
 			}
 			for index, reader := range readers {
-				requireSent(reader.name+" live", live[index], "live")
+				requireSent(reader.name+" live", live[index], "live", reader.sees)
 				replay := reader.dial()
-				if start := testserver.SubscribeEventsStart(t, replay, "replay", &since); !start.ReplayComplete {
-					t.Fatalf("%s's replay from %d is incomplete: %+v", reader.name, since, start)
+				if start := testserver.SubscribeEventsStart(t, replay, "replay", &since); start != access.LiveEventsStartForTest("replay", since, true) {
+					t.Fatalf("%s's replay from %d starts %+v, want it complete from %d", reader.name, since, start, since)
 				}
-				requireSent(reader.name+" in a replay", replay, "replay")
+				requireSent(reader.name+" in a replay", replay, "replay", reader.sees)
 			}
 		})
 	}
 }
 
 // A resume exactly maxLiveReplay events behind, past a controller.feed event that it leaves out, is
-// replayed every one of them, in order, and says so with replay_complete: the feed counts toward no
-// replay bound.
+// replayed every one of them, in order, says so with replay_complete, and goes on to the live events:
+// the feed counts toward no replay bound.
 func TestTheEventFeedReplaysAResumeAtTheBoundPastAControllerFeedInFull(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "FEED")
-	apitest.SeedExec(t, rig.Database, "publish the controller record of FEED", `
-		insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
-		values ('FEED', null, now(), 1, null)`)
+	publishController(t, rig.Database, "FEED")
 	since := apitest.EventHead(t, rig.Database)
-	apitest.RequireTaken(t, "create a second issue of FEED", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
-		map[string]string{"project": "FEED", "title": "An issue its controller hears of"}, "alice"), http.StatusCreated)
+	fileIssueItsControllerHears(t, rig.Handler, rig.Database, "FEED", "alice")
 	if feeds := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and type = $2`, since, model.ControllerFeedEventType); feeds != 1 {
 		t.Fatalf("the create stored %d %s events, want 1", feeds, model.ControllerFeedEventType)
 	}
-	others := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and type <> $2`, since, model.ControllerFeedEventType)
-	backlog := apitest.SeedEvents(t, rig.Database, issue, access.MaxLiveReplayForTest-int(others), 0)
-	rows, err := rig.Database.Pool.Query(t.Context(), `select id from events where id > $1 and id <= $2 and type <> $3 order by id`,
-		since, backlog, model.ControllerFeedEventType)
-	if err != nil {
-		t.Fatalf("read the ids the replay owes: %v", err)
-	}
-	owed, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil || len(owed) != access.MaxLiveReplayForTest {
-		t.Fatalf("the replay owes %d events, want %d: %v", len(owed), access.MaxLiveReplayForTest, err)
+	others := len(ordinaryIDs(t, rig.Database, since, apitest.EventHead(t, rig.Database)))
+	backlog := apitest.SeedEvents(t, rig.Database, issue, access.MaxLiveReplayForTest-others, 0)
+	owed := ordinaryIDs(t, rig.Database, since, backlog)
+	if len(owed) != access.MaxLiveReplayForTest {
+		t.Fatalf("the replay owes %d events, want %d", len(owed), access.MaxLiveReplayForTest)
 	}
 
 	client := rig.Dial(t, apitest.WithBearer("agent-token"))
@@ -252,6 +343,161 @@ func TestTheEventFeedReplaysAResumeAtTheBoundPastAControllerFeedInFull(t *testin
 		if id := testserver.NextEventID(t, client, "events"); id != want {
 			t.Fatalf("the replay sent event %d, want %d", id, want)
 		}
+	}
+	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after the replay")
+	if id, renamed := testserver.NextEventID(t, client, "events"), lastUpdate(t, rig.Database, issue); id != renamed {
+		t.Fatalf("the first event after the replay is %d, want the rename %d", id, renamed)
+	}
+}
+
+// The byte bound counts no byte of a controller.feed event that the replay leaves out: a resume past
+// one, whose other events' encodings total exactly maxLiveReplayBytes, is replayed every one of them
+// and is complete, though the feed's bytes would take the backlog past the bound; and the same
+// backlog one byte larger is replayed nothing.
+func TestTheEventFeedReplaysItsByteBoundPastAControllerFeed(t *testing.T) {
+	t.Parallel()
+	for name, past := range map[string]int{"exactly the byte bound": 0, "one byte past it": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
+			issue := testserver.CreatePlainIssue(t, rig.Handler, "FEED")
+			publishController(t, rig.Database, "FEED")
+			since := apitest.EventHead(t, rig.Database)
+			_, _, feed := fileIssueItsControllerHears(t, rig.Handler, rig.Database, "FEED", "alice")
+			if size := apitest.CountRows(t, rig.Database, `select octet_length(payload::text) from events where id = $1`, feed); size == 0 {
+				t.Fatalf("the controller feed %d carries no payload", feed)
+			}
+			apitest.SeedEvents(t, rig.Database, issue, 15, 1<<20)
+			head := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
+			owed := ordinaryIDs(t, rig.Database, since, head)
+			encoded := func() int {
+				t.Helper()
+				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, t.Context(), model.Actor{}, since, head, access.MaxLiveReplayForTest)
+				if err != nil {
+					t.Fatalf("read the backlog: %v", err)
+				}
+				ids, total := make([]int64, len(backlog)), 0
+				for index, event := range backlog {
+					encoding, err := core.EncodeLiveEventForTest(event)
+					if err != nil {
+						t.Fatalf("encode event %d: %v", event.ID, err)
+					}
+					ids[index], total = event.ID, total+len(encoding)
+				}
+				if !slices.Equal(ids, owed) {
+					t.Fatalf("the backlog read is the events %v, want every event but the feed %d: %v", ids, feed, owed)
+				}
+				return total
+			}
+			want := access.MaxLiveReplayBytesForTest + past
+			pad := want - encoded()
+			if pad < 0 {
+				t.Fatalf("the backlog's encodings are %d bytes past %d before the last event's pad", -pad, want)
+			}
+			if _, err := rig.Database.Pool.Exec(t.Context(), `
+				update events set payload = jsonb_set(payload, '{pad}', to_jsonb(repeat('x', $2::int))) where id = $1
+			`, head, pad); err != nil {
+				t.Fatalf("pad the last event: %v", err)
+			}
+			if total := encoded(); total != want {
+				t.Fatalf("the backlog's encodings total %d bytes, want %d", total, want)
+			}
+
+			client := rig.Dial(t, apitest.WithBearer("agent-token"))
+			start := testserver.SubscribeEventsStart(t, client, "events", &since)
+			if past > 0 {
+				if start != access.LiveEventsStartForTest("events", head, false) {
+					t.Fatalf("events_start = %+v on a backlog of %d bytes past a controller feed, want nothing replayed from %d", start, want, head)
+				}
+			} else {
+				if start != access.LiveEventsStartForTest("events", since, true) {
+					t.Fatalf("events_start = %+v on a backlog of exactly %d bytes past a controller feed, want it complete from %d", start, want, since)
+				}
+				for _, id := range owed {
+					if sent := testserver.NextEventID(t, client, "events"); sent != id {
+						t.Fatalf("the replay sent event %d, want %d", sent, id)
+					}
+				}
+			}
+			apitest.RenameIssue(t, rig.Handler, issue, "Renamed "+name)
+			if id, renamed := testserver.NextEventID(t, client, "events"), lastUpdate(t, rig.Database, issue); id != renamed {
+				t.Fatalf("event %d followed the events_start, want the live rename %d", id, renamed)
+			}
+		})
+	}
+}
+
+// A resume from the event before a controller.feed event that is the log's head, and one from the
+// feed itself, a cursor an older reader may hold, each start at their cursor, complete, and are sent
+// the next commit as their first event.
+func TestTheEventFeedResumesPastAControllerFeedAtTheHead(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
+	testserver.CreatePlainIssue(t, rig.Handler, "FEED")
+	publishController(t, rig.Database, "FEED")
+	issue, created, feed := fileIssueItsControllerHears(t, rig.Handler, rig.Database, "FEED", "alice")
+	if head := apitest.EventHead(t, rig.Database); head != feed {
+		t.Fatalf("the log's head is %d, want the controller feed %d", head, feed)
+	}
+	clients := map[int64]*testserver.SocketClient{}
+	for _, since := range []int64{created, feed} {
+		client := rig.Dial(t, apitest.WithBearer("agent-token"))
+		if start := testserver.SubscribeEventsStart(t, client, "events", &since); start != access.LiveEventsStartForTest("events", since, true) {
+			t.Fatalf("events_start = %+v on a resume from %d, the feed %d at the head, want it complete from %d", start, since, feed, since)
+		}
+		clients[since] = client
+	}
+	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after its feed")
+	renamed := lastUpdate(t, rig.Database, issue)
+	for since, client := range clients {
+		if id := testserver.NextEventID(t, client, "events"); id != renamed {
+			t.Fatalf("the first event after the resume from %d is %d, want the rename %d", since, id, renamed)
+		}
+	}
+}
+
+// A replay can owe nothing but a controller.feed event, which its count leaves out; its read still
+// proves that the event it replays through is the head the relay published. Once that head is not
+// the event the relay published, as after a restore that replaced it since the count, the replay
+// refuses with errSocketEventLogChanged rather than answer complete with nothing.
+func TestAReplayOfAControllerFeedAloneRefusesAReplacedHead(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
+	testserver.CreatePlainIssue(t, rig.Handler, "FEED")
+	publishController(t, rig.Database, "FEED")
+	_, created, feed := fileIssueItsControllerHears(t, rig.Handler, rig.Database, "FEED", "alice")
+	if owed := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and id <= $2`, created, feed); owed != 1 {
+		t.Fatalf("%d events stand after the create %d through its feed %d, want the feed alone", owed, created, feed)
+	}
+	at := eventCreatedAt(t, rig.Database, feed)
+	ids, start, complete, err := api.ServerReplayThroughForTest(rig.Served, t.Context(), created, feed, at, true, 0)
+	if err != nil || len(ids) != 0 || start != created || !complete {
+		t.Fatalf("the replay through the feed %d answered %v from %d, complete %t, %v; want nothing from %d, complete", feed, ids, start, complete, err, created)
+	}
+	ids, start, complete, err = api.ServerReplayThroughForTest(rig.Served, t.Context(), created, feed, at.Add(time.Millisecond), true, 0)
+	if !errors.Is(err, access.ErrSocketEventLogChangedForTest) {
+		t.Fatalf("the replay through a head %d that the relay published at another time answered %v from %d, complete %t, %v; want %v",
+			feed, ids, start, complete, err, access.ErrSocketEventLogChangedForTest)
+	}
+}
+
+// The replay of a cold subscription after a reset of the log, from the ids the log holds unbroken,
+// counts what it owes on its own (replayThrough with no count), and a controller.feed event counts
+// toward nothing: it is sent every other event, starts where it was asked, is incomplete as every such
+// replay is, and refuses nothing.
+func TestTheColdReplayAfterAResetCountsNoControllerFeed(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
+	issue := testserver.CreatePlainIssue(t, rig.Handler, "FEED")
+	publishController(t, rig.Database, "FEED")
+	from := apitest.EventHead(t, rig.Database)
+	fileIssueItsControllerHears(t, rig.Handler, rig.Database, "FEED", "alice")
+	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after the feed")
+	head := lastUpdate(t, rig.Database, issue)
+	owed := ordinaryIDs(t, rig.Database, from, head)
+	ids, start, complete, err := api.ServerReplayThroughForTest(rig.Served, t.Context(), from, head, eventCreatedAt(t, rig.Database, head), false, -1)
+	if err != nil || !slices.Equal(ids, owed) || start != from || complete {
+		t.Fatalf("the cold replay from %d through %d answered %v from %d, complete %t, %v; want %v from %d, incomplete", from, head, ids, start, complete, err, owed, from)
 	}
 }
 
