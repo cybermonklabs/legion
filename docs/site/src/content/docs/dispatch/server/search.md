@@ -263,7 +263,8 @@ The windows that were stale before it are repaired once, by the block-index work
 That repair starts when search upkeep is active and every transaction that was open after the migration has ended.
 It lists every document with a version, comment, message and ask, and writes the windows of each again from its blocks.
 Ordinary indexing goes first in each round.
-A save of an owner waits only while the repair writes the windows of that same owner.
+While the repair writes the windows of one owner, it holds the lock of that owner's issue, so a save of any document, comment, message or ask of that issue waits.
+A document that belongs to no issue has a lock of its own.
 A window whose text and first block are unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
 
 An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a settlement is pending, a lock is not free, the database answers an error, or its content is of a newer build.

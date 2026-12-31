@@ -594,8 +594,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The block-index worker repairs inherited window membership once, after those earlier transactions end.
   Its list of owed owners is separate from the ordinary window marker, which an earlier writer can clear beside stale windows.
-  One function chooses the text and the blocks of a document's windows for the repair and for the ordinary window pass (`windowText` in `internal/dispatch/docs/window_source.go`), so the two differ only over a live block that has no ID yet.
-  The repair then waits for the settlement that gives the ID or, with none pending, takes the ID from the index; the window pass writes the windows without that block.
+  One function chooses the text and the blocks of a document's windows for the repair and for the ordinary window pass (`windowText` in `internal/dispatch/docs/window_source.go`), and the two differ in what they do where a block is missing.
+  Over a live block that has no ID yet, the repair waits for the settlement that gives the ID or, with none pending, takes the ID from the index, and refuses the document where the index lacks it; the window pass writes the windows without that block.
   Where the document's own content does not give every block, for example because it does not decode or parse, the window pass writes windows without the missing blocks and their text, and the repair keeps the earlier windows.
   Such an owner stays listed with its reason, as does a document that ordinary indexing refuses, and completion does not wait for it.
   Everything from outside the document, such as a lock, a database error or a pending settlement, is tried again and holds completion back.

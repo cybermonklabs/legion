@@ -113,18 +113,14 @@ func requireSwitchDownRefused(t *testing.T, file string, err error) {
 
 func requireSwitchDownChangesNothing(t *testing.T, file string, version int) {
 	t.Helper()
-	const schema = `select concat_ws(E'\n', to_regclass('public.search_upkeep_switched')::text,
-		(select string_agg(version::text, ',' order by version) from schema_migrations where version >= 20261230225000),
-		(select string_agg(tgname::text, ',' order by tgname) from pg_trigger where tgrelid = 'search_upkeep_state'::regclass),
-		(select string_agg(oid::regprocedure::text || ' ' || md5(prosrc), E'\n' order by oid) from pg_proc where pronamespace = 'public'::regnamespace))`
 	for _, run := range psqlRuns {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
 			store := openMigratedTestStore(t, version)
 			switchExec(t, store.Pool, activateUpkeep)
-			before := readText(t, store, schema)
+			before := readText(t, store, windowPreparationObjectsAndVersions)
 			requireSwitchDownRefused(t, file, runDownScript(t, store, file, run))
-			if after := readText(t, store, schema); after != before {
+			if after := readText(t, store, windowPreparationObjectsAndVersions); after != before {
 				t.Errorf("the refused %s.down.sql changed the schema from\n%s\nto\n%s", file, before, after)
 			}
 		})

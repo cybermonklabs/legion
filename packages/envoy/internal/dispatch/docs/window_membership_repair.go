@@ -173,14 +173,14 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		}
 		return false, cause
 	}
-	stray := source.readable && source.judged == liveIsStray
-	if stray {
+	if err := source.requireLiveIDs(ctx, id); err != nil {
+		return false, err
+	}
+	stray, unnamed := source.readable && source.judged == liveIsStray, source.judged == liveIsUnnamed
+	if stray || unnamed {
 		if replaced, err := documentReplaced(ctx, tx, id, source.read); err != nil || replaced {
 			return false, err
 		}
-	}
-	if err := source.requireLiveIDs(ctx, id); err != nil {
-		return false, err
 	}
 	markdown, blocks, cause := source.windowText()
 	if cause != nil && !errors.As(cause, new(lastingRefusal)) {
@@ -203,7 +203,7 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		return settle()
 	case !source.known:
 		return refuse(refusedRetiredIndex)
-	case (cause != nil || source.judged == liveIsUnnamed) && source.readable && source.settling && !source.owner.Retired:
+	case source.readable && source.settling && (unnamed || cause != nil && !source.owner.Retired):
 		return false, nil
 	case cause != nil:
 		return refuse(cause)

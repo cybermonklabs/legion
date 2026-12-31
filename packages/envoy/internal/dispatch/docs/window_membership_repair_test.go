@@ -687,6 +687,27 @@ func TestWindowMembershipRepairWritesWhatTheWindowPassWrites(t *testing.T) {
 	}
 }
 
+func retypeLastParagraph(t *testing.T, service *Service, document string, id func(first *pmdoc.Node) string) {
+	t.Helper()
+	peer := newRoomPeer(t, service, document, 1, reuseAlice, nil)
+	tree, err := treeOf(peer.doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typed, err := pmdoc.Parse("Last paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	typed.Children[0].SetID(id(tree.Children[0]))
+	tree.Children = append(tree.Children[:len(tree.Children)-1], typed.Children...)
+	var updateErr error
+	peer.send(func(txn *crdt.Transaction) { updateErr = pmdoc.Update(txn, peer.fragment, tree) })
+	if updateErr != nil {
+		t.Fatal(updateErr)
+	}
+	waitForLandedAppends(t, service, document)
+}
+
 // TestWindowMembershipRepairKeepsTheTextOfALiveBlockWithoutAnID: a paragraph that a person deletes and types again has no
 // ID of its own until the settlement, which writes no version for the same text. So nothing after the repair would write
 // the windows of that text again.
@@ -698,11 +719,13 @@ func TestWindowMembershipRepairKeepsTheTextOfALiveBlockWithoutAnID(t *testing.T)
 		name            string
 		id              func(first *pmdoc.Node) string
 		change          []string
+		retired         bool
 		pending, listed bool
 		reason          string
 	}{
 		{name: "no ID, and its settlement is pending", id: missing, pending: true, listed: true},
 		{name: "the ID of another block, and its settlement is pending", id: (*pmdoc.Node).ID, pending: true, listed: true},
+		{name: "no ID, retired, and its settlement is pending", id: missing, retired: true, pending: true, listed: true},
 		{name: "no ID, no settlement, and the index has it", id: missing, change: []string{settled}},
 		{name: "no ID, no settlement, and the index lacks it", id: missing, listed: true, reason: string(refusedUnnamed), change: []string{settled,
 			`delete from document_blocks where artifact_id = $1 and block_id = (select block_id from document_blocks where artifact_id = $1 order by position desc limit 1)`}},
@@ -718,25 +741,12 @@ func TestWindowMembershipRepairKeepsTheTextOfALiveBlockWithoutAnID(t *testing.T)
 			}
 			texts, covers := windowTextsOf(t, database, refs.DocumentWindowKind, document), windowsOf(t, database, refs.DocumentWindowKind, document)
 
-			peer := newRoomPeer(t, service, document, 1, reuseAlice, nil)
-			tree, err := treeOf(peer.doc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			typed, err := pmdoc.Parse("Last paragraph.\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			typed.Children[0].SetID(test.id(tree.Children[0]))
-			tree.Children = append(tree.Children[:1], typed.Children...)
-			var updateErr error
-			peer.send(func(txn *crdt.Transaction) { updateErr = pmdoc.Update(txn, peer.fragment, tree) })
-			if updateErr != nil {
-				t.Fatal(updateErr)
-			}
-			waitForLandedAppends(t, service, document)
+			retypeLastParagraph(t, service, document, test.id)
 			for _, change := range test.change {
 				membershipExec(t, database, change, document)
+			}
+			if test.retired {
+				retireCommitted(t, database, document)
 			}
 
 			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
@@ -773,6 +783,53 @@ func TestWindowMembershipRepairKeepsTheTextOfALiveBlockWithoutAnID(t *testing.T)
 	}
 }
 
+func writeIndexedEmptyParagraph(t *testing.T, database *store.Store, service *Service, name string, at int) string {
+	t.Helper()
+	document := writeIndexedDocument(t, database, service, name, "First paragraph.\n\nLast paragraph.\n")
+	settle(t, database, document)
+	newRoomPeer(t, service, document, 1, reuseAlice, nil).editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children = slices.Insert(tree.Children, at, &pmdoc.Node{Type: "paragraph"})
+		return tree
+	})
+	waitForLandedAppends(t, service, document)
+	settleCurrentGeneration(t, service, document)
+	for range 3 {
+		reconcileBlockIndex(t, service, "")
+	}
+	return document
+}
+
+// TestWindowMembershipRepairReadsADocumentAgainThatASettlementNamedBeforeItsLock: a live text read before the owner's
+// lock says nothing lasting about the block IDs once a settlement has written them.
+func TestWindowMembershipRepairReadsADocumentAgainThatASettlementNamedBeforeItsLock(t *testing.T) {
+	t.Parallel()
+	database, writer := blockIndexService(t)
+	holdRoomsResident(t, writer)
+	document := writeIndexedEmptyParagraph(t, database, writer, "named-before-the-lock", 1)
+	retypeLastParagraph(t, writer, document, func(*pmdoc.Node) string { return "" })
+	var settled bool
+	deps := testServiceDeps(database)
+	deps.Persistence = replacedAfterFirstLoad{VersionedStore: NewPgVersioned(database), replace: func() {
+		if !settled {
+			settled = true
+			settleCurrentGeneration(t, writer, document)
+		}
+	}}
+	reader := newSeamService(t, deps)
+	membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
+	repaired, err := reader.repairWindowOwner(t.Context(), "document", document)
+	pending, pendingErr := settlementPending(t.Context(), database.Pool, document)
+	if !settled || pending || pendingErr != nil {
+		t.Fatalf("between the read and the lock the settlement ran %t and is pending %t (%v): this case proves nothing", settled, pending, pendingErr)
+	}
+	if reason, listed := membershipReasons(t, database)[document]; err != nil || repaired || !listed || reason != "" {
+		t.Fatalf("the repair of the earlier read answered %t, %v and lists the document %t with the reason %q, want it listed without one", repaired, err, listed, reason)
+	}
+	if repaired, err := reader.repairWindowOwner(t.Context(), "document", document); err != nil || !repaired || membershipDebt(t, database, document) {
+		t.Errorf("the next repair answered %t, %v, want the document settled", repaired, err)
+	}
+}
+
 func TestWindowMembershipRepairReadsTheIDsBesideAnEmptyParagraph(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -783,17 +840,7 @@ func TestWindowMembershipRepairReadsTheIDsBesideAnEmptyParagraph(t *testing.T) {
 			t.Parallel()
 			database, service := blockIndexService(t)
 			holdRoomsResident(t, service)
-			document := writeIndexedDocument(t, database, service, "holds-an-empty-paragraph", "First paragraph.\n\nLast paragraph.\n")
-			settle(t, database, document)
-			newRoomPeer(t, service, document, 1, reuseAlice, nil).editTree(func(tree *pmdoc.Node) *pmdoc.Node {
-				tree.Children = slices.Insert(tree.Children, test.at, &pmdoc.Node{Type: "paragraph"})
-				return tree
-			})
-			waitForLandedAppends(t, service, document)
-			settleCurrentGeneration(t, service, document)
-			for range 3 {
-				reconcileBlockIndex(t, service, "")
-			}
+			document := writeIndexedEmptyParagraph(t, database, service, "holds-an-empty-paragraph", test.at)
 			covers := windowsOf(t, database, refs.DocumentWindowKind, document)
 			if len(covers) == 0 {
 				t.Fatal("the document has no windows before the repair")
