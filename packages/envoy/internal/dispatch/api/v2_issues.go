@@ -369,7 +369,7 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 		}
 	default:
 		for _, member := range closure.Members {
-			listed = append(listed, listedReferenceV2{link: member.Link, document: member.RefKey})
+			listed = append(listed, listedReferenceV2{link: closure.MemberLinks[member.RefKey], document: member.RefKey})
 		}
 		slices.SortStableFunc(listed, func(left, right listedReferenceV2) int {
 			return cmp.Or(strings.Compare(left.link.Node.Kind, right.link.Node.Kind), strings.Compare(left.link.Node.ID, right.link.Node.ID))

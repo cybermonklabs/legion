@@ -23,11 +23,11 @@ type Member struct {
 	RefKey  string
 	Depth   int
 	Via     model.ReferenceVia
-	Link    model.ReferenceLink
 }
 
 type References struct {
 	Members           []Member
+	MemberLinks       map[string]model.ReferenceLink
 	Links, LinkedFrom []model.ReferenceLink
 }
 
@@ -414,11 +414,10 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		return References{}, err
 	}
 	members := []Member{}
-	member := func(node resolvedNode, refKey string, row linkRow) Member {
-		return Member{
-			Kind: node.Kind, Address: node.Ref, RefKey: refKey, Depth: 1, Via: row.via,
-			Link: model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via},
-		}
+	memberLinks := map[string]model.ReferenceLink{}
+	join := func(node resolvedNode, refKey string, row linkRow) {
+		members = append(members, Member{Kind: node.Kind, Address: node.Ref, RefKey: refKey, Depth: 1, Via: row.via})
+		memberLinks[refKey] = model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via}
 	}
 	for _, row := range out {
 		node, found := nodes[[2]string{row.kind, row.id}]
@@ -427,19 +426,20 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		}
 		if row.movedTo != nil {
 			if lens, seen := nodes[[2]string{graphstore.KindLens, *row.movedTo}]; seen {
-				members = append(members, member(lens, row.id, row))
+				join(lens, row.id, row)
 				continue
 			}
 		}
 		if node.Kind == graphstore.KindArtifact {
-			members = append(members, member(node, node.refKey, row))
+			join(node, node.refKey, row)
 		}
 	}
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
 	return References{
-		Members:    members,
-		Links:      related(out, nodes, origins),
-		LinkedFrom: related(in, nodes, origins),
+		Members:     members,
+		MemberLinks: memberLinks,
+		Links:       related(out, nodes, origins),
+		LinkedFrom:  related(in, nodes, origins),
 	}, nil
 }
 
