@@ -133,6 +133,45 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
+  test("a person's removal that is older than a restored follow leaves it, where the listener's row holds the topic in both spellings", async () => {
+    const sessionID = "ses_rows_restored_in_both_spellings";
+    const legacy = "notifications.dispatch.issue.INFRA-77";
+    const qualified = "notifications.dispatch.issue.INFRA.INFRA-77";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 301 });
+    const { scheduler } = processes;
+    const followedAt = VIRTUAL_EPOCH - 10 * 60_000;
+    listener.seedRow(sessionID, [`notifications.agent.${sessionID}`, legacy, qualified]);
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries: [
+        savedFollowing(sessionID, [legacy]),
+        recordEntry(
+          sessionID,
+          "relay-position",
+          relayPosition({ follows: { [legacy]: followedAt } })
+        ),
+      ],
+    });
+    try {
+      await scheduler.inject("p1:removal", () =>
+        dispatchRemoval(host, "rows-older-removal", 9, followedAt - 60_000, [legacy])
+      );
+      await takeFrame(scheduler, host);
+      await scheduler.settle();
+      const followed = await scheduler.settled("p1's followed topics", host.followed());
+      const held = (topics: readonly string[] = []) =>
+        topics.some((topic) => topic === legacy || topic === qualified);
+
+      expect({ followed: held(followed), row: held(listener.row(sessionID)?.topics) }).toEqual({
+        followed: true,
+        row: true,
+      });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
   test("a crash while the listener holds a Dispatch removal of a wildcard, stored before its base topic was followed again, leaves the base followed after the restart", async () => {
     const sessionID = "ses_rows_stale_wildcard_crash";
     const listener = createListenerModel();

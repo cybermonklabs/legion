@@ -204,6 +204,44 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
+  test("a person's removal that is older than a restored follow leaves it, where the listener's row holds the topic in both spellings and the saved list has no mark", async () => {
+    const sessionID = "ses_rows_restored_in_both_spellings"
+    const legacy = "notifications.dispatch.issue.INFRA-78"
+    const qualified = "notifications.dispatch.issue.INFRA.INFRA-78"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, records } = scheduledClaude(listener, { seed: 401, product })
+    const first = start("p1", { offset: 10 * 60_000 })
+    const session = await started(scheduler, first, stateDirectory, sessionID)
+    await acted(scheduler, first, "follow", () => session.follow([legacy]))
+    const followedAt = first.process.now()
+    await stopped(scheduler, first, session)
+    listener.seedRow(sessionID, [`notifications.agent.${sessionID}`, legacy, qualified])
+    const own = records(sessionID)
+    const older = JSON.stringify(own).replaceAll(/,?"rowTaken":true/g, "")
+    expect({
+      marked: older !== JSON.stringify(own),
+      names: older.includes(legacy),
+    }).toEqual({ marked: true, names: true })
+    own.splice(0, own.length, ...JSON.parse(older))
+    const second = start("p2", { offset: 40 * 60_000 })
+    const restarted = await started(scheduler, second, stateDirectory, sessionID)
+    try {
+      dispatchRemoval(second, sessionID, "rows-older-removal", followedAt - 60_000, [legacy], 9)
+      await takeFrame(scheduler, second)
+      await scheduler.settle()
+      const held = (topics: readonly string[] = []) =>
+        topics.some((topic) => topic === legacy || topic === qualified)
+
+      expect({
+        followed: held(restarted.topics()),
+        row: held(listener.row(sessionID)?.topics),
+      }).toEqual({ followed: true, row: true })
+    } finally {
+      await stopped(scheduler, second, restarted)
+    }
+  })
+
   test("a topic followed again while its removal waits at the listener stays followed, though an older Dispatch removal of it arrives in between", async () => {
     const sessionID = "ses_rows_held_refollow"
     const topic = "notifications.dispatch.issue.INFRA-33"
