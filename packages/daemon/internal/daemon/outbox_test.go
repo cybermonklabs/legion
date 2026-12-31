@@ -562,16 +562,51 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 	}
 }
 
+// An edit can move the root past the outbox's reading before its keyed write of an approved handover
+// reaches Dispatch. Dispatch refuses that write as changed and keeps the refusal under the write's
+// key. The retry reads the root still parked with the approval standing, and sends the write at the
+// new reading under a key of its own, so Dispatch runs it rather than answering that the key was
+// used for another request.
+func TestOutboxWritesAnApprovedHandoverUnderANewKeyAfterAnEditChangedTheIssue(t *testing.T) {
+	t.Parallel()
+	const key, spec, person = "LEGION-208", "the-spec", "smoke"
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	client := &keyedReplayDispatch{approvalStatusDispatch: approvalBoard(key, spec, spec, person, false), answers: map[string]dispatch.Issue{}, editFirst: true}
+	write := record.PersonHandoverStatusWrite("todo", "backlog")
+	write.ApprovalSeq = 3
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !slices.Equal(client.statuses, []string{"todo"}) || client.issue.Status != "todo" {
+		t.Fatalf("status writes = %v with Dispatch at %s, want the approved todo written past the edit", client.statuses, client.issue.Status)
+	}
+	if want := []string{fmt.Sprintf("legion:outbox:%d:3", row.ID), fmt.Sprintf("legion:outbox:%d:4", row.ID)}; !slices.Equal(client.keys, want) {
+		t.Fatalf("the writes used the keys %v, want %v: a key of its own for the new reading", client.keys, want)
+	}
+	if landed := ownWriteLandings(t, pool, key); !maps.Equal(landed, map[int64]int64{4: 5}) {
+		t.Fatalf("the own writes of %s read and landed at %v, want the refused one dropped and the second read at 4 and landed at 5", key, landed)
+	}
+}
+
 type keyedReplayDispatch struct {
 	*approvalStatusDispatch
 	answers   map[string]dispatch.Issue
+	refused   map[string]int64
+	keys      []string
 	lose      error
 	unreached error
 	unsettled bool
 	committed bool
+	editFirst bool
 }
 
 func (d *keyedReplayDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, key string) (dispatch.Issue, error) {
+	d.keys = append(d.keys, key)
 	if answer, took := d.answers[key]; took {
 		if d.unsettled {
 			return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyInFlight, Message: "the key's first request runs", Echoed: true}
@@ -581,11 +616,27 @@ func (d *keyedReplayDispatch) SetStatusAtKeyed(ctx context.Context, issue dispat
 		}
 		return answer, nil
 	}
+	if expected, refused := d.refused[key]; refused {
+		if expected != issue.LastSeq {
+			return dispatch.Issue{}, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used for another request", Echoed: true}
+		}
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed", Echoed: true, Replayed: true}
+	}
 	if err := d.unreached; err != nil {
 		d.unreached = nil
 		return dispatch.Issue{}, err
 	}
+	if d.editFirst {
+		d.editFirst = false
+		d.issue.LastSeq++
+		d.events = append(d.events, issueEvent(d.issue.Key, d.issue.LastSeq, "issue.updated", dispatch.Actor{Kind: "user", ID: "an-editor"},
+			map[string]any{"key": d.issue.Key, "title": "an edited title", "status": d.issue.Status, "changed": []string{"title"}}))
+	}
 	if issue.LastSeq != d.issue.LastSeq {
+		if d.refused == nil {
+			d.refused = map[string]int64{}
+		}
+		d.refused[key] = issue.LastSeq
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed", Echoed: true}
 	}
 	answer, err := d.approvalStatusDispatch.SetStatusAtKeyed(ctx, issue, status, key)
