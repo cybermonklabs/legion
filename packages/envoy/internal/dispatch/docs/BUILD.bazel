@@ -378,6 +378,7 @@ go_test(
     size = "medium",  # keep
     timeout = "moderate",  # keep
     srcs = [
+        "scratch_equal_test.go",
         "accept_block_ids_test.go",
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
@@ -1313,6 +1314,18 @@ go_test_part(
 # docs_test compiles with testhooks, so only this target runs what the package compiles without it
 # (its *nohooks*.go files).
 # keep
+go_test_part(
+    name = "docs_scratch_equal_test",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        "^TestScratchEqualParagraphsAfterTheSettlement$$",
+        "-test.v",
+    ],
+    deadline = 120,
+    tags = [],
+)
+
 go_test_part(
     name = "docs_untagged_test",
     size = "small",
