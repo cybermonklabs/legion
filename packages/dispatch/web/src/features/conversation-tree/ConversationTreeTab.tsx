@@ -516,6 +516,11 @@ export default function ConversationTreeTab({
     },
     [acts]
   );
+  const saveOpen = useRef(() => {});
+  saveOpen.current = () => {
+    if (editing !== null) save(editing.row, editing.draft);
+  };
+  useEffect(() => () => saveOpen.current(), []);
 
   const mayEdit = useCallback(
     (row: TreeRow): boolean => {
