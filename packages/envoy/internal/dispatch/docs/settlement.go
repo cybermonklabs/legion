@@ -191,7 +191,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 		return settleDone, st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(ctx)
-	if err := s.hooks.nameSettlement(ctx, tx); err != nil {
+	if err := s.hooks.nameSettlement(ctx, s.store.Pool, tx); err != nil {
 		return settleDone, st.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 	}
 	ledger.openQueue(tx)
@@ -343,7 +343,7 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 		if err != nil {
 			return st.abandon(err)
 		}
-		refreshing := anchorRefreshing{settled: &st.places, quoteStays: true, decidedAlone: again}
+		refreshing := anchorRefreshing{settled: &st.places, quoteStays: true, decidedAlone: again, unversioned: !again}
 		if err := s.refreshAnchorsOf(ctx, tx, room, settled, SettlementActor, refreshing); err != nil {
 			return st.abandon(err)
 		}

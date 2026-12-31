@@ -120,7 +120,7 @@ func scan(p []byte) (commit, opens, ends, executes bool) {
 			switch {
 			case query == "commit":
 				commit, ends = true, true
-			case query == "end", query == "abort", strings.HasPrefix(query, "rollback"):
+			case query == "end", query == "abort", strings.HasPrefix(query, "rollback") && !strings.HasPrefix(query, "rollback to "):
 				ends = true
 			case strings.HasPrefix(query, "begin"), strings.HasPrefix(query, "start transaction"):
 				opens = true

@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "jsonobject",
+    srcs = ["object.go"],
+    importpath = "github.com/sjawhar/envoy/internal/catchup/jsonobject",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "jsonobject_test",
+    size = "small",
+    srcs = ["object_test.go"],
+    deps = [
+        ":jsonobject",
+        "@com_github_stretchr_testify//require",
+    ],
+)

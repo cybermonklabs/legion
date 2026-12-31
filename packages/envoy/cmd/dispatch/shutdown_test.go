@@ -113,8 +113,8 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, server, startServing(t.Context(), stop, server, listener), service, database.Pool,
-		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+	deadline, err := serveUntilStopped(ctx, stop, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), stop, server, listener), service, database.Pool,
+		arm, nil, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
@@ -488,11 +488,11 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), server.Config, documentService, database.Pool, func() {
+		shutdown(stopProgressOn(t, clock.Real()), server.Config, documentService, database.Pool, []stopStep{{"delivery work", func() {
 			close(entered)
 			<-release
 			background.Wait()
-		}, func() {}, func() {}, nil, httpDrainBeforeDocuments, time.Time{}, shutdownProbes(0))
+		}}}, func() {}, nil, httpDrainBeforeDocuments, time.Now().Add(stopGrace-shutdownExitReserve), shutdownProbes(0))
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -603,7 +603,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, []stopStep{{"background work", background.Wait}}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
@@ -643,7 +643,7 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, nil, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
@@ -788,8 +788,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, server, startServing(t.Context(), cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+		_, err := serveUntilStopped(ctx, cancel, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), cancel, server, listener), documentService,
+			database.Pool, func(time.Time) {}, []stopStep{{"delivery intakes", stopIntakes}}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 		served <- err
 	}()
 	cancel()
@@ -1042,7 +1042,7 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server, documentService, pool, func() {}, func() {}, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+		shutdown(stopProgressOn(t, fake), server, documentService, pool, nil, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
 	}()
 	step := func(what string, at time.Time) {
 		t.Helper()
@@ -1546,7 +1546,7 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	listed := storetest.OutsideTurn()
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
-		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+		if line.Message == outsideTurnMessage && !slices.Contains(listed, opener) {
 			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
 		}
 	}
@@ -1603,12 +1603,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		if !options.SkipProvision {
 			envoybustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 			_, js := streamCheckBus(t, options.NATSURL)
-			if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-				t.Fatalf("provision private-projects bucket: %v", err)
-			}
-			if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-				t.Fatalf("provision CI evidence streams: %v", err)
-			}
+			provisionStreamsBesideNotifications(t, js)
 		}
 	}
 	if options.SigningKey != "" {
@@ -1706,6 +1701,10 @@ func inSlogsForm(line string) bool {
 	if _, err := dispatchlog.TextLine(line); err == nil {
 		return true
 	}
+	// A busy server writes megabytes, so only a line that can be slog's is parsed.
+	if !strings.Contains(line, `"msg":`) {
+		return false
+	}
 	var members map[string]any
 	if err := json.Unmarshal([]byte(line), &members); err != nil {
 		return false
@@ -1734,6 +1733,7 @@ func TestUnmarkedSlogLineFindsTheFirstLineOfAnotherForm(t *testing.T) {
 		{name: "no output"},
 		{name: "a Cloud log", output: cloudLog},
 		{name: "a Cloud line that quotes a text line", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: request","user_agent":` + strconv.Quote(textLine) + "}\n"},
+		{name: "a Cloud line with slog's names in a group", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: request","sdk":{"level":"INFO","msg":"retry"}}` + "\n"},
 		{name: "a panic's trace", output: cloudLine + "\npanic: runtime error: index out of range [3] with length 3\n\ngoroutine 1 [running]:\nmain.main()\n\t/src/main.go:12 +0x1d\nexit status 2\n"},
 		{name: "a collection's trace line", output: "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"},
 		{name: "eventline's lines", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"envoy.mark","event":"envoy.mark","line":1}` + "\n"},
