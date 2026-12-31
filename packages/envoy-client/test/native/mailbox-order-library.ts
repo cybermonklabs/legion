@@ -10,12 +10,14 @@ import {
   acknowledge,
   complete,
   cut,
+  endWait,
   giveUpRead,
   handled,
   hearReach,
   isComplete,
   isNext,
   isPlaceNew,
+  isReadHeard,
   isSafe,
   newMailbox,
   otherMailbox,
@@ -54,6 +56,7 @@ export interface Offer {
 export class MailboxLibrary {
   #state = newMailbox(SESSION);
   readonly #receipts = new Map<Receipt, ReceiptCall>();
+  readonly #pagesAt: number[] = [];
 
   get store(): string | undefined {
     return this.#state.store;
@@ -75,14 +78,13 @@ export class MailboxLibrary {
     live: SessionLiveCopy,
     gate: Gate & { readonly firstList: Threshold | undefined; readonly isKnown: boolean }
   ): string {
-    const next = isNext(this.#state, live, { ...gate, isOwn: true });
+    const next = isNext(this.#state, live, gate);
     this.#state = next.state;
     return next.kind;
   }
 
   asks(gate: ReadGate): Demand | undefined {
-    const until = this.#state.otherStores === undefined ? gate.until : 0;
-    const demand = readWanted(this.#state, { ...gate, until });
+    const demand = readWanted(this.#state, gate);
     if (demand !== undefined) this.#state = readSent(this.#state, demand, gate.now);
     return demand;
   }
@@ -92,10 +94,13 @@ export class MailboxLibrary {
   }
 
   page(demand: Demand, answer: SessionMailPage, keep: ReadonlySet<string>, now: number): Page {
-    for (const [receipt, call] of this.#receipts)
-      this.#receipts.set(receipt, pageShown(call, demand, answer, SESSION));
+    if (isReadHeard(this.#state, demand, now))
+      for (const [receipt, call] of this.#receipts)
+        this.#receipts.set(receipt, pageShown(this.#state, call, demand, answer));
+    const { pages } = this.#state;
     const next = takePage(this.#state, demand, answer, keep, now, () => 0.5);
     this.#state = next.state;
+    if (next.state.pages > pages) this.#pagesAt.push(now);
     const gaps = next.gaps.filter((gap) => !keep.has(gapName(gap)));
     return { isTaken: next.kind === "page", copies: next.copies, gaps };
   }
@@ -157,7 +162,8 @@ export class MailboxLibrary {
     this.#state = outdateReads(this.#state);
   }
 
-  moves(store: string): void {
-    this.#state = otherMailbox(this.#state, store);
+  moves(store: string, sentAt: number): void {
+    const pages = this.#pagesAt.filter((at) => at < sentAt).length;
+    this.#state = otherMailbox(endWait(this.#state, store, pages), store);
   }
 }
