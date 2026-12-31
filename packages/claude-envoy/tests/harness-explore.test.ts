@@ -430,6 +430,5 @@ describe("the explorer over Claude sessions in simulated processes", () => {
       const { found } = await explore({ ...EXPLORE, open: () => opening(++runs) })
       expect(found).toEqual({})
     },
-    EXPLORE_GUARD_MS,
   )
 })

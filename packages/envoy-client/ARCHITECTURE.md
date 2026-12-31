@@ -1101,7 +1101,7 @@ The model follows the Go listener: a change to how the listener applies a subscr
 The judge (`test/harness-invariants.ts`) sees what the user did, the listener's row, what each host shows and what it saved, and nothing of how a host orders its calls.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
-`HARNESS_EXPLORE_PRODUCT=1 bun test harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.
+`HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.
 
 ## Where to start
 

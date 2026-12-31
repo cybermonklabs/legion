@@ -413,7 +413,6 @@ describe("the explorer over Pi hosts in simulated processes", () => {
       let runs = 0;
       const { found } = await explore({ ...EXPLORE, open: () => opening(++runs) });
       expect(found).toEqual({});
-    },
-    EXPLORE_GUARD_MS
+    }
   );
 });
