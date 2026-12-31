@@ -15,9 +15,16 @@ export type Ways = readonly [Facts, ...Facts[]];
 const MOST_WAYS = 16;
 
 /** @internal The library has gone on to a mailbox since this call went out. What was sent before that may count as not sent, so the
- * answer to such a refusal, and `no_list` to such a read, can be like a lost one. */
-function mayBeLost({ movedAt, open }: Facts, call: number, answer: SessionAnswer): boolean {
-  const verb = open.get(call)?.request.verb;
+ * answer to such a refusal, and `no_list` to such a read, can be like a lost one. Once an answer has settled the refusal, another one
+ * changes nothing in either case. */
+function mayBeLost(
+  { movedAt, open, settled }: Facts,
+  call: number,
+  answer: SessionAnswer
+): boolean {
+  const asked = open.get(call);
+  if (asked?.target !== undefined && settled.has(asked.target)) return false;
+  const verb = asked?.request.verb;
   const isNoList = "refusal" in answer && answer.refusal.code === "no_list";
   return call <= movedAt && (verb === "refuse" ? "result" in answer : verb === "mail" && isNoList);
 }

@@ -8,7 +8,7 @@ import { readingOf } from "./reading";
 import { duePlace, pauseOf } from "./receipts";
 import { startOwed } from "./restoration";
 import { callKey } from "./types";
-import { longestUntil, surelyWaits, waitsFor, waitUntil } from "./waits";
+import { longestUntil, surelyWaits, waitsFor, waitsOfCall, waitUntil } from "./waits";
 
 /** @internal What is left so late goes out at once, and the end with it. */
 export const LAST_CALLS_MS = 2_000;
@@ -71,14 +71,19 @@ function unreadUntil(facts: Facts, key: string) {
 }
 
 /** @internal When a receipt or a refusal can go at the earliest and has to go at the latest: after the wait that the service has named
- * for it, after its pause where such a call has heard of another mailbox, and after that of an answer without use. */
+ * for it, for a refusal also under another mailbox, after its pause where such a call has heard of another mailbox, and after that of
+ * an answer without use. */
 export function heldUntil(facts: Facts, kind: "receipt" | "refuse", key: string) {
-  const wait = facts.waits.get(key);
+  const waits = waitsOfCall(facts, key, facts.refusing.get(key)?.id);
   const pause = elsewhereUntil(facts, kind, facts.store);
   const unread = unreadUntil(facts, key);
   return {
-    least: Math.max(pause.least, unread.least, wait === undefined ? 0 : waitUntil(wait)),
-    most: Math.max(pause.most, unread.most, ...waitsFor(facts, key).map(longestUntil)),
+    least: Math.max(pause.least, unread.least, ...waits.map(waitUntil)),
+    most: Math.max(
+      pause.most,
+      unread.most,
+      ...[...waits, ...waitsFor(facts, key)].map(longestUntil)
+    ),
   };
 }
 
@@ -205,6 +210,16 @@ export function owesReceipt(facts: Facts, host: Host, until: number): boolean {
   if (pageThrough === undefined && isHeld) return false;
   if (pageThrough === undefined && facts.putOff.size === 0 && facts.reached > confirmedPlace)
     return true;
+  const isBack =
+    pageThrough === undefined &&
+    copies.some((one) => one.store !== store && host.handled.has(one.copy.message_id));
+  const page = facts.page?.page;
+  const isRefusalAhead =
+    (page?.more === true || page?.retry_after_ms !== undefined) &&
+    [...taken].some(
+      ([id, one]) => one.store === store && host.refused.has(id) && !facts.settled.has(id)
+    );
+  if (isBack || isRefusalAhead) return true;
   if (isPlaceUnsaid(facts) || (pageThrough === undefined && isNumberAway(facts))) return true;
   const isUnheard = [...facts.open.values()].some(
     ({ id, request }) =>

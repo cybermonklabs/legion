@@ -177,6 +177,8 @@ export interface Facts {
   readonly passed: ReadonlySet<string>;
   readonly had: Had;
   readonly putOff: ReadonlyMap<string, number>;
+  /** @internal The copies that the host had put off at that time, and that a page from the start has left out since. */
+  readonly leftOut: readonly { readonly id: string; readonly seq: bigint; readonly at: number }[];
   /** @internal The call after the last one from before the reading began anew for a put-off copy, or 0 once its page has come. */
   readonly droppedThrough: number;
   /** @internal The call after the last one whose copies the library has dropped. They stay so once the reading is over. */
