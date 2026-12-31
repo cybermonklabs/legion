@@ -59,6 +59,9 @@ func (p *projects) private(ctx context.Context, project string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if !bus.PrivateProjectsMarkerCounts(whole.Value, whole.FromServer) {
+		return false, errListNotWhole
+	}
 	own, err := p.read(ctx, project)
 	if err != nil || own.Listed && (!own.Marker || own.FromServer) {
 		return true, err
@@ -94,7 +97,7 @@ func (p *projects) Named(ctx context.Context) ([]string, error) {
 
 func (p *projects) whole(ctx context.Context) (bus.SubjectRead, error) {
 	synced, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
-	if err == nil && !bus.PrivateProjectsMarkerCounts(synced.Value, synced.FromServer) {
+	if err == nil && (!synced.Listed || synced.Marker || synced.FromServer) {
 		err = errListNotWhole
 	}
 	return synced, err
