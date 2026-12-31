@@ -2314,7 +2314,7 @@ const FILED_LATER = "LATE-1";
 const CITED_BY_REQUEST = "Cited by the approval request";
 
 // SLOW(>=2s): three issues, an approval request and 20 notes written, a sign-in, one load of the
-test("a link Show more focused that leaves the page as a live update draws its words again leaves the focus on the body", async ({
+test("a link Show more focused that a live update draws again with its words keeps the focus on the link's new copy and scrolls nothing", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2387,7 +2387,19 @@ test("a link Show more focused that leaves the page as a live update draws its w
       "data-event-seq",
       String(opened.seq)
     );
-    await expectStillOnBody(page, offsets, before, "the words were drawn again");
+    await expect(
+      link,
+      "the focus did not stay on the cited issue's link as the words were drawn again"
+    ).toBeFocused();
+    await nextFrames(page);
+    await expect(
+      link,
+      "the focus left the cited issue's link a frame after the words were drawn again"
+    ).toBeFocused();
+    expect(
+      await offsets(),
+      "the page or a box in it scrolled as the words were drawn again"
+    ).toEqual(before);
   } finally {
     await context.close();
   }

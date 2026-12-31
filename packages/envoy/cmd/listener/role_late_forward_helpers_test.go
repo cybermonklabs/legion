@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -84,6 +87,23 @@ func (rig *crashRig) listenerOn(listenerURL, machine string) (*listenerDeps, *ht
 	return deps, routes
 }
 
+func (rig *crashRig) handOvers(deps *listenerDeps, _ *http.ServeMux) *http.ServeMux {
+	useDispatchPrincipal(deps, rigDispatchPrincipal)
+	pass := newRolePass(deps, &atomic.Bool{}, newListenerRequests(metrics.New()), deps.delivery.logger)
+	routes := http.NewServeMux()
+	routes.HandleFunc("POST "+publishRoute, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			rig.t.Errorf("read the hand-over: %v", err)
+		}
+		answer := &passedAnswer{header: w.Header()}
+		pass.publish(answer, body, rig.clock.Now())
+		w.WriteHeader(answer.status)
+		_, _ = w.Write(answer.body.Bytes())
+	})
+	return routes
+}
+
 func keyedRoleMessage(t *testing.T, role, sender, message string) string {
 	t.Helper()
 	fields := roleMessage(role, sender, message)
@@ -105,7 +125,12 @@ type lateWithdrawal struct {
 
 func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message string) lateWithdrawal {
 	t.Helper()
-	body, toB, first := heldLateForwardAnswer(t, rig, a, b, role, message, false)
+	return withdrawLateForwardOf(t, rig, rig.mux, keyedRoleMessage(t, role, crashSender, message), a, b, role, message)
+}
+
+func withdrawLateForwardOf(t *testing.T, rig *crashRig, routes *http.ServeMux, body, a, b, role, message string) lateWithdrawal {
+	t.Helper()
+	toB, first := heldLateForwardAnswer(t, rig, routes, body, a, b, role, message, false)
 	var eventID string
 	var heard relayedFrame
 	if b == "" {
@@ -125,7 +150,7 @@ func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message stri
 	return lateWithdrawal{body: body, eventID: eventID, seq: forward.seq, toB: toB, heard: heard}
 }
 
-func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message string, pastWindow bool) (string, *sessionStandIn, *httptest.ResponseRecorder) {
+func heldLateForwardAnswer(t *testing.T, rig *crashRig, routes *http.ServeMux, body, a, b, role, message string, pastWindow bool) (*sessionStandIn, *httptest.ResponseRecorder) {
 	t.Helper()
 	var toB *sessionStandIn
 	if b != "" {
@@ -135,11 +160,10 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message stri
 	if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
 		t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
 	}
-	body := keyedRoleMessage(t, role, crashSender, message)
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	sent := time.Now()
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() { answered <- rig.send(routes, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 	if b == "" {
 		releaseRoleThrough(t, rig.away, rig.harness.registry, a, role, lateForwardProcess)
@@ -155,7 +179,7 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message stri
 		})
 	}
 	release()
-	return body, toB, testwait.Receive(t, "the held publish's answer once its forward was released", answered)
+	return toB, testwait.Receive(t, "the held publish's answer once its forward was released", answered)
 }
 
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
@@ -238,6 +262,10 @@ func requireAnswered(t *testing.T, what string, recorder *httptest.ResponseRecor
 
 type sendCost struct {
 	frameReads, laneReads, lanePublishes atomic.Int64
+
+	reads *natsgo.Subscription
+	mu    sync.Mutex
+	at    []uint64
 }
 
 func watchSendCost(t *testing.T, rig *crashRig, role string) *sendCost {
@@ -247,16 +275,20 @@ func watchSendCost(t *testing.T, rig *crashRig, role string) *sendCost {
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
 	reads, err := rig.lane.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		seq, exact := readsOneSequence(msg.Data)
 		switch {
 		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
-		case readsOneSequence(msg.Data):
-			cost.frameReads.Add(1)
+		case exact:
+			cost.mu.Lock()
+			cost.at = append(cost.at, seq)
+			cost.mu.Unlock()
 		}
 	})
 	if err != nil {
 		t.Fatalf("watch the stored-message reads: %v", err)
 	}
+	cost.reads = reads
 	t.Cleanup(func() { _ = reads.Unsubscribe() })
 	publishes, err := rig.lane.Subscribe(lane, func(*natsgo.Msg) { cost.lanePublishes.Add(1) })
 	if err != nil {
@@ -269,13 +301,13 @@ func watchSendCost(t *testing.T, rig *crashRig, role string) *sendCost {
 	return cost
 }
 
-func readsOneSequence(request []byte) bool {
+func readsOneSequence(request []byte) (seq uint64, exact bool) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(request, &fields) != nil {
-		return false
+	if json.Unmarshal(request, &fields) != nil || len(fields) != 1 {
+		return 0, false
 	}
-	_, exact := fields["seq"]
-	return exact && len(fields) == 1
+	err := json.Unmarshal(fields["seq"], &seq)
+	return seq, err == nil
 }
 
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {
@@ -288,6 +320,23 @@ func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, l
 		t.Fatalf("set a barrier behind the watch's messages: %v", err)
 	}
 	testwait.Receive(t, "the watch's handlers to count every message the flush brought", handled)
+	if err := c.reads.Unsubscribe(); err != nil {
+		t.Fatalf("end the watch of the stored-message reads: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, seq := range c.at {
+		stored, err := rig.harness.client.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("read which subject holds sequence %d: %v", seq, err)
+		}
+		switch {
+		case strings.HasPrefix(stored.Subject, contracts.AgentTopicPrefix):
+			c.frameReads.Add(1)
+		case strings.HasPrefix(stored.Subject, bus.KeptTopicPrefix):
+			c.laneReads.Add(1)
+		}
+	}
 	return c.frameReads.Load(), c.laneReads.Load(), c.lanePublishes.Load()
 }
 
