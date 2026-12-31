@@ -95,7 +95,7 @@ peer_tmux=''
 # shellcheck disable=SC2329 # run by the EXIT trap below
 cleanup() {
   [ -z "${control_credential:-}" ] ||
-    browser POST "/api/v1/machine-logins/$control_credential/revoke" "$work/control-revoke.json" >/dev/null 2>&1
+    browser DELETE "/api/v2/machine-logins/$control_credential" "$work/control-revoke.json" >/dev/null 2>&1
   reap
   peer_stop
   [ -z "$work" ] || rm -rf "$work"
@@ -853,7 +853,7 @@ fi
 if [ -n "${control_helper_pid:-}" ]; then
   revoked=none
   [ -z "${control_credential:-}" ] ||
-    revoked=$(browser POST "/api/v1/machine-logins/$control_credential/revoke" "$work/control-revoke.json")
+    revoked=$(browser DELETE "/api/v2/machine-logins/$control_credential" "$work/control-revoke.json")
   [ -z "${control_login_pid:-}" ] || stop_child "$control_login_pid"
   stop_child "$control_helper_pid"
   case $revoked in
