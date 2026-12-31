@@ -532,6 +532,7 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   It changes 20 files that only your program itself read, one at a time.
   With each change it asks again all that the records rest on, and prints each answer that changed and does not say that it rests on that file.
   Then it runs each unit again that was kept, and prints each that gives something else.
+  At its end it writes the old text back into each file that it changed, without a look at what is there: what somebody saves into one of them meanwhile is lost, so edit nothing in the project while it runs.
   Each file is once empty and once has one more line, so your program can stop, as it does where the file no longer compiles.
   If it stops with both, the file is not checked: the command says which files these are and ends with 2.
   Give it a copy of your project and a store of its own.
@@ -644,8 +645,8 @@ A unit can then be kept although what it rests on is another thing now.
 - A read-only file that is replaced and put back while one unit runs: somebody puts another file that nobody may write at its path, as a hard link, and then the first one again.
 - A read-only file with more than one hard link that is changed in place: somebody gives it the right to write, writes another text of the same length into it, sets its time back and takes the right away again.
   The engine then takes it for a file that only got another link.
-- Under the recorder, a unit rewrites a file that it also names as its input, and somebody puts the old text back while the unit still runs.
-  The file holds what the unit read, so the unit is kept, and what it had written is not there.
+- Under the recorder, a unit rewrites a file that it also reads, and somebody puts the old text back at most 10 ms after the last call of the unit that changed the file.
+  The time of the file can not say then which of the two wrote last, so the unit is kept, and what it had written is not there.
 
 ## Running all again
 
