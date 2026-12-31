@@ -888,12 +888,13 @@ func TestReceiptOnlyCreditsTheSubtestNamedInReviewedEvidence(t *testing.T) {
 
 func TestReceiptRejectsDuplicateNestedReplacementFields(t *testing.T) {
 	const replacement = `"historical_test":"TestRecordsResult/old","current_test":"TestRecordsResult/replacement"`
-	for _, tc := range []struct{ field, prefix string }{
-		{"", ""},
-		{"historical_test", `"historical_test":"TestRecordsResult/other",`},
-		{"current_test", `"current_test":"TestRecordsResult/other",`},
+	for _, tc := range []struct{ name, field, prefix, metadata string }{
+		{"valid", "", "", ""},
+		{"unused numeric metadata", "", "", `,"metadata":{"value":1e400}`},
+		{"historical_test", "historical_test", `"historical_test":"TestRecordsResult/other",`, ""},
+		{"current_test", "current_test", `"current_test":"TestRecordsResult/other",`, ""},
 	} {
-		t.Run(tc.field, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			history := packageLog(oldPackage, "fail", eventLine("run", oldPackage, failedCase)+
 				caseLog(oldPackage, failedCase+"/old", "fail")+eventLine("fail", oldPackage, failedCase)+
 				caseLog(oldPackage, skippedCase, "skip"))
@@ -912,7 +913,7 @@ func TestReceiptRejectsDuplicateNestedReplacementFields(t *testing.T) {
 				"current_revision":"`+testCurrentRevision+`",
 				"equivalence":"https://example.org/reviews/retired-assertion",
 				"required_current_tests":["TestRecordsResult/replacement"],
-				"subtest_replacements":[{`+tc.prefix+replacement+`}]
+				"subtest_replacements":[{`+tc.prefix+replacement+`}]`+tc.metadata+`
 			}]`)
 			args = append(args, "--replacement-evidence", proof, "--baseline-revision", testBaselineRevision)
 			if tc.field == "" {
@@ -1383,18 +1384,29 @@ func TestReceiptDistinguishesSelectedLeafFromExcludedWhenAncestorEnds(t *testing
 func TestReceiptRequiresPassingObservedAncestorsForMappedLeaf(t *testing.T) {
 	const root, apparentParent, leaf = "TestGate", "TestGate/group", "TestGate/group/leaf"
 	const selector = "^TestGate$/^group$/^leaf$"
-	passed := eventLine("run", newPackage, root) + caseLog(newPackage, leaf, "pass") + eventLine("pass", newPackage, root)
+	run := func(verdict string) string {
+		return eventLine("run", newPackage, root) + caseLog(newPackage, leaf, "pass") + eventLine(verdict, newPackage, root)
+	}
+	passed := run("pass")
 	for _, tc := range []struct {
 		name, body, packageAction, observed string
+		rootLine, leafLine                  float64
 		anotherPass                         bool
 	}{
-		{"pass", passed, "pass", "", false},
+		{"pass", passed, "pass", "", 0, 0, false},
 		{"literal slash after disjoint prefix", eventLine("run", newPackage, root) + caseLog(newPackage, apparentParent, "skip") +
-			caseLog(newPackage, leaf, "pass") + eventLine("pass", newPackage, root), "pass", "", false},
-		{"fail", strings.Replace(passed, eventLine("pass", newPackage, root), eventLine("fail", newPackage, root), 1), "fail", "FAIL", false},
-		{"skip", strings.Replace(passed, eventLine("pass", newPackage, root), eventLine("skip", newPackage, root), 1), "pass", "SKIP", false},
-		{"fail alongside another pass", strings.Replace(passed, eventLine("pass", newPackage, root), eventLine("fail", newPackage, root), 1), "fail", "FAIL", true},
-		{"skip alongside another pass", strings.Replace(passed, eventLine("pass", newPackage, root), eventLine("skip", newPackage, root), 1), "pass", "SKIP", true},
+			caseLog(newPackage, leaf, "pass") + eventLine("pass", newPackage, root), "pass", "", 0, 0, false},
+		{"literal slash before disjoint prefix", eventLine("run", newPackage, root) + caseLog(newPackage, leaf, "pass") +
+			caseLog(newPackage, apparentParent, "skip") + eventLine("pass", newPackage, root), "pass", "", 0, 0, false},
+		{"fail", run("fail"), "fail", "FAIL", 7, 5, false},
+		{"skip", run("skip"), "pass", "SKIP", 7, 5, false},
+		{"fail alongside another pass", run("fail"), "fail", "FAIL", 7, 5, true},
+		{"skip alongside another pass", run("skip"), "pass", "SKIP", 7, 5, true},
+		{"parent reruns after failing", run("fail") + caseLog(newPackage, root, "pass"), "pass", "", 0, 5, false},
+		{"parent reruns after skipping", run("skip") + caseLog(newPackage, root, "pass"), "pass", "", 0, 5, false},
+		{"enclosing failure after missing inner terminal", eventLine("run", newPackage, root) +
+			eventLine("run", newPackage, apparentParent) + caseLog(newPackage, leaf, "pass") +
+			eventLine("fail", newPackage, root), "fail", "FAIL", 8, 6, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := []string{packageLog(newPackage, tc.packageAction, tc.body)}
@@ -1415,19 +1427,23 @@ func TestReceiptRequiresPassingObservedAncestorsForMappedLeaf(t *testing.T) {
 			args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
 			args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "-run", selector, "."})
 			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
-			if tc.observed == "" {
+			if tc.leafLine == 0 {
 				wantOutcomes(t, rows, "PASS", "passed", "UNKNOWN", "absent-mapping")
 				return
 			}
 			wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "UNKNOWN", "absent-mapping")
-			want := []any{
-				map[string]any{"test": root, "verdict": tc.observed, "file": files[0], "line": float64(7)},
-				map[string]any{"test": leaf, "verdict": "PASS", "file": files[0], "line": float64(5)},
+			var want []any
+			if tc.rootLine != 0 {
+				want = append(want, map[string]any{"test": root, "verdict": tc.observed, "file": files[0], "line": tc.rootLine})
 			}
+			want = append(want, map[string]any{"test": leaf, "verdict": "PASS", "file": files[0], "line": tc.leafLine})
 			if tc.anotherPass {
 				want = append(want, map[string]any{"test": leaf, "verdict": "PASS", "file": files[1], "line": float64(5)})
-			} else if rows[0]["observed_current_verdict"] != tc.observed {
+			} else if tc.observed != "" && rows[0]["observed_current_verdict"] != tc.observed {
 				t.Fatalf("receipt lost the enclosing test's %s: %v", tc.observed, rows[0])
+			}
+			if tc.observed == "" && rows[0]["observed_current_verdict"] != nil {
+				t.Fatalf("receipt assigned a verdict to a repeated enclosing test: %v", rows[0])
 			}
 			if !reflect.DeepEqual(rows[0]["observed_current_terminals"], want) || rows[0]["missing_current_tests"] != nil {
 				t.Fatalf("receipt did not distinguish an observed ancestor from a missing leaf: %v", rows[0])
