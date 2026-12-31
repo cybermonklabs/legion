@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -145,7 +144,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	}
 	records := record.NewStore()
 	rig := &fleetRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
-		grants: credential.New(nil), handoffs: &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}},
+		grants: credential.New(nil), handoffs: &fleetHandoffs{},
 		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}}
 	rig.s = &supervision{
 		cfg: config.Config{Project: "LEGION", PodUpdateGrace: podUpdateGrace},
@@ -314,25 +313,11 @@ func (r *fleetRig) prompts(issue string, role claim.Role) []fake.Prompt {
 
 type fleetHandoffs struct {
 	noArtifacts
-	mu       sync.Mutex
-	handoffs map[string]dispatch.Handoff
-	t        testing.TB
+	t testing.TB
 }
 
 func (d *fleetHandoffs) report(word, session string) string {
 	return fmt.Sprintf(`{"phase":%q,"session":%q}`, word, session)
-}
-
-func (d *fleetHandoffs) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if handoff, ok := d.handoffs[write.Key]; ok {
-		return handoff, nil
-	}
-	handoff := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, len(d.handoffs)+1), IssueKey: write.Issue, Phase: write.Phase,
-		Version: 1, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
-	d.handoffs[write.Key] = handoff
-	return handoff, nil
 }
 
 func (d *fleetHandoffs) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {

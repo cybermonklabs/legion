@@ -1792,7 +1792,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("IssueRow", true, readIssue)
-	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
@@ -1826,16 +1825,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	if refs.document == "" && slug != "" {
 		refs.document = r.artifacts(issueKey)[slug]
 	}
-	var standing dispatch.DocumentToken
-	call("ArtifactToken", true, func() error {
-		var err error
-		standing, err = client.ArtifactToken(ctx, issueKey, slug)
-		return err
-	})
-	call("UploadArtifactOver", false, func() error {
-		_, err := client.UploadArtifactOver(ctx, issueKey, name, "# The "+run+" run's daemon document, written over its token\n", standing)
-		return err
-	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
 	call("PutProjectController", false, func() error {
 		_, err := client.PutProjectController(ctx, rigP, dispatch.ProjectControllerPublication{})
@@ -1960,12 +1949,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
 	call("VersionBlocks", true, func() error { _, err := client.VersionBlocks(ctx, refs.document, 1); return err })
 	call("PlanDocument", true, func() error { _, err := client.PlanDocument(ctx, refs.document, 1); return err })
-	call("WriteHandoff", false, func() error {
-		_, err := client.WriteHandoff(ctx, dispatch.HandoffWrite{Issue: issueKey, Phase: "implement", Session: refs.session,
-			Body: fmt.Sprintf(`{"schemaVersion": 1, "phase": "implement", "issue": %q, "summary": "the %s run's handoff through the daemon's client"}`, issueKey, run),
-			Key:  fmt.Sprintf("legion-handoff-rig-%s-%d", run, since.UnixNano())})
-		return err
-	})
 	item, effect := (since.UnixNano()%1_000_000_000)*256+int64(crc32.ChecksumIEEE([]byte(run))%256)+1, int64(1)
 	call("OutageJoin", false, func() error {
 		_, err := client.OutageJoin(ctx, dispatch.OutageJoin{Project: rigP, Item: item, Effect: effect, Kind: "start",
@@ -1973,8 +1956,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("OutageEnd", false, func() error { return client.OutageEnd(ctx, rigP, item, effect+1) })
-	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
-	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
 	writes = append(writes, r.daemonTaskScript(client, refs)...)
 	return writes
 }
@@ -2441,7 +2422,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	var withQ []rigWrite
 	withQ = append(withQ, r.commandScript(other, otherEnv, "Q", refs, r.directMessage(other.session))...)
 	withQ = append(withQ, r.pluginScript(otherClients, other, "Q", refs, other.session)...)
-	daemon.session = other.session
 	withQ = append(withQ, r.daemonScript(r.otherProjectDaemonClient(), "Q", daemon, since)...)
 	var intoP clientAnswer
 	scoped := rigWrite{write: "the conversation file, uploaded to the session " + role.session + " of P's role", client: "the plugin's client"}
@@ -2455,7 +2435,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 
 	report := r.report("K4: a role writes every kind with its own token")
 	report.say("The role %s writes on %s and on %s of project %s. The daemon's client exercises every exported method on project %s's objects, including task custody, launch execution, waits, run reports, import and verified close. The control repeats the calls with the token of %s, which proves the non-daemon session %s. The tables record each request, its active DPoP token and its result. The direct-reply route alone is absent and answers 404 NO_ROUTE under both tokens.", role.session, r.pIssue, r.qIssue, rigQ, rigP, rigQ, other.session)
-	report.say("The control's WriteHandoff is refused 403 HANDOFF_FORBIDDEN: only the issue's own-project daemon with its broker token writes its step handoff. OutageJoin and OutageEnd are refused 403 PROJECT_SCOPE: each project's outage endpoint takes that project's token.")
+	report.say("The control's OutageJoin and OutageEnd are refused 403 PROJECT_SCOPE: each project's outage endpoint takes that project's token.")
 	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 NOTICE_DAEMON_REQUIRED because its token proves %s, which is no daemon's session.", other.session)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and to that comment at the direct-reply route, which this Dispatch does not serve.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
@@ -2517,14 +2497,12 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ReplyInThread":        {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"ReplyToMessage":       {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"ReplyToComment":       {"ACTOR_SESSION_MISMATCH", notItsSession},
-		"WriteHandoff": {"HANDOFF_FORBIDDEN", fmt.Sprintf("only the Legion daemon of the issue's own project, on its own broker token, writes a step's handoff naming its step_session (%s), and %s is not it",
-			dispatch.DaemonSession(rigP), other.session)},
-		"OutageJoin":          {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"OutageEnd":           {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"PostNoticeComment":   {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
-		"CheckIssueAdmission": {"STATUS_WRITE_NOT_PERMITTED", "only the issue's own proven daemon can check admission"},
-		"PutTaskPlan":         {steprecord.CodeWriter, "only the issue's own proven daemon can select its task-form plan"},
-		"RequestClose":        {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
+		"OutageJoin":           {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageEnd":            {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"PostNoticeComment":    {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
+		"CheckIssueAdmission":  {"STATUS_WRITE_NOT_PERMITTED", "only the issue's own proven daemon can check admission"},
+		"PutTaskPlan":          {steprecord.CodeWriter, "only the issue's own proven daemon can select its task-form plan"},
+		"RequestClose":         {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
 	}
 	for _, name := range []string{
 		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",

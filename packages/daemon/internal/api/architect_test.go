@@ -108,11 +108,6 @@ type statusWrite struct {
 	seq    int64
 }
 
-type writtenHandoff struct {
-	issue, phase, session, body, key string
-	record                           dispatch.Handoff
-}
-
 type statusRecorder struct {
 	err              error
 	writes           []statusWrite
@@ -133,9 +128,6 @@ type statusRecorder struct {
 	artifactFails    map[string]error
 	reviewFails      map[string]error
 	reviewReads      map[string]int
-	written          []writtenHandoff
-	handoffErr       error
-	beforeHandoff    any
 	readFails        map[string]error
 	listFails        error
 	plans            map[string]dispatch.DocumentVersion
@@ -451,39 +443,6 @@ func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispat
 	return r.reviews[artifactID], nil
 }
 
-func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	switch act := r.beforeHandoff.(type) {
-	case nil:
-	case func():
-		r.beforeHandoff = nil
-		act()
-	case func(dispatch.HandoffWrite):
-		act(write)
-	default:
-		panic(fmt.Sprintf("unsupported beforeHandoff hook: %T", act))
-	}
-	if r.handoffErr != nil {
-		return dispatch.Handoff{}, r.handoffErr
-	}
-	version := 1
-	for _, held := range r.written {
-		if held.key == write.Key {
-			if held.body != write.Body {
-				return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused,
-					Message: "the key was used for another request", Echoed: true}
-			}
-			return held.record, nil
-		}
-		if held.issue == write.Issue && held.phase == write.Phase {
-			version++
-		}
-	}
-	record := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, version), IssueKey: write.Issue, Phase: write.Phase,
-		Version: version, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
-	r.written = append(r.written, writtenHandoff{issue: write.Issue, phase: write.Phase, session: write.Session, body: write.Body, key: write.Key, record: record})
-	return record, nil
-}
-
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
@@ -531,17 +490,6 @@ func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispa
 	return nil
 }
 
-func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
-	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
-}
-func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
-	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
-}
-
-func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
-	return nil, nil
-}
-
 var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
 
 func (r *statusRecorder) OutageJoin(context.Context, dispatch.OutageJoin) (string, error) {
@@ -553,14 +501,6 @@ func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) error 
 
 func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) (string, error) {
 	r.taken = append(r.taken, "UploadArtifact "+key)
-	return name, nil
-}
-
-func (r *statusRecorder) ArtifactToken(context.Context, string, string) (dispatch.DocumentToken, error) {
-	return dispatch.DocumentToken{}, dispatch.ErrDocumentNotFound
-}
-func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _ string, _ dispatch.DocumentToken) (string, error) {
-	r.taken = append(r.taken, "UploadArtifactOver "+key)
 	return name, nil
 }
 

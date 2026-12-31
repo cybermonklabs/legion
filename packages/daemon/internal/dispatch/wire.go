@@ -272,32 +272,6 @@ type askReadResponse struct {
 	} `json:"ask"`
 }
 
-type handoffResponse struct {
-	ID          string `json:"id"`
-	IssueKey    string `json:"issue_key"`
-	Phase       string `json:"phase"`
-	Version     int    `json:"version"`
-	Author      actor  `json:"author"`
-	Body        string `json:"body"`
-	StepSession string `json:"step_session"`
-}
-
-func (r handoffResponse) handoff() Handoff {
-	return Handoff{
-		ID:          r.ID,
-		IssueKey:    r.IssueKey,
-		Phase:       r.Phase,
-		Version:     r.Version,
-		Author:      HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
-		StepSession: r.StepSession,
-	}
-}
-
-type handoffWriteBody struct {
-	StepSession string `json:"step_session"`
-	Body        string `json:"body"`
-}
-
 type actor struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
@@ -313,15 +287,9 @@ type daemonWrite struct {
 }
 
 type artifactUpload struct {
-	Name         string              `json:"name"`
-	Content      string              `json:"content"`
-	Actor        actor               `json:"actor"`
-	Precondition *uploadPrecondition `json:"precondition,omitempty"`
-	DeleteCount  *int64              `json:"delete_count,omitempty"`
-}
-
-type uploadPrecondition struct {
-	Document string `json:"document"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	Actor   actor  `json:"actor"`
 }
 
 type gatedStepsWrite struct {

@@ -22,9 +22,6 @@ type Client interface {
 	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	IssueRow(ctx context.Context, key string) (Issue, error)
-	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
-	IssueResults(ctx context.Context, key string) (IssueResults, error)
-	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
 	ReleaseClaim(ctx context.Context, key string) error
@@ -34,8 +31,6 @@ type Client interface {
 	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
-	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)
-	UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (slug string, err error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
@@ -47,7 +42,6 @@ type Client interface {
 	PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error)
 	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (ArtifactChanges, error)
 	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
-	WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error)
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
 	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error
@@ -690,48 +684,10 @@ var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 
 var ErrDocumentNotFound = errors.New("dispatch holds no such document")
 
-type DocumentToken struct {
-	Token       string
-	Version     int
-	DeleteCount *int64
-}
-
-type StaleDocument struct {
-	Current string
-	Err     *Error
-}
-
-func (e *StaleDocument) Error() string { return e.Err.Error() }
-func (e *StaleDocument) Unwrap() error { return e.Err }
-
 const ArtifactNotFound = "ARTIFACT_NOT_FOUND"
 
 func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
-}
-
-const DocumentDeletedSinceRead = "DOCUMENT_DELETED_SINCE_READ"
-
-type Handoff struct {
-	ID          string
-	IssueKey    string
-	Phase       string
-	Version     int
-	Author      HandoffAuthor
-	StepSession string
-}
-
-type HandoffAuthor struct {
-	Kind string
-	ID   string
-}
-
-type HandoffWrite struct {
-	Issue   string
-	Phase   string
-	Session string
-	Body    string
-	Key     string
 }
 
 type Caller struct {

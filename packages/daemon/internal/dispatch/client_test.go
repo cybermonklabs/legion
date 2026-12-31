@@ -1375,87 +1375,6 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	}
 }
 
-func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *testing.T) {
-	const standing = "sha256:b"
-	var preconditions, deleteCounts []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertBearer(t, r)
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts/close-wait-md/text":
-			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4, "delete_count": 2})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/artifacts/close-wait-md/text":
-			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": ArtifactNotFound, "error": `document "close-wait-md" not found by slug`})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-7/artifacts/close-wait-md/text":
-			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts":
-			var body struct {
-				Name         string `json:"name"`
-				Precondition *struct {
-					Document string `json:"document"`
-				} `json:"precondition"`
-				DeleteCount *int64 `json:"delete_count"`
-			}
-			decodeJSON(t, r, &body)
-			named := ""
-			if body.Precondition != nil {
-				named = body.Precondition.Document
-			}
-			preconditions = append(preconditions, named)
-			count := ""
-			if body.DeleteCount != nil {
-				count = strconv.FormatInt(*body.DeleteCount, 10)
-			}
-			deleteCounts = append(deleteCounts, count)
-			if named != "" && named != standing {
-				writeJSONStatus(t, w, http.StatusConflict, map[string]any{"code": "PRECONDITION_FAILED", "error": "document precondition failed",
-					"current": map[string]any{"document": standing, "blocks": []any{}, "version": 4}, "mismatches": []any{}})
-				return
-			}
-			writeJSONStatus(t, w, http.StatusCreated, map[string]any{"artifact": map[string]any{"slug": "close-wait-md", "name": body.Name}, "version": map[string]any{"number": 5}})
-		default:
-			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
-		}
-	}))
-	defer server.Close()
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	ctx := context.Background()
-
-	read, err := client.ArtifactToken(ctx, "LEGION-5", "close-wait-md")
-	if err != nil || read.Token != standing || read.Version != 4 || read.DeleteCount == nil || *read.DeleteCount != 2 {
-		t.Fatalf("token read = %+v, %v; want the token, version and count of deletes Dispatch answered", read, err)
-	}
-	if read, err := client.ArtifactToken(ctx, "LEGION-6", "close-wait-md"); !errors.Is(err, ErrDocumentNotFound) || !Missing(err) {
-		t.Fatalf("token read of a document never written = %+v, %v; want ErrDocumentNotFound around Dispatch's 404", read, err)
-	}
-	uncounted, err := client.ArtifactToken(ctx, "LEGION-7", "close-wait-md")
-	if err != nil || uncounted != (DocumentToken{Token: standing, Version: 4}) {
-		t.Fatalf("token read of a Dispatch that answers no count = %+v, %v; want the token and version, and no count", uncounted, err)
-	}
-	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", DocumentToken{}); err != nil || slug != "close-wait-md" {
-		t.Fatalf("an upload naming no token = %q, %v; want the slug", slug, err)
-	}
-	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", read); err != nil || slug != "close-wait-md" {
-		t.Fatalf("an upload over the standing token = %q, %v; want the slug", slug, err)
-	}
-	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", uncounted); err != nil || slug != "close-wait-md" {
-		t.Fatalf("an upload over a read that named no count = %q, %v; want the slug", slug, err)
-	}
-	_, err = client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", DocumentToken{Token: "sha256:a", DeleteCount: read.DeleteCount})
-	var stale *StaleDocument
-	if !errors.As(err, &stale) || stale.Current != standing {
-		t.Fatalf("an upload over a token the document moved past = %v, want a StaleDocument naming %s", err, standing)
-	}
-	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "PRECONDITION_FAILED" {
-		t.Fatalf("the stale upload's refusal = %v, want Dispatch's coded 409", err)
-	}
-	if want := []string{"", standing, standing, "sha256:a"}; !slices.Equal(preconditions, want) {
-		t.Fatalf("the uploads named %q, want %q", preconditions, want)
-	}
-	if want := []string{"", "2", "", "2"}; !slices.Equal(deleteCounts, want) {
-		t.Fatalf("the uploads named the counts of deletes %q, want %q", deleteCounts, want)
-	}
-}
-
 var approvedAtLatestBody = map[string]any{"id": "artifact-6", "issue_key": "LEGION-6", "approval": map[string]any{
 	"state": "approved", "latest_version": 3, "version": 3, "at": "2026-10-23T18:00:00.123456Z", "seq": 12,
 	"by": map[string]any{"kind": "user", "id": "alice"}}}
@@ -1603,105 +1522,6 @@ func TestChangesRequestedLatestNamesOnlyTheLatestVersion(t *testing.T) {
 	}
 	if version, got := (Approval{State: "changes_requested", LatestVersion: 4, Version: new(4)}).ChangesRequestedLatest(); version != 4 || got == "" {
 		t.Fatalf("changes requested with no reason = %d %q, want 4 with Dispatch's default reason", version, got)
-	}
-}
-
-func TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey(t *testing.T) {
-	const key = "legion-handoff-0123"
-	const daemon = "legion-daemon:LEGION"
-	newestBy, newestStep, newestBody := daemon, "ses_implementer_6", `{"head":"lost"}`
-	answersStep := true
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertBearer(t, r)
-		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/implement/latest":
-			writeJSON(t, w, map[string]any{"id": "h-7", "issue_key": "LEGION-6", "phase": "implement", "version": 7,
-				"author": map[string]any{"kind": "session", "id": newestBy}, "step_session": newestStep, "body": newestBody})
-			return
-		case r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-6/handoffs/implement":
-			t.Fatalf("request = %s %s, want the implement handoff write", r.Method, r.URL.Path)
-		}
-		var body map[string]any
-		decodeJSON(t, r, &body)
-		switch body["body"] {
-		case `{"head":"lost"}`:
-			writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
-		case `{"head":"changed"}`:
-			writeJSONStatus(t, w, http.StatusUnprocessableEntity, map[string]string{"code": IdempotencyKeyReused, "error": "the key was used for another request"})
-		default:
-			if _, named := body["actor"]; named || r.Header.Get(IdempotencyKeyHeader) != key || body["step_session"] != "ses_implementer_6" {
-				t.Fatalf("the write's key %q and body %v, want %q, no actor and the step's session in step_session", r.Header.Get(IdempotencyKeyHeader), body, key)
-			}
-			answer := map[string]any{"id": "h-2", "issue_key": "LEGION-6", "phase": "implement", "version": 2,
-				"author": map[string]any{"kind": "session", "id": daemon}, "created_at": "2026-10-26T08:00:00Z"}
-			if answersStep {
-				answer["step_session"] = body["step_session"]
-			}
-			writeJSONStatus(t, w, http.StatusCreated, answer)
-		}
-	}))
-	defer server.Close()
-
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs(daemon))
-	write := func(body string) (Handoff, error) {
-		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: body, Key: key})
-	}
-	handoff, err := write(`{"head":"c0de"}`)
-	if want := (Handoff{ID: "h-2", IssueKey: "LEGION-6", Phase: "implement", Version: 2, Author: HandoffAuthor{Kind: "session", ID: daemon}, StepSession: "ses_implementer_6"}); err != nil || handoff != want {
-		t.Fatalf("write handoff = %#v, %v; want %#v", handoff, err, want)
-	}
-	answersStep = false
-	if _, err := write(`{"head":"c0de"}`); err == nil || !strings.Contains(err.Error(), "names no step_session") {
-		t.Fatalf("a 201 that names no step_session = %v, want a failed write naming the missing step_session", err)
-	}
-	answersStep = true
-	var refusal *Error
-	if _, err := write(`{"head":"changed"}`); !errors.As(err, &refusal) || refusal.Status != http.StatusUnprocessableEntity || refusal.Code != IdempotencyKeyReused {
-		t.Fatalf("a changed body under the key = %v, want Dispatch's 422 KEY_REUSED", err)
-	}
-	if recovered, err := write(`{"head":"lost"}`); err != nil || recovered.ID != "h-7" || recovered.Version != 7 || recovered.StepSession != "ses_implementer_6" {
-		t.Fatalf("a lost answer = %#v, %v; want the phase's newest record, the daemon's own for the step's session", recovered, err)
-	}
-	newestBody = `{"head":"c0de"}`
-	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "holds another report") {
-		t.Fatalf("a lost answer whose newest record is the daemon's with another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
-	}
-	newestBy, newestBody = "ses_implementer_6", `{"head":"lost"}`
-	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "not the daemon's own") {
-		t.Fatalf("a lost answer whose newest record another session wrote for the same step = %v, want the KEY_COMMITTED refusal naming its author", err)
-	}
-	newestBy, newestStep = daemon, "ses_someone_else"
-	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "ses_someone_else") {
-		t.Fatalf("a lost answer whose newest record the daemon wrote for another step's session = %v, want the KEY_COMMITTED refusal naming it", err)
-	}
-}
-
-func TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR(t *testing.T) {
-	const daemon = "legion-daemon:LEGION"
-	sent := "{\"head\":\"lost\",\r\n\"note\":\"x\"\r}"
-	newestBody := "{\"head\":\"lost\",\n\"note\":\"x\"\n}"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertBearer(t, r)
-		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/implement/latest" {
-			writeJSON(t, w, map[string]any{"id": "h-7", "issue_key": "LEGION-6", "phase": "implement", "version": 7,
-				"author": map[string]any{"kind": "session", "id": daemon}, "step_session": "ses_implementer_6", "body": newestBody})
-			return
-		}
-		writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
-	}))
-	defer server.Close()
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs(daemon))
-	write := func() (Handoff, error) {
-		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: sent, Key: "legion-handoff-0123"})
-	}
-	if recovered, err := write(); err != nil || recovered.ID != "h-7" || recovered.Version != 7 {
-		t.Fatalf("a lost answer of a report holding a CR = %#v, %v; want the newest record, which holds that report as Dispatch stores it", recovered, err)
-	}
-	newestBody = "{\"head\":\"other\",\n\"note\":\"x\"\n}"
-	if _, err := write(); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "holds another report") {
-		t.Fatalf("a lost answer whose newest record holds another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
 	}
 }
 
@@ -2335,15 +2155,6 @@ func clientWrites() []clientWrite {
 			},
 			body:   `{"name":"rescue-pod-9d3f0c7a","content":"# The full list\n","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 			answer: `{"artifact":{"id":"artifact-3","slug":"rescue-pod-9d3f0c7a"}}`,
-		},
-		{
-			method: "UploadArtifactOver", route: "POST /api/v1/issues/OTHER-7/artifacts",
-			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.UploadArtifactOver(ctx, "OTHER-7", "close-wait.md", "# Waits\n", DocumentToken{Token: "sha256:standing"})
-				return err
-			},
-			body:   `{"name":"close-wait.md","content":"# Waits\n","actor":{"kind":"session","id":"legion-daemon:OTHER"},"precondition":{"document":"sha256:standing"}}`,
-			answer: `{"artifact":{"slug":"close-wait-md"}}`,
 		},
 	}
 }

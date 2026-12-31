@@ -225,7 +225,7 @@ func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 
 func (c *HTTPClient) issueRowWithPath(ctx context.Context, key string) (Issue, string, error) {
 	var response issueResponse
-	path, err := c.readIssue(ctx, key, issueReads[:], issueRowFallback, &response)
+	path, err := c.readIssue(ctx, key, &response)
 	if err != nil {
 		return Issue{}, "", err
 	}
@@ -240,35 +240,18 @@ func ReadIssueRowWithPath(ctx context.Context, client Client, key string) (Issue
 	return issue, "", err
 }
 
-func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChild, error) {
-	var response struct {
-		Children *[]IssueChild `json:"children"`
-	}
-	path, err := c.readIssue(ctx, key, childrenReads[:], issueChildrenFallback, &response)
-	if err != nil {
-		return nil, err
-	}
-	if response.Children == nil {
-		return nil, fmt.Errorf("Dispatch's answer of GET %s has no children member", path)
-	}
-	return *response.Children, nil
-}
+const issueRowFallback = "Dispatch does not serve the issue row read; reading the issue's whole detail"
 
-const (
-	issueRowFallback      = "Dispatch does not serve the issue row read; reading the issue's whole detail"
-	issueChildrenFallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
-)
-
-func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRead, fallback string, into any) (string, error) {
+func (c *HTTPClient) readIssue(ctx context.Context, key string, into any) (string, error) {
 	escaped := url.PathEscape(key)
-	path := reads[0].path(escaped)
-	for _, next := range reads[1:] {
+	path := issueReads[0].path(escaped)
+	for _, next := range issueReads[1:] {
 		err := c.request(ctx, http.MethodGet, path, nil, into)
 		if !issueReadNotServed(err) {
 			return path, err
 		}
 		nextPath := next.path(escaped)
-		c.log.Warn(fallback, "issue", key, "refused", ReadFailureDetail(err), "next_read", http.MethodGet+" "+nextPath)
+		c.log.Warn(issueRowFallback, "issue", key, "refused", ReadFailureDetail(err), "next_read", http.MethodGet+" "+nextPath)
 		path = nextPath
 	}
 	return path, c.request(ctx, http.MethodGet, path, nil, into)
@@ -282,38 +265,6 @@ var issueReads = [...]issueRead{
 	{route: "/api/v2/issues/", query: "?exclude=artifacts"},
 	{route: "/api/v2/issues/"},
 	{route: "/api/v1/issues/", query: "?referenced_by_count=none"},
-}
-
-var childrenReads = [...]issueRead{
-	{route: "/api/v2/issues/", query: "?exclude=artifacts&include=children"},
-	{route: "/api/v2/issues/", query: "?include=children"},
-	{route: "/api/v1/issues/", query: "?referenced_by_count=none"},
-}
-
-func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults, error) {
-	return c.issueResults(ctx, key, "")
-}
-
-func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error) {
-	if commit == "" {
-		return IssueResults{}, fmt.Errorf("read the results of %s at a commit: no commit is named", key)
-	}
-	return c.issueResults(ctx, key, commit)
-}
-
-func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (IssueResults, error) {
-	path := "/api/v1/issues/" + url.PathEscape(key) + "/results"
-	if commit != "" {
-		path += "?" + url.Values{"at": {commit}}.Encode()
-	}
-	var response IssueResults
-	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return IssueResults{}, err
-	}
-	if response.Issue != key {
-		return IssueResults{}, fmt.Errorf("read the results of %s: Dispatch answered the results of %q", key, response.Issue)
-	}
-	return response, nil
 }
 
 func issueReadNotServed(err error) bool {
@@ -589,74 +540,6 @@ func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content stri
 	}
 	return response.Artifact.Slug, nil
 }
-
-// whole-document token, the number of its newest version and its count of deletes. The route also
-// answers the document's markdown, which is not kept. A 404 ARTIFACT_NOT_FOUND, an issue that
-// holds no document of that slug, is ErrDocumentNotFound wrapped around Dispatch's own refusal, so
-// a caller tells a document never written from a read that failed.
-func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error) {
-	var response struct {
-		Token       string `json:"token"`
-		Version     *int   `json:"version"`
-		DeleteCount *int64 `json:"delete_count"`
-	}
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts/"+url.PathEscape(slug)+"/text", nil, &response); err != nil {
-		var refusal *Error
-		if errors.As(err, &refusal) && artifactNotFound(refusal) {
-			return DocumentToken{}, documentNotFound(err)
-		}
-		return DocumentToken{}, err
-	}
-	if response.Token == "" {
-		return DocumentToken{}, fmt.Errorf("read the token of Dispatch document %s of %s: the answer names no token", slug, key)
-	}
-	read := DocumentToken{Token: response.Token, DeleteCount: response.DeleteCount}
-	if response.Version != nil {
-		read.Version = *response.Version
-	}
-	return read, nil
-}
-
-// whole-document token over names (precondition.document), at the count of deletes over names
-// (delete_count), and returns the slug Dispatch filed it under. An empty token names none, which is
-// the first write of a document. A token the document moved past is refused 409
-// PRECONDITION_FAILED, whose body names the token that stands (current.document): that refusal is
-// a *StaleDocument carrying it, so the caller can write again over what stands now. Every other
-// refusal is Dispatch's *Error, as every route's is.
-func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (string, error) {
-	upload := artifactUpload{Name: name, Content: content, Actor: c.actor(key), DeleteCount: over.DeleteCount}
-	if over.Token != "" {
-		upload.Precondition = &uploadPrecondition{Document: over.Token}
-	}
-	payload, err := c.call(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", upload)
-	var refusal *Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == preconditionFailed {
-		var stale struct {
-			Current struct {
-				Document string `json:"document"`
-			} `json:"current"`
-		}
-		_ = json.Unmarshal(payload, &stale)
-		return "", &StaleDocument{Current: stale.Current.Document, Err: refusal}
-	}
-	if err != nil {
-		return "", err
-	}
-	var response struct {
-		Artifact struct {
-			Slug string `json:"slug"`
-		} `json:"artifact"`
-	}
-	if err := json.Unmarshal(payload, &response); err != nil {
-		return "", fmt.Errorf("decode Dispatch POST upload of %s of %s response: %w", name, key, err)
-	}
-	if response.Artifact.Slug == "" {
-		return "", fmt.Errorf("upload Dispatch document %s of %s: the answer names no slug", name, key)
-	}
-	return response.Artifact.Slug, nil
-}
-
-const preconditionFailed = "PRECONDITION_FAILED"
 
 func (c *HTTPClient) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	events := []json.RawMessage{}
@@ -1131,51 +1014,6 @@ func documentNotFound(err error) error {
 	return fmt.Errorf("%w: %w", ErrDocumentNotFound, err)
 }
 
-func (c *HTTPClient) WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error) {
-	path := "/api/v1/issues/" + url.PathEscape(write.Issue) + "/handoffs/" + url.PathEscape(write.Phase)
-	var written handoffResponse
-	err := c.requestKeyed(ctx, http.MethodPost, path, write.Key, handoffWriteBody{StepSession: write.Session, Body: write.Body}, &written)
-	if err == nil {
-		if differs := c.handoffNotOwn(write, written); differs != "" {
-			return Handoff{}, fmt.Errorf("Dispatch answered the %s handoff write of %s with version %d (id %s), which %s: the write failed",
-				write.Phase, write.Issue, written.Version, written.ID, differs)
-		}
-		return written.handoff(), nil
-	}
-	if VerdictOf(err) != Committed {
-		return Handoff{}, err
-	}
-	var newest handoffResponse
-	if readErr := c.request(ctx, http.MethodGet, path+"/latest", nil, &newest); readErr != nil {
-		return Handoff{}, fmt.Errorf("%w; read the newest %s handoff of %s: %w", err, write.Phase, write.Issue, readErr)
-	}
-	if differs := c.handoffNotOwn(write, newest); differs != "" {
-		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, %s", err, write.Phase, write.Issue, newest.Version, differs)
-	}
-	if stored := StoredHandoffBody(write.Body); newest.Body != stored {
-		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, is the daemon's for %s and holds another report (%d bytes, not this write's %d)",
-			err, write.Phase, write.Issue, newest.Version, write.Session, len(newest.Body), len(stored))
-	}
-	return newest.handoff(), nil
-}
-
-func StoredHandoffBody(body string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
-}
-
-func (c *HTTPClient) handoffNotOwn(write HandoffWrite, recorded handoffResponse) string {
-	writer := c.actor(write.Issue)
-	switch {
-	case recorded.Author.Kind != writer.Kind || recorded.Author.ID != writer.ID:
-		return fmt.Sprintf("is %s %s's, not the daemon's own (%s %s)", recorded.Author.Kind, recorded.Author.ID, writer.Kind, writer.ID)
-	case recorded.StepSession == "":
-		return fmt.Sprintf("names no step_session, not %s: a Dispatch that stores no step_session took the write and dropped it", write.Session)
-	case recorded.StepSession != write.Session:
-		return fmt.Sprintf("names step_session %s, not %s", recorded.StepSession, write.Session)
-	}
-	return ""
-}
-
 func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 	var caller Caller
 	if err := c.request(ctx, http.MethodGet, "/api/v1/whoami", nil, &caller); err != nil {
@@ -1225,14 +1063,6 @@ func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, me
 		return failure
 	}
 	return nil
-}
-
-func (c *HTTPClient) call(ctx context.Context, method, path string, body any) ([]byte, error) {
-	return c.callKeyed(ctx, method, path, "", body, false)
-}
-
-func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any, decoded bool) ([]byte, error) {
-	return c.callThrough(ctx, c.httpClient, method, path, key, body, decoded)
 }
 
 func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
@@ -1286,7 +1116,7 @@ func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, m
 	if response.StatusCode/100 != 2 {
 		refusal := dispatchError(response.StatusCode, response.Status, payload)
 		refusal.Echoed, refusal.Replayed = echoed, replayed
-		return payload, refusal
+		return nil, refusal
 	}
 	if key != "" && !echoed {
 		return nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}

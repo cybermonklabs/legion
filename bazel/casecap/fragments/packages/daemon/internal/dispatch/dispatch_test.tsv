@@ -5,7 +5,6 @@
 ["TestAnAskReadsWithItsAuthorAndReplies"]	300
 ["TestAnIssueReadWithADueDateDecodesAsWithoutIt"]	300
 ["TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField"]	300
-["TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands"]	300
 ["TestApprovalNamesOnlyAnOpenRequest"]	300
 ["TestApprovalReturnsCurrentDocumentApproval"]	300
 ["TestApprovedVersionBeforeNamesADocumentDispatchNoLongerHolds"]	300
@@ -35,8 +34,6 @@
 ["TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence"]	300
 ["TestHandOverWritesTheStatusAndTheLabelsInOnePatch"]	300
 ["TestHashGateApprovalReadsTheVerdict"]	300
-["TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead"]	300
-["TestIssueResultsReadsEachCheckState"]	300
 ["TestIssueRowKeepsItsLinks"]	300
 ["TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt"]	300
 ["TestIssueRowReturnsWorkflowFields"]	300
@@ -80,5 +77,3 @@
 ["TestUnreachableClassifiesEachErrorShape"]	300
 ["TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug"]	300
 ["TestWebhookAppInstalledReadsDispatchsAnswer"]	300
-["TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR"]	300
-["TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey"]	300
