@@ -101,6 +101,7 @@ func ScriptDecisions(t *testing.T, served *api.ServerForTest, first *apitest.Scr
 			if _, offered := options[answer.Choice]; !offered {
 				t.Errorf("%s offers no %q: %v", id, answer.Choice, options)
 			}
+			answer.Probabilities = map[string]float64{answer.Choice: 1}
 			answers[id] = answer
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "jev-test", "answers": answers,

@@ -232,19 +232,20 @@ func TestTheFirstLineIsWhatTheTypedDecisionsReadInTheWords(t *testing.T) {
 	for _, row := range []struct {
 		words string
 		yes   []string
+		wants string
 		line  string
 	}{
-		{"csv export", nil, question.LineSearch},
-		{"how many open bugs are there", []string{"asks"}, question.LineAsk},
-		{"close FERRY-1", []string{"op:status"}, question.LineDo},
-		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo},
-		{"draft a release note for FERRY-1", []string{"beyond", question.Drafts}, question.LineAsk},
-		{"translate the ramp note into French", []string{question.Drafts}, question.LineAsk},
-		{"the ramp sticks in frost, make it a bug", []string{"op:create"}, question.LineFile},
-		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo},
-		{"FERRY-1", []string{"asks"}, question.LineSearch},
+		{"csv export", nil, question.LineSearch, question.LineSearch},
+		{"how many open bugs are there", []string{"asks"}, question.LineAsk, question.LineAsk},
+		{"close FERRY-1", []string{"op:status"}, question.LineDo, question.LineDo},
+		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo, question.LineDo},
+		{"draft a release note for FERRY-1", []string{"beyond", question.Drafts}, question.LineAsk, question.LineAsk},
+		{"translate the ramp note into French", []string{question.Drafts}, question.LineAsk, question.LineAsk},
+		{"the ramp sticks in frost, make it a bug", []string{"op:create", "phrased"}, question.LineFile, question.LineFile},
+		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo, question.LineDo},
+		{"FERRY-1", []string{"asks"}, question.LineAsk, question.LineSearch},
 	} {
-		script.Store(&apitest.ScriptedDecisions{Yes: row.yes})
+		script.Store(&apitest.ScriptedDecisions{Yes: row.yes, Picks: map[string]string{"wants": row.wants}})
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, api.GoingLineInputForTest{Words: row.words,
 			Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
 		apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
@@ -323,7 +324,7 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwnAndGoesOverToDoForAChange(t *tes
 			w := testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
 			writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
-			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: tc.yes, Picks: map[string]string{"status:" + issue: "done"}},
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: tc.yes, Picks: map[string]string{"status:" + issue: "done", "wants": tc.settled}},
 				"", testserver.AgentWrites(writer))
 			path := w.Ask(t, api.GoingRunInputForTest{Words: strings.ReplaceAll(tc.words, "%s", issue), Line: tc.line})
 			run := w.Reaches(t, path, tc.state)
