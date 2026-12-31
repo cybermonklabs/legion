@@ -241,7 +241,7 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	unread := testserver.CreateProjectIssue(t, mux, "LINK", "Rotate database credentials", "")
 	under := (*api.ServerAgentReadsForTest(served))
 	(*api.ServerAgentReadsForTest(served)) = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/limits" {
+		if r.URL.Path == "/api/v2/limit-set" {
 			panic("test route panic")
 		}
 		under.ServeHTTP(w, r)
@@ -1044,11 +1044,11 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		rows[1] = newSecond
 		roster.Store("[" + strings.Join(rows, ",") + "]")
 		testserver.ExpireStoredRoster(t, served)
-		live := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v1/agents", nil, "alice")
-		var public []core.AgentResponseForTest
+		live := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/agents?limit=200", nil, "alice")
+		var public core.PageForTest[core.AgentResponseForTest]
 		if err := json.Unmarshal(live.Body.Bytes(), &public); live.Code != http.StatusOK || err != nil ||
-			len(public) != 51 || public[49].SessionID != "ses-second" || public[50].SessionID != "ses-first" {
-			t.Fatalf("heartbeat did not cross the public roster's command-bar cap: status=%d rows=%d err=%v", live.Code, len(public), err)
+			len(public.Items) != 51 || public.Items[49].SessionID != "ses-second" || public.Items[50].SessionID != "ses-first" {
+			t.Fatalf("heartbeat did not cross the public roster's command-bar cap: status=%d rows=%d err=%v", live.Code, len(public.Items), err)
 		}
 		draw := func() (agentwire.CallAnswer, error) {
 			return client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: token, Kind: agentwire.KindBlock,
@@ -1087,6 +1087,70 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 			t.Fatalf("old roster must return only a fixed note, without the now-private claim %q: %+v", issue, old)
 		}
 	})
+}
+
+func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
+	t.Parallel()
+	for name, moves := range map[string]bool{"a still list": false, "a session that moves to the first page between two pages": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const last = "ses-000-last"
+			listed := func(lastSeen int) string {
+				rows := []string{fmt.Sprintf(`{"session_id":%q,"title":"Last fixture","state":"live","last_seen":%d}`, last, lastSeen)}
+				for n := range 204 {
+					rows = append(rows, fmt.Sprintf(`{"session_id":"ses-filler-%03d","state":"live","last_seen":200}`, n))
+				}
+				return "[" + strings.Join(rows, ",") + "]"
+			}
+			var roster atomic.Value
+			roster.Store(listed(100))
+			envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(roster.Load().(string)))
+			}))
+			testcleanup.Add(t, envoy.Close)
+			mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoy.URL})
+			issue := testserver.CreateTestIssue(t, mux, "RSTR", "Fixture claim")
+			apitest.SeedExec(t, db, "the last session's claim", `update issues
+				set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, last)
+			routes := *api.ServerAgentReadsForTest(served)
+			var reads atomic.Int32
+			*api.ServerAgentReadsForTest(served) = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasPrefix(r.URL.Path, "/api/v2/") {
+					t.Errorf("the roster is read at %s, want /api/v2 alone", r.URL.Path)
+				}
+				routes.ServeHTTP(w, r)
+				if reads.Add(1) == 1 && moves {
+					roster.Store(listed(300))
+					testserver.ExpireStoredRoster(t, served)
+				}
+			})
+			listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+			client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+			run := apitest.StartCommandBarRun(t, mux, "alice")
+			claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "every-page"})
+			if err != nil || claim.Run == nil {
+				t.Fatalf("claim = %+v, %v", claim, err)
+			}
+			answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
+			var told core.GoingRosterForTest
+			if err != nil || answer.Status != http.StatusOK || answer.Cut || json.Unmarshal(answer.Body, &told) != nil {
+				t.Fatalf("read roster = %d %s, %v", answer.Status, answer.Body, err)
+			}
+			live := 0
+			for _, session := range told.Sessions {
+				if session.SessionID == last && session.State == "live" && len(session.Claims) == 1 {
+					live++
+				}
+			}
+			if told.Total != 205 || live != 1 {
+				t.Fatalf("the roster counts %d sessions and tells of %s live with its claim %d times, want 205 and once: %s", told.Total, last, live, answer.Body)
+			}
+		})
+	}
 }
 
 func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {

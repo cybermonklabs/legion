@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +23,58 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
+
+// GoingPages reads a whole list through read, which sends the query of one page. A row can move to an
+// earlier page between two reads, as a session does at each heartbeat, so the list is read again while it
+// counts more rows than were seen. The rows come with the last answer, and only where that is a whole 200.
+func GoingPages[T any](query url.Values, key func(T) string, read func(url.Values) (agentwire.CallAnswer, error)) ([]T, agentwire.CallAnswer, error) {
+	asked := url.Values{"limit": {strconv.Itoa(MaxListLimit)}}
+	maps.Copy(asked, query)
+	var rows []T
+	seen := make(map[string]bool)
+	for offset, before := 0, 0; ; {
+		asked.Set("offset", strconv.Itoa(offset))
+		answer, err := read(asked)
+		if answer.Cut {
+			answer.Body = nil
+		}
+		if err != nil || answer.Status != http.StatusOK || answer.Cut {
+			return nil, answer, err
+		}
+		var page Page[T]
+		if err := json.Unmarshal(answer.Body, &page); err != nil {
+			return nil, agentwire.CallAnswer{}, fmt.Errorf("decode a page of a list: %w", err)
+		}
+		for _, row := range page.Items {
+			if !seen[key(row)] {
+				seen[key(row)] = true
+				rows = append(rows, row)
+			}
+		}
+		offset += len(page.Items)
+		ended := len(page.Items) == 0 || offset >= page.Total
+		if len(rows) >= page.Total || ended && len(rows) == before {
+			answer.Body, answer.ETag = nil, ""
+			return rows, answer, nil
+		}
+		if ended {
+			offset, before = 0, len(rows)
+		}
+	}
+}
+
+func GoingPeople(read func(url.Values) (agentwire.CallAnswer, error)) ([]DirectoryPerson, agentwire.CallAnswer, error) {
+	type user struct {
+		Login string  `json:"login"`
+		Name  *string `json:"name"`
+	}
+	users, answer, err := GoingPages(nil, func(row user) string { return row.Login }, read)
+	people := make([]DirectoryPerson, len(users))
+	for i, row := range users {
+		people[i] = DirectoryPerson{Name: row.Name, Email: row.Login}
+	}
+	return people, answer, err
+}
 
 func (s *Server) goingPageArguments(ctx context.Context, run, tool string, args *goingrun.Context) error {
 	args.Issue = strings.TrimSpace(args.Issue)
@@ -84,18 +139,7 @@ func sameGoingRoster(saved, current []byte) bool {
 	return reflect.DeepEqual(prior, now)
 }
 
-func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
-	if answer.Status != http.StatusOK {
-		return answer, nil
-	}
-	if answer.Cut {
-		answer.Body = nil
-		return answer, nil
-	}
-	var listed []AgentResponse
-	if err := json.Unmarshal(answer.Body, &listed); err != nil {
-		return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
-	}
+func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, listed []AgentResponse, answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
 	viewer, err := s.ViewerOf(ctx, reader)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
