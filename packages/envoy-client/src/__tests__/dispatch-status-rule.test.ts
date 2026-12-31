@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { StatusChangeEntry } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { onlyIncluded, pageOf } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
@@ -119,6 +120,11 @@ function summary(row: Row) {
   };
 }
 
+function isBelow(row: Row, ancestor: string): boolean {
+  const parent = ACME.find(({ key }) => key === row.parent);
+  return parent !== undefined && (parent.key === ancestor || isBelow(parent, ancestor));
+}
+
 function details(row: Row) {
   const template = changed.body.issue as Record<string, unknown>;
   return {
@@ -173,15 +179,10 @@ const server = Bun.serve({
       const body = text === "" ? undefined : JSON.parse(text);
       requests.push({ method: request.method, path: pathname, search, body });
       const answer = (sent: Answer): Response => Response.json(sent.body, { status: sent.status });
-      if (pathname === "/api/v1/issues" && request.method === "GET") {
-        const rows = listing.map(summary);
-        if (!searchParams.has("limit")) return Response.json(rows);
-        return Response.json({
-          issues: rows,
-          total: rows.length,
-          limit: Number(searchParams.get("limit")),
-          offset: Number(searchParams.get("offset")),
-        });
+      if (pathname === "/api/v2/issues" && request.method === "GET") {
+        const ancestor = searchParams.get("ancestor");
+        const rows = ancestor === null ? listing : listing.filter((row) => isBelow(row, ancestor));
+        return Response.json(pageOf(rows.map(summary), searchParams));
       }
       if (
         pathname === "/api/v1/issues" &&
@@ -215,9 +216,11 @@ const server = Bun.serve({
           { status: 201 }
         );
       }
-      const issue = ACME.find((row) => pathname === `/api/v1/issues/${row.key}`);
-      if (issue !== undefined && request.method === "GET") return Response.json(details(issue));
-      if (issue !== undefined && request.method === "PATCH") {
+      const issue = ACME.find((row) => pathname.endsWith(`/issues/${row.key}`));
+      if (issue !== undefined && pathname.startsWith("/api/v2/") && request.method === "GET") {
+        return Response.json(onlyIncluded(details(issue), ["children", "open_asks"], searchParams));
+      }
+      if (issue !== undefined && pathname.startsWith("/api/v1/") && request.method === "PATCH") {
         return patchAnswer === undefined ? Response.json(details(issue)) : answer(patchAnswer);
       }
       if (pathname === `/api/v1/comments/${COMMENT_ID}`) {
@@ -304,11 +307,11 @@ describe("dispatch issue-update with an option of the status change", () => {
 
     expect(code).toBe(0);
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues/ACME-4",
+      "GET /api/v2/issues",
       "POST /api/v1/issues/ACME-4/status-change",
     ]);
-    expect(sent("GET", "/api/v1/issues").search).toBe("?project=ACME");
+    expect(sent("GET", "/api/v2/issues").search).toBe("?ancestor=ACME-4&limit=200&offset=0");
     const body = sent("POST", "/api/v1/issues/ACME-4/status-change").body as Record<
       string,
       unknown
@@ -350,8 +353,8 @@ describe("dispatch issue-update with an option of the status change", () => {
 
     expect(code).toBe(0);
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues/ACME-4",
+      "GET /api/v2/issues",
       "POST /api/v1/issues/ACME-4/status-change",
       "POST /api/v1/issues/ACME-4/messages",
       "POST /api/v1/issues/ACME-4/status-change",
@@ -392,8 +395,8 @@ describe("dispatch issue-update with an option of the status change", () => {
 
     expect(code).toBe(1);
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues/ACME-4",
+      "GET /api/v2/issues",
       "POST /api/v1/issues/ACME-4/status-change",
     ]);
     expect(statusChanges("ACME-4")).toEqual([
@@ -420,8 +423,8 @@ describe("dispatch issue-update with an option of the status change", () => {
 
     expect(code, stdout).toBe(0);
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues/ACME-4",
+      "GET /api/v2/issues",
       "POST /api/v1/issues/ACME-4/status-change",
       "POST /api/v1/issues/ACME-4/messages",
       "POST /api/v1/issues/ACME-4/status-change",
@@ -502,7 +505,7 @@ describe("dispatch issue-update with an option of the status change", () => {
 
     expect(code).toBe(0);
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-2",
+      "GET /api/v2/issues/ACME-2",
       "POST /api/v1/issues/ACME-2/status-change",
     ]);
     const body = sent("POST", "/api/v1/issues/ACME-2/status-change").body as Record<
@@ -640,8 +643,8 @@ describe("dispatch issue-update with an option of the status change", () => {
     );
     expect(waits).toHaveLength(3);
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues/ACME-4",
+      "GET /api/v2/issues",
       ...Array(4).fill("POST /api/v1/issues/ACME-4/status-change"),
     ]);
   });
@@ -666,8 +669,8 @@ describe("dispatch issue-update with an option of the status change", () => {
       `NOT_FOUND: Dispatch at ${base} answered no route for POST /api/v1/issues/ACME-4/status-change each time the status change was sent. This build is older than that route, so it takes no include_children or unlink_children, and nothing changed. No PATCH was sent in its place, since a PATCH would write the status without the option. The status change's dry run did not pass, so the reason was not posted and the close was not sent`
     );
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues/ACME-4",
+      "GET /api/v2/issues",
       ...Array(4).fill("POST /api/v1/issues/ACME-4/status-change"),
     ]);
   });
@@ -965,7 +968,7 @@ describe("dispatch issues --json", () => {
     const { code, stdout } = await run(["issues", "--project", "ACME", "--json"]);
 
     expect(code).toBe(0);
-    expect(sent("GET", "/api/v1/issues").search).toBe("?project=ACME&limit=50&offset=0");
+    expect(sent("GET", "/api/v2/issues").search).toBe("?project=ACME&limit=50&offset=0");
     const printed = JSON.parse(stdout) as {
       readonly issues: readonly Record<string, unknown>[];
       readonly total: number;

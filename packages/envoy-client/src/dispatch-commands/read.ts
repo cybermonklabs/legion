@@ -72,6 +72,7 @@ import {
   olderServerWarnings,
   readIssueReferences,
   routeHeldBySession,
+  routeOf,
   STRUCTURAL_EDGES_IN,
 } from "./render-issue";
 import {
@@ -83,6 +84,9 @@ import {
   postHistorySummary,
 } from "./render-item";
 import { ownerOfComment } from "./results";
+
+const ROUTE_REACH = ["/route_status", "/route_holder", "/route_status_reason"];
+const HOLDER_REACH = ["/holder_state", "/last_seen", "/takeable_at"];
 
 export async function readCommand(
   context: ReadingContext<CommandContext>
@@ -433,7 +437,7 @@ export async function readCommand(
     };
   }
   if (ownerArguments.ref?.kind === "children") {
-    const parent = await client.getIssue(issueKey, cut);
+    const parent = await client.getIssue(issueKey, cut, ["children"]);
     return {
       text: childrenSummary(parent),
       details: { issue: parent.key },
@@ -451,15 +455,28 @@ export async function readCommand(
       ...showImages(pictures),
     };
   }
-  const readPromise = client.read(issueKey, readEvents, cut);
+  const readPromise = client.read(
+    issueKey,
+    {
+      ...readEvents,
+      include: ["open_asks", "progress", ...(cut === undefined ? ["reach" as const] : [])],
+    },
+    cut
+  );
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
   const read = await readPromise;
+  if (read.issue.route !== null) cut?.absent(ROUTE_REACH);
+  if (holdsSession(read.issue.claim)) cut?.absent(HOLDER_REACH);
   const issueRef = dispatchIssueRef(read.issue.key);
   const [references, structuralIn, outgoing, agents, pictures, coverage] = await Promise.all([
     referencesPromise,
     graphReferences(client, { to: issueRef, kind: STRUCTURAL_EDGES_IN }, cut),
     graphReferences(client, { from: issueRef }, cut),
-    liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
+    liveAgents(
+      client,
+      holdsSession(read.issue.claim) || routeHeldBySession(routeOf(read.issue)),
+      cut
+    ),
     picturesOf([
       ...(read.issue.open_asks ?? []).flatMap((ask) => {
         const question: string | undefined = ask.question;

@@ -103,7 +103,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
   }
   const onIssue = (document: Document) => document.issue === "DSP-1";
   const onProject = (document: Document) => document.issue === null;
-  if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
+  if (request.method === "GET" && pathname === "/api/v2/issues/DSP-1") {
     return Response.json({
       key: "DSP-1",
       title: "Native workspace",
@@ -242,7 +242,7 @@ describe("a command that names a deleted document", () => {
     expect(code).not.toBe(0);
     expect(stdout).toContain(DESIGN_GONE);
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
+      "GET /api/v2/issues/DSP-1?include=open_asks",
       `GET /api/v1/issues/DSP-1/artifacts/${reference}`,
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
       "GET /api/v1/artifacts/design-2",
@@ -370,7 +370,7 @@ describe("dispatch artifact-delete", () => {
     expect(code, stdout).toBe(0);
     expect(documents.find((document) => document.id === "design-2")).toBeUndefined();
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
+      "GET /api/v2/issues/DSP-1?include=open_asks",
       "DELETE /api/v1/artifacts/design-2",
     ]);
   });
@@ -392,7 +392,7 @@ describe("dispatch artifact-delete", () => {
       "design.md (design-md) of DSP-1 was already deleted by session ses-other at 2026-11-29T08:00:00Z; this delete changed nothing, and this Dispatch does not restore documents yet.\n"
     );
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
+      "GET /api/v2/issues/DSP-1?include=open_asks",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
       "DELETE /api/v1/artifacts/design-2",
     ]);

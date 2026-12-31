@@ -15,6 +15,7 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { callOf, type FakeDispatchCall, startFakeDispatch } from "../../test/fake-dispatch";
+import { pageOf } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
@@ -86,8 +87,9 @@ const READS: Readonly<Record<string, unknown>> = {
     { key: "CORE", name: "Core", open_asks: 0, created_at: "2026-09-01T00:00:00Z" },
   ],
   "/api/v1/issues/DSP-1": issue,
+  "/api/v2/issues/DSP-1": issue,
   "/api/v1/whoami": WHOAMI_NO_CUT,
-  "/api/v1/issues/DSP-1/events": [],
+  "/api/v2/issues/DSP-1/events": pageOf([]),
   "/api/v1/issues/DSP-1/references": { members: [], truncated: false },
   "/api/v1/issues/DSP-1/coverage": {
     issue: "DSP-1",
@@ -608,7 +610,7 @@ describe("the dispatch command's token files", () => {
     expect(read.stdout).toContain("Token files");
     const reads = dispatch.presented.splice(0);
     expect(reads.map(({ method, url }) => `${method} ${url.pathname}`)).toContain(
-      "GET /api/v1/issues/DSP-1"
+      "GET /api/v2/issues/DSP-1"
     );
     for (const presented of reads)
       expectFileCredential(presented, copy.token, copy.key, dispatch.url);
@@ -1076,7 +1078,7 @@ describe("the dispatch command's token files", () => {
         }
       };
       const reads = asked.splice(0);
-      const issueRead = `GET ${mount}/api/v1/issues/DSP-1`;
+      const issueRead = `GET ${mount}/api/v2/issues/DSP-1`;
       seen.push(
         `${row} exits ${read.code}`,
         ...(reads.some((one) => routeOf(one) === issueRead) ? [`${row} asks for ${issueRead}`] : [])

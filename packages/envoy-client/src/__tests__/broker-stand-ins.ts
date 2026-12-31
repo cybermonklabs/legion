@@ -14,6 +14,7 @@ import {
 } from "@legion/test-fixtures/cipher-exchange";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/issue-answers";
 import { forgetBrokerClients } from "../broker-credential";
 import type { DispatchEnvironment } from "../dispatch-config";
 import { readEnvoyConfig } from "../envoy-config";
@@ -89,7 +90,7 @@ export function brokerStandIns(prefix: string) {
           authorization: request.headers.get("Authorization") ?? "",
           proof: request.headers.get("DPoP") ?? "",
         });
-        return Response.json([]);
+        return Response.json(pageOf([]));
       },
     });
     servers.push(server);

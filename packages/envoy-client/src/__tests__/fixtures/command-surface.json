@@ -194,7 +194,12 @@
       ],
       "outcome": "result",
       "text": [
-        "[]"
+        "{",
+        "  \"items\": [],",
+        "  \"total\": 0,",
+        "  \"limit\": 200,",
+        "  \"offset\": 0",
+        "}"
       ]
     },
     {
@@ -319,7 +324,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -377,7 +382,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -424,7 +429,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1391,7 +1396,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1505,7 +1510,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2168,7 +2173,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=children",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2237,7 +2242,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues?limit=250&offset=250&project=PROJ",
+          "path": "/api/v2/issues?limit=250&offset=250&project=PROJ",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2249,7 +2254,7 @@
       "outcome": "result",
       "text": [
         "1 issue in PROJ (showing 251-251 of 1)",
-        "DSP-1 [todo] P1 Native workspace · labels infra ·  open asks"
+        "PROJ-1 [todo] P1 Native workspace · labels infra"
       ]
     },
     {
@@ -2497,7 +2502,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues?project=CORE&status=todo",
+          "path": "/api/v2/issues?limit=200&offset=0&project=CORE&status=todo",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2620,7 +2625,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2630,7 +2635,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3093,7 +3098,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks&include=progress&include=reach",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3103,7 +3108,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/events?after=0&limit=10",
+          "path": "/api/v2/issues/DSP-1/events?after=0&limit=10",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3323,7 +3328,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3866,7 +3871,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4054,7 +4059,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4196,7 +4201,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

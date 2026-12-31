@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import type { IssueAdvance, Priorities } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { runDispatchCli } from "../dispatch-cli";
 import { commandFlags } from "../dispatch-command";
@@ -204,10 +205,10 @@ const server = Bun.serve({
       if (body.advances !== undefined) ownAdvances = body.advances as string[];
       return Response.json(issueBody());
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json({ ...issueBody(), ...readFields });
     }
-    if (pathname === "/api/v1/issues/DSP-1/events") return Response.json([]);
+    if (pathname === "/api/v2/issues/DSP-1/events") return Response.json(pageOf([]));
     if (pathname === "/api/v1/issues/DSP-1/coverage") return Response.json({ gaps: [] });
     if (pathname === "/api/v1/issues/DSP-1/references" || pathname === "/api/v1/references") {
       return Response.json({ node: { kind: "issue", id: "DSP-1" }, edges: [], members: [] });

@@ -4,18 +4,19 @@ import {
   type ArchitectureSource,
   CHECK_STATES_UNSETTLED,
   DISPATCH_ASKS_HEADER,
-  type IssueSummary,
   type ItemBlocks,
   type Sleep,
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
+import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
+import { pageOf } from "../../test/issue-answers";
 import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
@@ -108,7 +109,8 @@ const actor = {
 };
 
 describe("DispatchClient", () => {
-  const issue = (key: string) => ({ key, title: key, status: "todo" }) as unknown as IssueSummary;
+  const issue = (key: string) =>
+    ({ key, title: key, status: "todo" }) as unknown as IssueListItemV2;
 
   test("returns Dispatch's full receipt for a bound plan role report", async () => {
     const run = "00000000-0000-4000-8000-000000000001";
@@ -264,9 +266,9 @@ describe("DispatchClient", () => {
     }
   );
 
-  test("asks for a page of the issue listing with the filters and the updated_since boundary", async () => {
+  test("asks for a page of the issue listing with the filters and the updated_from boundary", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      jsonResponse({ issues: [], total: 0, limit: 5, offset: 10 }),
+      jsonResponse({ items: [], total: 0, limit: 5, offset: 10 }),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -275,18 +277,18 @@ describe("DispatchClient", () => {
     );
 
     await client.listIssuePage(
-      { project: "DSP", updated_since: "2026-09-10T12:00:00Z" },
+      { project: "DSP", updated_from: "2026-09-10T12:00:00Z" },
       { limit: 5, offset: 10 }
     );
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toContain(
-      "/api/v1/issues?project=DSP&updated_since=2026-09-10T12%3A00%3A00Z&limit=5&offset=10"
+      "/api/v2/issues?project=DSP&updated_from=2026-09-10T12%3A00%3A00Z&limit=5&offset=10"
     );
   });
 
   test("reads a paging Dispatch's page as served", async () => {
-    const served = { issues: [issue("DSP-4")], total: 4, limit: 3, offset: 3 };
+    const served = { items: [issue("DSP-4")], total: 4, limit: 3, offset: 3 };
     const { fetchImpl } = fakeFetch([jsonResponse(served)]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -318,7 +320,7 @@ describe("DispatchClient", () => {
   // If this test fails because it is brittle, delete it.
   test("refuses an issue listing answer that is not a page, naming what arrived and whether a retry can help", async () => {
     const { fetchImpl } = fakeFetch([
-      jsonResponse({ issues: "DSP-1", total: 1 }),
+      jsonResponse({ items: "DSP-1", total: 1 }),
       jsonResponse(null),
       new Response("<html>bad gateway</html>", { status: 200 }),
       new Response("{truncat", { status: 200, headers: { "Content-Type": "application/json" } }),
@@ -341,16 +343,16 @@ describe("DispatchClient", () => {
       "succeed.";
 
     expect(await refusal()).toEndWith(
-      `and got an object without an issues array or a numeric limit or a numeric offset${sameAgain}`
+      `and got an object without an items array or a numeric limit or a numeric offset${sameAgain}`
     );
     expect(await refusal()).toEndWith(`and got null${sameAgain}`);
     const html = await refusal();
     expect(html).toStartWith(
-      'GET http://dispatch.test/api/v1/issues?project=DSP&limit=50&offset=0 answered 200 with a body that is not JSON ("bad gateway")'
+      'GET http://dispatch.test/api/v2/issues?project=DSP&limit=50&offset=0 answered 200 with a body that is not JSON ("bad gateway")'
     );
     const truncated = await refusal();
     expect(truncated).toStartWith(
-      'GET http://dispatch.test/api/v1/issues?project=DSP&limit=50&offset=0 answered 200 with a body that is not JSON ("{truncat")'
+      'GET http://dispatch.test/api/v2/issues?project=DSP&limit=50&offset=0 answered 200 with a body that is not JSON ("{truncat")'
     );
     for (const text of [html, truncated]) {
       expect(text).toEndWith(maySucceed);
@@ -361,9 +363,9 @@ describe("DispatchClient", () => {
   // If this test fails because it is brittle, delete it.
   test("refuses a page that does not name its limit and offset", async () => {
     const { fetchImpl } = fakeFetch([
-      jsonResponse({ issues: [issue("DSP-2")], total: 5 }),
-      jsonResponse({ issues: [issue("DSP-2")], total: 5, limit: 1 }),
-      jsonResponse({ issues: [issue("DSP-2")], total: 5, limit: "1", offset: 1 }),
+      jsonResponse({ items: [issue("DSP-2")], total: 5 }),
+      jsonResponse({ items: [issue("DSP-2")], total: 5, limit: 1 }),
+      jsonResponse({ items: [issue("DSP-2")], total: 5, limit: "1", offset: 1 }),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -375,23 +377,6 @@ describe("DispatchClient", () => {
     await expect(page()).rejects.toThrow();
     await expect(page()).rejects.toThrow();
     await expect(page()).rejects.toThrow();
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("refuses a page answered to the unpaged request", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse({ issues: [issue("DSP-1")], total: 251, limit: 50, offset: 0 }),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
-
-    await expect(
-      client.listAllIssues({ project: "DSP", status: "needs_review" })
-    ).rejects.toThrow();
-    expect(requests).toHaveLength(1);
   });
 
   test("search encodes q, project, limit, and offset and returns the response body", async () => {
@@ -835,7 +820,7 @@ describe("DispatchClient", () => {
       read(),
       read(),
       jsonResponse({ last_seq: 4 }),
-      jsonResponse([]),
+      jsonResponse(pageOf([])),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test/",
@@ -874,8 +859,8 @@ describe("DispatchClient", () => {
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
       "/api/v1/issues",
-      "/api/v1/issues/DSP-1?referenced_by_count=none",
-      "/api/v1/issues/DSP-1/events?after=4&limit=10",
+      "/api/v2/issues/DSP-1",
+      "/api/v2/issues/DSP-1/events?after=4&limit=10",
       "/api/v1/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
@@ -888,8 +873,8 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1/versions",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1?referenced_by_count=none",
-      "/api/v1/issues/DSP-1/events?after=0&limit=10",
+      "/api/v2/issues/DSP-1",
+      "/api/v2/issues/DSP-1/events?after=0&limit=10",
     ]);
     expect(requests.map((request) => request.init.method)).toEqual([
       "POST",
@@ -1134,7 +1119,7 @@ describe("DispatchClient", () => {
       fetch: () =>
         new Response(null, {
           status: 302,
-          headers: { Location: `http://127.0.0.1:${other.port}/api/v1/issues/DSP-1` },
+          headers: { Location: `http://127.0.0.1:${other.port}/api/v2/issues/DSP-1` },
         }),
     });
     const credential: RequestCredential = {
@@ -1158,7 +1143,7 @@ describe("DispatchClient", () => {
 
   test("a refused redirect names the origin it points at, and nothing else of its target", async () => {
     const hidden = crypto.randomUUID();
-    const withUser = new URL("https://dispatch.example.com/api/v1/issues/DSP-1");
+    const withUser = new URL("https://dispatch.example.com/api/v2/issues/DSP-1");
     withUser.username = "user";
     withUser.password = hidden;
     for (const [location, origin] of [
@@ -1219,7 +1204,7 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    const error = await client.getIssueEvents("DSP-1", 4, 10).then(
+    const error = await client.getComments("DSP-1").then(
       () => {
         throw new Error("expected a refusal");
       },
@@ -1231,7 +1216,7 @@ describe("DispatchClient", () => {
     expect(gateway.transient).toBe(true);
     expect(gateway.mayHaveReachedDispatch).toBe(false);
 
-    const read = async (): Promise<unknown> => await client.getIssueEvents("DSP-1", 4, 10);
+    const read = async (): Promise<unknown> => await client.getComments("DSP-1");
     expect(await read()).toEqual([{ id: 5 }]);
     expect(await read()).toEqual([{ id: 6 }]);
     expect(await read()).toBe("");
@@ -1489,8 +1474,7 @@ describe("DispatchClient", () => {
         () => "",
         (error: Error) => error.message
       );
-    const request =
-      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered ";
+    const request = "GET http://dispatch.test/api/v2/issues/DSP-1 answered ";
     const gateway = ", which looks like a proxy or gateway page rather than Dispatch's own answer";
 
     const unauthorized = await refusal(client);
@@ -1573,7 +1557,7 @@ describe("DispatchClient", () => {
           headers: { "Content-Type": "text/html" },
         }),
         jsonResponse([]),
-        jsonResponse({ issues: [], total: 0, limit: 2, offset: 0 }),
+        new Response("<html>bad gateway</html>", { status: 200 }),
         jsonResponse({ code: "KEY_COMMITTED", error: "the write was made" }, 409),
         jsonResponse(
           {
@@ -1619,19 +1603,16 @@ describe("DispatchClient", () => {
     ];
 
     expect(requests.map((request) => request.url)).toEqual([
-      `${configured}/api/v1/issues/DSP-1?referenced_by_count=none`,
-      `${configured}/api/v1/issues?limit=2&offset=0`,
-      `${configured}/api/v1/issues`,
+      `${configured}/api/v2/issues/DSP-1`,
+      `${configured}/api/v2/issues?limit=2&offset=0`,
+      `${configured}/api/v2/issues?limit=200&offset=0`,
       `${configured}/api/v1/issues/DSP-1/messages`,
       `${configured}/api/v1/artifacts/a-1/versions/2/reviews`,
     ]);
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
     expect(messages[0]).toStartWith(`GET ${shown} answered 502 Bad Gateway with a body`);
     expect(messages[1]).toStartWith(`GET ${shown} asked for a page`);
-    expect(messages[2]).toBe(
-      `GET ${shown} asked for the unpaged listing and got a page, so ` +
-        "this Dispatch pages a request that carries no limit and no offset."
-    );
+    expect(messages[2]).toStartWith(`GET ${shown} answered 200 with a body that is not JSON`);
     expect(messages[3]).toStartWith(`POST ${shown} was made, but its answer was lost`);
     expect(messages[4]).toStartWith(
       `Dispatch at ${shown} answered no route for ` +
@@ -1680,7 +1661,7 @@ describe("DispatchClient", () => {
       );
 
       expect(message).toStartWith(
-        "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered 502 with "
+        "GET http://dispatch.test/api/v2/issues/DSP-1 answered 502 with "
       );
     }
   }, 5_000);
@@ -1792,7 +1773,7 @@ describe("DispatchClient", () => {
   test("classifies a server refusal by its code, falling back to its HTTP status when absent", async () => {
     const { fetchImpl } = fakeFetch([
       jsonResponse({ code: "ISSUE_CLOSED", error: "issue is closed" }, 409),
-      jsonResponse({ error: "no route for GET /api/v1/issues/DSP-1" }, 404),
+      jsonResponse({ error: "no route for GET /api/v2/issues/DSP-1" }, 404),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -1813,9 +1794,9 @@ describe("DispatchClient", () => {
 
   test("resolves an external issue reference once before native-key routes", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      jsonResponse({ key: "DSP-42" }),
+      jsonResponse(pageOf([{ key: "DSP-42" }])),
       jsonResponse({ key: "DSP-42", last_seq: 3 }),
-      jsonResponse([]),
+      jsonResponse(pageOf([])),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -1828,15 +1809,17 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/issues/resolve?ref=owner%2Frepo%2342",
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
-      "/api/v1/issues/DSP-42/events?after=0&limit=10",
+      "/api/v2/issues?ref=owner%2Frepo%2342",
+      "/api/v2/issues/DSP-42",
+      "/api/v2/issues/DSP-42/events?after=0&limit=10",
     ]);
   });
 
   test("read refuses a full page that does not move past its cursor only when it must read on", async () => {
     const page = (from: number, to: number) =>
-      jsonResponse(Array.from({ length: to - from + 1 }, (_, index) => ({ seq: from + index })));
+      jsonResponse(
+        pageOf(Array.from({ length: to - from + 1 }, (_, index) => ({ seq: from + index })))
+      );
     const stuck = fakeFetch([
       jsonResponse({ key: "DSP-1", last_seq: 450 }),
       page(1, 200),
@@ -1851,7 +1834,7 @@ describe("DispatchClient", () => {
       )
     ).rejects.toThrow();
     expect(stuck.requests.map((request) => new URL(request.url).search)).toEqual([
-      "?referenced_by_count=none",
+      "",
       "?after=0&limit=200",
       "?after=200&limit=200",
     ]);
@@ -1866,7 +1849,7 @@ describe("DispatchClient", () => {
       Array.from({ length: 10 }, (_, index) => index + 1)
     );
     expect(last.requests.map((request) => new URL(request.url).search)).toEqual([
-      "?referenced_by_count=none",
+      "",
       "?after=40&limit=10",
     ]);
   });
@@ -3022,13 +3005,16 @@ describe("DispatchClient waits out Retry-After", () => {
     [503, "REQUEST_TIMEOUT"],
   ] as const)("a GET answered %d %s gets its answer on the second send", async (status, code) => {
     const issue = { key: "DSP-1", title: "Issue" };
-    for (const read of [
-      (client: DispatchClient) => client.getIssue("DSP-1"),
-      async (client: DispatchClient) => {
-        const answer = await client.readRoute("/api/v1/issues/DSP-1");
-        return "payload" in answer ? answer.payload : answer;
-      },
-    ]) {
+    for (const [path, read] of [
+      ["/api/v2/issues/DSP-1", (client: DispatchClient) => client.getIssue("DSP-1")],
+      [
+        "/api/v1/issues/DSP-1",
+        async (client: DispatchClient) => {
+          const answer = await client.readRoute("/api/v1/issues/DSP-1");
+          return "payload" in answer ? answer.payload : answer;
+        },
+      ],
+    ] as const) {
       const { fetchImpl, requests } = fakeFetch([refusal(status, code, "2"), jsonResponse(issue)]);
       const { state, writeRetry } = fakeClock();
 
@@ -3037,8 +3023,8 @@ describe("DispatchClient waits out Retry-After", () => {
       expect(
         requests.map((request) => [request.init.method, new URL(request.url).pathname])
       ).toEqual([
-        ["GET", "/api/v1/issues/DSP-1"],
-        ["GET", "/api/v1/issues/DSP-1"],
+        ["GET", path],
+        ["GET", path],
       ]);
       expect(state.waits).toHaveLength(1);
       expect(state.waits[0]).toBeGreaterThanOrEqual(2_000);
@@ -3538,11 +3524,11 @@ describe("a broker token Dispatch says is not live", () => {
 
   test("a read is sent once more with a fresh token", async () => {
     const listed = [{ key: "DSP-1", title: "DSP-1", status: "todo" }];
-    const { fetchImpl, requests } = fakeFetch([notLive(), jsonResponse(listed)]);
+    const { fetchImpl, requests } = fakeFetch([notLive(), jsonResponse(pageOf(listed))]);
     const { credential, stales, told, answered } = brokered(["dead", "fresh"]);
     const client = new DispatchClient("http://dispatch.test", credential, fetchImpl);
 
-    expect(await client.listAllIssues({})).toEqual(listed as unknown as IssueSummary[]);
+    expect(await client.listAllIssues({})).toEqual(listed as unknown as IssueListItemV2[]);
     expect(stales).toEqual([undefined]);
     expect(told).toHaveLength(1);
     expect(told[0]).toBe(answered[0] as Readonly<Record<string, string>>);
@@ -3739,7 +3725,7 @@ describe("the User-Agent", () => {
     let posts = 0;
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ url: String(input), init: init ?? {} });
-      if (init?.method !== "POST") return jsonResponse([]);
+      if (init?.method !== "POST") return jsonResponse(pageOf([]));
       posts += 1;
       if (posts === 1) throw new TypeError("fetch failed");
       const answer = jsonResponse({ id: "message-1" }, 201);
@@ -3757,7 +3743,7 @@ describe("the User-Agent", () => {
     expect(
       requests.map((request) => [new URL(request.url).pathname, userAgentOf(request)])
     ).toEqual([
-      ["/api/v1/issues", "example-program/1.2.3"],
+      ["/api/v2/issues", "example-program/1.2.3"],
       ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
       ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
     ]);
@@ -3768,7 +3754,7 @@ describe("the User-Agent", () => {
 
   // If this test fails because it is brittle, delete it.
   test("a client made with no program named sends dispatch-client and envoy-client's version", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse([])]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(pageOf([]))]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),

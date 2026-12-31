@@ -2,6 +2,7 @@ import { appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import type { IssueReachV2, IssueReadV2 } from "@legion/contracts/dispatch-api-v2";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import { readPaths } from "./approval-paths";
@@ -270,6 +271,99 @@ function latestHandoffPage(
   return { status, contentType, body };
 }
 
+const ISSUE_READ = /^\/api\/v2\/issues(?:\/[^/]+(\/events)?)?$/;
+const ISSUE_LIST_KEYS_V1 = [
+  ["sort", "order"],
+  ["updated_from", "updated_since"],
+] as const;
+const ASKED_ISSUE_MEMBERS = [
+  "approval_gate",
+  "blocks",
+  "children",
+  "comment_count",
+  "conversation_nodes",
+  "design_gates",
+  "open_asks",
+  "plan_needs",
+  "progress",
+  "pull_request",
+  "referenced_by_count",
+] as const satisfies readonly (keyof IssueReadV2)[];
+const REACH_MEMBERS = [
+  "holder_state",
+  "last_seen",
+  "route_holder",
+  "route_status",
+  "route_status_reason",
+  "takeable_at",
+] as const satisfies readonly (keyof IssueReachV2)[];
+
+function capturedIssuePaths(asked: URL): readonly string[] {
+  const { pathname, search, searchParams } = asked;
+  const read = ISSUE_READ.exec(pathname);
+  if (read === null) return [];
+  const path = pathname.replace("/api/v2/", "/api/v1/");
+  if (read[1] !== undefined) return [`${path}${search}`];
+  if (pathname !== "/api/v2/issues") {
+    return [...searchParams.keys()].every((name) => name === "include") ? [path] : [];
+  }
+  if (searchParams.has("ref")) return [`${path}/resolve${search}`];
+  const listed = ISSUE_LIST_KEYS_V1.reduce(
+    (query, [name, before]) => query.replace(new RegExp(`(?<=[?&])${name}=`), `${before}=`),
+    search
+  );
+  const whole = ["limit", "offset"].reduce(
+    (route, name) => withoutQueryMember(route, name).route,
+    `${path}${listed}`
+  );
+  return [`${path}${listed}`, whole];
+}
+
+function issueReadV2(read: ServedRead, asked: URL): ServedRead {
+  if (read.uncaptured === true) return read;
+  const { searchParams } = asked;
+  const answer = parsedJson(Buffer.from(read.body).toString("utf8"));
+  if (searchParams.has("ref")) {
+    if (read.status === 404) return jsonPage([], searchParams);
+    return read.status === 200 ? jsonPage([answer], searchParams) : read;
+  }
+  if (read.status !== 200) return read;
+  if (Array.isArray(answer)) return jsonPage(answer, searchParams);
+  if (!isJson(answer))
+    throw new Error(`the captured read for GET ${asked.pathname} holds no issue`);
+  if (asked.pathname === "/api/v2/issues") {
+    const { issues, ...page } = answer;
+    return jsonRead({ items: issues, ...page });
+  }
+  const include = searchParams.getAll("include").flatMap((names) => names.split(","));
+  const members = Object.entries(answer);
+  const left = members.filter(
+    ([name]) =>
+      !REACH_MEMBERS.some((member) => member === name) &&
+      (include.includes(name) || !ASKED_ISSUE_MEMBERS.some((member) => member === name))
+  );
+  const reach = members.filter(([name]) => REACH_MEMBERS.some((member) => member === name));
+  return jsonRead({
+    ...Object.fromEntries(left),
+    ...(include.includes("reach") ? { reach: Object.fromEntries(reach) } : {}),
+  });
+}
+
+function recordedIssueRead(
+  replay: DispatchReplay,
+  captured: ReadonlyMap<string, CapturedRead>,
+  asked: URL,
+  now: bigint
+): MarkedRead | undefined {
+  for (const path of capturedIssuePaths(asked)) {
+    const written = servedByTheRun(replay, new URL(path, asked), now);
+    if (written !== undefined) return { ...issueReadV2(written, asked), marks: written.marks };
+    const read = captured.get(path);
+    if (read !== undefined && "body" in read) return issueReadV2(read, asked);
+  }
+  return undefined;
+}
+
 const REFERENCED_BY_COUNT = "referenced_by_count";
 
 function issueReadForm(
@@ -350,13 +444,12 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
           ? uncountedIssue(capturedRoute, body)
           : body;
       const asked = new URL(capturedRoute, request.url);
+      const now = atCut ? cut : cut + BigInt(Math.round((performance.now() - started) * 1e6));
       const served =
         atCut || asOf.values.length === 0
-          ? (servedByTheRun(
-              replay,
-              asked,
-              atCut ? cut : cut + BigInt(Math.round((performance.now() - started) * 1e6))
-            ) ?? capturedHandoffRead(byPath, asked))
+          ? (servedByTheRun(replay, asked, now) ??
+            capturedHandoffRead(byPath, asked) ??
+            recordedIssueRead(replay, byPath, asked, now))
           : undefined;
       if (served !== undefined) {
         if (served.uncaptured === true) {
@@ -377,7 +470,9 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       const answer = byPath.get(capturedRoute);
       if (!answer) {
         const { path = capturedRoute, latest = path } = capturedHandoffPaths(asked);
-        const withheld = replay.withheld.includes(path) || replay.withheld.includes(latest);
+        const withheld = [path, latest, ...capturedIssuePaths(asked)].some((route) =>
+          replay.withheld.includes(route)
+        );
         await recordRead(404, false, withheld ? { withheld } : {});
         return notCapturedAnswer("dispatch", "for this route");
       }

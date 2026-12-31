@@ -5,12 +5,11 @@ import type {
   Issue,
   IssueComponents,
   IssueComponentsInput,
-  IssueDetails,
   IssueRouteStatus,
-  IssueSummary,
   SearchResultKind,
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
   AnswerCut,
@@ -18,6 +17,7 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  type IssueWith,
 } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
@@ -96,7 +96,7 @@ function linksWithout<Link extends { readonly url: string }>(
   return remaining;
 }
 
-function issueRevisionFence(issueKey: string, before: IssueDetails): number {
+function issueRevisionFence(issueKey: string, before: IssueWith): number {
   if (Number.isSafeInteger(before.last_seq) && before.last_seq >= 1) return before.last_seq;
   throw new Error(
     `Dispatch read ${issueKey} without a valid last_seq. Nothing was sent. Upgrade the server or use ${fieldFlag("dispatch_issue_update", "expected_sequence")} from your own read.`
@@ -297,9 +297,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     : undefined;
   const removeExternalLink = optionalString(args, "remove_external_link");
   const options = issueStatusOptionsOf(args);
-  let before: IssueDetails;
+  let before: IssueWith<"children">;
   try {
-    before = await client.getIssue(issueKey);
+    before = await client.getIssue(issueKey, {}, ["children"]);
   } catch (error) {
     throw refusalWithCode(error);
   }
@@ -630,7 +630,7 @@ function listedMember<K extends string>(
   return { [name]: value ?? null } as Record<K, string | null>;
 }
 
-function issueListingRow(row: IssueSummary, atCut: boolean) {
+function issueListingRow(row: IssueListItemV2, atCut: boolean) {
   return {
     key: row.key,
     title: row.title,
@@ -651,7 +651,7 @@ function issueListingRow(row: IssueSummary, atCut: boolean) {
   };
 }
 
-function listingRouteText(row: IssueSummary): string {
+function listingRouteText(row: IssueListItemV2): string {
   const route = row.route ?? null;
   const status: string | null | undefined = row.route_status;
   if (route === null || status === "live" || status === null) return "";
@@ -662,7 +662,7 @@ function listingRouteText(row: IssueSummary): string {
 }
 
 function issueListingLine(
-  row: IssueSummary,
+  row: IssueListItemV2,
   agents: LiveAgents | undefined,
   namesProject: boolean
 ): string {
@@ -697,21 +697,21 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   const updatedSince = optionalString(args, "updated_since");
   const routeStatus = optionalString(args, "route_status") as IssueRouteStatus | undefined;
   const filters = {
-    ...(project === undefined ? { order: "rank" as const } : { project }),
+    ...(project === undefined ? { sort: "rank" as const } : { project }),
     ...(status === undefined ? {} : { status }),
     ...(parent === undefined ? {} : { parent }),
     ...(label === undefined ? {} : { label }),
     ...(priority === undefined ? {} : { priority }),
-    ...(updatedSince === undefined ? {} : { updated_since: updatedSince }),
+    ...(updatedSince === undefined ? {} : { updated_from: updatedSince }),
     ...(routeStatus === undefined ? {} : { route_status: routeStatus }),
   };
   const cut = new AnswerCut();
   const page =
     optionalBoolean(args, "all") === true
-      ? await client.listAllIssues(filters, cut).then((issues) => ({
-          issues,
-          total: issues.length,
-          limit: issues.length,
+      ? await client.listAllIssues(filters, cut).then((items) => ({
+          items,
+          total: items.length,
+          limit: items.length,
           offset: 0,
         }))
       : await client.listIssuePage(
@@ -723,7 +723,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
           cut
         );
   const { total, limit, offset } = page;
-  const issues = page.issues ?? [];
+  const issues = page.items ?? [];
   const atCut = cut.cut !== undefined;
   const listing = {
     issues: issues.map((row) => issueListingRow(row, atCut)),

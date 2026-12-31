@@ -70,14 +70,10 @@ import type {
   IssueCheckResults,
   IssueConstraints,
   IssueCoverage,
-  IssueDetails,
   IssuePriority,
   IssueProposed,
-  IssueRead,
   IssueReferencesAnswer,
   IssueRouteStatus,
-  IssueSummary,
-  IssueSummaryPage,
   ItemBlocks,
   LensFinding,
   LensFindingInput,
@@ -164,6 +160,9 @@ import {
 } from "@legion/contracts";
 import {
   type ArtifactV2,
+  type IssueListItemV2,
+  type IssueListPageV2,
+  type IssueReadV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -172,6 +171,8 @@ import {
   type NodeOperationsWritten,
   type PageOfArtifactV2,
   type PageOfHandoffV2,
+  type PageOfScopedEvent,
+  type paths,
   type StepTask,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
@@ -831,13 +832,14 @@ function statusChangeNoRouteRefusal(baseUrl: string, route: string): DispatchSer
 }
 
 export interface ListIssuesOptions {
-  readonly order?: "rank";
+  readonly sort?: "rank";
   readonly project?: string;
+  readonly ancestor?: string;
   readonly status?: string;
   readonly parent?: string;
   readonly label?: string;
   readonly priority?: readonly (IssuePriority | "none")[];
-  readonly updated_since?: string;
+  readonly updated_from?: string;
   readonly route_status?: IssueRouteStatus;
 }
 
@@ -859,8 +861,26 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
   readonly since?: number;
 };
 
-export interface IssueReadOptions {
+type IssueReadQuery = NonNullable<paths["/api/v2/issues/{key}"]["get"]["parameters"]["query"]>;
+
+export type IssueInclude = NonNullable<IssueReadQuery["include"]>[number];
+
+export type IssueWith<Included extends IssueInclude = never> = Omit<IssueReadV2, IssueInclude> &
+  Pick<IssueReadV2, Included>;
+
+export type IssueListOffsetPage = IssueListPageV2 & {
+  readonly total: number;
+  readonly offset: number;
+};
+
+export interface IssueReadOptions<Included extends IssueInclude = never> {
   readonly events?: number | "all" | undefined;
+  readonly include?: readonly Included[];
+}
+
+export interface IssueRead<Included extends IssueInclude = never> {
+  readonly issue: IssueWith<Included>;
+  readonly events: DispatchEvent[];
 }
 
 const ISSUE_EVENTS_PAGE_MAX = 200;
@@ -1362,15 +1382,13 @@ export async function tokenNotLive(response: Response): Promise<boolean> {
 function whyNotAPage(answer: unknown): string | undefined {
   let what: string;
   if (Array.isArray(answer)) {
-    what =
-      `a bare array of ${answer.length} entries, the unpaged listing, which means that Dispatch ` +
-      "is older than sjawhar/legion#1612 or that change has regressed";
+    what = `a bare array of ${answer.length} entries`;
   } else if (answer === null || typeof answer !== "object") {
     what = answer === null ? "null" : `a ${typeof answer}`;
   } else {
-    const fields = answer as Partial<Record<keyof IssueSummaryPage, unknown>>;
+    const fields = answer as Partial<Record<keyof IssueListPageV2, unknown>>;
     const lacking = [
-      ...(Array.isArray(fields.issues) ? [] : ["an issues array"]),
+      ...(Array.isArray(fields.items) ? [] : ["an items array"]),
       ...(["total", "limit", "offset"] as const)
         .filter((name) => typeof fields[name] !== "number")
         .map((name) => `a numeric ${name}`),
@@ -1382,15 +1400,6 @@ function whyNotAPage(answer: unknown): string | undefined {
     `${what}. Retrying will not help: the same request gets the same answer until that ` +
     "Dispatch is upgraded or fixed."
   );
-}
-
-function whyNotAnArray(answer: unknown): string {
-  if (answer === null) return "null";
-  if (typeof answer !== "object") return `a ${typeof answer}`;
-  if ("issues" in answer && Array.isArray(answer.issues)) {
-    return "a page, so this Dispatch pages a request that carries no limit and no offset";
-  }
-  return "an object that is not the listing";
 }
 
 const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispatch's own answer";
@@ -1707,33 +1716,29 @@ export class DispatchClient {
     options: ListIssuesOptions,
     page: IssuePageRequest,
     read: AsOfRead = {}
-  ): Promise<IssueSummaryPage> {
-    const path = ["api", "v1", "issues"];
+  ): Promise<IssueListOffsetPage> {
+    const path = ["api", "v2", "issues"];
     const query = { ...options, limit: page.limit, offset: page.offset };
     const answer: unknown = await this.#read(path, query, read);
     const refusal = whyNotAPage(answer);
-    if (refusal === undefined) return answer as IssueSummaryPage;
+    if (refusal === undefined) return answer as IssueListOffsetPage;
     const url = requestForText(
       this.#baseUrl,
       this.#url(path, query, read.asOf),
       DISPATCH_URL_SETTING
     );
     throw new Error(
-      `GET ${url} asked for a page ({issues, total, limit, offset}) and got ${refusal}`
+      `GET ${url} asked for a page ({items, total, limit, offset}) and got ${refusal}`
     );
   }
 
-  async listAllIssues(options: ListIssuesOptions, read: AsOfRead = {}): Promise<IssueSummary[]> {
-    const path = ["api", "v1", "issues"];
-    const query = { ...options };
-    const answer: unknown = await this.#read(path, query, read);
-    if (Array.isArray(answer)) return answer as IssueSummary[];
-    const url = requestForText(
-      this.#baseUrl,
-      this.#url(path, query, read.asOf),
-      DISPATCH_URL_SETTING
+  async listAllIssues(options: ListIssuesOptions, read: AsOfRead = {}): Promise<IssueListItemV2[]> {
+    return this.#everyRow<IssueListItemV2>(
+      ["api", "v2", "issues"],
+      ({ key }) => key,
+      options,
+      read
     );
-    throw new Error(`GET ${url} asked for the unpaged listing and got ${whyNotAnArray(answer)}.`);
   }
 
   async listIssueArtifacts(
@@ -1929,10 +1934,14 @@ export class DispatchClient {
     return this.#json("deliveryRank", ["api", "v1", "projects", project, "delivery-rank"], input);
   }
 
-  async getIssue(issue: string, read: AsOfRead = {}): Promise<IssueDetails> {
+  async getIssue<Included extends IssueInclude = never>(
+    issue: string,
+    read: AsOfRead = {},
+    include: readonly Included[] = []
+  ): Promise<IssueWith<Included>> {
     return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read)],
-      { referenced_by_count: "none" },
+      ["api", "v2", "issues", await this.#resolveIssue(issue, read)],
+      { include },
       read
     );
   }
@@ -2003,20 +2012,21 @@ export class DispatchClient {
     limit = ISSUE_EVENTS_PAGE_MAX,
     read: AsOfRead = {}
   ): Promise<DispatchEvent[]> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "events"],
+    const page: PageOfScopedEvent = await this.#read(
+      ["api", "v2", "issues", await this.#resolveIssue(issue, read), "events"],
       { after, limit },
       read
     );
+    return (page.items ?? []) as DispatchEvent[];
   }
 
-  async read(
+  async read<Included extends IssueInclude = never>(
     issueReference: string,
-    options: IssueReadOptions = {},
+    options: IssueReadOptions<Included> = {},
     read: AsOfRead = {}
-  ): Promise<IssueRead> {
+  ): Promise<IssueRead<Included>> {
     const issueKey = await this.#resolveIssue(issueReference, read);
-    const issue = await this.getIssue(issueKey, read);
+    const issue = await this.getIssue(issueKey, read, options.include);
     const requested = options.events;
     const count =
       requested === undefined
@@ -2034,7 +2044,7 @@ export class DispatchClient {
       if (page.length < limit || last === undefined || events.length >= count) break;
       if (last.seq <= after) {
         throw new Error(
-          `GET /api/v1/issues/${issueKey}/events?after=${after} answered no event after seq ${after}`
+          `GET /api/v2/issues/${issueKey}/events?after=${after} answered no event after seq ${after}`
         );
       }
       after = last.seq;
@@ -3546,9 +3556,10 @@ export class DispatchClient {
   async #everyRow<T>(
     path: readonly string[],
     keyOf: (row: T) => string,
-    query: Readonly<Record<string, string>> = {}
+    query: object = {},
+    read: AsOfRead = {}
   ): Promise<T[]> {
-    return everyRow(path, keyOf, ({ offset }) => this.#listPage<T>(path, query, offset));
+    return everyRow(path, keyOf, ({ offset }) => this.#listPage<T>(path, query, offset, read));
   }
 
   async #everySubscriber(path: readonly string[]): Promise<Subscriber[]> {
@@ -3571,8 +3582,8 @@ export class DispatchClient {
     throw listMoved(path);
   }
 
-  #listPage<T>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
-    return this.#json<ListPage<T>>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
+  #listPage<T>(path: readonly string[], query: object, offset: number, read: AsOfRead = {}) {
+    return this.#read<ListPage<T>>(path, { ...query, limit: LIST_PAGE, offset }, read);
   }
 
   async specCheckResults(
@@ -3605,11 +3616,7 @@ export class DispatchClient {
     const key = `${read.asOf ?? ""}\n${issueReference}`;
     let resolved = this.#resolvedIssues.get(key);
     if (!resolved) {
-      resolved = this.#read<{ key: string }>(
-        ["api", "v1", "issues", "resolve"],
-        { ref: issueReference },
-        read
-      ).then((resolution) => resolution.key);
+      resolved = this.#issueLinkedTo(issueReference, read);
       this.#resolvedIssues.set(key, resolved);
     }
     try {
@@ -3619,6 +3626,31 @@ export class DispatchClient {
       throw error;
     }
   }
+
+  async #issueLinkedTo(reference: string, read: AsOfRead): Promise<string> {
+    const page: IssueListPageV2 = await this.#read(
+      ["api", "v2", "issues"],
+      { ref: reference },
+      { asOf: read.asOf, answeredAt: (cut) => read.answeredAt?.(cut) }
+    );
+    const [key, ...others] = (page.items ?? []).map((issue) => issue.key).sort();
+    if (key === undefined) {
+      throw new DispatchServiceError(
+        "ISSUE_NOT_FOUND",
+        404,
+        `no Dispatch issue is linked to ${reference}`
+      );
+    }
+    if (others.length > 0) {
+      throw new DispatchServiceError(
+        "AMBIGUOUS_ISSUE_REF",
+        400,
+        `external issue reference "${reference}" is linked to multiple Dispatch issues: ${[key, ...others].join(", ")}`
+      );
+    }
+    return key;
+  }
+
   async #json<T>(
     request: JsonRequest,
     path: readonly string[],

@@ -11,6 +11,7 @@ import {
   fakeDispatchFetch,
   startFakeDispatch,
 } from "../../test/fake-dispatch";
+import { pageOf } from "../../test/issue-answers";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -980,8 +981,8 @@ describe("dispatch steps", () => {
     };
     const dispatch = fakeDispatchFetch({
       handler: (call) =>
-        call.url.pathname === "/api/v1/issues/resolve"
-          ? Response.json({ key: "LEG-1" })
+        call.url.pathname === "/api/v2/issues"
+          ? Response.json(pageOf([{ key: "LEG-1" }]))
           : stepTasksOf(answer)(call),
     });
 
@@ -1160,13 +1161,11 @@ describe("dispatch steps on the command line", () => {
     const read = await runUnknown(["read", "--issue", "LEG-999"]);
 
     expect(steps.reads).toEqual(["/api/v2/issues/LEG-999/step-tasks"]);
-    expect(read.reads).toContain("/api/v1/issues/LEG-999");
+    expect(read.reads).toContain("/api/v2/issues/LEG-999");
     expect(read.code).toBe(1);
-    expect(read.stdout).toContain("NOT_FOUND: not found");
+    expect(read.stdout).toContain("ISSUE_NOT_FOUND: no issue LEG-999");
     expect(steps.code).toBe(1);
-    expect(steps.stdout).toBe(
-      read.stdout.replace("NOT_FOUND: not found", "ISSUE_NOT_FOUND: no issue LEG-999")
-    );
+    expect(steps.stdout).toBe(read.stdout);
     expect(steps.stdout).not.toContain("steps in");
   });
 });

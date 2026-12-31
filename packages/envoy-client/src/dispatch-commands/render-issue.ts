@@ -10,7 +10,6 @@ import type {
   IssueClaim,
   IssueComponents,
   IssueCoverage,
-  IssueDetails,
   IssueProgress,
   IssueReferencesAnswer,
   IssueRouteStatus,
@@ -26,9 +25,10 @@ import {
   issueReferenceSections,
   POINTER_KINDS,
 } from "@legion/contracts";
+import type { IssueReachV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
-import type { DispatchClient } from "../dispatch-http";
+import type { DispatchClient, IssueWith } from "../dispatch-http";
 import { humanEditHead } from "../human-edit";
 import { nodeChangeHead } from "../node-change";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
@@ -167,7 +167,11 @@ export function holdsSession(claim: IssueClaim | null | undefined): boolean {
 }
 
 export type RoutedIssue = Pick<Issue, "route"> &
-  Partial<Pick<IssueDetails, "route_status" | "route_holder" | "route_status_reason">>;
+  Partial<Pick<IssueReachV2, "route_status" | "route_holder" | "route_status_reason">>;
+
+export function routeOf({ route, reach }: IssueWith<"reach">): RoutedIssue {
+  return { route, ...reach };
+}
 
 function isRouteStatus(value: string): value is IssueRouteStatus {
   return ISSUE_ROUTE_STATUSES.some((status) => status === value);
@@ -400,7 +404,7 @@ function referenceSections(
 }
 
 export function issueSummary(
-  issue: IssueDetails,
+  issue: IssueWith<"open_asks" | "progress" | "reach">,
   events: readonly DispatchEvent[],
   references: IssueReferencesRead,
   pictures: readonly string[],
@@ -431,12 +435,12 @@ export function issueSummary(
     `Link: ${linkFor(`/issues/${encodeURIComponent(issue.key)}`, linkBase)}`,
     `Status: ${issue.status}`,
     `Assignee: ${issue.assignee ?? "unassigned"}`,
-    `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue, asOf })}`,
+    `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue.reach ?? {}, asOf })}`,
     ...(priority === undefined ? [] : [`Priority: ${priority}`]),
     `Labels: ${labels.length === 0 ? "none" : labels.join(", ")}`,
     componentsLine(issue.components, asOf),
     advancesLine(issue),
-    `Route: ${routeText(issue, { titles: agents?.titles, asOf })}`,
+    `Route: ${routeText(routeOf(issue), { titles: agents?.titles, asOf })}`,
     repositoryLine(issue),
     dueDateLine(issue),
     `Progress: ${progressText(issue.progress, ", ") || "none"}`,
@@ -468,7 +472,7 @@ export function issueSummary(
   ].join("\n");
 }
 
-export function logSummary(issue: IssueDetails, events: readonly DispatchEvent[]): string {
+export function logSummary(issue: IssueWith, events: readonly DispatchEvent[]): string {
   return [
     `Key: ${issue.key}`,
     "Events:",
@@ -595,7 +599,7 @@ function eventLine(event: DispatchEvent): string {
   return `- #${event.seq} ${event.type}${ref === undefined ? "" : ` ${ref}`}${under === undefined ? "" : ` under ${under}`} · ${eventActorText(event.actor)} · ${event.created_at}${head === undefined || head === "" ? "" : ` · ${head}`}`;
 }
 
-export function childrenSummary(issue: IssueDetails): string {
+export function childrenSummary(issue: IssueWith<"children">): string {
   return [
     `Key: ${issue.key}`,
     "Children:",

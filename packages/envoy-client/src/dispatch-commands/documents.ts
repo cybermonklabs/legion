@@ -343,7 +343,10 @@ export async function docReadCommand(
   }
   let artifact = resolved.artifact;
   const kind: Artifact["kind"] | undefined = artifact.kind;
-  if (artifact.versions === undefined && kind === "doc" && version !== undefined) {
+  if (
+    artifact.versions === undefined &&
+    (kind === undefined || (kind === "doc" && version !== undefined))
+  ) {
     artifact = await client.getArtifact(artifact.id, cut);
   }
   const versions = artifact.versions ?? [];

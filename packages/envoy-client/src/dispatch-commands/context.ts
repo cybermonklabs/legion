@@ -4,7 +4,6 @@ import type {
   CreateArtifactInput,
   IssueComponentsInput,
   IssueComponentsMode,
-  IssueDetails,
   IssuePriority,
   Sleep,
   WhoamiResponse,
@@ -20,6 +19,7 @@ import {
   type DispatchRunWait,
   type DispatchWriteRetry,
   type DocumentArtifact,
+  type IssueWith,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
 import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
@@ -101,7 +101,7 @@ export type DryRunVerdict =
 
 export interface ResolvedArtifact {
   readonly owner: Owner;
-  readonly issue?: IssueDetails;
+  readonly issue?: IssueWith<"open_asks">;
   readonly artifact: DocumentArtifact;
   readonly retired?: true;
 }

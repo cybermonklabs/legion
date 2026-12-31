@@ -54,6 +54,36 @@ export function issueBody(key = ISSUE) {
   };
 }
 
+export function issueReadBody(key = ISSUE, include: readonly string[] = []) {
+  const {
+    route_status,
+    route_holder,
+    progress,
+    open_asks,
+    children,
+    referenced_by_count: _count,
+    ...issue
+  } = issueBody(key);
+  return {
+    ...issue,
+    ...(include.includes("progress") ? { progress } : {}),
+    ...(include.includes("open_asks") ? { open_asks } : {}),
+    ...(include.includes("children") ? { children } : {}),
+    ...(include.includes("reach")
+      ? {
+          reach: {
+            route_status,
+            route_holder,
+            route_status_reason: null,
+            holder_state: null,
+            last_seen: null,
+            takeable_at: null,
+          },
+        }
+      : {}),
+  };
+}
+
 export function needsChangeBody(
   key: string,
   sent: { readonly needs_add?: readonly string[]; readonly needs_remove?: readonly string[] }

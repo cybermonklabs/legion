@@ -145,7 +145,7 @@ async function documentByWholeId(
 async function issueDocumentToRead(
   client: DispatchClient,
   issueKey: string,
-  listed: readonly Artifact[],
+  listed: readonly DocumentArtifact[],
   reference: string,
   canonical: boolean,
   read: AsOfRead
@@ -292,7 +292,7 @@ export async function resolveArtifact(
       listedDocument(artifact);
     return resolvedDocument(owner, found);
   }
-  const issue = await client.getIssue(owner.issue, read);
+  const issue = await client.getIssue(owner.issue, read, ["open_asks"]);
   const issueArtifacts = issue.artifacts ?? [];
   if (artifactReference === undefined || artifactReference === "spec") {
     const artifact = issueArtifacts.find(

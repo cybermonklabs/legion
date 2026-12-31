@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import type { SpecFormFinding, SpecFormRead, SpecFormTerm } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
@@ -256,11 +257,14 @@ const server = Bun.serve({
       const text = await request.text();
       const body: unknown = text === "" ? undefined : JSON.parse(text);
       requests.push({ method: request.method, path: pathname, search, body });
-      if (pathname === "/api/v1/issues" && request.method === "GET") {
+      if (pathname === "/api/v2/issues" && request.method === "GET") {
         const parent = url.searchParams.get("parent");
-        return Response.json(ISSUES.filter((issue) => issue.parent === parent).map(summaryBody));
+        const rows = ISSUES.filter((issue) => issue.parent === parent).map(summaryBody);
+        return Response.json(pageOf(rows, url.searchParams));
       }
-      const issue = /^\/api\/v1\/issues\/([^/]+)(\/artifacts)?$/.exec(pathname);
+      const issue =
+        /^\/api\/v2\/issues\/([^/]+)$/.exec(pathname) ??
+        /^\/api\/v1\/issues\/([^/]+)(\/artifacts)$/.exec(pathname);
       if (issue !== null && request.method === "GET") {
         const held = ISSUES.find((candidate) => candidate.key === issue[1]);
         if (issue[2] !== undefined) {
@@ -269,7 +273,7 @@ const server = Bun.serve({
           );
         }
         if (held === undefined) {
-          return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
+          return Response.json({ code: "ISSUE_NOT_FOUND", error: "not found" }, { status: 404 });
         }
         return Response.json(issueBody(held));
       }
@@ -629,7 +633,7 @@ describe("dispatch spec-form", () => {
   // If this test fails because it is brittle, delete it.
   test("an issue that does not exist is refused as dispatch read refuses it, and no document is read", async () => {
     const read = await run(["read", "--issue", "ACME-999"]);
-    expect(read).toEqual({ code: 1, stdout: "NOT_FOUND: not found\n", stderr: "" });
+    expect(read).toEqual({ code: 1, stdout: "ISSUE_NOT_FOUND: not found\n", stderr: "" });
 
     for (const argv of [
       ["spec-form", "--issue", "ACME-999"],
@@ -853,7 +857,7 @@ describe("dispatch spec-form --terms", () => {
   // If this test fails because it is brittle, delete it.
   test("an issue that does not exist is refused as dispatch read refuses it, and no list is read", async () => {
     const read = await run(["read", "--issue", "ACME-999"]);
-    expect(read).toEqual({ code: 1, stdout: "NOT_FOUND: not found\n", stderr: "" });
+    expect(read).toEqual({ code: 1, stdout: "ISSUE_NOT_FOUND: not found\n", stderr: "" });
 
     for (const argv of [
       ["spec-form", "--issue", "ACME-999", "--terms"],

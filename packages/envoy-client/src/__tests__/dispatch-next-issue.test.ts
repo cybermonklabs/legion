@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { IDEMPOTENCY_KEY_HEADER, type IssueSummary, type OpenAsk } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_HEADER, type OpenAsk } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
@@ -9,8 +9,9 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { dispatchEntry } from "../../test/dispatch-entry";
+import { pageOf } from "../../test/issue-answers";
 import { routeAnswer } from "../../test/route-answers";
-import { AT, issueBody, UUID } from "./dispatch-command-surface-responses";
+import { AT, issueBody, issueReadBody, UUID } from "./dispatch-command-surface-responses";
 
 const bun = hostTool("bun") ?? "bun";
 const ENTRY = dispatchEntry();
@@ -31,14 +32,14 @@ interface RecordedRequest {
 let home: string;
 let server: Bun.Server<undefined>;
 let requests: RecordedRequest[];
-let issues: IssueSummary[];
+let issues: ReturnType<typeof summary>[];
 let asks: OpenAsk[];
 let blockers: Map<string, string>;
 let failures: Map<string, { status: number; body: unknown }>;
 let answer: unknown;
 let status: number;
 
-function summary(key: string, priority = 1, rank = "a", blockedBy: string[] = []): IssueSummary {
+function summary(key: string, priority = 1, rank = "a", blockedBy: string[] = []) {
   return {
     ...issueBody(key),
     priority,
@@ -113,17 +114,17 @@ beforeEach(() => {
       });
       const failure = failures.get(target.pathname);
       if (failure !== undefined) return Response.json(failure.body, { status: failure.status });
-      if (request.method === "GET" && target.pathname === "/api/v1/issues") {
-        return Response.json(issues);
+      if (request.method === "GET" && target.pathname === "/api/v2/issues") {
+        return Response.json(pageOf(issues, target.searchParams));
       }
       if (request.method === "GET" && target.pathname === "/api/v1/asks/open") {
         return Response.json(routeAnswer("GET /api/v1/asks/open", { asks, count: asks.length }));
       }
-      if (request.method === "GET" && target.pathname.startsWith("/api/v1/issues/")) {
-        const key = target.pathname.slice("/api/v1/issues/".length);
+      if (request.method === "GET" && target.pathname.startsWith("/api/v2/issues/")) {
+        const key = target.pathname.slice("/api/v2/issues/".length);
         const blockerStatus = blockers.get(key);
         if (blockerStatus !== undefined) {
-          return Response.json({ ...issueBody(key), status: blockerStatus });
+          return Response.json({ ...issueReadBody(key), status: blockerStatus });
         }
       }
       if (request.method === "POST" && target.pathname === ROUTE) {
@@ -227,11 +228,14 @@ describe("dispatch next-issue through the real CLI", () => {
         .filter((request) => request.method === "GET")
         .map(({ path, query }) => ({ path, query }))
     ).toEqual([
-      { path: "/api/v1/issues", query: { project: "CORE", status: "todo" } },
+      {
+        path: "/api/v2/issues",
+        query: { project: "CORE", status: "todo", limit: "200", offset: "0" },
+      },
       { path: "/api/v1/asks/open", query: { project: "CORE" } },
-      { path: "/api/v1/issues/OTHER-1", query: { referenced_by_count: "none" } },
-      { path: "/api/v1/issues/OTHER-2", query: { referenced_by_count: "none" } },
-      { path: "/api/v1/issues/CORE-9", query: { referenced_by_count: "none" } },
+      { path: "/api/v2/issues/OTHER-1", query: {} },
+      { path: "/api/v2/issues/OTHER-2", query: {} },
+      { path: "/api/v2/issues/CORE-9", query: {} },
     ]);
   });
 
@@ -268,7 +272,7 @@ describe("dispatch next-issue through the real CLI", () => {
     if (json) expect(JSON.parse(result.stdout)).toEqual({ order: [] });
     expect(rankRequests()).toEqual([]);
     expect(requests.map((request) => request.path)).toEqual([
-      "/api/v1/issues",
+      "/api/v2/issues",
       "/api/v1/asks/open",
     ]);
   });
@@ -279,7 +283,7 @@ describe("dispatch next-issue through the real CLI", () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("No todo issue in CORE");
     expect(requests.map((request) => request.path)).toEqual([
-      "/api/v1/issues",
+      "/api/v2/issues",
       "/api/v1/asks/open",
     ]);
   });
@@ -298,21 +302,21 @@ describe("dispatch next-issue through the real CLI", () => {
     expectRankRequest(issues.map((issue) => issue.key));
   });
 
-  test.each(["/api/v1/asks/open", "/api/v1/issues/OTHER-1"])(
-    "a refusal from %s stops the read",
-    async (path) => {
-      issues = [summary("CORE-1", 1, "a", ["OTHER-1"])];
-      failures.set(path, {
-        status: 404,
-        body: { code: "NOT_FOUND", error: "The issue is not readable." },
-      });
-      const result = await run(["--project", "CORE"]);
-      expect(result.code).toBe(1);
-      expect(result.stdout).toContain("NOT_FOUND");
-      expect(result.stdout).toContain("The issue is not readable.");
-      expect(rankRequests()).toEqual([]);
-    }
-  );
+  test.each([
+    ["/api/v1/asks/open", "NOT_FOUND"],
+    ["/api/v2/issues/OTHER-1", "ISSUE_NOT_FOUND"],
+  ])("a refusal from %s stops the read", async (path, code) => {
+    issues = [summary("CORE-1", 1, "a", ["OTHER-1"])];
+    failures.set(path, {
+      status: 404,
+      body: { code, error: "The issue is not readable." },
+    });
+    const result = await run(["--project", "CORE"]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toStartWith(code);
+    expect(result.stdout).toContain("The issue is not readable.");
+    expect(rankRequests()).toEqual([]);
+  });
 
   test("a rank 503 stays a read refusal with no write advice or extra POST", async () => {
     status = 503;

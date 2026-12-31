@@ -342,6 +342,13 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   });
   const answers: [string, number, unknown][] = [];
   try {
+    const written = await fetch(new URL("/api/v2/issues/DEMO-30?include=open_asks", server.url));
+    expect(await written.json()).toMatchObject({
+      key: "DEMO-30",
+      open_asks: [{ kind: "approval", state: "open" }],
+    });
+    const none = await fetch(new URL("/api/v2/issues/DEMO-30/events?after=0&limit=10", server.url));
+    expect(await none.json()).toEqual({ items: [], total: 0, limit: 10, offset: 0 });
     for (const path of [
       `${version}?blocks=true`,
       `${version}?download=true`,
@@ -465,6 +472,97 @@ test.each([
       { path: expect.stringContaining("/api/v2/issues/DEMO-21/handoffs?phase=plan") },
       { path: expect.stringContaining("/api/v2/issues/DEMO-26/handoffs"), withheld: true },
     ]);
+  }
+);
+
+test.each([
+  ["whose writes are answered", true],
+  ["whose writes are not answered", false],
+])(
+  "a case %s answers a recorded read of issues at the address dispatch asks",
+  async (_, answered) => {
+    const issue = {
+      ...capturedIssue(),
+      route: "role:owner",
+      route_status: "live",
+      route_holder: "ses-owner",
+      open_asks: [{ id: "ask-1", question: "Which way?" }],
+      children: [],
+    };
+    const events = [{ id: "event-1", seq: 1 }];
+    const rows = [{ key: "DEMO-21" }, { key: "DEMO-22" }];
+    const refusal = { error: "no such issue", code: "NOT_FOUND" };
+    const linked = (number: number) => `ref=${encodeURIComponent(`acme/widgets#${number}`)}`;
+    const reads = [
+      capturedAnswer("/api/v1/issues/DEMO-21", issue),
+      { ...capturedAnswer("/api/v1/issues/DEMO-23", refusal), status: 404 },
+      capturedAnswer("/api/v1/issues/DEMO-21/events?after=0&limit=10", events),
+      capturedAnswer("/api/v1/issues?order=rank&limit=50&offset=0", {
+        issues: rows,
+        total: 2,
+        limit: 50,
+        offset: 0,
+      }),
+      capturedAnswer("/api/v1/issues?project=DEMO", rows),
+      capturedAnswer(`/api/v1/issues/resolve?${linked(7)}`, { key: "DEMO-21" }),
+      { ...capturedAnswer(`/api/v1/issues/resolve?${linked(8)}`, refusal), status: 404 },
+      embeddedSchema,
+    ];
+    const directory = fresh();
+    const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
+      reads,
+      withheld: ["/api/v1/issues/DEMO-24"],
+      at,
+      session: "ses-owner",
+      ...(answered ? { writes: replay(reads, { at }) } : {}),
+      onFault: unexpectedFault,
+    });
+    const read = async (path: string) => {
+      const answer = await fetch(new URL(path, server.url));
+      return [answer.status, await answer.json()];
+    };
+    const page = (items: readonly unknown[], limit: number) => [
+      200,
+      { items, total: items.length, limit, offset: 0 },
+    ];
+    const uncaptured = [
+      "/api/v2/issues/DEMO-24?include=open_asks",
+      "/api/v2/issues/DEMO-21?trees=true",
+      "/api/v2/issues?project=OTHER&limit=200&offset=0",
+    ];
+    try {
+      const [status, plain] = await read("/api/v2/issues/DEMO-21");
+      expect([status, plain]).toMatchObject([
+        200,
+        { key: "DEMO-21", artifacts: [{ id: "art-21" }] },
+      ]);
+      for (const member of ["open_asks", "children", "progress", "route_status", "reach"])
+        expect(plain).not.toHaveProperty(member);
+      expect(await read("/api/v2/issues/DEMO-21?include=open_asks&include=reach")).toMatchObject([
+        200,
+        {
+          open_asks: issue.open_asks,
+          reach: { route_status: "live", route_holder: "ses-owner" },
+        },
+      ]);
+      expect(await read("/api/v2/issues/DEMO-23")).toEqual([404, refusal]);
+      expect(await read("/api/v2/issues/DEMO-21/events?after=0&limit=10")).toEqual(
+        page(events, 10)
+      );
+      expect(await read("/api/v2/issues?sort=rank&limit=50&offset=0")).toEqual(page(rows, 50));
+      expect(await read("/api/v2/issues?project=DEMO&limit=200&offset=0")).toEqual(page(rows, 200));
+      expect(await read(`/api/v2/issues?${linked(7)}`)).toEqual(page([{ key: "DEMO-21" }], 50));
+      expect(await read(`/api/v2/issues?${linked(8)}`)).toEqual(page([], 50));
+      for (const path of uncaptured)
+        expect(await read(path)).toMatchObject([404, { code: "REBUILD_NOT_CAPTURED" }]);
+    } finally {
+      await server.stop(true);
+    }
+    const lines = readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8").trim().split("\n");
+    expect(lines.map((line) => JSON.parse(line)).filter((line) => !line.captured)).toMatchObject(
+      uncaptured.map((path, index) => ({ path, ...(index === 0 ? { withheld: true } : {}) }))
+    );
   }
 );
 

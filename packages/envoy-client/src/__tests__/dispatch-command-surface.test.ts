@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
+import { includedIn, pageOf } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -25,6 +26,7 @@ import {
   handoffBody,
   ISSUE,
   issueBody,
+  issueReadBody,
   issueResultsBody,
   LENS,
   lensBody,
@@ -115,14 +117,13 @@ function answerFor(
       const sent = typeof body === "string" ? (JSON.parse(body) as { markdown?: unknown }) : {};
       return response({ markdown: typeof sent.markdown === "string" ? sent.markdown : "" });
     }
-    case "GET /api/v1/issues/resolve":
-      return response({ key: ISSUE });
     case "POST /api/v1/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
-    case "GET /api/v1/issues":
-      return query.has("limit")
-        ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
-        : response([{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
+    case "GET /api/v2/issues": {
+      if (query.has("ref")) return response(pageOf([{ key: ISSUE }]));
+      const row = { ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 };
+      return response({ ...pageOf([row], query), items: [row] });
+    }
     case "POST /api/v1/delivery-rank":
       return response({
         order: [
@@ -259,8 +260,9 @@ function answerFor(
         return response(needsChangeBody(segments[3] ?? ISSUE, sent));
       }
     }
-    if (rest === "" && (method === "GET" || method === "PATCH")) {
-      return response(issueBody(segments[3]));
+    if (rest === "" && method === "PATCH") return response(issueBody(segments[3]));
+    if (segments[1] === "v2" && rest === "" && method === "GET") {
+      return response(issueReadBody(segments[3], includedIn(query)));
     }
     if (rest === "status-change" && method === "POST") {
       const sent = JSON.parse(String(body)) as { status: string };
@@ -276,7 +278,7 @@ function answerFor(
         legion_managed_status: false,
       });
     }
-    if (rest === "events") return response([]);
+    if (segments[1] === "v2" && rest === "events") return response(pageOf([]));
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
     if (rest === "comments" && method === "POST") return response(commentBody(), 201);

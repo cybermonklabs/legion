@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ADDED, captured, withAddedApproval } from "../../test/approval-readers";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
+import { pageOf } from "../../test/issue-answers";
 import { answerErrors } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { DispatchClient } from "../dispatch-http";
@@ -42,9 +43,9 @@ describe("the client's reads of approval answers", () => {
       payload: { ...(event.payload as Json), ...ADDED },
     }));
     for (const answer of [events, withProvenance]) {
-      const { client, requests } = answering(answer);
+      const { client, requests } = answering(pageOf(answer));
       expect<unknown>(await client.getIssueEvents("READER-1", 0, 50)).toEqual(answer);
-      expect(requests()).toEqual(["GET /api/v1/issues/READER-1/events?after=0&limit=50"]);
+      expect(requests()).toEqual(["GET /api/v2/issues/READER-1/events?after=0&limit=50"]);
     }
   });
 });
