@@ -1361,7 +1361,9 @@ func TestAStatementOverKeysFirstInAPgxBatchNeverSentDidNotRun(t *testing.T) {
 // without a callback, and a wait behind it: in pgx's default mode the callback's failure on the
 // client stops the reading before the probe, while Postgres ran the whole pgx batch, and the wait
 // answers ErrNotRead; in QueryExecModeExec pgx reads on, and the wait is granted its key and answers
-// no error. No wait answers ErrNotRun while its transaction holds its key.
+// no error. No wait answers ErrNotRun while its transaction holds its key. In both modes the try,
+// the first statement of a pgx batch that pgx sent, whose read failed on the client after its
+// result arrived, observes its one wait.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument), which every registry take of the test binary reaches.
 func TestAStatementOverKeysCountsATakesCallbackOfItsPgxBatch(t *testing.T) {
@@ -1384,6 +1386,9 @@ func TestAStatementOverKeysCountsATakesCallbackOfItsPgxBatch(t *testing.T) {
 			sender := cutSender{q: tx, cut: func(queued []*pgx.QueuedQuery) int { return slices.Index(queued, q) }}
 			if err := locks.Send(r.ctx, sender, batch).Close(); err == nil {
 				t.Error("the batch answered no error, want the callback's failure to scan a boolean into a time")
+			}
+			if count, _ := r.samples(&ProjectCopies, waitMetric); count != 1 {
+				t.Errorf("%s{lock=%q}: %d samples; want the try's one wait", waitMetric, ProjectCopies.Name, count)
 			}
 			held := r.held(tx)
 			if errors.Is(answer.Err(), ErrNotRun) && len(held) != 0 {

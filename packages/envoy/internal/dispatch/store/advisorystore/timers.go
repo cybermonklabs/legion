@@ -589,13 +589,19 @@ func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 	return ctx
 }
 
+// TraceBatchQuery times and records each take of a part that Batch.Send sent as pgx reads it
+// (attempt.finish). A take that is the first statement of its pgx batch, which pgx answers no
+// complete result but a failure that is not the server's, holds nothing: pgx did not send that pgx
+// batch, or the connection broke or the part's context ended before the take answered. It observes
+// no wait and starts no hold, and counts as cancelled where the part's context ended
+// (attempt.cancel), as a statement over keys first in its pgx batch does (Batch.QueueKeys).
 func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	s := tracked(conn)
 	if s.batch != nil && s.batchIndex < s.batch.Len() {
-		q := s.batch.QueuedQueries[s.batchIndex]
+		q, first := s.batch.QueuedQueries[s.batchIndex], s.batchIndex == 0
 		s.batchIndex++
 		if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
-			if a := p.takes[q]; a != nil {
+			if a := p.takes[q]; a != nil && !(first && data.CommandTag.String() == "" && p.unsent(a, s, data.Err)) {
 				a.finish(ctx, conn, s, time.Now(), data.Err, true)
 			}
 		}
