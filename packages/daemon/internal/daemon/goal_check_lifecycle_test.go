@@ -973,6 +973,7 @@ type goalTimerPublisher struct {
 	mu      sync.Mutex
 	waiting bool
 	sent    []goalTimerPublication
+	stalls  []goalTimerPublication
 }
 
 func (p *goalTimerPublisher) Publish(_ context.Context, topic, _ string, payload any, _ string) (notify.Published, error) {
@@ -988,6 +989,11 @@ func (p *goalTimerPublisher) Publish(_ context.Context, topic, _ string, payload
 		}
 		p.sent = append(p.sent, goalTimerPublication{topic: topic, at: p.now(), notice: notice})
 	}
+	if ok && notice.Kind == record.TreeStalledNotice {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.stalls = append(p.stalls, goalTimerPublication{topic: topic, at: p.now(), notice: notice})
+	}
 	return notify.Published{Holder: "ses-goal-architect"}, nil
 }
 
@@ -995,6 +1001,13 @@ func (p *goalTimerPublisher) publications() []goalTimerPublication {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.sent)
+}
+
+// stalled lists the quiet-tree notices published, in order.
+func (p *goalTimerPublisher) stalled() []goalTimerPublication {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.stalls)
 }
 
 type goalTimerSelectors struct {
