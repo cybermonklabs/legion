@@ -152,8 +152,7 @@ export function returnFromPlaceOf(opener: HTMLElement): (within?: Element | null
     const place = places.find(
       ({ region }) => present(region) && (within === null || within.contains(region))
     );
-    if (place !== undefined) walkBackInRegion(opener, place);
-    return place !== undefined;
+    return place !== undefined && walkBackInRegion(opener, place) !== null;
   };
 }
 

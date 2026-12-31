@@ -334,6 +334,8 @@ export function useDialog<T extends HTMLElement>({
   onCloseRef.current = onClose;
   const restoreFocusToRef = useRef(restoreFocusTo);
   restoreFocusToRef.current = restoreFocusTo;
+  const namedFieldRef = useRef(initialFocusRef);
+  namedFieldRef.current = initialFocusRef;
   const openerRef = useOpener(open);
   useKeymapScope(open ? DIALOG_SCOPE : null);
   useKeymap(DIALOG_SCOPE, open ? [closeKey(containerRef, onCloseRef)] : []);
@@ -345,7 +347,7 @@ export function useDialog<T extends HTMLElement>({
       return;
     }
     const container = containerRef.current;
-    const record = recordOpening(container, openerRef.current, initialFocusRef);
+    const record = recordOpening(container, openerRef.current, namedFieldRef.current);
     focusRecord.current = record;
     if (container === null) {
       return;
@@ -353,7 +355,7 @@ export function useDialog<T extends HTMLElement>({
     return () => {
       focusRecords.delete(container);
     };
-  }, [open, initialFocusRef, openerRef]);
+  }, [open, openerRef]);
 
   useEffect(() => {
     if (!open) {
@@ -434,6 +436,8 @@ export function usePackageDialog({
   onCloseRef.current = onClose;
   const awayRef = useRef(away);
   awayRef.current = away;
+  const namedFieldRef = useRef(initialFocusRef);
+  namedFieldRef.current = initialFocusRef;
   const openerRef = useOpener(true);
   useKeymap(DIALOG_SCOPE, [closeKey(containerRef, onCloseRef)]);
 
@@ -444,13 +448,13 @@ export function usePackageDialog({
       return;
     }
     const before = focusRecord.current;
-    const record = recordOpening(container, openerRef.current, initialFocusRef);
+    const record = recordOpening(container, openerRef.current, namedFieldRef.current);
     if (before !== null) record.giveBackTo = before.giveBackTo;
     focusRecord.current = record;
     return () => {
       focusRecords.delete(container);
     };
-  }, [container, initialFocusRef, openerRef]);
+  }, [container, openerRef]);
 
   useEffect(() => {
     if (container === null) {
@@ -461,6 +465,7 @@ export function usePackageDialog({
     return () => {
       dropFrame?.();
       if (!awayRef.current) giveFocusBack(container, record, undefined);
+      else if (openDialog() !== null) focusReturnTarget(record?.giveBackTo ?? null);
     };
   }, [container]);
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
@@ -63,7 +63,7 @@ function Rename({ label, onClose }: { label: string; onClose: () => void }) {
   );
 }
 
-function OtherDialog({ onClose }: { onClose: () => void }) {
+function OtherDialog({ children, onClose }: { children?: ReactNode; onClose: () => void }) {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
     <div aria-label="Other" aria-modal="true" ref={dialog.containerRef} role="dialog">
@@ -71,6 +71,7 @@ function OtherDialog({ onClose }: { onClose: () => void }) {
         Other action
       </button>
       <button type="button">Other choice</button>
+      {children}
     </div>
   );
 }
@@ -611,4 +612,58 @@ test("Escape after Forward, with a dialog opened meanwhile, ends the wait and le
   expect(dialog()).toBeNull();
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog", { name: "Other" })).toBeNull();
+});
+
+test("Back takes Rename away over Other, which is still open, and gives the focus into Other each time", async () => {
+  const user = userEvent.setup();
+  render(<RenameInAPanel />);
+  await user.click(screen.getByRole("button", { name: "Rename…" }));
+  await arrives();
+  moveInHistory();
+  await waitFor(() => expect(dialog()).toBeNull());
+  await user.click(screen.getByRole("button", { name: "Open the other" }));
+  const action = screen.getByRole("button", { name: "Other action" });
+  await waitFor(() => expect(action).toHaveFocus());
+  for (const _ of ["first", "second"]) {
+    moveInHistory();
+    const field = await screen.findByRole("textbox", { name: "Name" });
+    await waitFor(() => expect(field).toHaveFocus());
+    moveInHistory();
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(action).toHaveFocus();
+  }
+});
+
+function RenameFromOther() {
+  const [asked, setAsked] = useState(false);
+  const [open, setOpen] = useState(false);
+  return (
+    <KeymapProvider>
+      <OtherDialog onClose={() => undefined}>
+        {asked ? null : (
+          <button
+            onClick={() => {
+              setAsked(true);
+              setOpen(true);
+            }}
+            type="button"
+          >
+            Rename once
+          </button>
+        )}
+      </OtherDialog>
+      {open ? <Rename label="Rename" onClose={() => setOpen(false)} /> : null}
+    </KeymapProvider>
+  );
+}
+
+test("a dialog opened from a control of a dialog that has gone gives the focus to the control beside its place there", async () => {
+  const user = userEvent.setup();
+  render(<RenameFromOther />);
+  await user.click(screen.getByRole("button", { name: "Rename once" }));
+  await arrives();
+  expect(screen.queryByRole("button", { name: "Rename once" })).toBeNull();
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus());
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByRole("button", { name: "Other choice" })).toHaveFocus();
 });
