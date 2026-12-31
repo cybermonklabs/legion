@@ -249,6 +249,12 @@ func buildReplicas(kind string, files replicaFiles, migrations []string, out str
 			return err
 		}
 	}
+	if kind == replicasState {
+		// plant settings-constraint: the state alone, not the live digest, runs this statement.
+		if err := telemetry.NewClient(servers[0].URL, telemetrytest.Admin).Exec(ctx, `ALTER ROLE legion_dispatch_reader ON CLUSTER events MODIFY SETTINGS max_threads = 2 MAX 3`); err != nil {
+			return fmt.Errorf("plant settings-constraint: %w", err)
+		}
+	}
 	keep, err := quiesceReplicas(ctx, servers)
 	if err != nil {
 		return err
