@@ -36,14 +36,18 @@ func (r *runner) shows(id, conversation string, sent []string) (shown Shown, the
 }
 
 // partOf gives the blocks of its row that a message is. It counts them from the end, because a text for the model
-// can stand before the message. The journal knows the size of each message but the end of a job that went into a
-// turn: blocks are those of such a one. Without the size of a message nobody can tell, and the answer names none.
+// can stand before the message, and also before a later one in the row (Journal.Noted). The journal knows the size of
+// each message but the end of a job that went into a turn: blocks are those of such a one. Without the size of a
+// message nobody can tell, and the answer names none.
 func (r *runner) partOf(shown Shown, blocks []acp.ContentBlock) written {
 	size, end := cmp.Or(r.journal.Blocks(shown.ID), r.program.Size(blocks)), shown.Blocks
 	for _, after := range shown.After {
 		next := r.journal.Blocks(after)
 		if next == 0 {
 			return written{}
+		}
+		if r.journal.Noted(after) {
+			next++
 		}
 		end -= next
 	}

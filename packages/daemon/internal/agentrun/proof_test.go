@@ -940,36 +940,45 @@ func TestAMessageAfterAReportGetsOneTurnWhenItsTurnEndsBadly(t *testing.T) {
 
 func TestASavedMessageThatNobodyReadWaitsForTheNextTry(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		r.agent.Steering, r.agent.Unshown = true, true
-		r.wrap = func(program agentrun.Program) agentrun.Program {
-			return meddles{program, func() {}, func() {}, func(ending *journal.Ending) {
-				if ending.Reason == launcherwire.EndReasonFailed {
-					ending.Error.RetryAt = time.Now().Add(time.Hour)
+	for name, dies := range map[string]bool{"the launcher lives": false, "the launcher dies while the next try is due": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Steering, r.agent.Unshown = true, true
+				r.wrap = func(program agentrun.Program) agentrun.Program {
+					return meddles{program, func() {}, func() {}, func(ending *journal.Ending) {
+						if ending.Reason == launcherwire.EndReasonFailed {
+							ending.Error.RetryAt = time.Now().Add(time.Hour)
+						}
+					}}
 				}
-			}}
-		}
-		r.launch()
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if turn.Text() != "Do it." {
-				return turn.Reply("Done.")
-			}
-			turn.Show()
-			turn.ShowSteered(<-turn.Steers())
-			time.Sleep(time.Second)
-			return agentruntest.Overloaded()
-		}
-		v := r.viewAs(ana, "write")
-		r.turn("m-1", "Do it.").next()
-		pass(time.Second)
-		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-		pass(59 * time.Minute)
-		v.wantStates("m-81", "saved")
-		wantPrompts(t, r, "Do it.")
-		pass(time.Hour)
-		wantPrompts(t, r, "Do it.", "This is a new try.")
-	})
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do it." {
+						return turn.Reply("Done.")
+					}
+					turn.Show()
+					turn.ShowSteered(<-turn.Steers())
+					time.Sleep(time.Second)
+					return agentruntest.Overloaded()
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(5 * time.Minute)
+				v.wantStates("m-81", "saved")
+				if dies {
+					r.dies()
+				}
+				pass(54 * time.Minute)
+				wantPrompts(t, r, "Do it.")
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "This is a new try.")
+			})
+		})
+	}
 }
 
 func TestOnlyAnUnreadMessageGetsATurnAfterARestart(t *testing.T) {

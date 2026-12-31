@@ -546,6 +546,15 @@ func (t *Turn) ShowSteered(text string, more ...string) {
 	})
 }
 
+// ShowAfter writes the prompt into the conversation in one row after a message that came with _session/steering into
+// an earlier turn, as Claude Code does when that turn did not read it.
+func (t *Turn) ShowAfter(text string) {
+	t.live.store.write(map[string]any{
+		"type": "user", "uuid": t.id, "mergedSendUuids": []string{t.live.named(text)}, "origin": map[string]any{"kind": "human"},
+		"message": map[string]any{"role": "user", "content": written(append([]acp.ContentBlock{acp.TextBlock(text + "\n")}, t.Prompt...))},
+	})
+}
+
 // Forget drops the oldest message with this text that came with _session/steering, so the agent never writes it.
 func (t *Turn) Forget(text string) { t.live.named(text) }
 

@@ -310,6 +310,42 @@ func TestAQuietJobIsForgottenWhenNoPersonStoppedTheTurn(t *testing.T) {
 	})
 }
 
+// The note goes out in the prompt of a later message, and the model reads both with a message that waited.
+func TestANoteAfterAMessageInOneRowIsNotOfItsWriter(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const one = "The stop ended your background subagent One" + stopped
+		r := withJobs(t)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() != "Do it." {
+				turn.ShowAfter("Yes.")
+				turn.Say("Done.")
+				return agentruntest.Outcome{}
+			}
+			turn.Show()
+			outcome := turn.Hold()
+			r.stopEnds("One")
+			return outcome
+		}
+		a := r.viewAs(ana, "write")
+		began := time.Now().UnixMilli()
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		steered := time.Now().UnixMilli()
+		a.steer("m-2", "Yes.", legionacp.OutcomeInjected)
+		wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+		pass(100 * time.Millisecond)
+		went := time.Now().UnixMilli()
+		r.turn("m-3", "Go on.").next()
+		pass(time.Minute)
+		r.dies()
+		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began), message("m-2", "Yes.\n", ana, steered),
+			message("job:One", one, legionacp.ActorLegion, went), message("m-3", "Go on.", "", went))
+	})
+}
+
 func TestAQuietJobOutlastsTheLauncher(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

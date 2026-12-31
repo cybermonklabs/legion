@@ -71,7 +71,11 @@ func (r *runner) prompt(t *turn) {
 	session := r.session
 	var note []acp.ContentBlock
 	if t.sent {
-		note = r.before(t)
+		if note = r.before(t); note != nil {
+			if err := r.failure(r.journal.Note()); err != nil {
+				r.log.Error("the journal does not say that a note goes before a message", "turn", t.id, "error", err)
+			}
+		}
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
 	} else {
