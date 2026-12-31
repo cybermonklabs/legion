@@ -38,6 +38,8 @@ import (
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+var checkResultRequest = regexp.MustCompile(`^(step|delivery)/[A-Za-z0-9._:-]{1,128}$`)
+
 var switchedRunBranchPrefix = regexp.MustCompile(`^git[ \t]+switch[ \t]+([[:alnum:]][[:alnum:]_./-]*)[ \t]*(?:&&|$)`)
 
 const (
@@ -62,6 +64,8 @@ type CheckResultInput struct {
 	Skipped         int          `json:"skipped"`
 	Excluded        int          `json:"excluded"`
 	Screenshots     []string     `json:"screenshots"`
+	RequestID       string       `json:"request_id"`
+	Ran             *bool        `json:"ran"`
 }
 
 type ResultWrite struct {
@@ -340,6 +344,14 @@ func (input CheckResultInput) Refusal() error {
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return InputErrorf("verdict", apicode.ResultInput, "verdict is pass or fail")
+	}
+	if input.RequestID != "" && !checkResultRequest.MatchString(input.RequestID) {
+		return InputErrorf("request_id", apicode.ResultInput,
+			"request_id is optional, and names the request the attempt answered: step/<Legion step record id> or delivery/<delivery id>, the id 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and -")
+	}
+	if input.Ran != nil && !*input.Ran && input.Verdict != "fail" {
+		return Errorf(apicode.ResultContradicts,
+			"a check that did not run (ran false) proves nothing, so its verdict is fail; this one is %s", input.Verdict)
 	}
 	if !commitid.Valid(input.Commit) {
 		return InputErrorf("commit", apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)

@@ -3425,6 +3425,52 @@ test("a document the editor is refused admission to leaves the column on the car
   }
 });
 
+test("a question whose document Dispatch is too busy to open says so in its card, and Retry, the next question or the question's move to another document opens the document", async () => {
+  const user = userEvent.setup();
+  const { opened, rerender, runtime, view } = renderPane({
+    ask: decisionAsk({ id: "ask-1" }),
+    seed: (client) => {
+      seedDocument(client, document());
+      seedDocument(client, document({ id: "artifact-2", name: "notes.md", slug: "notes" }));
+    },
+  });
+
+  try {
+    await waitFor(() => expect(runtime.callbacks).toHaveLength(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => runtime.callbacks[0]?.onBusy(true));
+    const failure = screen.getByRole("alert");
+    expect(screen.getByTestId("ask-ask-1")).toContainElement(failure);
+    expect(failure).toHaveTextContent("Could not open spec.md.");
+    expect(runtime.connections[0]?.destroyed).toBe(true);
+
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(opened).toEqual(["artifact-1", "artifact-1"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    act(() => runtime.callbacks[1]?.onBusy(true));
+    expect(screen.getByRole("alert")).toBeDefined();
+    rerender(decisionAsk({ id: "ask-2" }));
+    await waitFor(() => expect(opened).toEqual(["artifact-1", "artifact-1", "artifact-1"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    act(() => runtime.callbacks[2]?.onBusy(true));
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not open spec.md.");
+    rerender(
+      decisionAsk({
+        block_artifact: { id: "artifact-2", primary: false, slug: "notes" },
+        id: "ask-2",
+      })
+    );
+    await waitFor(() =>
+      expect(opened).toEqual(["artifact-1", "artifact-1", "artifact-1", "artifact-2"])
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a selection changed twice inside the settle opens the second document alone", async () => {
   jest.useFakeTimers();
   const { opened, rerender, runtime, view } = renderPane({
@@ -3829,6 +3875,31 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     expect(runtime.connections).toHaveLength(0);
   } finally {
     realClock();
+    view.unmount();
+    getComment.mockRestore();
+  }
+});
+
+test("a comment thread whose document Dispatch is too busy to open shows the thread alone, with its quote", async () => {
+  const getComment = mockCommentThreadReads([]);
+  const thread = threadRow({
+    anchor: anchor(),
+    document: { name: "spec.md", project: "CORE", slug: "spec" },
+    ref: "/projects/CORE/documents/spec?comment=comment-1",
+  });
+  const { runtime, view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  });
+  try {
+    await waitFor(() => expect(runtime.callbacks).toHaveLength(1));
+    expect((await paneBody()).hasAttribute("data-inbox-pane-fallback")).toBe(false);
+
+    act(() => runtime.callbacks[0]?.onBusy(true));
+    const body = await paneBody();
+    expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
+    expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
+    expect(runtime.connections[0]?.destroyed).toBe(true);
+  } finally {
     view.unmount();
     getComment.mockRestore();
   }
