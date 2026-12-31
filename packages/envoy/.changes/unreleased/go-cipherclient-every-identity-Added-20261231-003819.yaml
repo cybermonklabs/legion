@@ -6,7 +6,9 @@ body: |-
   same lock as the TypeScript client, and stops with a final error when the broker ends the login
   or another login replaces it in the file. It also reads the `dispatch` command's token files
   (`DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`) and keeps each session's
-  credential only under `$XDG_RUNTIME_DIR/legion/tokens`. `agent-secrets`, `agent-secrets-helper`
+  credential only under `$XDG_RUNTIME_DIR/legion/tokens`, keyed by the identity it proves: a
+  Compute Engine machine reads its default service account before it reuses a credential, so a
+  changed account trades again. `agent-secrets`, `agent-secrets-helper`
   and `envoy-probe` refuse `AGENT_SECRETS_MACHINE_IDENTITY=pane` or `device-login` at start and
   say why, since they prove each trade with a key of their own.
 time: 2026-12-31T00:38:19Z
