@@ -725,6 +725,386 @@ bun_test(
     ],
 )
 
+bun_test(
+    name = "bun_test_alone_again_1",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_2",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_3",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_4",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_5",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_6",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_7",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_8",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_9",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_10",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_11",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_12",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_13",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_14",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_15",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_16",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_17",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_18",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_19",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_alone_again_20",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
 bun_script_test(
     name = "pack",
     before = _BUILT,
