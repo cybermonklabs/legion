@@ -200,8 +200,7 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant) (goingplan.Undo, error) {
 	out := goingplan.Undo{Run: id, Lines: []goingplan.UndoLine{}}
 	pool := s.Deps.Store.Pool
-	login := model.CanonicalLogin(person.ID)
-	run, err := goingrun.Read(ctx, pool, id, login)
+	run, err := goingrun.Read(ctx, pool, id, person)
 	if err != nil {
 		return out, err
 	}
@@ -290,7 +289,6 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		return nil
 	}
-	login := model.CanonicalLogin(person.ID)
 	for range 2 {
 		line.Fields = line.Fields[:0]
 		reader, err := s.GoingPlanReader(ctx, pool, person)
@@ -314,7 +312,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		mutation.BeforeIssue = prepare
 		mutation.Keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
-			state, _, err := goingrun.LockOwned(ctx, tx, id, login)
+			state, _, err := goingrun.LockOwned(ctx, tx, id, person)
 			if err != nil {
 				return err
 			}
@@ -367,6 +365,8 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return line, false, err
 			}
 			switch {
+			case code == apicode.DocServiceUnavailable:
+				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", core.GoingAnswerMessage(answer))
 			case code == apicode.WriteConflict:
 				refused = core.WriteConflictRefusal()
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
@@ -470,8 +470,14 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *core.PlanBackend,
 				return goingplan.Call{}, nil, core.ErrGoingMutation
 			}
 			m.Reject = effect
-			m.KeptRejection = func() { line.Fields = []goingplan.UndoField{keptGoingField("suggestion", nil)} }
-			line.Fields = append(line.Fields, undoneGoingField("suggestion"))
+			m.MarkRejection = func(kept bool) {
+				field := undoneGoingField("suggestion")
+				if kept {
+					field = keptGoingField("suggestion", nil)
+				}
+				line.Fields = []goingplan.UndoField{field}
+			}
+			m.MarkRejection(false)
 			return goingplan.Call{Method: method, Path: strings.ReplaceAll(path, "{id}", url.PathEscape(effect.Comment)),
 				Body: json.RawMessage(`{"state":"rejected"}`)}, m, nil
 		}
