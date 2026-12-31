@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -38,7 +39,7 @@ func TestABM25RepackWarningSurvivesFailedFirstTryCleanup(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	built, err := database.buildSearchIndexes(ctx, []SearchIndex{index})
-	if !ReadSQLState(err).Is("42501") || !slices.Equal(built, []SearchIndexBuildResult{{Name: index.Name, Outcome: SearchIndexBuilt}}) {
+	if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) || !slices.Equal(built, []SearchIndexBuildResult{{Name: index.Name, Outcome: SearchIndexBuilt}}) {
 		t.Fatalf("build = %v (%v), want the completed index and cleanup refusal", built, err)
 	}
 	if _, valid, found := indexValidity(t, database, index.Name); !found || !valid {

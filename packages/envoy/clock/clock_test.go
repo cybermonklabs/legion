@@ -3,7 +3,9 @@ package clock_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -51,5 +53,43 @@ func TestOutlastGoesOnForTheBoundAndEndsWithItsParentsCause(t *testing.T) {
 	testwait.Receive(t, "the longer context to end at its bound", longer.Done())
 	if cause := context.Cause(longer); cause != why {
 		t.Fatalf("the longer context ended with the cause %v, want its parent's: %v", cause, why)
+	}
+}
+
+func TestOutlastBeginsItsBoundOnceAndNeverAfterItsRelease(t *testing.T) {
+	t.Parallel()
+	const bound = time.Minute
+	began := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
+	once := []time.Time{began.Add(bound)}
+	for _, row := range []struct {
+		name  string
+		steps func(start, end, release func())
+		armed []time.Time
+		ended bool
+	}{
+		{"start, then the parent's end", func(start, end, _ func()) { start(); end() }, once, false},
+		{"the parent's end, then start", func(start, end, _ func()) { end(); start() }, once, false},
+		{"start, then release", func(start, _, release func()) { start(); release() }, once, true},
+		{"release alone", func(_, _, release func()) { release() }, nil, true},
+		{"release, then the parent's end", func(_, end, release func()) { release(); end() }, nil, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				fake := clocktest.New(began)
+				parent, end := context.WithCancel(t.Context())
+				defer end()
+				longer, start, release := clock.Outlast(fake, parent, bound)
+				defer release()
+				row.steps(start, end, release)
+				synctest.Wait()
+				if armed := fake.Armed(); !slices.EqualFunc(armed, row.armed, time.Time.Equal) {
+					t.Errorf("the clock holds the deadlines %v, want %v", armed, row.armed)
+				}
+				if err := longer.Err(); row.ended != (err != nil) {
+					t.Errorf("the longer context reads %v, want it ended: %t", err, row.ended)
+				}
+			})
+		})
 	}
 }

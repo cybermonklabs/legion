@@ -704,13 +704,15 @@ func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
 	jittered := false
 	for range 2 {
 		var logged logtest.Buffer
+		held := clocktest.Held()
 		ctx, stop := context.WithCancel(t.Context())
 		ended := make(chan error, 1)
 		go func() {
-			_, err := openMergeBotWriter(ctx, clocktest.Held(), boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
+			_, err := openMergeBotWriter(ctx, held, boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
 			ended <- err
 		}()
 		awaitBrokerWait(t, &logged, ended)
+		held.AwaitArmed(t, "the start to wait for the broker", 1)
 		stop()
 		if err := testwait.Receive(t, "the stopped start to end its wait, which no clock ends", ended); !errors.Is(err, context.Canceled) {
 			t.Fatalf("the stopped start = %v; want context.Canceled", err)

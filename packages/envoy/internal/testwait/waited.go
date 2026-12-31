@@ -6,7 +6,8 @@ import (
 )
 
 // WaitedOn is ctx with reached run once, at the first read of its Done: a select reads Done as it
-// begins, so reached tells that the code under test has come to its wait.
+// begins, so reached tells that the code under test has come to its wait. Code that first derives a
+// context from ctx, as with context.WithCancel or context.WithTimeout, reads Done there, before it waits.
 func WaitedOn(ctx context.Context, reached func()) context.Context {
 	return waitedOn{Context: ctx, reached: sync.OnceFunc(reached)}
 }
