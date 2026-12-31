@@ -529,9 +529,9 @@ More than 1,024 waiting messages fill that window and hold all later mail until 
 Whether a list, a send or a role check shows a session goes by the projects that session's token named, refused ones included, and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
 An unbound caller cannot refresh a hidden role claimant; a successful claim's answer omits private topics the caller cannot name and topics it cannot judge.
 Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
-While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`; other registrations keep the store warning.
+While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`, and so is one of a caller that the session's own entry does not name; other registrations keep the store warning.
 That refusal writes nothing to the session's entry, so it ends when the store opens or, where the store never does, two hours after the entry's `updated_at`, which a repair of the session's consumer does not move either; the session is then admitted with the warning, as a new one is.
-A registration with a broker token that is refused for a topic is answered 403 there too, and changes nothing.
+A registration with a broker token that is refused for a topic is answered 403 there too, and changes nothing; where the session's entry does not name its caller, the answer is that 503, whatever the topic.
 Unsubscribe and session or interest deletion treat a hidden session as unknown and leave it unchanged.
 A broker caller's own-session mutations require registration continuity; the shared bearer keeps administration of visible sessions.
 An unavailable optional known-session bucket permits own-session claims, unsubscribe and deletion as registration does, with the existing warning and no handover.
@@ -595,7 +595,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `registration_repair_failed` | 503 | A registration could not hold the session's stored interests to the private rule |
 | `consumer_error`, `no_grant`, `consumer_limit` | 503 | The registration's session consumer could not be made, as the registration refusal of that name says |
 | `registration_lock_held` | 503 | Another registration of the same session held the listener's lock on it until this request's wait ended; the bus was not asked |
-| `known_record_unreadable` | 503 | The session's known-session record could not be read or cleared before the registration |
+| `known_record_unreadable` | 503 | The session's known-session record could not be read or cleared before the registration, or no such record names the session's key and the session's entry does not name the caller |
 | `answer_unrecorded` | 503 | The registration's known-session record was not written, because a record was written since its admission or the store refused the write, so the record may name another principal |
 | `edge_release_failed` | 503 | The bus answered the release of a refused role's claim with a failure |
 | `legion_registry_unavailable` | 503 | The listener holds no usable open handle on the `legion_agents` bucket: it has not opened it, or it opened it and then could not move it to a new NATS connection; for the Legion routes and for a send whose target's Legion entry the private rule needs |
@@ -2044,7 +2044,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 - `port` (`subscribeHandler`): a `port` above 0, answered 400.
 
 - `topic_not_in_project` (`edgeTopicHold.refusal`): an edge listener gets a topic of no project the token lists, answered 403; so does any caller except Dispatch on a listener that is not an edge for an explicit topic of a private project its own broker token does not name (`privateHold.refusedTopics`).
-  Registration continuity is checked before `dropRefusedStored` holds the session's stored interests and role claims to that rule; where the listener found a newer registration, or has no known-session store open, a registration with a broker token is refused without that; with no store open, one without a broker token is answered `known_record_unreadable`.
+  Registration continuity is checked before `dropRefusedStored` holds the session's stored interests and role claims to that rule; where the listener found a newer registration, or has no known-session store open, a registration with a broker token is refused without that; with no store open, one without a broker token is answered `known_record_unreadable`, or 403 where the session's entry names a key.
   Wildcard interests stay accepted and their messages are judged at delivery.
 
 - `repository_not_in_project` (`edgeTopicHold.refusal`): an edge listener gets a GitHub topic of a repository of no project the token lists, answered 403.
@@ -2056,7 +2056,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
   Where that check cannot be read either, the session's own broker token still has the session's entry and roles renewed, and any other caller whose request needs the list changes nothing (`subscribeHandler`).
   The listener holds no list only while no read of `envoy_private_projects` has answered since its start, while for longer than 30 s neither a full read has succeeded nor the stream's leader has said that nothing was written since the last one, while its NATS grant refuses those reads (a grant from an auth service older than `natsgrant.PrivateProjectsRead`), once the bucket or its completion marker went missing after a synced listing (with `ENVOY_STREAMS_OPERATOR_MADE=1`, while either is missing at any read), while that marker is one that Dispatch did not write (`bus.PrivateProjectsMarker`), or once a read failed after a reading that found the bucket missing or unsynced before the first synced listing, a reading no failed read keeps (`privateProjects.failed`).
 
-- `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), not read before a registration that is refused for a topic changes the session (`JudgeRegistration`), or not read before a registration that would remove stored private scope, answered 503 with `Retry-After: 1`.
+- `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), not read before a registration that is refused for a topic changes the session (`JudgeRegistration`), or not read before a registration that would remove stored private scope, or else no such record names the session's key and the session's entry does not name the caller (`entryRule`), answered 503 with `Retry-After: 1`.
 
 - `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): the bus did not answer an edge listener's release of the session's claim of another project's role, or, on a listener that is not an edge, the release of a claim of a role of a private project the caller's own broker token does not name (`edgeTopicHold.releaseRefusedRoles`, `dropRefusedStored`), answered 503; fault-only
 
@@ -3948,9 +3948,9 @@ session whose registration is refused after its admission. Three registrations w
 admission, and none of them changes the recorded principal. One answered `503` before its
 admission, because the list of private projects or, at an edge listener, the repositories of its
 projects could not be read, renews what the row of `/v1/interests/unsubscribe` says of that outage
-(`renewThroughOutage`, `cmd/listener/project_scope.go`). At an edge listener that renewal judges no
-principal; any other listener first checks from the same record whether the caller may register the
-session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`). The other two are first judged as the admission would judge them, by a read of the record that writes
+(`renewThroughOutage`, `cmd/listener/project_scope.go`). The listener first checks from the same
+record, and from the session's entry where the record names no key, whether the caller may register
+the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`). The other two are first judged as the admission would judge them, by a read of the record that writes
 nothing (`session.KnownSessions.JudgeRegistration`), and change nothing of the session where that
 judgement refuses them or the read fails. One with a broker token that leaves out a project that
 the session's entry or an edge listener's own admission names narrows both to the projects the

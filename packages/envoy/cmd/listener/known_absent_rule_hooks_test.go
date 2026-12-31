@@ -191,6 +191,49 @@ func removesNothingUnread(t *testing.T, listener storelessListener, own bool) {
 	}
 }
 
+// TestAStrangerNarrowsNoEdgesMemoryWhileTheSessionsEntryCannotBeRead: the store is open and has lost
+// the session's record, and the session's entry cannot be read either, so nothing says whose the
+// session is. A stranger registers it with a token that leaves out one of its projects, for that
+// token's topics alone and for a topic of another project too. An edge listener's memory of the
+// session's projects stays as it was, since it would give the session's frames back while the two
+// differ.
+func TestAStrangerNarrowsNoEdgesMemoryWhileTheSessionsEntryCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, read := range []struct {
+		name string
+		at   func(context.Context, int) error
+	}{
+		{"does not answer", func(context.Context, int) error { return errors.New("the leader of the sessions does not answer") }},
+		{"refuses the read", refusedRead},
+	} {
+		for _, asked := range [][]string{{"PRIV"}, {"OSS", "PRIV"}} {
+			t.Run(fmt.Sprintf("the leader %s/topics of %v", read.name, asked), func(t *testing.T) {
+				t.Parallel()
+				c := storelessListener{edge: true}.start(t)
+				reads := &knownLeaderReads{}
+				reads.openBucket(t, c.rig.url, bus.SessionBucket)
+				c.reopenSessions(t, reads.wrap)
+				owner, stranger := ownerOf(c), strangerTo(t)
+				s := storelessSession{"ses_unread_entry", []string{"OSS", "PRIV"}}
+				s.startWith(t, c, owner.token(c, s.id, s.projects...))
+				if err := c.knownRecords(t).Delete(s.id); err != nil {
+					t.Fatalf("delete the session's known-session record: %v", err)
+				}
+				before := s.state(t, c)
+				if !slices.Equal(before.Admitted, s.projects) {
+					t.Fatalf("UNKNOWN: the edge listener's memory names %v before the stranger's registration, want %v", before.Admitted, s.projects)
+				}
+				token := stranger.token(c, s.id, "PRIV")
+				reads.arm(s.id, read.at, nil)
+				answer := stranger.call(t, c, token, http.MethodPost, subscribeRoute, consumerRegistration(s.id, "epoch-1", c.topics(asked...)...))
+				reads.disarm()
+				requireStoreMissing(t, answer, "the stranger's registration")
+				requireSameState(t, s.state(t, c), before)
+			})
+		}
+	}
+}
+
 // TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead: neither the list that a
 // registration needs nor the session's known-session record can be read. The session's own
 // registration renews its entry, and a stranger's does not.

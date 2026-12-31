@@ -97,13 +97,17 @@ func (rule *entryRule) checkRegistered(ctx context.Context, sessions *session.Se
 		}
 	}
 	entry, _, err := sessions.ReadEntry(ctx, sessionID)
+	return entry, rule.checkRead(entry, err)
+}
+
+func (rule *entryRule) checkRead(entry session.SessionEntry, err error) error {
 	switch {
-	case errors.Is(err, bus.ErrRefused):
-		return session.SessionEntry{}, nil
+	case rule == nil, errors.Is(err, bus.ErrRefused):
+		return nil
 	case err != nil:
-		return session.SessionEntry{}, fmt.Errorf("%w: %w", errSessionEntryUnread, err)
+		return fmt.Errorf("%w: %w", errSessionEntryUnread, err)
 	}
-	return entry, rule.check(entry)
+	return rule.check(entry)
 }
 
 type mailAuthorizationKey struct{}

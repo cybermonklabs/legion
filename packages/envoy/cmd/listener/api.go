@@ -3508,15 +3508,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			admission, unnamed, err := d.known.JudgeRegistration(ctx, body.SessionID, principal, continues)
 			superseded = d.storedUnderWay(held.entry, unnamed)
 			unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable)
-			switch {
-			case err != nil && !unavailable:
+			if err != nil && !unavailable {
 				return err
-			case held.err == nil:
-				if refusal := d.registrationRule(r, admission).check(held.entry.Registration()); refusal != nil {
-					return refusal
-				}
-			case unavailable && !errors.Is(held.err, bus.ErrRefused):
-				return fmt.Errorf("%w: %w", errSessionEntryUnread, held.err)
+			}
+			rule := d.registrationRule(r, admission)
+			if refusal := rule.checkRead(held.entry.Registration(), held.err); refusal != nil {
+				return refusal
+			}
+			if rule != nil && held.err != nil && !unavailable {
+				return fmt.Errorf("%w (%v)", errSessionHeld, held.err)
 			}
 			return err
 		})
@@ -3572,7 +3572,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		epochs, statedNames := statedEpochs(body.HolderEpochs)
 		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
 		rolesRenewed := false
-		answerOutage := func(err error) {
+		answerOutage := func(rule *entryRule, err error) {
 			if superseded {
 				hold.answerRepositoryOutage(w, r, refusals, err)
 				return
@@ -3601,7 +3601,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					renewRoles(ctx, body, others, rowNaming(beside), renewedAt, slog.LevelInfo, stated.AdoptingNone().OnRecord(onlyStated))
 				}
 			}
-			hold.renewThroughOutage(ctx, d.sessions, present, renewHeldRoles)
+			hold.renewThroughOutage(ctx, d.sessions, rule, present, renewHeldRoles)
 			hold.answerRepositoryOutage(w, r, refusals, err)
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
@@ -3614,7 +3614,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				refuseUnproven(authorityErr)
 				return
 			}
-			hold.rule = rule
 			if authorityErr != nil {
 				line := "listener could read neither the repositories of the session's projects nor who may register the session"
 				if hold.private != nil {
@@ -3628,7 +3627,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					return
 				}
 			}
-			answerOutage(err)
+			answerOutage(rule, err)
 			return
 		}
 		if topicRefusal != nil {
@@ -3715,9 +3714,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refuseUnproven(err)
 			return
 		}
-		if hold != nil {
-			hold.rule = rule
-		}
 		superseded = false
 		if err == nil && hold != nil && hold.private != nil && !brokerToken {
 			if authorityErr := unboundRegistrationAuthority(ctx, r, d.sessions, body.SessionID); authorityErr != nil {
@@ -3758,7 +3754,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		defer move.refused()
 		answerFailure := func(err error) {
 			if holdOutage(err) {
-				answerOutage(err)
+				answerOutage(rule, err)
 				return
 			}
 			var entryErr *sessionEntryWriteError
@@ -3813,7 +3809,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
 			rolesRenewed = true
 			if len(renewal.Unjudged) > 0 {
-				answerOutage(unjudgedRoles(renewal))
+				answerOutage(rule, unjudgedRoles(renewal))
 				return
 			}
 			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
@@ -3860,7 +3856,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		answer, uncaptured, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
 		rolesRenewed = true
 		if len(renewal.Unjudged) > 0 {
-			answerOutage(unjudgedRoles(renewal))
+			answerOutage(rule, unjudgedRoles(renewal))
 			return
 		}
 		keyPrincipal := admission.KeyPrincipal()

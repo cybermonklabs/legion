@@ -347,9 +347,8 @@ func sameProjects(a, b []string) bool {
 	return slices.Equal(a, b) || slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-func entryNames(sessions *session.SessionRegistry, sessionID string, projects []string) (names, narrowing bool) {
-	entry, err := sessions.Get(sessionID)
-	return err == nil && len(projects) > 0 && sameProjects(projects, entry.TokenProjects().Received()), sessions.Narrowing(entry)
+func entryNames(sessions *session.SessionRegistry, entry session.SessionEntry, projects []string) (names, narrowing bool) {
+	return len(projects) > 0 && sameProjects(projects, entry.TokenProjects().Received()), sessions.Narrowing(entry)
 }
 
 const registrationRepairFailed = listenerwire.CodeRegistrationRepairFailed

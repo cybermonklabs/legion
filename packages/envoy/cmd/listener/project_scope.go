@@ -447,7 +447,6 @@ type edgeTopicHold struct {
 	read          bool
 	checkCounters productionCheckCounters
 	presence      *presenceWriter
-	rule          *entryRule
 	scanCause     error
 }
 
@@ -611,9 +610,9 @@ func holdOutage(err error) bool {
 	return errors.Is(err, errRepositoriesUnknown) || errors.Is(err, errPrivateProjectsUnknown)
 }
 
-func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, present session.SessionEntry, renewRoles func(renewedAt int64)) {
+func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, rule *entryRule, present session.SessionEntry, renewRoles func(renewedAt int64)) {
 	owns := func(entry session.SessionEntry) bool {
-		return entry.MachineID == present.MachineID && sameProjects(entry.Projects, h.tokenProjects) && h.rule.check(entry) == nil
+		return entry.MachineID == present.MachineID && sameProjects(entry.Projects, h.tokenProjects) && rule.check(entry) == nil
 	}
 	renewedAt, err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal"))
 	if err != nil {
@@ -873,7 +872,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 func (d *listenerDeps) githubTopicsLeaving(sessionID string, entry session.SessionEntry, topics []string) (leaving []string, judged bool) {
 	projects, admitted := d.consumers.admissions.of(sessionID)
 	repositories, complete := d.repositories.standing(projects)
-	if !admitted || !complete || d.sessions.Narrowing(entry) || !sameProjects(projects, entry.TokenProjects().Received()) {
+	if names, narrowing := entryNames(d.sessions, entry, projects); !admitted || !complete || !names || narrowing {
 		return nil, false
 	}
 	for _, topic := range topics {
