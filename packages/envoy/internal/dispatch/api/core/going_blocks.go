@@ -10,13 +10,15 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	block, err := going.ParseRunBlock(request.Block)
 	if err != nil {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBlockRefused, "%v", err)
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBlockRefused, "%v", err)
 	}
 	results, refusal := a.S.goingRunResults(ctx, request.Run, block.StepNumbers())
 	if refusal != nil {
@@ -33,16 +35,16 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 	}
 	drawn, err := block.Draw(results)
 	if err != nil {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBlockRefused, "%v", err)
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBlockRefused, "%v", err)
 	}
 	body, err := json.Marshal(drawn)
 	if err != nil {
-		return agentwire.CallAnswer{}, goingAgentFailed(agentwire.CallCall, err)
+		return agentwire.CallAnswer{}, a.S.GoingAgentFailed(agentwire.CallCall, err)
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
 
-func (s *Server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, *agentwire.Error) {
+func (s *Server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, *apirefusal.AgentRefusal) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		with sized as materialized (
 			select coalesce(sum(octet_length(body::text)::bigint + coalesce(octet_length(whole), 0)), 0) as saved_bytes
@@ -54,7 +56,7 @@ func (s *Server) goingRunResults(ctx context.Context, run string, steps []int) (
 		order by s.step
 	`, run, agentwire.StepTool, steps, agentwire.CallBodyLimit)
 	if err != nil {
-		return nil, goingAgentFailed(agentwire.CallCall, fmt.Errorf("read the saved tool steps of run %s: %w", run, err))
+		return nil, s.GoingAgentFailed(agentwire.CallCall, err)
 	}
 	var size int64
 	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (going.Result, error) {
@@ -68,7 +70,8 @@ func (s *Server) goingRunResults(ctx context.Context, run string, steps []int) (
 		}
 		saved, err := agentwire.ReadWholeResult(body, whole)
 		if err != nil {
-			return going.Result{Step: *step, Call: 1, Unread: err.Error()}, nil
+			s.Log().Warn("dispatch: decode a saved agent tool result", append(apirefusal.LogFields(err), "run", run, "step", *step)...)
+			return going.Result{Step: *step, Call: 1, Unread: "the saved tool result could not be decoded"}, nil
 		}
 		result := going.Result{Step: *step, Call: saved.Call, Tool: saved.Tool, Arguments: saved.Arguments, Status: saved.Status, Body: saved.Body}
 		switch {
@@ -81,10 +84,10 @@ func (s *Server) goingRunResults(ctx context.Context, run string, steps []int) (
 		return result, nil
 	})
 	if err != nil {
-		return nil, goingAgentFailed(agentwire.CallCall, err)
+		return nil, s.GoingAgentFailed(agentwire.CallCall, err)
 	}
 	if size > agentwire.CallBodyLimit {
-		return nil, goingAgentRefusal(agentwire.CodeBlockRefused,
+		return nil, GoingAgentRefusal(apicode.AgentBlockRefused,
 			"saved step bodies and whole answers use %d bytes; one block can read %d bytes. Ask for a block over fewer steps.",
 			size, agentwire.CallBodyLimit)
 	}

@@ -41,7 +41,7 @@ BOUND = 'runner-bound'
 REST = 'rest'
 PARTS = {
     'daemon': ('packages/daemon',),
-    'sessions': ('packages/daemon/internal/agentsession',),
+    'sessions': ('packages/daemon/internal/agentsession', 'packages/daemon/internal/runtime'),
     'envoy': ('packages/envoy',),
     'libraries': ('packages/envoy/internal',),
     'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
@@ -59,7 +59,7 @@ PARTS = {
     'telemetry': ('packages/envoy/internal/dispatch/telemetry',),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
-    'layout': ('packages/design', 'packages/envoy-client', 'packages/proof-editor'),
+    'layout': ('packages/design', 'packages/envoy-client', 'packages/pi-envoy', 'packages/proof-editor'),
     'web': ('packages/dispatch',),
 }
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')

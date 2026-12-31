@@ -274,8 +274,14 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 					}
 					return all
 				}
+				address := bus.TransferReplyPrefix + "heard"
+				answers, err := readers["listener"].SubscribeSync(address)
+				require.NoError(t, err)
+				require.NoError(t, readers["listener"].PublishRequest("$JS.API.STREAM.MSG.GET."+stream, address, storedGet(key)))
+				_, err = answers.NextMsgWithContext(rigContext(t))
+				require.NoError(t, err, "no answer to the listener's read")
 				for _, msg := range heard() {
-					for _, secret := range append(addresses, "$KV."+bucket) {
+					for _, secret := range append(addresses, address, "$KV."+bucket) {
 						require.NotContains(t, msg, secret, "the host heard a read of the records")
 					}
 				}

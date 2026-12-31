@@ -732,8 +732,8 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
-		!strings.Contains(body, "GET /v1/sessions returned 503") {
-		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 ENVOY_UNAVAILABLE carrying the fetch's error", response.Code, body)
+		strings.Contains(body, "GET /v1/sessions") {
+		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 ENVOY_UNAVAILABLE without the fetch's error", response.Code, body)
 	}
 	if calls := roster.Lookups.Load() - before; calls != 3 {
 		t.Fatalf("the listener saw %d calls, want 3: the read after the expiry fetches", calls)
