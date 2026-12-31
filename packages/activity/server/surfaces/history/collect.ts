@@ -15,10 +15,15 @@ import {
   skippedEventTypes,
 } from "./dispatch";
 import {
+  actionsApp,
+  type CheckRun,
   commitsQuery,
   type PullRecord,
+  type PushRuns,
   parsePull,
   pullQuery,
+  pushesToRead,
+  splitPull,
   timelineQuery,
   withEarlierCommits,
   withLaterTimeline,
@@ -35,6 +40,12 @@ export type GitHubGraphql = (
   errors?: { message: string; path?: unknown[] }[];
 }>;
 
+/**
+ * Reads one GitHub REST path, such as `repos/OWNER/REPO/commits/OID/check-runs`, and returns its
+ * JSON; `owner` names the account whose repositories it reads.
+ */
+export type GitHubRest = (path: string, owner: string) => Promise<unknown>;
+
 export type TreeRecords = {
   issues: Map<string, IssueRecord>;
   pulls: Map<string, PullRecord>;
@@ -48,6 +59,8 @@ export type TreeRecords = {
 export type ReadOptions = {
   dispatch: DispatchGet;
   github: GitHubGraphql;
+  /** Reads the check runs of a push whose Actions suites span over two hours. */
+  rest: GitHubRest;
   cacheDir: string;
   origin?: string;
   /** The most issues one tree read takes; the rest are unknown. */
@@ -58,6 +71,8 @@ export type ReadOptions = {
   maxCommitPages?: number;
   /** The most extra pages of a hundred later events read for one pull request. */
   maxTimelinePages?: number;
+  /** The most pages of a hundred check runs read for one push. */
+  maxCheckRunPages?: number;
   onProgress?: (words: string) => void;
 };
 
@@ -187,17 +202,65 @@ async function pool<T>(items: readonly T[], size: number, work: (item: T) => Pro
 
 const safe = (name: string) => name.replace(/[^\w.-]/g, "_");
 
+/** A check run as GitHub's REST API sends it. */
+type WireRun = {
+  started_at?: string | null;
+  completed_at?: string | null;
+  status?: string;
+  conclusion?: string | null;
+  app?: { slug?: string } | null;
+};
+
+/**
+ * The Actions check runs of one commit, every attempt, a hundred a page and at most `maxPages`
+ * pages. It throws when GitHub's answer is not a list of check runs, or lists more than it read.
+ */
+async function readCheckRuns(
+  rest: GitHubRest,
+  owner: string,
+  repo: string,
+  oid: string,
+  maxPages: number
+): Promise<CheckRun[]> {
+  const runs: CheckRun[] = [];
+  let listed = 0;
+  for (let page = 1; ; page++) {
+    const answer = (await rest(
+      `repos/${owner}/${repo}/commits/${oid}/check-runs?per_page=100&filter=all${page > 1 ? `&page=${page}` : ""}`,
+      owner
+    )) as { total_count?: unknown; check_runs?: unknown } | null;
+    const total = answer?.total_count;
+    const items = answer?.check_runs;
+    if (typeof total !== "number" || !Array.isArray(items))
+      throw new Error("GitHub's answer holds no list of check runs.");
+    listed += items.length;
+    for (const run of items as WireRun[])
+      if (run.app?.slug === actionsApp)
+        runs.push({
+          startedAt: run.started_at ?? null,
+          completedAt: run.completed_at ?? null,
+          status: run.status ?? "",
+          conclusion: run.conclusion ?? null,
+        });
+    if (listed >= total || items.length < 100) return runs;
+    if (page >= maxPages)
+      throw new Error(`GitHub lists ${total} check runs on this push; the page reads ${listed}.`);
+  }
+}
+
 /** Reads the issue, every issue under it and their pull requests. */
 export async function readTree(root: string, options: ReadOptions): Promise<TreeRecords> {
   const {
     dispatch,
     github,
+    rest,
     cacheDir,
     origin,
     maxIssues = 400,
     batch = 8,
     maxCommitPages = 10,
     maxTimelinePages = 10,
+    maxCheckRunPages = 5,
     onProgress,
   } = options;
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
@@ -280,6 +343,11 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
   ];
   const pulls = new Map<string, PullRecord>();
   const toRead: string[] = [];
+  // The check runs a cached record holds, kept when the pull request is read again.
+  const cachedRuns = new Map<string, NonNullable<PullRecord["checkRuns"]>>();
+  // Pull requests to write to the cache once their check runs are read.
+  const toCache = new Set<string>();
+  const fromCache = new Set<string>();
   for (const id of ids) {
     const cached = await readJson<PullRecord>(join(cacheDir, `pull-${safe(id)}.json`));
     // A record read before the author, the kind of each reviewer (person or bot), or the cursor
@@ -291,9 +359,13 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
       cached.node.author !== undefined &&
       !(timeline?.pageInfo.hasNextPage && !timeline.pageInfo.endCursor) &&
       !timeline?.nodes.some((item) => item.author && item.author.__typename === undefined)
-    )
+    ) {
       pulls.set(id, cached);
-    else toRead.push(id);
+      fromCache.add(id);
+    } else {
+      toRead.push(id);
+      if (cached?.checkRuns) cachedRuns.set(id, cached.checkRuns);
+    }
   }
   const byOwner = new Map<string, string[]>();
   for (const id of toRead) {
@@ -362,14 +434,50 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
             break;
           }
         }
+        const runs = cachedRuns.get(id);
+        if (record.node && runs) {
+          const oids = new Set(record.node.commits.nodes.map(({ commit }) => commit.oid));
+          record = {
+            ...record,
+            checkRuns: Object.fromEntries(Object.entries(runs).filter(([oid]) => oids.has(oid))),
+          };
+        }
         pulls.set(id, record);
-        if (record.node && answered)
-          await writeJson(join(cacheDir, `pull-${safe(id)}.json`), record);
+        if (record.node && answered) toCache.add(id);
       }
       readPulls += group.length;
       onProgress?.(`Read ${readPulls} of ${toRead.length} pull requests of ${root}`);
     }
   }
+
+  // Check runs, over REST, of each push whose Actions suites span over two hours (a suite runs
+  // until its last update, which can come days after its jobs), at most four reads at once. The
+  // cache keeps them, so a later read asks only for a push whose suites changed since or whose
+  // runs were still going. A read GitHub did not answer keeps GitHub's words, and that push's CI
+  // time stays its suites' span.
+  const now = Date.now();
+  const pushes = [...pulls.values()].flatMap((record) =>
+    pushesToRead(record, now).map((oid) => ({ id: record.id, oid }))
+  );
+  let readPushes = 0;
+  await pool(pushes, 4, async ({ id, oid }) => {
+    const { owner, name } = splitPull(id);
+    const readAt = new Date().toISOString();
+    let entry: PushRuns;
+    try {
+      entry = { readAt, runs: await readCheckRuns(rest, owner, name, oid, maxCheckRunPages) };
+    } catch (cause) {
+      const words = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+      entry = { readAt, error: words || "GitHub gave no answer." };
+    }
+    const record = pulls.get(id) as PullRecord;
+    pulls.set(id, { ...record, checkRuns: { ...record.checkRuns, [oid]: entry } });
+    if (fromCache.has(id)) toCache.add(id);
+    readPushes += 1;
+    onProgress?.(`Read the check runs of ${readPushes} of ${pushes.length} pushes of ${root}`);
+  });
+  for (const id of toCache)
+    await writeJson(join(cacheDir, `pull-${safe(id)}.json`), pulls.get(id) as PullRecord);
   return { issues, pulls, unknowns };
 }
 
@@ -430,6 +538,29 @@ export function githubCli(command = "gh"): GitHubGraphql {
     ]);
     const start = out.indexOf("{");
     if (start < 0) throw new Error(`GitHub gave no answer: ${err.trim().slice(0, 300)}`);
+    return JSON.parse(out.slice(start));
+  };
+}
+
+/** A GitHub reader that runs `gh api <path>` for the owner's repositories. */
+export function githubRestCli(command = "gh"): GitHubRest {
+  return async (path, owner) => {
+    await waitForBudget(owner);
+    const child = Bun.spawn([command, "api", path], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, GH_REPO: `${owner}/.github` },
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    const start = out.indexOf("{");
+    if (code !== 0 || start < 0)
+      throw new Error(
+        `GitHub refused ${path.split("?")[0]}: ${(err.trim() || out.trim()).slice(0, 300)}`
+      );
     return JSON.parse(out.slice(start));
   };
 }

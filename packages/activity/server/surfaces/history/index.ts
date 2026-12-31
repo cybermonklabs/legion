@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { type History, historySchema } from "../../../shared/history";
 import { defineRoute, HttpError, type Route } from "../../http";
 import type { MainRouteDependencies } from "../../surface-modules";
-import { dispatchCli, githubCli, readTree, type TreeRecords } from "./collect";
+import { dispatchCli, githubCli, githubRestCli, readTree, type TreeRecords } from "./collect";
 import { assembleHistory } from "./history";
 import { causesOf, hoursOf, milestonesOf, noteSource, readNotes } from "./notes";
 
@@ -165,6 +165,7 @@ export function hostReader(dispatchOrigin?: string): HistoryRouteOptions["read"]
       readTree(root, {
         dispatch,
         github: githubCli(),
+        rest: githubRestCli(),
         cacheDir,
         origin: dispatchOrigin,
         onProgress,

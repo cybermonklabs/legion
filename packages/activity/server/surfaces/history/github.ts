@@ -5,7 +5,8 @@
 import type { Interval, Ref, Wait } from "./partition";
 
 const failed = new Set(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"]);
-const actionsApp = "github-actions";
+/** GitHub's app that runs Actions: CI is its check suites and runs. */
+export const actionsApp = "github-actions";
 
 const commitFields = `totalCount pageInfo { hasPreviousPage startCursor } nodes { commit { oid committedDate checkSuites(first: 20) { nodes { createdAt updatedAt status conclusion app { slug } } } } }`;
 const timelineTypes = `itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, PULL_REQUEST_REVIEW, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]`;
@@ -116,12 +117,30 @@ type PullNode = {
   };
 };
 
+/** One GitHub Actions check run (one job) of a push, as GitHub's REST API gives it. */
+export type CheckRun = {
+  startedAt: string | null;
+  completedAt: string | null;
+  /** `queued`, `in_progress`, `completed` and the like. */
+  status: string;
+  /** `success`, `failure` and the like; null until it completes. */
+  conclusion: string | null;
+};
+
+/**
+ * One push's Actions check runs, read at `readAt`; or, when GitHub did not return them, its
+ * words, and the push's CI time stays the span of its check suites.
+ */
+export type PushRuns = { readAt: string; runs: CheckRun[] } | { readAt: string; error: string };
+
 export type PullRecord = {
   id: string;
   /** GitHub's answer, or null with `error` when GitHub did not return the pull request. */
   node: PullNode | null;
   error: string | null;
   url: string;
+  /** By commit `oid`: the check runs of each push whose Actions suites span over two hours. */
+  checkRuns?: Record<string, PushRuns>;
 };
 
 export function parsePull(id: string, node: unknown, error: string | null = null): PullRecord {
@@ -183,6 +202,75 @@ function outside(intervals: readonly Interval[], cuts: readonly Interval[]): Int
   return parts;
 }
 
+/** How long the intervals cover together; an open one (`to` null) runs to `now`. */
+function covered(intervals: readonly Interval[], now: number): number {
+  return joined(intervals).reduce(
+    (sum, item) => sum + Math.max(0, (item.to ?? now) - item.from),
+    0
+  );
+}
+
+/** An Actions suite that ran: completed or still going, neither skipped nor stale. */
+const suiteRan = (item: Suite) =>
+  item.app?.slug === actionsApp &&
+  item.conclusion !== "SKIPPED" &&
+  item.conclusion !== "STALE" &&
+  (item.status === "COMPLETED" || item.status === "IN_PROGRESS");
+
+/** Each push at the start of its first check suite, else at its commit time. */
+function pushTimes(node: PullNode): number[] {
+  return node.commits.nodes.map(({ commit }) => {
+    const starts = commit.checkSuites.nodes.map((item) => time(item.createdAt));
+    return starts.length > 0 ? Math.min(...starts) : time(commit.committedDate);
+  });
+}
+
+/**
+ * Each push's Actions suites that ran, each from its creation until it ended or the next push,
+ * whichever came first; one still going runs to `end`, or on while `end` is null.
+ */
+function suiteSpans(node: PullNode, pushedAt: readonly number[], end: number | null): Interval[][] {
+  return node.commits.nodes.map(({ commit }, index) => {
+    const nextPush = pushedAt[index + 1] ?? null;
+    return commit.checkSuites.nodes.filter(suiteRan).flatMap((item) => {
+      const from = time(item.createdAt);
+      const ended = item.status === "COMPLETED" ? time(item.updatedAt) : end;
+      const stops = [ended, nextPush].filter((value): value is number => value !== null);
+      const to = stops.length > 0 ? Math.min(...stops) : null;
+      return to === null || to > from ? [{ from, to }] : [];
+    });
+  });
+}
+
+/**
+ * A push whose Actions suites span more than this has its check runs read: a suite runs from its
+ * creation to its last update, which can hold hours, even days, in which no job ran.
+ */
+const longSuiteMs = 2 * 60 * 60 * 1000;
+
+/**
+ * The pushes (commit oids) whose check runs to read: each push whose Actions suites span more
+ * than two hours, unless its check runs were read after its last suite update with every run
+ * done. `now` ends a suite still going.
+ */
+export function pushesToRead(pull: PullRecord, now: number): string[] {
+  const node = pull.node;
+  if (!node) return [];
+  const spans = suiteSpans(node, pushTimes(node), pullEnd(pull));
+  return node.commits.nodes.flatMap(({ commit }, index) => {
+    if (covered(spans[index] ?? [], now) <= longSuiteMs) return [];
+    const read = pull.checkRuns?.[commit.oid];
+    const current =
+      read !== undefined &&
+      "runs" in read &&
+      read.runs.every((run) => run.status === "completed") &&
+      commit.checkSuites.nodes
+        .filter(suiteRan)
+        .every((item) => time(item.updatedAt) <= time(read.readAt));
+    return current ? [] : [commit.oid];
+  });
+}
+
 /**
  * The pull request's waits: review, CI and merge queue. A pull request GitHub did not return is
  * unknown from its link on, unless GitHub says it is not a pull request at all.
@@ -226,13 +314,35 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
     ref,
   });
 
-  // Pushes: each commit at the start of its first check run, else at its commit time.
+  // Pushes: each commit at the start of its first check suite, else at its commit time.
   const commits = node.commits.nodes;
-  const pushedAt = commits.map(({ commit }) => {
-    const starts = commit.checkSuites.nodes.map((item) => time(item.createdAt));
-    return starts.length > 0 ? Math.min(...starts) : time(commit.committedDate);
-  });
+  const pushedAt = pushTimes(node);
   const truncated = node.commits.totalCount > commits.length;
+  // Each push's Actions check runs when they were read and GitHub listed any; else none, and the
+  // push's check suites stand for them.
+  const runsOf = commits.map(({ commit }) => {
+    const read = pull.checkRuns?.[commit.oid];
+    return read && "runs" in read ? read.runs : [];
+  });
+  // When each push's failed Actions run ended: each failed suite's last update; for a push whose
+  // check runs were read, the end of its last failed check run, which a later update of the suite
+  // (another job re-run that passed) does not move.
+  const failedAt = commits.map(({ commit }, index) => {
+    const suites = commit.checkSuites.nodes.filter(
+      (item) =>
+        item.app?.slug === actionsApp &&
+        item.status === "COMPLETED" &&
+        item.conclusion !== null &&
+        failed.has(item.conclusion)
+    );
+    if (suites.length === 0) return [];
+    const ends = (runsOf[index] ?? []).flatMap((run) =>
+      run.completedAt !== null && failed.has(run.conclusion?.toUpperCase() ?? "")
+        ? [time(run.completedAt)]
+        : []
+    );
+    return ends.length > 0 ? [Math.max(...ends)] : suites.map((item) => time(item.updatedAt));
+  });
 
   // Review and merge, in one pass over the pull request's events. It waits for review while it
   // is ready and the last word is the author's: from ready, and from the first push after a
@@ -268,15 +378,11 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
   }
   for (const at of pushedAt) if (at > opened) steps.push({ at, kind: "push" });
   // A failed run counts only while its push is the latest one.
-  for (const [index, { commit }] of commits.entries())
-    for (const item of commit.checkSuites.nodes) {
-      const nextPush = pushedAt[index + 1];
-      const at = time(item.updatedAt);
-      if (item.app?.slug !== actionsApp || item.status !== "COMPLETED" || item.conclusion === null)
-        continue;
-      if (failed.has(item.conclusion) && (nextPush === undefined || nextPush > at))
-        steps.push({ at, kind: "failed" });
-    }
+  for (const [index, ends] of failedAt.entries()) {
+    const nextPush = pushedAt[index + 1];
+    for (const at of ends)
+      if (nextPush === undefined || nextPush > at) steps.push({ at, kind: "failed" });
+  }
   steps.sort((a, b) => a.at - b.at);
   const firstDraftStep = steps.find((step) => step.kind === "ready" || step.kind === "draft")?.kind;
   let draft = firstDraftStep === "ready" || (firstDraftStep === undefined && node.isDraft);
@@ -352,9 +458,13 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
     }
   }
 
-  // CI: each Actions run from its start until it ended or the next push, whichever came first,
-  // overlapping runs as one wait; a run that never started (queued, or marked stale) adds no
-  // time. A failed run then waits for the next push, overlapping failures as one wait.
+  // CI: for a push whose check runs were read, each Actions job from its start until it ended
+  // (on, while it runs), stopped at the next push; a job that never started adds no time. For any
+  // other push, each Actions suite from its creation until it ended or the next push, whichever
+  // came first; a skipped, stale or never started suite adds no time. Overlapping runs show as
+  // one wait. A suite's span can hold hours in which no job ran, so CI time that comes from
+  // suites spanning over two hours says so. A failed run then waits for the next push,
+  // overlapping failures as one wait.
   if (truncated) {
     waits.push({
       ...make(
@@ -367,30 +477,51 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
       hides: "ci",
     });
   }
-  const running: Interval[] = [];
+  const spans = suiteSpans(node, pushedAt, end);
+  const running: (Interval & { span: string | null })[] = [];
   const failures: Interval[] = [];
   for (const [index, { commit }] of commits.entries()) {
     const nextPush = pushedAt[index + 1] ?? null;
-    for (const item of commit.checkSuites.nodes) {
-      // A skipped run did not run, nor did one that never started.
-      if (item.app?.slug !== actionsApp || item.conclusion === "SKIPPED") continue;
-      if (item.conclusion === "STALE") continue;
-      if (item.status !== "COMPLETED" && item.status !== "IN_PROGRESS") continue;
-      const from = time(item.createdAt);
-      const ended = item.status === "COMPLETED" ? time(item.updatedAt) : end;
+    const runs = runsOf[index] ?? [];
+    for (const run of runs) {
+      if (run.startedAt === null || run.conclusion === "skipped" || run.conclusion === "stale")
+        continue;
+      if (run.status !== "completed" && run.status !== "in_progress") continue;
+      const from = time(run.startedAt);
+      const ended = run.status === "completed" ? time(run.completedAt ?? run.startedAt) : end;
       const stops = [ended, nextPush].filter((value): value is number => value !== null);
       const to = stops.length > 0 ? Math.min(...stops) : null;
-      if (to === null || to > from) running.push({ from, to });
-      if (item.status === "COMPLETED" && item.conclusion !== null && failed.has(item.conclusion)) {
-        // It waits for a newer push only when none had started before the run ended.
-        const doneAt = time(item.updatedAt);
-        const until = [nextPush, end].filter((value): value is number => value !== null);
-        const stop = until.length > 0 ? Math.min(...until) : null;
-        if (stop === null || stop > doneAt) failures.push({ from: doneAt, to: stop });
+      if (to === null || to > from) running.push({ from, to, span: null });
+    }
+    if (runs.length === 0) {
+      const suites = spans[index] ?? [];
+      let span: string | null = null;
+      if (covered(suites, now) > longSuiteMs) {
+        const read = pull.checkRuns?.[commit.oid];
+        const why =
+          read === undefined
+            ? "its check runs were not read"
+            : "error" in read
+              ? `GitHub did not return its check runs (${read.error})`
+              : "GitHub listed no Actions check runs for it";
+        span = `Push ${commit.oid.slice(0, 7)}: ${why}. This is the span of its check suites, from their start to their last update, which can hold hours in which no job ran.`;
       }
+      running.push(...suites.map((item) => ({ ...item, span })));
+    }
+    for (const doneAt of failedAt[index] ?? []) {
+      // It waits for a newer push only when none had started before the run ended.
+      const until = [nextPush, end].filter((value): value is number => value !== null);
+      const stop = until.length > 0 ? Math.min(...until) : null;
+      if (stop === null || stop > doneAt) failures.push({ from: doneAt, to: stop });
     }
   }
-  for (const run of joined(running)) waits.push(make("ci", run.from, run.to, "CI ran"));
+  for (const run of joined(running)) {
+    // A joined wait comes from a suite span when any of its parts does.
+    const span = running.find(
+      (part) => part.span && part.from >= run.from && (run.to === null || part.from <= run.to)
+    )?.span;
+    waits.push(make("ci", run.from, run.to, span ? "CI ran (suite span)" : "CI ran", span ?? null));
+  }
   // A failed check nobody fixed; while the pull request is a draft it waits on its author instead.
   for (const run of outside(joined(failures), drafts))
     waits.push(make("failed", run.from, run.to, "A check failed, not fixed"));

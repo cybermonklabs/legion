@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  type CheckRun,
   commitsQuery,
   type PullRecord,
   parsePull,
@@ -646,5 +647,121 @@ describe("pullWaits: red team and tester cases", () => {
       null,
       "GitHub returned the first 2 events of this pull request; reviews, drafts and merge queue entries after them are not read.",
     ]);
+  });
+});
+
+describe("pullWaits: check runs", () => {
+  const run = (
+    started: number | null,
+    completed: number | null,
+    conclusion: string | null = "success",
+    status = completed === null ? "in_progress" : "completed"
+  ): CheckRun => ({
+    startedAt: started === null ? null : t(started),
+    completedAt: completed === null ? null : t(completed),
+    status,
+    conclusion: completed === null ? null : conclusion,
+  });
+  const read = (runs: CheckRun[]) => ({ readAt: t(1000), runs });
+  const ci = (record: PullRecord) =>
+    pullWaits(record, ms(1000))
+      .filter((item) => item.state === "ci")
+      .map((item) => [item.from, item.to, item.what]);
+
+  test("a push with check runs runs CI for their union, each stopped at the next push; a run that never started adds none", () => {
+    const record: PullRecord = {
+      ...pull({
+        commits: {
+          totalCount: 2,
+          nodes: [
+            commit("a1", [suite(0, 300, "SUCCESS")]),
+            commit("b2", [suite(290, 295, "SUCCESS")]),
+          ],
+        },
+      }),
+      checkRuns: {
+        a1: read([
+          run(0, 10),
+          run(5, 20),
+          run(200, 300),
+          // Queued with a start time, and one with none: neither ran.
+          run(30, null, null, "queued"),
+          run(null, null, null, "queued"),
+          run(40, 40, "skipped"),
+        ]),
+      },
+    };
+    expect(ci(record)).toEqual([
+      [ms(0), ms(20), "CI ran"],
+      [ms(200), ms(295), "CI ran"],
+    ]);
+  });
+
+  test("a check run still going runs on while the pull request is open", () => {
+    const going = { ...suite(10, 11, null) };
+    const record: PullRecord = {
+      ...pull({ commits: { totalCount: 1, nodes: [commit("a1", [going])] } }),
+      checkRuns: { a1: read([run(10, 12), run(20, null)]) },
+    };
+    expect(ci(record)).toEqual([
+      [ms(10), ms(12), "CI ran"],
+      [ms(20), null, "CI ran"],
+    ]);
+  });
+
+  test("CI from a suite span over two hours says so, with why its check runs are missing; a shorter one does not", () => {
+    const record: PullRecord = {
+      ...pull({
+        commits: {
+          totalCount: 4,
+          nodes: [
+            commit("a1", [suite(0, 180, "SUCCESS")]),
+            commit("b2", [suite(200, 230, "SUCCESS")]),
+            commit("c3", [suite(300, 500, "SUCCESS")]),
+            commit("d4", [suite(600, 800, "SUCCESS")]),
+          ],
+        },
+      }),
+      checkRuns: { c3: { readAt: t(1000), error: "HTTP 502" }, d4: read([]) },
+    };
+    const waits = pullWaits(record, ms(1000)).filter((item) => item.state === "ci");
+    expect(waits.map((item) => [item.from, item.to, item.what])).toEqual([
+      [ms(0), ms(180), "CI ran (suite span)"],
+      [ms(200), ms(230), "CI ran"],
+      [ms(300), ms(500), "CI ran (suite span)"],
+      [ms(600), ms(800), "CI ran (suite span)"],
+    ]);
+    expect(waits.map((item) => item.reason?.split(".")[0])).toEqual([
+      "Push a1: its check runs were not read",
+      undefined,
+      "Push c3: GitHub did not return its check runs (HTTP 502)",
+      "Push d4: GitHub listed no Actions check runs for it",
+    ]);
+    expect(waits[1]?.reason).toBeNull();
+  });
+
+  test("a failed run waits from the end of the push's last failed check run, not the suite's later update", () => {
+    const record: PullRecord = {
+      ...pull({
+        commits: {
+          totalCount: 2,
+          nodes: [
+            commit("a1", [suite(0, 300, "FAILURE")]),
+            commit("b2", [suite(400, 410, "SUCCESS")]),
+          ],
+        },
+      }),
+      checkRuns: { a1: read([run(0, 1, "failure"), run(240, 300, "success")]) },
+    };
+    const failures = (item: PullRecord) =>
+      pullWaits(item, ms(1000))
+        .filter((wait) => wait.state === "failed")
+        .map((wait) => [wait.from, wait.to]);
+    expect(failures(record)).toEqual([[ms(1), ms(400)]]);
+    // With no failed check run read, the suite's last update stands.
+    expect(failures({ ...record, checkRuns: { a1: read([run(0, 1, "success")]) } })).toEqual([
+      [ms(300), ms(400)],
+    ]);
+    expect(failures({ ...record, checkRuns: undefined })).toEqual([[ms(300), ms(400)]]);
   });
 });

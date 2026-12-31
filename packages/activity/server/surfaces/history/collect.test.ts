@@ -1,10 +1,18 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { type DispatchGet, type GitHubGraphql, readTree, trimEvent } from "./collect";
+import {
+  type DispatchGet,
+  type GitHubGraphql,
+  type GitHubRest,
+  githubRestCli,
+  readTree,
+  trimEvent,
+} from "./collect";
 import { type RawEvent, skippedEventTypes } from "./dispatch";
+import { type PullRecord, pullWaits } from "./github";
 
 const scratch = mkdtempSync(
   join(memoryRoot({ need: 16 * 1024 * 1024 }), "activity-history-collect-")
@@ -101,10 +109,21 @@ function fakeDispatch(records: Map<string, unknown>) {
   return { get, asked, issueReads, eventReads };
 }
 
+/** A check suite as GitHub's GraphQL API gives it. */
+type SuiteOnGitHub = {
+  createdAt: string;
+  updatedAt: string;
+  status: string;
+  conclusion: string | null;
+  app: { slug: string };
+};
+
 type Page = {
   totalCount: number;
   pageInfo: { hasPreviousPage: boolean; startCursor: string };
-  nodes: { commit: { oid: string; committedDate: string; checkSuites: { nodes: never[] } } }[];
+  nodes: {
+    commit: { oid: string; committedDate: string; checkSuites: { nodes: SuiteOnGitHub[] } };
+  }[];
 };
 
 /** One page of a pull request's events: reviews by a person, each with the author's kind. */
@@ -119,13 +138,14 @@ type TimelinePage = {
 };
 
 /**
- * A pull request on GitHub: its state, its pages of pushes (the last page the latest) and its
- * pages of events (the first page the earliest).
+ * A pull request on GitHub: its state, its pages of pushes (the last page the latest), its pages
+ * of events (the first page the earliest) and, once merged or closed, when (else minute 90).
  */
 type PullOnGitHub = {
   state: "OPEN" | "MERGED" | "CLOSED";
   pages: Page[];
   timeline: TimelinePage[];
+  ended?: string;
 };
 
 /** A pull request with `pageCount` pages of two pushes each and `eventPages` pages of reviews. */
@@ -252,8 +272,8 @@ function fakeGitHub(
           state: pull.state,
           isDraft: false,
           createdAt: iso(0),
-          mergedAt: pull.state === "MERGED" ? iso(90) : null,
-          closedAt: pull.state === "OPEN" ? null : iso(90),
+          mergedAt: pull.state === "MERGED" ? (pull.ended ?? iso(90)) : null,
+          closedAt: pull.state === "OPEN" ? null : (pull.ended ?? iso(90)),
           author: { login: "example-author" },
           commits: structuredClone(pull.pages.at(-1)),
           timelineItems: structuredClone(pull.timeline[0]),
@@ -267,6 +287,10 @@ function fakeGitHub(
 
 const noGitHub: GitHubGraphql = async () => {
   throw new Error("This read has no pull requests to ask GitHub for.");
+};
+
+const noRest: GitHubRest = async () => {
+  throw new Error("This read has no long CI suites to ask GitHub for.");
 };
 
 const tree = {
@@ -292,6 +316,7 @@ describe("readTree: the issue tree", () => {
     const read = await readTree("EX-1", {
       dispatch: dispatch.get,
       github: noGitHub,
+      rest: noRest,
       cacheDir: cacheDir(),
     });
     expect([...read.issues.keys()].sort()).toEqual(Object.keys(tree));
@@ -305,6 +330,7 @@ describe("readTree: the issue tree", () => {
     const read = await readTree("EX-1", {
       dispatch: dispatch.get,
       github: noGitHub,
+      rest: noRest,
       cacheDir: cacheDir(),
       maxIssues: 4,
     });
@@ -334,6 +360,7 @@ describe("readTree: the issue tree", () => {
     const read = await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: noGitHub,
+      rest: noRest,
       cacheDir: cacheDir(),
     });
     expect([...read.issues.keys()].sort()).toEqual(["EX-1", "EX-3", "EX-4"]);
@@ -355,6 +382,7 @@ describe("readTree: the issue tree", () => {
       readTree("EX-1", {
         dispatch: fakeDispatch(records).get,
         github: noGitHub,
+        rest: noRest,
         cacheDir: cacheDir(),
       })
     ).rejects.toThrow("issue not found");
@@ -366,6 +394,7 @@ describe("readTree: the issue tree", () => {
     const read = await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: noGitHub,
+      rest: noRest,
       cacheDir: cacheDir(),
     });
     expect([...read.issues.keys()].sort()).toEqual(["EX-1", "EX-2", "EX-3"]);
@@ -382,6 +411,7 @@ describe("readTree: the issue tree", () => {
       readTree("EX-1", {
         dispatch: fakeDispatch(records).get,
         github: noGitHub,
+        rest: noRest,
         cacheDir: cacheDir(),
       })
     ).rejects.toThrow("timeout");
@@ -457,6 +487,7 @@ describe("readTree: event logs", () => {
     const first = await readTree("EX-1", {
       dispatch: dispatch.get,
       github: noGitHub,
+      rest: noRest,
       cacheDir: cache,
     });
     const pages = dispatch.eventReads("EX-1");
@@ -479,6 +510,7 @@ describe("readTree: event logs", () => {
     await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: noGitHub,
+      rest: noRest,
       cacheDir: cache,
     });
     records.set("/api/v1/issues/EX-1/events", [...log, ...comments(454, 456)]);
@@ -486,6 +518,7 @@ describe("readTree: event logs", () => {
     const second = await readTree("EX-1", {
       dispatch: dispatch.get,
       github: noGitHub,
+      rest: noRest,
       cacheDir: cache,
     });
     expect(dispatch.eventReads("EX-1").map((page) => page.after)).toEqual(["453"]);
@@ -517,6 +550,7 @@ describe("readTree: pull requests", () => {
     const read = await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: github.graphql,
+      rest: noRest,
       cacheDir: cacheDir(),
       batch: 2,
     });
@@ -551,6 +585,7 @@ describe("readTree: pull requests", () => {
     const read = await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: github.graphql,
+      rest: noRest,
       cacheDir: cache,
     });
     expect(read.pulls.size).toBe(3);
@@ -572,6 +607,7 @@ describe("readTree: pull requests", () => {
     const second = await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: again.graphql,
+      rest: noRest,
       cacheDir: cache,
     });
     expect(again.batches.flatMap((call) => call.ids).sort()).toEqual(
@@ -595,6 +631,7 @@ describe("readTree: pull requests", () => {
     await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: first.graphql,
+      rest: noRest,
       cacheDir: cache,
     });
     expect(first.batches.flatMap((call) => call.ids).sort()).toEqual([merged, closed, open]);
@@ -602,6 +639,7 @@ describe("readTree: pull requests", () => {
     const read = await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: second.graphql,
+      rest: noRest,
       cacheDir: cache,
     });
     expect(second.batches.flatMap((call) => call.ids).sort()).toEqual([closed, open]);
@@ -621,6 +659,7 @@ describe("readTree: pull requests", () => {
     const read = await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: github.graphql,
+      rest: noRest,
       cacheDir: cacheDir(),
       maxCommitPages: 2,
     });
@@ -652,7 +691,12 @@ describe("readTree: pull requests", () => {
     const onGitHub = { [thrown]: pullOnGitHub("MERGED", 2), [empty]: pullOnGitHub("MERGED", 2) };
     const cache = cacheDir();
     const read = (github: GitHubGraphql) =>
-      readTree("EX-1", { dispatch: fakeDispatch(records).get, github, cacheDir: cache });
+      readTree("EX-1", {
+        dispatch: fakeDispatch(records).get,
+        github,
+        rest: noRest,
+        cacheDir: cache,
+      });
 
     const first = fakeGitHub(onGitHub, { pushesDown: { [thrown]: "throws", [empty]: "errors" } });
     const short = await read(first.graphql);
@@ -682,7 +726,12 @@ describe("readTree: pull requests", () => {
     const onGitHub = { [merged]: pullOnGitHub("MERGED") };
     const cache = cacheDir();
     const read = (github: GitHubGraphql) =>
-      readTree("EX-1", { dispatch: fakeDispatch(records).get, github, cacheDir: cache });
+      readTree("EX-1", {
+        dispatch: fakeDispatch(records).get,
+        github,
+        rest: noRest,
+        cacheDir: cache,
+      });
     await read(fakeGitHub(onGitHub).graphql);
     // Make the cached record one written before the author was asked for.
     const files = (await readdir(cache)).filter((name) => name.startsWith("pull-"));
@@ -713,6 +762,7 @@ describe("readTree: pull requests", () => {
     const read = await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: github.graphql,
+      rest: noRest,
       cacheDir: cacheDir(),
       maxTimelinePages: 2,
     });
@@ -746,6 +796,7 @@ describe("readTree: pull requests", () => {
       readTree("EX-1", {
         dispatch: fakeDispatch(records).get,
         github,
+        rest: noRest,
         cacheDir: cache,
         maxTimelinePages: 0,
       });
@@ -819,6 +870,7 @@ describe("readTree: pull requests", () => {
     const read = await readTree("EX-1", {
       dispatch: fakeDispatch(records).get,
       github: fakeGitHub({ [early]: pullOnGitHub("OPEN"), [late]: pullOnGitHub("OPEN") }).graphql,
+      rest: noRest,
       cacheDir: cache,
     });
     expect(read.issues.get("EX-1")?.pulls).toEqual([
@@ -835,5 +887,426 @@ describe("readTree: pull requests", () => {
       [url(early), url(late)],
       undefined,
     ]);
+  });
+});
+
+/** A GitHub Actions check suite from `from` to `to` (ISO times). */
+const actionsSuite = (from: string, to: string, conclusion = "SUCCESS"): SuiteOnGitHub => ({
+  createdAt: from,
+  updatedAt: to,
+  status: "COMPLETED",
+  conclusion,
+  app: { slug: "github-actions" },
+});
+
+/** A pull request whose pushes, oldest first, carry these check suites; it ends at minute 5000. */
+function pullWithSuites(
+  pushes: Record<string, SuiteOnGitHub[]>,
+  state: PullOnGitHub["state"] = "MERGED"
+): PullOnGitHub {
+  const entries = Object.entries(pushes);
+  return {
+    state,
+    ended: iso(5000),
+    pages: [
+      {
+        totalCount: entries.length,
+        pageInfo: { hasPreviousPage: false, startCursor: "cursor-0" },
+        nodes: entries.map(([oid, suites]) => ({
+          commit: {
+            oid,
+            committedDate: suites[0]?.createdAt ?? iso(0),
+            checkSuites: { nodes: suites },
+          },
+        })),
+      },
+    ],
+    timeline: [{ pageInfo: { hasNextPage: false }, nodes: [] }],
+  };
+}
+
+/** A check run as GitHub's REST API sends it. */
+type RunOnGitHub = {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  started_at: string;
+  completed_at: string | null;
+  app: { slug: string };
+};
+
+/** A check run from `from` to `to` (ISO times), or still going. */
+function wireRun(
+  from: string,
+  to: string | null,
+  { conclusion = "success", slug = "github-actions" } = {}
+): RunOnGitHub {
+  return {
+    name: "build",
+    status: to === null ? "in_progress" : "completed",
+    conclusion: to === null ? null : conclusion,
+    started_at: from,
+    completed_at: to,
+    app: { slug },
+  };
+}
+
+/**
+ * A GitHub REST reader over the check runs of each commit, a hundred a page; a commit whose
+ * answer is an Error throws it. Each call yields once before it answers, so calls started
+ * together overlap; `most` is the most calls at once.
+ */
+function fakeRest(runs: Record<string, RunOnGitHub[] | Error>) {
+  const calls: { path: string; owner: string }[] = [];
+  let going = 0;
+  let most = 0;
+  const rest: GitHubRest = async (path, owner) => {
+    calls.push({ path, owner });
+    going += 1;
+    most = Math.max(most, going);
+    try {
+      await Promise.resolve();
+      const match =
+        /^repos\/[\w.-]+\/[\w.-]+\/commits\/([\w-]+)\/check-runs\?per_page=100&filter=all(?:&page=(\d+))?$/.exec(
+          path
+        );
+      if (!match) throw new Error(`Not a check runs path: ${path}`);
+      const answer = runs[match[1] as string];
+      if (answer === undefined) throw new Error(`No commit ${match[1]}`);
+      if (answer instanceof Error) throw answer;
+      const page = Number(match[2] ?? 1);
+      return { total_count: answer.length, check_runs: answer.slice((page - 1) * 100, page * 100) };
+    } finally {
+      going -= 1;
+    }
+  };
+  return {
+    rest,
+    calls,
+    most: () => most,
+    oids: () => calls.map((call) => call.path.split("/")[4]),
+  };
+}
+
+const minute = (minutes: number) => t0 + minutes * 60_000;
+
+/** The CI waits of a pull request read: from, to and what. */
+const ciOf = (record: PullRecord | undefined) =>
+  pullWaits(record as PullRecord, Date.UTC(2027, 0, 1))
+    .filter((item) => item.state === "ci")
+    .map((item) => [item.from, item.to, item.what]);
+
+describe("readTree: check runs of long CI suites", () => {
+  test("a push whose Actions suites span over two hours has its Actions check runs read, and its CI is their union; a short one is not read", async () => {
+    const id = "example-org/example-repo#81";
+    const github = fakeGitHub({
+      [id]: pullWithSuites({
+        long1: [actionsSuite(iso(0), iso(300))],
+        short1: [actionsSuite(iso(310), iso(330))],
+      }),
+    });
+    const rest = fakeRest({
+      long1: [
+        wireRun(iso(0), iso(10)),
+        wireRun(iso(5), iso(20)),
+        wireRun(iso(200), iso(230), { conclusion: "failure" }),
+        wireRun(iso(0), iso(290), { slug: "other-app" }),
+      ],
+    });
+    const read = await readTree("EX-1", {
+      dispatch: fakeDispatch(world({ "EX-1": { pulls: [id] } })).get,
+      github: github.graphql,
+      rest: rest.rest,
+      cacheDir: cacheDir(),
+    });
+    expect(rest.calls).toEqual([
+      {
+        path: "repos/example-org/example-repo/commits/long1/check-runs?per_page=100&filter=all",
+        owner: "example-org",
+      },
+    ]);
+    const record = read.pulls.get(id);
+    expect(record?.checkRuns).toEqual({
+      long1: {
+        readAt: expect.any(String),
+        runs: [
+          { startedAt: iso(0), completedAt: iso(10), status: "completed", conclusion: "success" },
+          { startedAt: iso(5), completedAt: iso(20), status: "completed", conclusion: "success" },
+          {
+            startedAt: iso(200),
+            completedAt: iso(230),
+            status: "completed",
+            conclusion: "failure",
+          },
+        ],
+      },
+    });
+    expect(ciOf(record)).toEqual([
+      [minute(0), minute(20), "CI ran"],
+      [minute(200), minute(230), "CI ran"],
+      [minute(310), minute(330), "CI ran"],
+    ]);
+  });
+
+  test("a read GitHub did not answer keeps the suite span and says so, never zero, and is asked again", async () => {
+    const down = "example-org/example-repo#82";
+    const none = "example-org/example-repo#83";
+    const onGitHub = {
+      [down]: pullWithSuites({ long2: [actionsSuite(iso(0), iso(300))] }),
+      [none]: pullWithSuites({ long3: [actionsSuite(iso(0), iso(300))] }),
+    };
+    const cache = cacheDir();
+    const read = (rest: GitHubRest) =>
+      readTree("EX-1", {
+        dispatch: fakeDispatch(world({ "EX-1": { pulls: [down, none] } })).get,
+        github: fakeGitHub(onGitHub).graphql,
+        rest,
+        cacheDir: cache,
+      });
+    const first = await read(
+      fakeRest({
+        long2: new Error("HTTP 502: Bad Gateway\nmore words"),
+        // GitHub lists only another app's runs: no Actions time read, so not zero either.
+        long3: [wireRun(iso(0), iso(5), { slug: "other-app" })],
+      }).rest
+    );
+    expect(first.pulls.get(down)?.checkRuns?.long2).toEqual({
+      readAt: expect.any(String),
+      error: "HTTP 502: Bad Gateway",
+    });
+    expect(first.pulls.get(none)?.checkRuns?.long3).toEqual({
+      readAt: expect.any(String),
+      runs: [],
+    });
+    const spans = [down, none].map((id) =>
+      pullWaits(first.pulls.get(id) as PullRecord, Date.UTC(2027, 0, 1))
+        .filter((item) => item.state === "ci")
+        .map((item) => [item.from, item.to, item.what, item.reason])
+    );
+    expect(spans).toEqual([
+      [
+        [
+          minute(0),
+          minute(300),
+          "CI ran (suite span)",
+          "Push long2: GitHub did not return its check runs (HTTP 502: Bad Gateway). This is the span of its check suites, from their start to their last update, which can hold hours in which no job ran.",
+        ],
+      ],
+      [
+        [
+          minute(0),
+          minute(300),
+          "CI ran (suite span)",
+          "Push long3: GitHub listed no Actions check runs for it. This is the span of its check suites, from their start to their last update, which can hold hours in which no job ran.",
+        ],
+      ],
+    ]);
+
+    // The failed read is asked again; the empty list is GitHub's answer and is kept.
+    const up = fakeRest({ long2: [wireRun(iso(0), iso(10))] });
+    const second = await read(up.rest);
+    expect(up.oids()).toEqual(["long2"]);
+    expect(ciOf(second.pulls.get(down))).toEqual([[minute(0), minute(10), "CI ran"]]);
+  });
+
+  test("reads check runs a hundred a page; a push with more runs than it reads keeps its suite span", async () => {
+    const id = "example-org/example-repo#84";
+    const many = Array.from({ length: 130 }, (_, index) =>
+      wireRun(iso(index), iso(index + 1), { slug: index % 2 === 0 ? "github-actions" : "other" })
+    );
+    const onGitHub = { [id]: pullWithSuites({ big: [actionsSuite(iso(0), iso(300))] }) };
+    const read = (maxCheckRunPages: number) => {
+      const rest = fakeRest({ big: many });
+      return readTree("EX-1", {
+        dispatch: fakeDispatch(world({ "EX-1": { pulls: [id] } })).get,
+        github: fakeGitHub(onGitHub).graphql,
+        rest: rest.rest,
+        cacheDir: cacheDir(),
+        maxCheckRunPages,
+      }).then((records) => ({ records, rest }));
+    };
+    const whole = await read(2);
+    expect(whole.rest.calls.map((call) => call.path.split("filter=all")[1])).toEqual([
+      "",
+      "&page=2",
+    ]);
+    const runs = whole.records.pulls.get(id)?.checkRuns?.big;
+    expect(runs && "runs" in runs ? runs.runs.length : null).toBe(65);
+
+    const cut = await read(1);
+    expect(cut.rest.calls).toHaveLength(1);
+    expect(cut.records.pulls.get(id)?.checkRuns?.big).toEqual({
+      readAt: expect.any(String),
+      error: "GitHub lists 130 check runs on this push; the page reads 100.",
+    });
+    expect(ciOf(cut.records.pulls.get(id))).toEqual([
+      [minute(0), minute(300), "CI ran (suite span)"],
+    ]);
+  });
+
+  test("the cache keeps check runs: a later read asks only for a push whose suites changed since or whose runs were still going", async () => {
+    const merged = "example-org/example-repo#85";
+    const open = "example-org/example-repo#86";
+    const records = world({ "EX-1": { pulls: [merged, open] } });
+    const going = { ...actionsSuite(iso(400), iso(400)), status: "IN_PROGRESS", conclusion: null };
+    const onGitHub = {
+      [merged]: pullWithSuites({ m1: [actionsSuite(iso(0), iso(300))] }),
+      [open]: pullWithSuites({ o1: [actionsSuite(iso(0), iso(300))], o2: [going] }, "OPEN"),
+    };
+    const runs = {
+      m1: [wireRun(iso(0), iso(10))],
+      o1: [wireRun(iso(0), iso(20))],
+      o2: [wireRun(iso(400), null)],
+    };
+    const cache = cacheDir();
+    const read = async () => {
+      const github = fakeGitHub(onGitHub);
+      const rest = fakeRest(runs);
+      const result = await readTree("EX-1", {
+        dispatch: fakeDispatch(records).get,
+        github: github.graphql,
+        rest: rest.rest,
+        cacheDir: cache,
+      });
+      return { result, rest, asked: github.batches.flatMap((call) => call.ids) };
+    };
+
+    const first = await read();
+    expect(first.rest.oids().sort()).toEqual(["m1", "o1", "o2"]);
+    // The merged one comes from the cache and the open one is read again; only the run still
+    // going is asked for again.
+    const second = await read();
+    expect(second.asked).toEqual([open]);
+    expect(second.rest.oids()).toEqual(["o2"]);
+    expect(ciOf(second.result.pulls.get(merged))).toEqual([[minute(0), minute(10), "CI ran"]]);
+    expect(ciOf(second.result.pulls.get(open))[0]).toEqual([minute(0), minute(20), "CI ran"]);
+
+    // A merged record cached before check runs were read, and an open one whose runs were read
+    // before its suite's last update, are asked for again.
+    const path = (id: string) => join(cache, `pull-${id.replace(/[^\w.-]/g, "_")}.json`);
+    const old = JSON.parse(await readFile(path(merged), "utf8"));
+    delete old.checkRuns;
+    await writeFile(path(merged), JSON.stringify(old));
+    const early = JSON.parse(await readFile(path(open), "utf8"));
+    early.checkRuns.o1.readAt = iso(100);
+    await writeFile(path(open), JSON.stringify(early));
+    const third = await read();
+    expect(third.asked).toEqual([open]);
+    expect(third.rest.oids().sort()).toEqual(["m1", "o1", "o2"]);
+    const saved = JSON.parse(await readFile(path(merged), "utf8")) as PullRecord;
+    expect(saved.checkRuns?.m1).toMatchObject({ runs: [{ startedAt: iso(0) }] });
+  });
+
+  test("reads at most four pushes' check runs at once, across pull requests", async () => {
+    const ids = ["example-org/example-repo#87", "example-org/example-repo#88"];
+    const oids = (prefix: string) => Array.from({ length: 5 }, (_, index) => `${prefix}${index}`);
+    const pushes = (prefix: string) =>
+      Object.fromEntries(
+        oids(prefix).map((oid, index) => [
+          oid,
+          [actionsSuite(iso(index * 300), iso(index * 300 + 200))],
+        ])
+      );
+    const github = fakeGitHub({
+      [ids[0] as string]: pullWithSuites(pushes("a")),
+      [ids[1] as string]: pullWithSuites(pushes("b")),
+    });
+    const rest = fakeRest(
+      Object.fromEntries(
+        [...oids("a"), ...oids("b")].map((oid) => [oid, [wireRun(iso(0), iso(1))]])
+      )
+    );
+    await readTree("EX-1", {
+      dispatch: fakeDispatch(world({ "EX-1": { pulls: ids } })).get,
+      github: github.graphql,
+      rest: rest.rest,
+      cacheDir: cacheDir(),
+    });
+    expect(rest.oids().sort()).toEqual([...oids("a"), ...oids("b")]);
+    expect(rest.most()).toBe(4);
+  });
+
+  test("a suite spanning two days whose jobs ran 1 and 44 minutes gives 45 minutes of CI", async () => {
+    const id = "example-org/example-repo#89";
+    const slow = actionsSuite("2026-12-26T03:42:00Z", "2026-12-28T01:14:00Z");
+    expect((Date.parse(slow.updatedAt) - Date.parse(slow.createdAt)) / 60_000).toBe(45 * 60 + 32);
+    const github = fakeGitHub({
+      [id]: {
+        ...pullWithSuites({
+          slow: [slow],
+          next: [actionsSuite("2026-12-28T02:00:00Z", "2026-12-28T02:20:00Z")],
+        }),
+        ended: "2026-12-28T03:00:00Z",
+      },
+    });
+    const rest = fakeRest({
+      slow: [
+        wireRun("2026-12-26T03:42:00Z", "2026-12-26T03:43:00Z"),
+        wireRun("2026-12-28T00:30:00Z", "2026-12-28T01:14:00Z"),
+      ],
+    });
+    const read = await readTree("EX-1", {
+      dispatch: fakeDispatch(world({ "EX-1": { pulls: [id] } })).get,
+      github: github.graphql,
+      rest: rest.rest,
+      cacheDir: cacheDir(),
+    });
+    const ci = pullWaits(read.pulls.get(id) as PullRecord, Date.parse("2026-12-31T00:00:00Z"))
+      .filter((item) => item.state === "ci")
+      .map((item) => [new Date(item.from).toISOString(), item.to, item.what]);
+    expect(ci).toEqual([
+      ["2026-12-26T03:42:00.000Z", Date.parse("2026-12-26T03:43:00Z"), "CI ran"],
+      ["2026-12-28T00:30:00.000Z", Date.parse("2026-12-28T01:14:00Z"), "CI ran"],
+      ["2026-12-28T02:00:00.000Z", Date.parse("2026-12-28T02:20:00Z"), "CI ran"],
+    ]);
+    const slowMinutes = pullWaits(read.pulls.get(id) as PullRecord, Date.parse("2026-12-31"))
+      .filter((item) => item.state === "ci" && (item.to as number) <= Date.parse(slow.updatedAt))
+      .reduce((sum, item) => sum + ((item.to as number) - item.from) / 60_000, 0);
+    expect(slowMinutes).toBe(45);
+  });
+});
+
+describe("githubRestCli", () => {
+  const bin = join(scratch, "bin");
+  mkdirSync(bin, { recursive: true });
+  const gh = join(bin, "gh");
+  writeFileSync(
+    gh,
+    `#!/bin/sh\nif [ "$2" = "fail" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi\nprintf 'note\\n{"args":"%s","repo":"%s"}\\n' "$*" "$GH_REPO"\n`,
+    { mode: 0o755 }
+  );
+
+  test("runs `gh api <path>` with GH_REPO in the owner's account, and throws GitHub's words on a refusal", async () => {
+    const rest = githubRestCli(gh);
+    expect(
+      await rest("repos/example-org/app/commits/a1/check-runs?per_page=100", "example-org")
+    ).toEqual({
+      args: "api repos/example-org/app/commits/a1/check-runs?per_page=100",
+      repo: "example-org/.github",
+    });
+    await expect(rest("fail", "example-org")).rejects.toThrow(
+      "GitHub refused fail: HTTP 502: Bad Gateway"
+    );
+  });
+
+  // The budget check sleeps on the real clock until a whole Unix second, so this waits for real.
+  test("waits while the owner's wait-until file names a later time", async () => {
+    const saved = process.env.TMPDIR;
+    const tmp = join(scratch, "budget");
+    const hold = join(tmp, `gh-${process.getuid?.() ?? 0}`, "wait-until.d", "example-org");
+    mkdirSync(hold, { recursive: true });
+    process.env.TMPDIR = tmp;
+    try {
+      const rest = githubRestCli(gh);
+      const free = Date.now();
+      await rest("repos/example-org/app/commits/a1/check-runs", "example-org");
+      expect(Date.now() - free).toBeLessThan(900);
+      const until = Math.floor(Date.now() / 1000) + 2;
+      writeFileSync(join(hold, "budget"), `${until}\n`);
+      await rest("repos/example-org/app/commits/a1/check-runs", "example-org");
+      expect(Date.now()).toBeGreaterThanOrEqual(until * 1000);
+    } finally {
+      process.env.TMPDIR = saved;
+    }
   });
 });
