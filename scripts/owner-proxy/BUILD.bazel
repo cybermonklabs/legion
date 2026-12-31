@@ -62,7 +62,10 @@ bun_test(
         exclude = [test_file for test_files in _SEPARATE_TEST_FILES.values() for test_file in test_files],
     ),
     bun_args = _ROW_DEADLINE + ["scripts/owner-proxy/"],
-    data = _DATA,
+    data = _DATA + [
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:srcs",
+    ],
     directory = "",
     script = None,
 )
