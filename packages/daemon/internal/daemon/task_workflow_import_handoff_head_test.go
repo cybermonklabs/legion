@@ -1,0 +1,91 @@
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// The release before kept no commit on a step's run (step_starts took start_commit and end_commit
+// later), but the phase row that finished the step kept the head it handed off. The import gives a
+// passed step before the running one that head as the commit it ended at. The review the release
+// before left running then starts at that head and attests that pass.
+func TestTaskWorkflowImportGivesAPassItsHandoffHead(t *testing.T) {
+	t.Parallel()
+	const (
+		issue       = "TRC0FF1E-1"
+		importID    = "b8e2a5d1-3c47-4f6e-9a12-5d0c8e7f3b24"
+		implemented = "4e9c1a7b-2d58-4c3f-8b61-0a7e5d9f2c13"
+		implementer = "legion-trc0ff1e-trc0ff1e-1-implementer"
+		reviewer    = "legion-trc0ff1e-trc0ff1e-1-reviewer"
+		session     = "ses_reviewer_trc0ff1e-1"
+		head        = "3333333333333333333333333333333333333333"
+		other       = "4444444444444444444444444444444444444444"
+	)
+	opened := workflow.StepID(issue, 1, record.StepPlace{Task: "a", Kind: "step", Place: 2}, 0)
+	attested := []dispatch.WorkflowInput{{Attempt: implemented, Attests: true}}
+	for _, tc := range []struct {
+		name                    string
+		ended, handoff, verdict string
+		want                    string
+		inputs                  bool
+		wantInputs              []dispatch.WorkflowInput
+	}{
+		{name: "a pass whose phase row kept its head", handoff: head, want: head, inputs: true, wantInputs: attested},
+		{name: "a pass whose run kept its own commit", ended: other, handoff: head, want: other, inputs: true, wantInputs: attested},
+		{name: "a pass whose phase row failed", handoff: head, verdict: "fail"},
+		{name: "a pass whose phase row kept no head"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stage := store.TaskWorkflowImportStage{ID: importID, Generation: 1, Tasks: json.RawMessage(`[
+				{"id":"a","role":"implementer","type":"implementation","generation":1,"legacy_task":"a","legacy_place":1},
+				{"id":"converted-review","role":"reviewer","type":"review","generation":1,"legacy_task":"a","legacy_place":2,
+				 "needs":["a"],"attests":["a"]}
+			]`), Legacy: json.RawMessage(fmt.Sprintf(`{
+				"tasks":[{"task":"a","generation":1,"state":"running","running_kind":"step","position":2,"step_wait":"","plan_version":1}],
+				"phases":[
+					{"role":"implementer","claim":%q,"entry":0,"step_task":"a","step_place":1,"completed_at":"2026-12-27T22:00:00Z",
+					 "handoff_commit":%q,"verdict":%q},
+					{"role":"reviewer","claim":%q,"entry":1,"step_task":"a","step_place":2,"entry_raised_at":"2026-12-27T23:00:00Z"}],
+				"claims":[{"token":%q,"role":"reviewer","session":%q,"generation":1,"state":"launching","serving_generation":1,"served_entry":0}],
+				"runs":[{"task":"a","kind":"step","place":1,"starts":1,"generation":1,"run":"ended","claim":%q,"role":"implementer",
+					"started_at":"2026-12-27T21:00:00Z","end_commit":%q,
+					"record":{"id":%q,"type":"implementation","session":"ses_implementer_trc0ff1e-1","result":"passed","ended_at":"2026-12-27T22:00:00Z"}}]
+			}`, implementer, tc.handoff, tc.verdict, reviewer, reviewer, session, implementer, tc.ended, implemented))}
+			source, err := decodeTaskImportSource(issue, stage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow(issue, stage, importID, source, nil)
+			if err != nil {
+				t.Fatalf("convert the import: %v", err)
+			}
+			pass := findImportAttempt(imported.Attempts, implemented)
+			if pass == nil || pass.Report == nil {
+				t.Fatalf("the import's attempts are %+v, want the implementer's pass %s with its report", imported.Attempts, implemented)
+			}
+			if pass.Report.Facts.Commit != tc.want {
+				t.Fatalf("the implementer's pass %s reports the commit %q, want %q: the phase row that finished it kept %q (verdict %q), its run %q",
+					implemented, pass.Report.Facts.Commit, tc.want, tc.handoff, tc.verdict, tc.ended)
+			}
+			review := findImportAttempt(imported.Attempts, opened)
+			if review == nil || !review.Current || len(review.Launches) != 1 || review.Launches[0].Placement == nil {
+				t.Fatalf("the import's attempts are %+v, want the current review attempt %s with one placed launch", imported.Attempts, opened)
+			}
+			if got := review.Launches[0].Placement.Revision; got != tc.want {
+				t.Fatalf("the review the release before left running starts at %q, want %q, the head the pass before it ended at", got, tc.want)
+			}
+			if tc.inputs && !slices.Equal(review.Inputs, tc.wantInputs) {
+				t.Fatalf("the review attempt %s has the inputs %+v, want %+v: Dispatch lets a kept launch go on only with the inputs its plan names",
+					opened, review.Inputs, tc.wantInputs)
+			}
+		})
+	}
+}
