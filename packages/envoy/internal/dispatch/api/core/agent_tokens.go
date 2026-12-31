@@ -95,7 +95,7 @@ func tokenEnded(revoked, expired bool, expiresAt time.Time) error {
 	case revoked:
 		return Errorf(apicode.TokenRevoked, "agent token has been revoked")
 	case expired:
-		return Errorf(apicode.TokenExpired,
+		return Errorf(apicode.TokenRevoked,
 			"agent token expired at %s; its owner mints a new one in Settings", expiresAt.Format(time.RFC3339Nano))
 	}
 	return nil
