@@ -18,6 +18,7 @@ export interface DailyRunReport {
   owner: string;
   session?: string;
   destination?: string;
+  key?: string;
 }
 
 export function dailyReportStream(config: Pick<ProxyConfig, "path" | "owner">) {
@@ -33,7 +34,7 @@ async function withRunReport<T>(
   readable: boolean,
   use: (file: FileHandle) => Promise<T>,
   path = runReportPath(),
-  lockWaitSeconds = 5
+  lockWaitSeconds: number | null = 5
 ) {
   const directory = dirname(path);
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -56,12 +57,14 @@ async function withRunReport<T>(
       throw new Error(`Unsafe owner proxy report file: ${path}`);
     }
     if ((stat.mode & 0o777) !== 0o600) await file.chmod(0o600);
-    const lock = Bun.spawn(["flock", "--exclusive", "--wait", String(lockWaitSeconds), "0"], {
-      stdin: file.fd,
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    if ((await lock.exited) !== 0) throw new Error(`Cannot lock owner proxy report file: ${path}`);
+    if (lockWaitSeconds !== null) {
+      const lock = Bun.spawn(["flock", "--exclusive", "--wait", String(lockWaitSeconds), "0"], {
+        stdin: file.fd,
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      if ((await lock.exited) !== 0) throw new Error(`Cannot lock owner proxy report file: ${path}`);
+    }
     return await use(file);
   } finally {
     await file.close();
@@ -132,6 +135,7 @@ async function readDailyReports(file: FileHandle, stream: string) {
       correction_entry_ids: correctionEntryIds,
       feedback_event_ids: feedbackEventIds,
       destination: typeof row.destination === "string" ? row.destination : undefined,
+      key: typeof row.key === "string" ? row.key : undefined,
     });
   }
   return reports;
@@ -157,21 +161,28 @@ export interface DailyRunReview {
   day: string;
   body: string;
   destination?: string | null;
-  to?: string;
+  to: string;
 }
 
 function dailyRunReview(row: Record<string, unknown>): DailyRunReview {
   const { day, body, destination, to } = row;
+  const savedTo =
+    to ??
+    (typeof body === "string"
+      ? /^From \S+ through (\S+) \(excluded\)\.$/m.exec(body)?.[1]
+      : undefined);
   if (
     typeof day !== "string" ||
     !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
     !Number.isFinite(Date.parse(day)) ||
     typeof body !== "string" ||
     (destination !== undefined && destination !== null && typeof destination !== "string") ||
-    (to !== undefined && (typeof to !== "string" || !Number.isFinite(Date.parse(to))))
+    typeof savedTo !== "string" ||
+    !Number.isFinite(Date.parse(savedTo)) ||
+    savedTo.slice(0, 10) !== day
   )
     throw new Error(`Invalid daily review in ${runReportPath()}`);
-  return { day, body, destination, to };
+  return { day, body, destination, to: savedTo };
 }
 
 function legacyReviewBelongsToLedger(
@@ -244,9 +255,44 @@ export function withDailyReportDelivery<T>(deliver: () => Promise<T>): Promise<T
   return withRunReport(false, deliver, `${runReportPath()}.delivery.lock`);
 }
 
+export function withDailyReviewDelivery<T>(deliver: () => Promise<T>): Promise<T> {
+  return withRunReport(false, deliver, `${runReportPath()}.review-delivery.lock`);
+}
+
+export function readDailyAskAttempts(identityPrefix: string, completedDays: ReadonlySet<unknown>) {
+  return withRunReport(
+    true,
+    async (file) => {
+      const attempts = new Map<string, Set<string>>();
+      const contents = await file.readFile();
+      const complete = contents.subarray(0, contents.lastIndexOf(10) + 1).toString("utf8");
+      for (const line of complete.split("\n").filter(Boolean)) {
+        const row = asObject(JSON.parse(line));
+        if (
+          typeof row?.identity !== "string" ||
+          !row.identity.startsWith(identityPrefix) ||
+          typeof row.sender !== "string"
+        )
+          continue;
+        const day = /^,"daily-review-(\d{4}-\d\d-\d\d)"\]$/.exec(
+          row.identity.slice(identityPrefix.length)
+        )?.[1];
+        if (!day || completedDays.has(day)) continue;
+        const senders = attempts.get(day) ?? new Set<string>();
+        if (row.type === "daily_ask_attempt") senders.add(row.sender);
+        else if (row.type === "daily_publication_unsent") senders.delete(row.sender);
+        else continue;
+        attempts.set(day, senders);
+      }
+      return attempts;
+    },
+    `${runReportPath()}.ask-delivery.jsonl`,
+    null
+  );
+}
+
 export interface DailyPublicationJournal {
   senders: ReadonlySet<string>;
-  refusedSenders: ReadonlySet<string>;
   committed: boolean;
   recordAttempt(sender: string): Promise<(() => Promise<void>) | undefined>;
   recordCommitted(): Promise<void>;
@@ -260,7 +306,6 @@ export function withDailyPublicationDelivery<T>(
     true,
     async (file) => {
       const senders = new Set<string>();
-      const refusedSenders = new Set<string>();
       let committed = false;
       for (const row of await readReportRows(file)) {
         if (row?.identity !== identity) continue;
@@ -275,10 +320,8 @@ export function withDailyPublicationDelivery<T>(
         }
         if (row.type === "daily_publication_unsent") {
           senders.delete(row.sender);
-          refusedSenders.add(row.sender);
         } else {
           senders.add(row.sender);
-          refusedSenders.delete(row.sender);
         }
       }
       const append = async (row: Record<string, unknown>) => {
@@ -287,17 +330,16 @@ export function withDailyPublicationDelivery<T>(
       };
       return deliver({
         senders,
-        refusedSenders,
-        committed,
+        get committed() {
+          return committed;
+        },
         async recordAttempt(sender) {
           if (senders.has(sender)) return;
           await append({ type: "daily_ask_attempt", sender });
           senders.add(sender);
-          refusedSenders.delete(sender);
           return async () => {
             await append({ type: "daily_publication_unsent", sender });
             senders.delete(sender);
-            refusedSenders.add(sender);
           };
         },
         async recordCommitted() {
@@ -312,8 +354,19 @@ export function withDailyPublicationDelivery<T>(
   );
 }
 
-export async function appendRunReport(record: Record<string, unknown>): Promise<void> {
+export async function appendRunReport(
+  record: Record<string, unknown>,
+  onceByFailureKey = false
+): Promise<void> {
   await withRunReport(true, async (file) => {
+    if (onceByFailureKey) {
+      const rows = await readReportRows(file);
+      if (!rows.some((row) => row?.type === record.type && row?.failure_key === record.failure_key)) {
+        await file.writeFile(`${JSON.stringify(record)}\n`);
+        await file.sync();
+      }
+      return;
+    }
     const { size } = await file.stat();
     if (size > 0) {
       const last = Buffer.alloc(1);

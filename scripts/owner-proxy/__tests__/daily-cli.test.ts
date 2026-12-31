@@ -39,8 +39,8 @@ const file = process.env.OWNER_PROXY_TEST_DISPATCH;
 const state = JSON.parse(readFileSync(file, 'utf8'));
 const flag = (name) => args[args.indexOf(name) + 1];
 const save = () => writeFileSync(file, JSON.stringify(state));
-const print = (value) => console.log(JSON.stringify(
-  args.includes('--keyed-outcome') ? {status:'created',receipt:value} : value
+const print = (value, status = 'created') => console.log(JSON.stringify(
+  args.includes('--keyed-outcome') ? {status,receipt:value} : value
 ));
 const path = flag('--path');
 const write = args.includes('--method');
@@ -83,6 +83,10 @@ if (command === 'artifact' || (path === '/api/v1/issues/TEST-7/artifacts' && wri
 } else if (path === '/api/v1/issues/TEST-7/asks' || path === '/api/v1/issues/TEST-7/comments') {
   const rows = path.endsWith('/asks') ? state.asks : state.comments;
   if (!write) {
+    if (path.endsWith('/comments') && state.reportWrites) {
+      state.reportReads = (state.reportReads ?? 0) + 1;
+      save();
+    }
     if (state.failReportRead) {
       state.failReportRead = false;
       save();
@@ -92,6 +96,17 @@ if (command === 'artifact' || (path === '/api/v1/issues/TEST-7/artifacts' && wri
     print(rows);
   } else {
     const input = JSON.parse(await Bun.stdin.text());
+    if (path.endsWith('/comments') && state.reportWrites) {
+      const key = flag('--idempotency-key');
+      if (!key || !args.includes('--keyed-outcome')) process.exit(76);
+      state.reportWrites.push({ key, input, session: process.env.OMP_SESSION_ID });
+      const previous = state.commentReceipts?.[key];
+      if (previous) {
+        save();
+        print(previous, 'replayed');
+        process.exit(0);
+      }
+    }
     if (state.failDailyReport && input.body?.includes('<!-- owner-proxy:daily-report-')) {
       state.failDailyReport = false;
       save();
@@ -101,6 +116,10 @@ if (command === 'artifact' || (path === '/api/v1/issues/TEST-7/artifacts' && wri
     if (path.endsWith('/asks') && input.asked_of !== 'owner@example.test') process.exit(74);
     const row = {id:'row-'+rows.length, author:{kind:'session',id:process.env.OMP_SESSION_ID}, ...input};
     rows.push(row);
+    if (path.endsWith('/comments') && state.reportWrites) {
+      state.commentReceipts ??= {};
+      state.commentReceipts[flag('--idempotency-key')] = row;
+    }
     if (state.loseReportReceipt && input.body?.includes('<!-- owner-proxy:daily-report-')) {
       state.loseReportReceipt = false;
       state.failReportRead = true;
@@ -577,19 +596,30 @@ test.each([
   30_000
 );
 
-test("a later session recognizes a report accepted during an earlier retry with a lost receipt", async () => {
+test("round 6 replays the saved report key after the accepted receipt was lost", async () => {
   const f = await fixture();
   expect((await f.invoke("review")).state).toBe("empty");
-  await writeFile(f.statePath, JSON.stringify({ asks: [], comments: [], failDailyReport: true }));
-  await expect(f.invoke("report", "original-parent")).rejects.toThrow(/Cannot confirm the report/);
-
-  await writeFile(f.statePath, JSON.stringify({ asks: [], comments: [], loseReportReceipt: true }));
-  await expect(f.invoke("report", "retry-parent")).rejects.toThrow(/did not succeed/);
-  const accepted = JSON.parse(await readFile(f.statePath, "utf8")).comments;
-  expect(accepted).toHaveLength(1);
-
-  expect(await f.invoke("report", "next-parent")).toMatchObject({ state: "sent", acts: 0 });
-  expect(JSON.parse(await readFile(f.statePath, "utf8")).comments).toEqual(accepted);
+  await writeFile(
+    f.statePath,
+    JSON.stringify({ asks: [], comments: [], loseReportReceipt: true, reportWrites: [] })
+  );
+  await expect(f.invoke("report", "original-parent")).rejects.toThrow();
+  const accepted = JSON.parse(await readFile(f.statePath, "utf8"));
+  expect(accepted.comments).toHaveLength(1);
+  expect(await f.invoke("report", "replacement-parent")).toMatchObject({
+    state: "sent",
+    link: "dispatch://TEST-7/comment/row-0",
+  });
+  const recovered = JSON.parse(await readFile(f.statePath, "utf8"));
+  expect(recovered.comments).toEqual(accepted.comments);
+  expect(recovered.reportReads).toBeUndefined();
+  expect(recovered.reportWrites).toEqual([
+    expect.objectContaining({ session: "original-parent" }),
+    { ...accepted.reportWrites[0], session: "replacement-parent" },
+  ]);
+  const reportPath = join(f.directory, "legion", "owner-proxy", "reports.jsonl");
+  const checkpoint = JSON.parse((await readFile(reportPath, "utf8")).trim());
+  expect(checkpoint.key).toBe(accepted.reportWrites[0].key);
 }, 40_000);
 
 test.each([false, true])(
@@ -605,6 +635,7 @@ test.each([false, true])(
     const session = "prior-report-parent";
     const body = `Saved verdict for ${item}.\n\nCorrect act ${id}:`;
     const destination = "dispatch://TEST-7";
+    const key = "owner-proxy:fixture-prior-report";
     const directory = join(f.directory, "legion", "owner-proxy");
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await writeFile(
@@ -619,6 +650,7 @@ test.each([false, true])(
         correction_entry_ids: [id],
         body,
         destination,
+        key,
         owner: "example-owner",
         session,
       })}\n`,
@@ -645,14 +677,22 @@ test.each([false, true])(
     };
     await writeFile(
       f.statePath,
-      JSON.stringify({ asks: [], comments: accepted ? [published] : [] })
+      JSON.stringify({
+        asks: [],
+        comments: accepted ? [published] : [],
+        reportWrites: [],
+        commentReceipts: accepted ? { [key]: published } : {},
+      })
     );
     expect((await f.invoke("review")).state).toBe("empty");
     expect(await f.invoke("report")).toMatchObject({ day: today, acts: 0, state: "sent" });
-    const posts = JSON.parse(await readFile(f.statePath, "utf8")).comments;
+    const source = JSON.parse(await readFile(f.statePath, "utf8"));
+    const posts = source.comments;
     expect(posts).toHaveLength(2);
     expect(posts.filter((post: { body: string }) => post.body.includes(item))).toHaveLength(1);
     expect(posts[0].body).toEqual(published.body);
+    expect(source.reportWrites[0].key).toBe(key);
+    expect(source.reportReads).toBeUndefined();
     if (accepted) expect(posts[0].id).toBe(published.id);
     expect((await f.ledger.readDays()).filter((row) => row.type === "daily_report")).toEqual(
       expect.arrayContaining([

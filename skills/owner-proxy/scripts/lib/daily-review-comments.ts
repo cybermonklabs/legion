@@ -13,7 +13,7 @@ export type ReviewComment = {
 type DailyCommentSource = {
   link: string;
   entryIds: readonly unknown[];
-} & ({ kind: "review"; at: string; sections: Record<string, unknown> } | { kind: "report" });
+} & ({ kind: "review"; sections: Record<string, unknown> } | { kind: "report" });
 
 const reportRef =
   /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)\/comment\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
@@ -32,7 +32,6 @@ export function dailyCommentSource(row: ProxyEntry): DailyCommentSource | undefi
         kind: "review",
         link: row.document,
         entryIds: row.entry_ids,
-        at: row.at,
         sections,
       };
     }
@@ -53,12 +52,10 @@ export function reviewCommentTarget(
   comment: ReviewComment,
   owner: string
 ) {
-  const at = Date.parse(comment.at);
   if (
     comment.by.toLowerCase() !== owner ||
     comment.token !== undefined ||
-    !Number.isFinite(at) ||
-    (source.kind === "review" && at < Date.parse(source.at))
+    !Number.isFinite(Date.parse(comment.at))
   )
     return;
   const id =
@@ -158,6 +155,10 @@ export async function readReviewComments(
   );
   const id = field(meta, "id");
   if (typeof id !== "string") throw new Error(`No artifact ID for ${document}`);
+  const createdAt = field(meta, "created_at");
+  const publishedAt = typeof createdAt === "string" ? Date.parse(createdAt) : undefined;
+  if (publishedAt !== undefined && !Number.isFinite(publishedAt))
+    throw new Error(`Invalid publication time for ${document}`);
   const rows = await get(`/api/v1/artifacts/${encodeURIComponent(id)}/comments`);
   if (!Array.isArray(rows)) throw new Error(`No comments list for ${document}`);
   const comments: ReviewComment[] = [];
@@ -167,7 +168,11 @@ export async function readReviewComments(
       field(field(row, "anchor"), "block_id") ??
       field(field(row, "reply_block"), "block_id") ??
       field(row, "block_id");
-    if (comment && typeof block === "string") {
+    if (
+      comment &&
+      typeof block === "string" &&
+      (publishedAt === undefined || publishedAt <= Date.parse(comment.at))
+    ) {
       comments.push({ ...comment, block, link: `${document}/comment/${comment.id}` });
     }
   }

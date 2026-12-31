@@ -168,6 +168,7 @@ export async function renderDailyReport({
   to,
   feedbackCounts,
   reviewWritten,
+  reviewStatus,
   allowCorrectionReply = false,
   dispatchOrigin,
 }: {
@@ -178,6 +179,7 @@ export async function renderDailyReport({
   to: Date;
   feedbackCounts?: FeedbackCounts;
   reviewWritten: boolean;
+  reviewStatus?: { state: "pending" | "failed"; reason: string };
   allowCorrectionReply?: boolean;
   dispatchOrigin?: string;
 }) {
@@ -189,7 +191,12 @@ export async function renderDailyReport({
     `From ${from.toISOString()} through ${to.toISOString()} (excluded).`,
     "",
   ];
-  if (!reviewWritten)
+  if (reviewStatus)
+    lines.push(
+      `Daily review ${reviewStatus.state === "pending" ? "is pending" : "failed"}. ${inlineMarkdown(reviewStatus.reason)}`,
+      ""
+    );
+  else if (!reviewWritten)
     lines.push(
       "No daily review was written. No recorded act or shadow verdict qualified for review.",
       ""
