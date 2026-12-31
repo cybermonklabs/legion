@@ -20,6 +20,10 @@ import (
 
 const agentHoldHelperEnv = "LEGION_LAUNCHER_AGENT_HOLD_HELPER"
 
+func init() {
+	helperChildVariables = append(helperChildVariables, agentHoldHelperEnv)
+}
+
 // TestAMicroVMRunHoldsTheRolesUserNamespaceBeforeItIsTheLaunchersChild covers F7. The hold is a
 // package variable, so the case runs in a process of its own.
 func TestAMicroVMRunHoldsTheRolesUserNamespaceBeforeItIsTheLaunchersChild(t *testing.T) {
