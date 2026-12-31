@@ -188,7 +188,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 			transfers[candidate.region] = transfer
 		}
 		if ctx.Err() != nil {
-			return nil, nil, 0, ctx.Err()
+			return nil, reasons, 0, ctx.Err()
 		}
 		if err := transfer.Err(); err != nil {
 			failed = append(failed, fmt.Errorf("%s parent %s download skipped: %w", candidate.region, candidate.entry.Generation, err))
@@ -196,7 +196,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		}
 		stage, err := os.MkdirTemp(scratch, "parent-")
 		if err != nil {
-			return nil, nil, 0, err
+			return nil, reasons, 0, err
 		}
 		bucket := req.Buckets[candidate.region]
 		bytes, err := store.Download(transfer, bucket, req.Repo, req.RepositoryID, req.Engine.Hash, candidate.entry, stage)
@@ -208,14 +208,14 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 				failure = cause
 			}
 			if clear := os.RemoveAll(stage); clear != nil {
-				return nil, nil, 0, errors.Join(failure, clear)
+				return nil, reasons, 0, errors.Join(failure, clear)
 			}
 			if ctx.Err() != nil {
-				return nil, nil, 0, ctx.Err()
+				return nil, reasons, 0, ctx.Err()
 			}
 			var local *os.PathError
 			if errors.As(err, &local) {
-				return nil, nil, 0, failure
+				return nil, reasons, 0, failure
 			}
 			if errors.Is(err, storage.ErrObjectNotExist) && transfer.Err() == nil {
 				missing = append(missing, cause)
@@ -226,10 +226,10 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		}
 		base := filepath.Join(engineStore, filepath.FromSlash(req.Repo), "bases", candidate.entry.Generation)
 		if err := os.MkdirAll(filepath.Dir(base), 0700); err != nil {
-			return nil, nil, 0, err
+			return nil, reasons, 0, err
 		}
 		if err := os.Rename(stage, base); err != nil {
-			return nil, nil, 0, err
+			return nil, reasons, 0, err
 		}
 		return &codegraphbases.RunParent{Generation: candidate.entry.Generation, Bucket: candidate.region}, reasons, bytes, nil
 	}
