@@ -154,40 +154,45 @@ var runtimeControls = map[string]runtimeControl{
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"`},
 		{"packages/envoy/internal/dispatch/api/core/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != NoCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
-		staged, found, err := mergebotstore.New(s.Deps.Store.Pool).LastAuthoritativeStaging(ctx, "` + runtimeRepo + `")
-		if err != nil {
-			return nil, err
+		var ended []mergebot.Staging
+		for _, day := range []time.Time{time.Now().UTC().AddDate(0, 0, -1), time.Now().UTC()} {
+			stagings, err := mergebotstore.New(s.Deps.Store.Pool).DayEndedStagings(ctx, "` + runtimeRepo + `", day)
+			if err != nil {
+				return nil, err
+			}
+			ended = append(ended, stagings...)
 		}
-		if found && staged.Verdict == mergebot.StagingPassed && len(staged.Members) == 1 &&
-			len(staged.Pushes) == 1 && staged.Pushes[0].Run > 0 && staged.SHA != "" {
+		for _, staged := range slices.Backward(ended) {
+			if staged.Tester == mergebot.TesterBuild || staged.Verdict != mergebot.StagingPassed || len(staged.Members) != 1 ||
+				len(staged.Pushes) != 1 || staged.Pushes[0].Run <= 0 || staged.SHA == "" || staged.Members[0].Rank.IssueKey != issueKey {
+				continue
+			}
 			member := staged.Members[0]
-			if member.Rank.IssueKey == issueKey {
-				jobs, err := mergebotgithub.New(s.Deps.GitHub).RunJobs(ctx, staged.Repo, staged.Pushes[0].Run)
+			jobs, err := mergebotgithub.New(s.Deps.GitHub).RunJobs(ctx, staged.Repo, staged.Pushes[0].Run)
+			if err != nil {
+				return nil, err
+			}
+			verdict := mergebot.VerdictJobName(
+				slices.ContainsFunc(jobs, func(job mergebot.RunJob) bool { return job.Name == mergebot.CIOKCheck }),
+				len(jobs) == 1 && jobs[0].Name == mergebot.CICheck,
+			)
+			for _, job := range jobs {
+				if verdict == "" || job.Name != verdict || job.HeadSHA != staged.SHA || job.CheckRunID <= 0 ||
+					job.Status != CiRunCompleted || job.Conclusion != "success" {
+					continue
+				}
+				check := &checks[0]
+				head := delivery.NewestHead{Repo: staged.Repo, Number: member.Number, HeadSHA: reader.at}
+				words, err := s.ReadLineWords(ctx, s.Deps.Store.Pool)
 				if err != nil {
 					return nil, err
 				}
-				verdict := mergebot.VerdictJobName(
-					slices.ContainsFunc(jobs, func(job mergebot.RunJob) bool { return job.Name == mergebot.CIOKCheck }),
-					len(jobs) == 1 && jobs[0].Name == mergebot.CICheck,
-				)
-				for _, job := range jobs {
-					if verdict == "" || job.Name != verdict || job.HeadSHA != staged.SHA || job.CheckRunID <= 0 ||
-						job.Status != CiRunCompleted || job.Conclusion != "success" {
-						continue
-					}
-					check := &checks[0]
-					head := delivery.NewestHead{Repo: staged.Repo, Number: member.Number, HeadSHA: reader.at}
-					words, err := s.ReadLineWords(ctx, s.Deps.Store.Pool)
-					if err != nil {
-						return nil, err
-					}
-					ci, result := ciAnswerOf(*check, job.Name, head, &CiRun{id: job.CheckRunID, name: job.Name, status: job.Status,
-						conclusion: job.Conclusion, completedAt: job.CompletedAt, app: ciApp{id: 15368, slug: "github-actions"}}, false, words)
-					if result != nil {
-						check.CI = ci
-						check.Results = append(check.Results, *result)
-						return map[string]map[ciHeadKey]*model.CheckCI{check.BlockID: {ciHeadKeyOf(head.Repo, head.HeadSHA): ci}}, nil
-					}
+				ci, result := ciAnswerOf(*check, job.Name, head, &CiRun{id: job.CheckRunID, name: job.Name, status: job.Status,
+					conclusion: job.Conclusion, completedAt: job.CompletedAt, app: ciApp{id: 15368, slug: "github-actions"}}, false, words)
+				if result != nil {
+					check.CI = ci
+					check.Results = append(check.Results, *result)
+					return map[string]map[ciHeadKey]*model.CheckCI{check.BlockID: {ciHeadKeyOf(head.Repo, head.HeadSHA): ci}}, nil
 				}
 			}
 		}
