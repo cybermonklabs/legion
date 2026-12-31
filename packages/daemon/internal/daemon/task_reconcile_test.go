@@ -887,7 +887,11 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	receive(siblingTodo)
 	source(sibling, "")
 	write(sibling, map[string]any{"status": "in_progress"}, "issue.updated")
-	opened(sibling, oldSibling, siblingTeam)
+	_, reopened := read(sibling)
+	stop := stopTaskReleaseID(sibling, dispatch.WorkflowTaskSlot{Key: reopened.Key, TeamRun: siblingTeam, Attempt: oldSibling})
+	if reopened.ClosedAt != nil || reopened.ReleaseID != stop {
+		t.Fatalf("the separately resumed child's task is %+v, want the grant its stop closed, release %s, open again before its todo", reopened, stop)
+	}
 	reconcile(sibling)
 	newSibling, newSiblingTeam = custody(sibling)
 	if newSibling == "" || newSibling == oldSibling || newSiblingTeam != siblingTeam {

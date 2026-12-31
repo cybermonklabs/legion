@@ -201,7 +201,7 @@ func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, clie
 			receipt.Launches[0].BindingID != "" && receipt.Launches[0].BindingID != launch.BindingID {
 			continue
 		}
-		if err := w.openEndedTaskGrant(ctx, client, source, attempt.TeamRun, receipt); err != nil {
+		if err := w.openEndedTaskGrant(ctx, client, source, attempt.TeamRun, receipt, snapshot.Open); err != nil {
 			return err
 		}
 		if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(source, attempt), receipt.ReleaseID); err != nil {
@@ -285,7 +285,7 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 			if !owned {
 				continue
 			}
-			if err := w.openTaskGrant(ctx, client, source, attempt.TeamRun, receipt); err != nil {
+			if err := w.openTaskGrant(ctx, client, source, attempt.TeamRun, receipt, snapshot.Open); err != nil {
 				return err
 			}
 			if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(source, attempt), receipt.ReleaseID); err != nil {

@@ -415,6 +415,11 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 	if ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot); err != nil || ended {
 		t.Fatalf("an uncertain process end let the issue resume: ended %t, %v", ended, err)
 	}
+	// The agent's session recorded its end; the outbox has not delivered it to Dispatch yet.
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = date_trunc('milliseconds', now())
+		where binding_id = $1`, initial.BindingID); err != nil {
+		t.Fatal(err)
+	}
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
@@ -431,6 +436,9 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 	if client.opened != open {
 		t.Fatalf("after the exact durable end of its agent, the %s issue's task opened = %t, want %t: a stopped team's task reopens once its agents end (R57), a closed issue's task does not",
 			status, client.opened, open)
+	}
+	if ended, put := client.ends[1]; open && (launch.ExecutionEndedAt == nil || !put || !ended.Equal(*launch.ExecutionEndedAt)) {
+		t.Fatalf("the open did not carry the launch's recorded end %v to Dispatch first: put %t at %v", launch.ExecutionEndedAt, put, ended)
 	}
 	c, found, err := st.ReadClaim(ctx, initial.Claim)
 	if err != nil || !found || c.State != supervise.StateQueued || c.ProcessEndedAt().IsZero() ||
@@ -531,7 +539,7 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 	}
 	// The work the agent left in its launcher's scope keeps its released task closed (R57).
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: snapshot.Project, projectID: r.project, outbox: &outbox{supervisor: r.sup}}
-	if ended, err := work.taskGrantWorkEnded(ctx, snapshot, snapshot.Tasks[0]); ended || err != nil {
+	if ended, err := work.closedTaskGrantEnded(ctx, snapshot, snapshot.Tasks[0]); ended || err != nil {
 		t.Fatalf("the released task may open while the work its agent left still runs: ended %t, error %v", ended, err)
 	}
 	runner := &outbox{supervisor: r.sup, project: r.project, dispatchProject: snapshot.Project, trees: st, log: quietLogger(),
@@ -555,7 +563,7 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 		ended, err := rt.NativeTaskScopeEnd(ctx, loc, c.Generation, nil)
 		return err == nil && ended
 	})
-	if ended, err := work.taskGrantWorkEnded(ctx, snapshot, snapshot.Tasks[0]); !ended || err != nil {
+	if ended, err := work.closedTaskGrantEnded(ctx, snapshot, snapshot.Tasks[0]); !ended || err != nil {
 		t.Fatalf("the released task may not open after its agent and the work it left ended: ended %t, error %v", ended, err)
 	}
 	if err := runner.suspendIssue(ctx, row, value); err != nil {
@@ -648,7 +656,7 @@ func TestOutsideTaskDoesNotOpenAfterLegacyCloseOmitsARetiredLaunch(t *testing.T)
 		if err != nil || !owned {
 			return err
 		}
-		return work.openEndedTaskGrant(t.Context(), client, issue, "older-team", closed)
+		return work.openEndedTaskGrant(t.Context(), client, issue, "older-team", closed, true)
 	}
 	if err := tryOpen(); err == nil || opens.Load() != 0 {
 		t.Fatalf("legacy Close permitted %d Open requests: %v", opens.Load(), err)
@@ -748,7 +756,7 @@ func checkOutsideTaskOpenAfterLosingExecutionEndReply(t *testing.T, retired bool
 	loss := &lostTakeResponse{RoundTripper: server.Client().Transport}
 	first := dispatch.New(server.URL, 1, loss)
 	work := &workflowRuntime{bootStore: st, dispatch: first}
-	if err := work.openEndedTaskGrant(ctx, first, source, team.TeamRun, closed); !errors.Is(err, io.ErrUnexpectedEOF) || !loss.lost {
+	if err := work.openEndedTaskGrant(ctx, first, source, team.TeamRun, closed, true); !errors.Is(err, io.ErrUnexpectedEOF) || !loss.lost {
 		t.Fatalf("Open with a lost execution end response returned %v", err)
 	}
 	after, err := st.ReadTaskLaunch(ctx, key, team.TeamRun)
@@ -758,14 +766,14 @@ func checkOutsideTaskOpenAfterLosingExecutionEndReply(t *testing.T, retired bool
 	}
 	retry := dispatch.New(server.URL, 1, server.Client().Transport)
 	restarted := &workflowRuntime{bootStore: st, dispatch: retry}
-	err = restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed)
+	err = restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed, true)
 	mu.Lock()
 	prematureOpens := opens
 	mu.Unlock()
 	if err == nil || prematureOpens != 0 {
 		t.Fatalf("the old server's empty reply permitted %d Open requests: %v", prematureOpens, err)
 	}
-	if err := restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed); err != nil {
+	if err := restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed, true); err != nil {
 		t.Fatalf("replay the original execution end and Open after restart: %v", err)
 	}
 	mu.Lock()
@@ -781,6 +789,19 @@ type taskReleaseTestClient struct {
 	runtime *fake.Runtime
 	closed  *time.Time
 	opened  bool
+	ends    map[uint64]time.Time
+}
+
+func (c *taskReleaseTestClient) PutTaskLaunchExecution(_ context.Context, issue, attempt string, number uint64, execution report.LaunchExecution) error {
+	if issue != custodyTestIssue || attempt != custodyTestAttempt || execution.TeamRun != c.team || execution.BindingID == "" ||
+		execution.EndedAt == nil {
+		return &dispatch.Error{Status: http.StatusConflict, Code: "TASK_EXECUTION_CONFLICT"}
+	}
+	if c.ends == nil {
+		c.ends = map[uint64]time.Time{}
+	}
+	c.ends[number] = *execution.EndedAt
+	return nil
 }
 
 const custodyTestRelease = "fda2cdc3-c540-4f30-bc4a-b55db73bf40c"
@@ -811,6 +832,9 @@ func (c *taskReleaseTestClient) OpenTaskRelease(ctx context.Context, issue, task
 	}
 	if input.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: custodyTestAttempt, Number: 1, BindingID: launch.BindingID}) {
 		return dispatch.TaskRelease{}, errors.New("the release did not attest the recorded launch binding")
+	}
+	if ended, put := c.ends[1]; launch.ExecutionEndedAt != nil && (!put || !ended.Equal(*launch.ExecutionEndedAt)) {
+		return dispatch.TaskRelease{}, errors.New("the daemon opened custody before the launch's recorded end reached Dispatch")
 	}
 	c.opened = true
 	return dispatch.TaskRelease{Task: task, ReleaseID: custodyTestRelease}, nil

@@ -4,16 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -195,8 +200,8 @@ func (r *backlogReopenRig) stoppedBy() string {
 }
 
 // openWhileParked checks that the stopped team's grant is open in Dispatch, holds no attempt and
-// keeps the original attempt in its history, while the issue is still parked.
-func (r *backlogReopenRig) openWhileParked(original string) {
+// keeps exactly the known attempts in its history, while the issue is still parked.
+func (r *backlogReopenRig) openWhileParked(known ...string) {
 	r.t.Helper()
 	snapshot, slot := r.read()
 	all, current, _ := r.attempts()
@@ -204,11 +209,47 @@ func (r *backlogReopenRig) openWhileParked(original string) {
 		r.t.Fatalf("premise: %s must still be parked by its own Backlog move: status %s, stopped by %q", r.issue, snapshot.Status, r.stoppedBy())
 	}
 	if slot.ClosedAt != nil || slot.Attempt != "" || current != "" {
-		r.t.Fatalf("after its agents ended, the stopped task is not open again while parked (R57): closed at %v, held attempt %q, current %q",
-			slot.ClosedAt, slot.Attempt, current)
+		r.t.Fatalf("after its agents ended, the stopped task is not open again while parked (R57): closed at %v by release %s (stop release %s), team %q, release required %t, held attempt %q, current %q",
+			slot.ClosedAt, slot.ReleaseID, stopTaskReleaseID(r.issue, slot), slot.TeamRun, slot.ReleaseRequired, slot.Attempt, current)
 	}
-	if !slices.Contains(all, original) || len(all) != 1 {
-		r.t.Fatalf("while parked the task has attempts %v, want only the original %s and no start", all, original)
+	if len(all) != len(known) || slices.ContainsFunc(known, func(id string) bool { return !slices.Contains(all, id) }) {
+		r.t.Fatalf("while parked the task has attempts %v, want only %v and no start", all, known)
+	}
+}
+
+// endsReachedDispatch checks that the open carried the end of each launch of the stopped attempt to
+// Dispatch, before the outbox delivers it: Dispatch reads each launch as ended, not as retired
+// without an end.
+func (r *backlogReopenRig) endsReachedDispatch(original string) {
+	r.t.Helper()
+	snapshot, slot := r.read()
+	local, err := r.w.bootStore.TaskLaunches(r.ctx, r.issue, slot.Key)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	checked := 0
+	for _, launch := range local {
+		if launch.Attempt != original {
+			continue
+		}
+		if launch.ExecutionEndedAt == nil {
+			r.t.Fatalf("premise: launch %d of %s must have a recorded end: %+v", launch.Launch, original, launch)
+		}
+		for _, a := range snapshot.Attempts {
+			for _, l := range a.Launches {
+				if a.ID != original || l.Number != launch.Launch {
+					continue
+				}
+				if !l.Retired || l.EndedAt == nil || !l.EndedAt.Equal(*launch.ExecutionEndedAt) {
+					r.t.Fatalf("after the open Dispatch reads launch %d of %s as retired %v, ended at %v, want retired with its end %v",
+						l.Number, original, l.Retired, l.EndedAt, launch.ExecutionEndedAt)
+				}
+				checked++
+			}
+		}
+	}
+	if checked == 0 {
+		r.t.Fatalf("premise: the original attempt %s must have a launch in Dispatch and locally", original)
 	}
 }
 
@@ -253,8 +294,37 @@ func TestAStoppedTaskOpensWhileParkedAndRunsOnceAfterTheTodo(t *testing.T) {
 	if n, spawns := r.launches(resumed), len(r.rt.CallsOf("Spawn")); n != 1 || spawns != 1 {
 		t.Fatalf("a second delivery of the same todo left launch %d and %d spawns, want the one launch", n, spawns)
 	}
-	t.Logf("attempt %s of team %s ended at the Backlog move; the task opened while parked; the todo started attempt %s once",
-		original, team, resumed)
+
+	// A second Backlog move and todo stop the started attempt and start exactly one more.
+	r.receive(r.move("backlog"))
+	// The agent's session recorded its end; the outbox has not delivered it to Dispatch yet.
+	if _, err := r.w.pool.Exec(r.ctx, `update task_agent_launches set execution_ended_at = date_trunc('milliseconds', now())
+		where attempt = $1::uuid and execution_ended_at is null`, resumed); err != nil {
+		t.Fatal(err)
+	}
+	r.reconcile("while parked a second time")
+	r.openWhileParked(original, resumed)
+	r.endsReachedDispatch(resumed)
+	second := r.move("todo")
+	r.receive(second)
+	r.move("in_progress")
+	r.reconcile("after the second todo")
+	all, third, thirdTeam := r.attempts()
+	if third == "" || third == resumed || third == original || thirdTeam != team || len(all) != 3 {
+		t.Fatalf("after the second todo the task has attempts %v with current %q of team %q, want one new attempt of team %s besides %s and %s",
+			all, third, thirdTeam, team, original, resumed)
+	}
+	r.reconcile("to launch the third attempt")
+	r.receive(second)
+	r.reconcile("after a second delivery of the second todo")
+	if again, current, _ := r.attempts(); current != third || len(again) != 3 {
+		t.Fatalf("a second delivery of the second todo left attempts %v with current %q, want only %s", again, current, third)
+	}
+	if n, spawns := r.launches(third), len(r.rt.CallsOf("Spawn")); n != 1 || spawns != 2 {
+		t.Fatalf("the third attempt %s has launch %d and the runtime %d spawns, want one launch each for it and %s", third, n, spawns, resumed)
+	}
+	t.Logf("attempt %s of team %s ended at the Backlog move; the task opened while parked; each todo started one attempt (%s, then %s)",
+		original, team, resumed, third)
 }
 
 // A grant that a stop closed and nothing opened, after a crash between the close and the open or by
@@ -332,5 +402,95 @@ func TestTheTodoTakesNothingFromAnOutsideTeamThatTookTheOpenTask(t *testing.T) {
 		if action.Task == backlogReopenTask {
 			t.Fatalf("the stopped team acts on the open task while parked: %+v", action)
 		}
+	}
+}
+
+// scopeGenerationReader answers the native task scope end of each generation it was told drained.
+type scopeGenerationReader struct {
+	*fake.Runtime
+	drained map[uint64]bool
+	asked   []uint64
+}
+
+func (r *scopeGenerationReader) NativeIssuePod(context.Context, string) (string, error) {
+	return "", nil
+}
+
+func (r *scopeGenerationReader) NativeTaskScopeEnd(_ context.Context, _ runtime.Locator, generation uint64, _ *time.Time) (bool, error) {
+	r.asked = append(r.asked, generation)
+	return r.drained[generation], nil
+}
+
+// A launcher drains a generation before it starts the next, and it can prove only its latest: the
+// end of a closed task asks each claim in each Pod for its latest generation only.
+func TestAClosedTaskWaitsOnlyForTheLatestGenerationOfEachClaimInEachPod(t *testing.T) {
+	t.Parallel()
+	r := newIssueRig(t)
+	reader := &scopeGenerationReader{Runtime: r.rt, drained: map[uint64]bool{3: true}}
+	r.sup.deps.Runtime = reader
+	w := &workflowRuntime{bootStore: taskCustodyTestStore(t), projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	worker, err := claim.NewToken("legion", custodyTestIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := func(pod string, generation uint64) store.SavedTaskLaunch {
+		return store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: generation},
+			Claim: worker, ProcessGeneration: generation, ProcessLocator: &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker,
+				Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "issue-sandbox", PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation}}}
+	}
+	waiting, err := w.nativeTaskScopeWait(t.Context(), custodyTestIssue, []store.SavedTaskLaunch{in("pod-a", 2), in("pod-a", 3)})
+	if err != nil || waiting != "" || !slices.Equal(reader.asked, []uint64{3}) {
+		t.Fatalf("with generations 2 and 3 in one Pod: waiting %q, %v, asked %v; want only the drained generation 3 asked", waiting, err, reader.asked)
+	}
+	reader.asked = nil
+	waiting, err = w.nativeTaskScopeWait(t.Context(), custodyTestIssue, []store.SavedTaskLaunch{in("pod-a", 2), in("pod-a", 3), in("pod-b", 1)})
+	if err != nil || waiting == "" || !slices.Contains(reader.asked, 1) || slices.Contains(reader.asked, 2) {
+		t.Fatalf("with an undrained generation 1 in another Pod: waiting %q, %v, asked %v; want generation 1 asked, never 2, and a wait", waiting, err, reader.asked)
+	}
+}
+
+// The task of a closed issue stays closed: the release skips the open when it read the issue
+// closed, and counts Dispatch's refusal of the open on an issue that closed since as done.
+func TestAClosedIssuesReleaseLeavesItsTaskClosed(t *testing.T) {
+	t.Parallel()
+	const issue, task = "LEGION-210", "build"
+	var refusal atomic.Value
+	refusal.Store("ISSUE_CLOSED")
+	var opens atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/close":
+			writeOutsideTaskTestJSON(t, w, map[string]any{"task": task, "release_id": custodyTestRelease, "closed_at": time.Now(), "launches": []any{}})
+		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/open":
+			opens.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": refusal.Load().(string), "error": "refused"})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{}
+	release := func(issueOpen bool) error {
+		closed, owned, err := closeOwnedTaskGrant(t.Context(), client, issue, dispatch.WorkflowTaskSlot{
+			Key: task, Attempt: custodyTestAttempt, TeamRun: "team",
+		}, custodyTestRelease)
+		if err != nil || !owned {
+			t.Fatalf("close the grant: owned %t, %v", owned, err)
+		}
+		return work.openEndedTaskGrant(t.Context(), client, issue, "team", closed, issueOpen)
+	}
+	if err := release(false); err != nil || opens.Load() != 0 {
+		t.Fatalf("the release of a task on an issue read closed = %v after %d opens, want done with no open", err, opens.Load())
+	}
+	if err := release(true); err != nil || opens.Load() != 1 {
+		t.Fatalf("the release refused ISSUE_CLOSED = %v after %d opens, want done after one open", err, opens.Load())
+	}
+	refusal.Store("TASK_STALE")
+	if err := release(true); err == nil {
+		t.Fatal("another refusal of the open counted as done")
 	}
 }

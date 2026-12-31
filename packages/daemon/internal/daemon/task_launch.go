@@ -1561,93 +1561,102 @@ func (w *workflowRuntime) releaseSelectedTask(ctx context.Context, snapshot disp
 	if err != nil || team == "" || team != slot.TeamRun || slot.Attempt == "" {
 		return err
 	}
-	if !snapshot.Open || slot.Cancelled || slot.ReleaseRequired {
-		return w.releaseTaskGrant(ctx, client, snapshot, slot, team, "")
-	}
-	release, found, err := w.bootStore.ReadProjectRelease(ctx, w.projectID)
-	if err != nil {
-		return err
-	}
-	if found && release.EndedAt.IsZero() {
-		// The project release opens what it closed once its Pods are gone.
-		return w.releaseTaskGrant(ctx, client, snapshot, slot, team, "")
-	}
-	if owned, err := w.projectReleaseClosed(ctx, snapshot.Issue, slot); err != nil || owned {
-		// The boot opens what an interrupted project release closed (resumeProjectTaskReleases).
+	release := ""
+	if slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && snapshot.Open {
+		local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
 		if err != nil {
 			return err
 		}
-		return w.releaseTaskGrant(ctx, client, snapshot, slot, team, "")
+		if local.stoppedBy != "" || dispatch.Parked(snapshot.Status) {
+			release = stopTaskReleaseID(snapshot.Issue, slot)
+		}
 	}
-	return w.reopenTaskGrant(ctx, client, snapshot, slot, team)
+	return w.releaseTaskGrant(ctx, client, snapshot, slot, team, release)
 }
 
-// projectReleaseClosed reports whether a project release that the boot ended closed the slot.
-func (w *workflowRuntime) projectReleaseClosed(ctx context.Context, issue string, slot dispatch.WorkflowTaskSlot) (bool, error) {
-	if slot.ClosedAt == nil || slot.ReleaseID == "" {
-		return false, nil
-	}
-	ids, err := w.bootStore.EndedProjectReleaseIDs(ctx, w.projectID)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(ids, func(id int64) bool {
-		return taskReleaseID("project", id, issue, issue, slot) == slot.ReleaseID
-	}), nil
+func stopTaskReleaseID(issue string, slot dispatch.WorkflowTaskSlot) string {
+	return taskReleaseID("stop", 0, issue, issue, slot)
 }
 
-// reopenTaskGrant releases the task of an open issue in the order R57 sets: Dispatch closes the
-// team's grant, the launcher ends the team's agents on the task, and the task opens again, with the
-// exact launch ends, once those agents and the work they left on it have ended (taskGrantWorkEnded).
-// The issue may still be parked. Its own team then starts nothing until it runs again (R36), and
-// another eligible team may take the open task meanwhile. Each read of the issue repeats what is
-// left, so a grant that stays closed after a restart between the close and the open, or one an
-// earlier build closed and never opened, opens on the next read once that end is proved.
-func (w *workflowRuntime) reopenTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team string) error {
-	closed, err := w.closeTaskGrant(ctx, client, snapshot, slot, team)
-	if err != nil || closed.ClosedAt == nil {
-		return err
+// reopenAfterRelease opens the stopped tasks (reopenStoppedTasks). A task this read closed is in no
+// snapshot it holds, and a task without a launch has no end that would read the issue again, so the
+// read asks Dispatch for the issue's tasks once more after it closed one.
+func (w *workflowRuntime) reopenAfterRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string, closed bool) error {
+	if closed && snapshot.Open && team != "" {
+		client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+		if !ok {
+			return nil
+		}
+		fresh, err := client.WorkflowSnapshot(ctx, snapshot.Issue)
+		if err != nil {
+			return fmt.Errorf("read the tasks of %s after their release: %w", snapshot.Issue, err)
+		}
+		if fresh.Issue != snapshot.Issue {
+			return fmt.Errorf("Dispatch returned the tasks of %s instead of %s", fresh.Issue, snapshot.Issue)
+		}
+		snapshot = fresh
 	}
-	if _, err := w.endTaskGrant(ctx, snapshot.Issue, slot.Key, team); err != nil {
-		return err
+	return w.reopenStoppedTasks(ctx, snapshot, team)
+}
+
+// reopenStoppedTasks opens each task of the issue's own team that a stop closed, once the team's
+// agents and the work they left on the task have ended (closedTaskGrantEnded), as R57 sets. The
+// issue may still be stopped: its own team then starts nothing until it runs again (R36), and an
+// eligible team outside the stopped tree may take the open task meanwhile. A grant that an earlier
+// build closed, under a release name Dispatch chose, opens the same way. The daemon names each
+// release it closes itself (taskReleaseID), and a project release opens what it closed.
+func (w *workflowRuntime) reopenStoppedTasks(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) error {
+	if !snapshot.Open || team == "" {
+		return nil
 	}
-	slot.ClosedAt, slot.ReleaseID = closed.ClosedAt, closed.ReleaseID
-	ended, err := w.taskGrantWorkEnded(ctx, snapshot, slot)
-	if err != nil {
-		return err
+	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return nil
 	}
-	if !ended {
-		return fmt.Errorf("task %s of %s stays closed until its agents and the work they left on it have ended", slot.Key, snapshot.Issue)
-	}
-	if err := w.openEndedTaskGrant(ctx, client, snapshot.Issue, team, closed); err != nil {
-		return fmt.Errorf("open task %s of %s after its agents ended: %w", slot.Key, snapshot.Issue, err)
-	}
-	if w.log != nil {
-		w.log.Info("task release: the task is open again after its agents and their work ended",
-			"issue", snapshot.Issue, "task", slot.Key, "attempt", slot.Attempt, "release", closed.ReleaseID)
+	for _, slot := range snapshot.Tasks {
+		if slot.ClosedAt == nil || slot.Cancelled || slot.ReleaseRequired || slot.Attempt == "" || slot.TeamRun != team ||
+			slot.ReleaseID != stopTaskReleaseID(snapshot.Issue, slot) && !dispatchNamedRelease(slot.ReleaseID) {
+			continue
+		}
+		waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot)
+		if err != nil {
+			return err
+		}
+		if waiting != "" {
+			w.logStoppedTaskKeptClosed(snapshot, slot, waiting)
+			continue
+		}
+		receipt, owned, err := closeOwnedTaskGrant(ctx, client, snapshot.Issue, slot, slot.ReleaseID)
+		if taskCustodyRefusal(err) {
+			w.logStoppedTaskKeptClosed(snapshot, slot, "Dispatch refused the repeated close: "+err.Error())
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !owned {
+			w.logStoppedTaskKeptClosed(snapshot, slot, "Dispatch holds release "+receipt.ReleaseID+" for the task")
+			continue
+		}
+		if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt, snapshot.Open); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// closeTaskGrant closes the team's grant, or reads the release of a grant already closed: Dispatch
-// answers a repeated close with the release it holds and its census of the launches to end. A
-// refusal leaves nothing for this team to release; it returns an empty receipt.
-func (w *workflowRuntime) closeTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team string) (dispatch.TaskRelease, error) {
-	var held string
-	if slot.ClosedAt != nil {
-		held = slot.ReleaseID
+func (w *workflowRuntime) logStoppedTaskKeptClosed(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, why string) {
+	if w.log != nil {
+		w.log.Info("task release: the stopped task stays closed", "issue", snapshot.Issue, "task", slot.Key,
+			"attempt", slot.Attempt, "release", slot.ReleaseID, "why", why)
 	}
-	closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: team, Attempt: slot.Attempt, ReleaseID: held})
-	if taskCustodyRefusal(err) {
-		return dispatch.TaskRelease{}, nil
-	}
-	if err != nil {
-		return dispatch.TaskRelease{}, err
-	}
-	if closed.ClosedAt == nil {
-		return dispatch.TaskRelease{}, fmt.Errorf("Dispatch did not close task %s of %s", slot.Key, snapshot.Issue)
-	}
-	return closed, nil
+}
+
+// dispatchNamedRelease reports whether Dispatch chose the release's name: a close that names no
+// release gets a random one. The daemon's own names are name-based (taskReleaseID).
+func dispatchNamedRelease(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.Version() == 4
 }
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team, releaseID string) error {
@@ -1717,14 +1726,31 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 	return local, nil
 }
 
+// closedTaskGrantEnded is the end R57 waits for before a closed task opens again: each agent of the
+// grant has ended (the observed end of each exact launch, and the scope end of an outside launch),
+// and so has the work it left on the task. A native task in its issue's Pod leaves work in its
+// launcher's process scope; where the runtime reads that scope, the scope of the latest generation
+// of each claim in each Pod must have drained, and a Pod that is gone holds none. A launcher drains
+// a generation before it starts the next, and it can prove only the latest. Loss of contact proves
+// no end.
 func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
+	waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot)
+	return err == nil && waiting == "", err
+}
+
+// closedTaskGrantWait names what the closed grant still waits for (closedTaskGrantEnded), or nothing
+// once that end is proved.
+func (w *workflowRuntime) closedTaskGrantWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (string, error) {
 	local, err := w.bootStore.TaskGrantLaunches(ctx, snapshot.Issue, slot.Key, slot.TeamRun)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	for _, launch := range local {
-		if launch.EndedAt == nil || isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
-			return false, nil
+		if launch.EndedAt == nil {
+			return fmt.Sprintf("launch %d of attempt %s has no observed end", launch.Launch, launch.Attempt), nil
+		}
+		if isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
+			return fmt.Sprintf("outside launch %d of attempt %s has no recorded scope end", launch.Launch, launch.Attempt), nil
 		}
 	}
 	for _, attempt := range snapshot.Attempts {
@@ -1734,7 +1760,7 @@ func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dis
 		for _, launch := range attempt.Launches {
 			if launch.Retired {
 				if attempt.ID == slot.Attempt && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue && launch.ScopeEndedAt == nil {
-					return false, nil
+					return fmt.Sprintf("Dispatch holds no scope end for retired outside launch %d of attempt %s", launch.Number, attempt.ID), nil
 				}
 				continue
 			}
@@ -1742,61 +1768,66 @@ func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dis
 				return l.TeamRun == slot.TeamRun && l.Attempt == attempt.ID && l.Launch == launch.Number && l.BindingID != "" &&
 					l.EndedAt != nil && (!isOutsideTaskLaunch(l) || l.ScopeEnd != nil)
 			}) {
-				return false, nil
+				return fmt.Sprintf("Dispatch holds launch %d of attempt %s, which has no local end", launch.Number, attempt.ID), nil
 			}
 		}
 	}
-	return true, nil
+	return w.nativeTaskScopeWait(ctx, snapshot.Issue, local)
 }
 
-// taskGrantWorkEnded is the end R57 waits for before a released task opens again: each agent of
-// the grant has ended (closedTaskGrantEnded: the observed end of each exact launch, and the scope
-// end of an outside launch) and so has the work it left on the task. A native task in its issue's
-// Pod leaves work in its launcher's process scope; where the runtime reads that scope, it must
-// have drained, and a Pod that is gone holds none. Loss of contact proves no end.
-func (w *workflowRuntime) taskGrantWorkEnded(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
-	ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot)
-	if err != nil || !ended || w.outbox == nil || w.outbox.supervisor == nil {
-		return ended, err
+func (w *workflowRuntime) nativeTaskScopeWait(ctx context.Context, issue string, local []store.SavedTaskLaunch) (string, error) {
+	if w.outbox == nil || w.outbox.supervisor == nil {
+		return "", nil
 	}
 	reader, ok := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
 	if !ok {
-		return true, nil
+		return "", nil
 	}
-	local, err := w.bootStore.TaskGrantLaunches(ctx, snapshot.Issue, slot.Key, slot.TeamRun)
-	if err != nil {
-		return false, err
+	type claimInPod struct {
+		claim claim.Token
+		pod   string
 	}
-	var scopes []store.NativeTaskScope
+	latest := map[claimInPod]store.SavedTaskLaunch{}
 	for _, launch := range local {
 		loc := launch.ProcessLocator
 		if isOutsideTaskLaunch(launch) || launch.ProcessGeneration == 0 || loc == nil || loc.Sandbox == nil ||
 			loc.Sandbox.Container != runtime.IssuePodContainer {
 			continue
 		}
-		if scopes == nil {
-			if scopes, err = w.bootStore.NativeIssueTaskScopes(ctx, w.projectID, snapshot.Issue); err != nil {
-				return false, err
-			}
+		key := claimInPod{launch.Claim, loc.Sandbox.Namespace + "/" + loc.Sandbox.Name + "/" + loc.Sandbox.PodUID}
+		if held, found := latest[key]; !found || launch.ProcessGeneration > held.ProcessGeneration {
+			latest[key] = launch
 		}
+	}
+	if len(latest) == 0 {
+		return "", nil
+	}
+	scopes, err := w.bootStore.NativeIssueTaskScopes(ctx, w.projectID, issue)
+	if err != nil {
+		return "", err
+	}
+	for _, launch := range latest {
 		var recorded *time.Time
 		for _, scope := range scopes {
 			if scope.Claim == launch.Claim && scope.ProcessGeneration == launch.ProcessGeneration {
 				recorded = scope.LaunchRecordedAt
 			}
 		}
-		drained, err := reader.NativeTaskScopeEnd(ctx, *loc, launch.ProcessGeneration, recorded)
+		drained, err := reader.NativeTaskScopeEnd(ctx, *launch.ProcessLocator, launch.ProcessGeneration, recorded)
 		if errors.Is(err, runtime.ErrPodGone) {
 			continue
 		}
-		if err != nil || !drained {
-			return false, err
+		if err != nil {
+			return "", err
+		}
+		if !drained {
+			return fmt.Sprintf("the native task scope of claim %s generation %d has not drained", launch.Claim, launch.ProcessGeneration), nil
 		}
 	}
-	return true, nil
+	return "", nil
 }
 
-func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease) error {
+func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease, issueOpen bool) error {
 	if closed.Launches == nil {
 		return fmt.Errorf("release %s returned no confirmed-launch census", closed.ReleaseID)
 	}
@@ -1804,10 +1835,25 @@ func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.Tas
 	if err != nil {
 		return err
 	}
-	return w.openEndedTaskGrant(ctx, client, issue, team, closed)
+	return w.openEndedTaskGrant(ctx, client, issue, team, closed, issueOpen)
 }
 
-func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease) error {
+// openEndedTaskGrant opens a released grant with its exact launch ends. Each recorded end reaches
+// Dispatch first, so a launch the open retires reads as ended, not as retired without an end: the
+// outbox may deliver the same end later, and Dispatch accepts the repeat. The task of a closed
+// issue stays closed: the release is done once its launches have ended, and the open is skipped,
+// or refused when the issue closed after the caller read it.
+func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease, issueOpen bool) error {
+	put := func(ended dispatch.TaskLaunchEnd, written report.LaunchExecution) error {
+		execution, ok := client.(dispatch.TaskLaunchExecutionClient)
+		if !ok {
+			return errors.New("Dispatch client cannot write task launch execution")
+		}
+		if err := execution.PutTaskLaunchExecution(ctx, issue, ended.Attempt, ended.Number, written); err != nil {
+			return fmt.Errorf("record execution end for release %s attempt %s launch %d: %w", closed.ReleaseID, ended.Attempt, ended.Number, err)
+		}
+		return nil
+	}
 	proof := make([]dispatch.TaskLaunchEnd, 0, len(closed.Launches))
 	for i, ended := range slices.Concat(closed.Launches, closed.RetiredWithoutEnd) {
 		saved, err := w.bootStore.ReadTaskLaunch(ctx, claim.TaskLaunch{
@@ -1832,14 +1878,12 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 			if saved.ScopeEnd == nil {
 				return fmt.Errorf("release %s has no recorded scope end for attempt %s launch %d", closed.ReleaseID, ended.Attempt, ended.Number)
 			}
-			execution, ok := client.(dispatch.TaskLaunchExecutionClient)
-			if !ok {
-				return errors.New("Dispatch client cannot write task launch execution")
+			if err := put(ended, report.LaunchExecution{TeamRun: team, BindingID: saved.BindingID, ScopeEnd: saved.ScopeEnd}); err != nil {
+				return err
 			}
-			if err := execution.PutTaskLaunchExecution(ctx, issue, ended.Attempt, ended.Number, report.LaunchExecution{
-				TeamRun: team, BindingID: saved.BindingID, ScopeEnd: saved.ScopeEnd,
-			}); err != nil {
-				return fmt.Errorf("record execution end for release %s attempt %s launch %d: %w", closed.ReleaseID, ended.Attempt, ended.Number, err)
+		} else if saved.ExecutionEndedAt != nil {
+			if err := put(ended, report.LaunchExecution{TeamRun: team, BindingID: saved.BindingID, EndedAt: saved.ExecutionEndedAt}); err != nil {
+				return err
 			}
 		}
 		if i < len(closed.Launches) {
@@ -1847,9 +1891,15 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 			proof = append(proof, ended)
 		}
 	}
+	if !issueOpen {
+		return nil
+	}
 	opened, err := client.OpenTaskRelease(ctx, issue, closed.Task, dispatch.TaskReleaseOpen{
 		TeamRun: team, ReleaseID: closed.ReleaseID, Ended: proof,
 	})
+	if dispatch.IssueClosed(err) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

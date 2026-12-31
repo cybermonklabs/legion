@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -139,6 +140,15 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 			f.t.Error("opened the same project release twice")
 		}
 		answer = dispatch.TaskRelease{Task: "build", ReleaseID: *id}
+	case "PUT " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1/execution":
+		var execution report.LaunchExecution
+		if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || f.opened.Load() || execution.TeamRun != f.launch.TeamRun ||
+			execution.BindingID != f.launch.BindingID || execution.EndedAt == nil {
+			f.t.Errorf("launch end = %+v, %v, want the exact end before the open", execution, err)
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		answer = struct{}{}
 	case "GET " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1":
 		if r.URL.Query().Get("task") != "build" || r.Header.Get("X-Dispatch-Task-Session") != releaseCustodySession ||
 			r.Header.Get("X-Dispatch-Task-Binding") != f.launch.BindingID || r.Header.Get("X-Dispatch-Task-Team") != f.launch.TeamRun {
@@ -405,16 +415,24 @@ func TestBootResumesOnlyTheCloseOwnedByARecordedProjectRelease(t *testing.T) {
 			if err := boot.releaseSelectedTask(ctx, snapshot, snapshot.Tasks[0]); err != nil {
 				t.Fatal(err)
 			}
-			if f.opened.Load() == tc.own {
-				t.Fatalf("process teardown opened custody = %t, want %t: the boot opens a project release's close, a task stop opens once its agent ended (R57)",
-					f.opened.Load(), !tc.own)
+			if f.opened.Load() {
+				t.Fatal("process teardown opened the standing release")
 			}
-			// The fixture fails a second open of the same release, so the boot opens only the project release's close.
 			if err := boot.resumeProjectTaskReleases(ctx, f.client, snapshot); err != nil {
 				t.Fatal(err)
 			}
+			if f.opened.Load() != tc.own {
+				t.Fatalf("the recorded project operation opened custody = %t, want %t", f.opened.Load(), tc.own)
+			}
+			if tc.own {
+				return
+			}
+			// A close under a release name Dispatch chose opens once its agent ended (R57).
+			if err := boot.reopenStoppedTasks(ctx, snapshot, snapshot.Tasks[0].TeamRun); err != nil {
+				t.Fatal(err)
+			}
 			if !f.opened.Load() {
-				t.Fatal("the closed task did not open after its agent ended")
+				t.Fatal("the separately closed task did not open after its agent ended")
 			}
 		})
 	}
@@ -426,7 +444,7 @@ func TestProjectTaskOpenRefusesConfirmedLaunchWithoutLocalProof(t *testing.T) {
 	w := &workflowRuntime{bootStore: f.store, outbox: &outbox{supervisor: f.rig.sup}}
 	closed := dispatch.TaskRelease{Task: "build", ReleaseID: custodyTestRelease, ClosedAt: &f.closeAt,
 		Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 2}}}
-	err := w.openTaskGrant(t.Context(), f.client, custodyTestIssue, f.launch.TeamRun, closed)
+	err := w.openTaskGrant(t.Context(), f.client, custodyTestIssue, f.launch.TeamRun, closed, true)
 	if !errors.Is(err, store.ErrTaskCustodyChanged) || f.opened.Load() {
 		t.Fatalf("release without a durable local row returned %v and opened = %t", err, f.opened.Load())
 	}
