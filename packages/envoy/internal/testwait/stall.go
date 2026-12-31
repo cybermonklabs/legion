@@ -143,8 +143,15 @@ const LateSlack = time.Second
 
 func OnTimeWithin(t *testing.T, meter *StallMeter, what string, start time.Time, deadline, slack time.Duration) time.Duration {
 	t.Helper()
-	end := time.Now()
-	took := end.Sub(start)
+	return OnTimeBetween(t, meter, what, start, time.Now(), deadline, slack)
+}
+
+func OnTimeBetween(t *testing.T, meter *StallMeter, what string, start, end time.Time, deadline, slack time.Duration) time.Duration {
+	t.Helper()
+	if end.IsZero() {
+		t.Fatalf("%s has no recorded end time", what)
+	}
+	took := max(0, end.Sub(start))
 	meter.mu.Lock()
 	held := meter.heldWithinLocked(start, end, time.Now())
 	meter.mu.Unlock()
