@@ -244,8 +244,8 @@ const referencedByMissingUUID = "00000000-0000-4000-8000-000000000404"
 func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	t.Helper()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner`); err != nil {
-		t.Fatalf("drop comments_one_owner, which a later release's schema does not have: %v", err)
+	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner_or_session`); err != nil {
+		t.Fatalf("drop comments_one_owner_or_session, which a later release's schema does not have: %v", err)
 	}
 	seed := beginReferencedBySeed(t, database)
 	createReferenceProject(t, seed.tx, "ACME")
