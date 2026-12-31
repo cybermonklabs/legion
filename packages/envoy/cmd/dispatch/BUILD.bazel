@@ -757,11 +757,13 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    # Rehearsals 1b and 1c of the merge bot's takeover (INFRA-7964): each waits out the spec's
-    # one-minute waits, so a case runs for minutes.
+    # Rehearsals 1a (tree drift), 1b and 1c of the merge bot's takeover (INFRA-7964): 1c waits out
+    # the spec's one-minute waits, so a case runs for minutes.
     dict(
         cases = [
-            "TestMergeBotRehearsal1bHeldToldAndRunAgainAtItsFix",
+            "TestMergeBotRehearsal1aTreeDriftReported",
+            "TestMergeBotRehearsal1bFlakyStopsNothing",
+            "TestMergeBotRehearsal1bPlantedFailureLeavesOthersLand",
             "TestMergeBotRehearsal1cUnknownAndRefusedMerges",
         ],
         rule = dict(

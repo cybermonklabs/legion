@@ -171,6 +171,10 @@ type runtimeScenario struct {
 	// merge's tree, so GitHub's own squash commit, its reply and its events hold that tree. It runs
 	// under the harness's lock. Rehearsal 1a's tree-drift fault plants here.
 	SquashTree func(h *mergeBotRuntime, p runtimePull, tree string) (string, error)
+	// StackRoute names the repository in DISPATCH_MERGE_BOT_STACKS, as a repository whose stack
+	// route is proven, so that land mode groups a stack's unit (Stacked) in place of leaving each
+	// layer out. The spec rehearsal 1b's stack case sets it.
+	StackRoute bool
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -687,6 +691,9 @@ func (h *mergeBotRuntime) startServer() {
 		env["DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"] = mergebot.TesterBuild
 		env["DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"] = buildTesterFile(h.t)
 		env["DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"] = uuid.NewString()
+	}
+	if h.scenario.StackRoute {
+		env["DISPATCH_MERGE_BOT_STACKS"] = runtimeRepo
 	}
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"

@@ -20,30 +20,32 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Rehearsals 1b, 1c and 1d of the merge bot's takeover (INFRA-7964) on the runtime harness's GitHub
-// stand-in. Each asserts what spec R5 (no eviction) and plan task t-landing-wait say the bot does,
-// not what it does today. At a head without the landing change (t-landing-wait) and without
-// SecondRunBuild's second run and hold, the spec's assertions fail by name, and the assertions that
-// today's code already meets pass. A fault (-rehearsal-spec-fault, rehearsalSpecFaults) makes one
-// assertion that passes today fail, so each rehearsal is shown able to fail. The faults need no
-// source overlay, so they run under Bazel.
+// Rehearsals 1a (tree drift), 1b, 1c and 1d of the merge bot's takeover (INFRA-7964) on the runtime
+// harness's GitHub stand-in. Each asserts what the spec says the bot does (R5, R6 and "Merging a
+// group") and what plan task t-landing-wait says, not what the bot does today. At a head without
+// the landing change (t-landing-wait), SecondRunBuild's second run (t-second-run-build) and R8's
+// tell on the pull request, the spec's assertions fail by name, and the assertions that today's
+// code already meets pass. A fault (-rehearsal-spec-fault, rehearsalSpecFaults) makes named
+// assertions fail, so each rehearsal is shown able to fail. The faults need no source overlay, so
+// they run under Bazel. One source control, specFastControl (-control), plants in the server's
+// source; like every runtime control it runs under go test, not Bazel.
 
 var mergeBotRehearsalSpecFault = flag.String("rehearsal-spec-fault", os.Getenv("LEGION_MERGE_BOT_REHEARSAL_SPEC_FAULT"),
 	"plant one fault of a merge-bot spec rehearsal (see rehearsalSpecFaults)")
 
 const (
-	specTest1b = "TestMergeBotRehearsal1bHeldToldAndRunAgainAtItsFix"
-	specTest1c = "TestMergeBotRehearsal1cUnknownAndRefusedMerges"
-	specTest1d = "TestMergeBotRehearsal1dSilentMemberWarnsAndPages"
+	specTest1b      = "TestMergeBotRehearsal1bPlantedFailureLeavesOthersLand"
+	specTest1bFlaky = "TestMergeBotRehearsal1bFlakyStopsNothing"
+	specTest1c      = "TestMergeBotRehearsal1cUnknownAndRefusedMerges"
+	specTest1d      = "TestMergeBotRehearsal1dSilentMemberWarnsAndPages"
+	specTest1aDrift = "TestMergeBotRehearsal1aTreeDriftReported"
 	// specTarget is the test target of the build-service reports the rehearsals give.
 	specTarget = "//pkg:x_test"
 	specPoll   = 500 * time.Millisecond
@@ -52,30 +54,73 @@ const (
 	// The bounds of "about a minute" between an UNKNOWN answer, or a 405, and the next merge call.
 	specMinuteLow  = 50 * time.Second
 	specMinuteHigh = 150 * time.Second
+	// specFastSetting has a test process's bot tick each second (mergebot.FastIntervals). The
+	// harness sets it on each run; it must not shorten the spec's one-minute waits.
+	specFastSetting = "DISPATCH_TEST_MERGE_BOT_FAST"
+	// specFastControl is the source control of 1c's fast check (init).
+	specFastControl = "rehearsal-1c-fast-unknown-merges-at-once"
+	// specMainRecordSeed is the text of main's failure document as the flaky case seeds it.
+	specMainRecordSeed = "Failures on main, seeded by the merge bot's spec rehearsal."
+	// specOwner is the only person of a run: the assignee of each issue and the project's default
+	// assignee, so the owner of any fix.
+	specOwner = "alice"
 )
 
 // specTargetPattern matches specTarget in a tell (specMentioning).
 var specTargetPattern = regexp.QuoteMeta(specTarget)
 
+// specSubtests names each spec rehearsal as a runtime control names the test it plants in
+// (runtimeControl.Subtest, runtimeSelect).
+var specSubtests = map[string]string{specTest1b: "rehearsal-1b", specTest1bFlaky: "rehearsal-1b-flaky", specTest1c: "rehearsal-1c",
+	specTest1d: "rehearsal-1d", specTest1aDrift: "rehearsal-1a-drift"}
+
 // rehearsalSpecFaults are the faults a spec rehearsal plants, each with its test, its case and the
-// assertion that passes today and must fail under the fault.
-var rehearsalSpecFaults = map[string]struct{ Test, Case, Fails string }{
-	// The failing test is not planted: the group passes, and #2 merges at the head that held it.
-	"1b-no-failure": {specTest1b, "", "old-head-never-merged"},
+// assertions that must fail under the fault.
+var rehearsalSpecFaults = map[string]struct {
+	Test, Case string
+	Fails      []string
+}{
+	// The failing test is not planted: the group passes, and the planted member merges at its head.
+	"1b-no-failure": {specTest1b, "", []string{"member-<cause>-leaves-with-its-reason", "old-head-never-merged"}},
+	// The planted test fails in the second run too, so it is not flaky and #2 leaves. The assertion
+	// is red without SecondRunBuild's second run (t-second-run-build), so the fault proves something
+	// only once that change is in.
+	"1b-flaky-fails-twice": {specTest1bFlaky, "", []string{"group-lands-whole"}},
 	// GitHub never answers CONFLICTING for #2, so the bot calls the merge of #2.
-	"1c-iv-no-conflict": {specTest1c, "iv-conflicting", "no-merge-call-for-the-conflicting-member"},
+	"1c-iv-no-conflict": {specTest1c, "iv-conflicting", []string{"no-merge-call-for-the-conflicting-member"}},
 	// GitHub refuses each merge call of #2, so #2 does not land beside the silent #3.
-	"1d-refuse-2": {specTest1d, "", "earlier-members-land-while-3-is-silent"},
+	"1d-refuse-2": {specTest1d, "", []string{"earlier-members-land-while-3-is-silent"}},
+	// GitHub's squashes hold the tested trees, so there is no difference to report. The assertion is
+	// red without the landing change (t-landing-wait (5)), so the fault proves something only once
+	// that change is in.
+	"1a-no-drift": {specTest1aDrift, "", []string{"bot-error-names-2-and-both-trees"}},
+	// GitHub refuses each merge call of #3 after the difference, so #3 does not land.
+	"1a-refuse-3": {specTest1aDrift, "", []string{"member-3-lands-after-the-difference", "landing-not-failed"}},
 }
 
-// specRehearsalStart skips a case that the planted fault is not for, and stops a run that cannot
-// rehearse: a skip without the database would read as a pass.
+func init() {
+	// Under the fast setting, the landing makes the merge call of a member whose conflict answer is
+	// UNKNOWN at once, as a landing whose one-minute wait the fast setting shortened would. 1c's
+	// fast check must then fail on a measured gap below specMinuteLow, not on "no gap measured".
+	runtimeControls[specFastControl] = runtimeControl{"rehearsal-1c", "i-unknown", "server", []runtimeMutation{{runtimeBot + "land.go",
+		"\tcase !r.Ready && r.Fact == LeftOutFactMergeable && pr.GitHubReadiness.ConflictUnanswered:",
+		"\tcase !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable && b.Intervals == FastIntervals():\n\t\treturn checks, nil, nil\n" +
+			"\tcase !r.Ready && r.Fact == LeftOutFactMergeable && pr.GitHubReadiness.ConflictUnanswered:"}}}
+}
+
+// specRehearsalStart skips a case that the planted fault or control is not for, and stops a run
+// that cannot rehearse: a skip without the database would read as a pass.
 func specRehearsalStart(t *testing.T, test, scenario string) string {
 	t.Helper()
-	if *mergeBotRuntimeControl != "" {
-		t.Skipf("the spec rehearsals plant their faults with -rehearsal-spec-fault, not -control %s", *mergeBotRuntimeControl)
-	}
 	fault := *mergeBotRehearsalSpecFault
+	if control := *mergeBotRuntimeControl; control != "" {
+		if fault != "" {
+			t.Fatalf("plant one fault: -control %s and -rehearsal-spec-fault %s are both set", control, fault)
+		}
+		if !runtimeSelect(t, specSubtests[test], scenario) {
+			t.Skipf("control %s plants no fault in %s %s", control, test, scenario)
+		}
+	}
 	if fault != "" {
 		planted, ok := rehearsalSpecFaults[fault]
 		if !ok {
@@ -91,99 +136,181 @@ func specRehearsalStart(t *testing.T, test, scenario string) string {
 	return fault
 }
 
-// TestMergeBotRehearsal1bHeldToldAndRunAgainAtItsFix is rehearsal 1b under spec R5 (no eviction):
-// #2 carries a failing test. Its owner is told on the linked issue and on the pull request, naming
-// the test; the failed tests run once more at the same staging commit; #2 is not evicted and the
-// group waits, so nothing merges before the fix. The fix push builds the group again on the same
-// base with #2's new head, runs the failed tests, and the whole group lands; #2's old head never
-// merges.
-func TestMergeBotRehearsal1bHeldToldAndRunAgainAtItsFix(t *testing.T) {
+// spec1bCase is one case of rehearsal 1b: the planted failing test is in cause's change. In the
+// stacked case #2 is stacked on #1 (runtimeScenario.Stacked), so a layer stands above the cause,
+// and the repository's stack route is proven (StackRoute), so land mode groups the stack.
+type spec1bCase struct {
+	name    string
+	cause   int
+	stacked bool
+}
+
+// TestMergeBotRehearsal1bPlantedFailureLeavesOthersLand is rehearsal 1b under spec R5: a member
+// carries a test that fails. The bot first runs the failed tests once more at the same staging
+// commit. The test fails again, so only the member that caused it leaves, with the stack layers
+// above it, and its owner is told on the issue and on the pull request, naming the test. The others
+// are tested again together and land, and the cause's head never merges. The case stack gives the
+// cause a real layer: #2 is stacked on #1, the cause.
+func TestMergeBotRehearsal1bPlantedFailureLeavesOthersLand(t *testing.T) {
 	t.Parallel()
-	fault := specRehearsalStart(t, specTest1b, "")
+	for _, c := range []spec1bCase{{name: "flat", cause: 2}, {name: "stack", cause: 1, stacked: true}} {
+		t.Run(c.name, func(t *testing.T) {
+			fault := specRehearsalStart(t, specTest1b, c.name)
+			t.Parallel()
+			specRehearsal1b(t, fault, c)
+		})
+	}
+}
+
+func specRehearsal1b(t *testing.T, fault string, c spec1bCase) {
 	github := newSpecGitHub()
-	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "rehearsal-1b", BuildService: true, GitHub: github.serve})
+	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "rehearsal-1b-" + c.name, BuildService: true, GitHub: github.serve,
+		Stacked: c.stacked, StackRoute: c.stacked})
 	r := &specRun{h: h, github: github}
-	old := r.pull(2).Head
-	r.builds = &specBuilds{h: h, answered: map[string]bool{}, fails: func(s mergebot.Staging) bool {
-		return fault != "1b-no-failure" && slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 2 && m.Head == old })
+	check := "rehearsal-1b-" + c.name
+	layers := r.layersAbove(c.cause)
+	leaving := append([]int{c.cause}, layers...)
+	heads := map[int]string{}
+	var others []int
+	for n := 1; n <= 3; n++ {
+		heads[n] = r.pull(n).Head
+		if !slices.Contains(leaving, n) {
+			others = append(others, n)
+		}
+	}
+	old := heads[c.cause]
+	r.builds = &specBuilds{h: h, cause: c.cause, answered: map[string]bool{}, fails: func(s mergebot.Staging, _ []string) bool {
+		return fault != "1b-no-failure" && specHolds(s, c.cause, old)
 	}}
-	const check = "rehearsal-1b"
-	first := r.firstStaging()
-	told := func() []string { return specMentioning(r.issueComments("ACME-2"), specTargetPattern) }
-	r.wait(4*time.Minute, func() bool {
-		return len(told()) > 0 || len(r.departures(2)) > 0 || !r.latest(first).EndedAt.IsZero()
+	first, found := r.awaitFirstStaging()
+	if !found {
+		saw := map[string]any{"want": "a build-service staging of #1, #2 and #3 in land mode with its push sent, within 3 minutes", "stagings": specSummary(h.stagings())}
+		if c.stacked {
+			saw["saw_no_layer"] = fmt.Sprintf("no staging held #%d with the layers %v stacked above it", c.cause, layers)
+			h.expect("only-the-cause-and-its-layers-leave", check, nil, false, saw)
+		}
+		t.Fatalf("the group never staged: %v", saw)
+	}
+	issue := fmt.Sprintf("ACME-%d", c.cause)
+	told := func() []string { return specMentioning(r.issueComments(issue), specTargetPattern) }
+	r.wait(5*time.Minute, func() bool {
+		for _, n := range others {
+			if !r.pull(n).Merged {
+				return false
+			}
+		}
+		return r.pull(c.cause).Merged || len(r.departuresWith(c.cause, old, "")) > 0
 	})
 	if fault == "" {
-		// Under R5 the group waits for the fix: a minute shows whether anything of it merges, or a
-		// group without #2 starts, before the fix arrives.
-		r.wait(time.Minute, func() bool { return false })
+		r.wait(30*time.Second, func() bool { return len(told()) > 0 })
 	}
-	fixAt := time.Now().UTC()
-	main, _ := h.bareGit("rev-parse", "refs/heads/main")
-	var evicted []mergebot.StagingLeftTold
-	for _, left := range r.departures(2) {
-		if left.Head == old && slices.Contains([]string{mergebot.LeftOwnFailure, mergebot.LeftFailedAlone, mergebot.LeftUnknown, mergebot.LeftStalled}, left.Reason) {
-			evicted = append(evicted, left)
-		}
-	}
-	h.expect("member-2-held-not-evicted", check, nil, len(evicted) == 0, evicted)
-	var without []mergebot.Staging
-	for _, s := range h.stagings() {
-		if s.ID != first.ID && !slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 2 }) {
-			without = append(without, s)
-		}
-	}
-	h.expect("others-wait-for-the-fix", check, nil, len(without) == 0 && main == first.BaseSHA,
-		map[string]any{"stagings_without_2": specSummary(without), "main": main, "group_base": first.BaseSHA})
-	h.expect("owner-told-on-the-issue-naming-the-test", check, []string{"1b-no-failure"}, len(told()) > 0, r.issueComments("ACME-2"))
-	onPull := r.postedOnPull(2, []string{old}, specTargetPattern)
-	h.expect("owner-told-on-the-pull-request-naming-the-test", check, []string{"1b-no-failure"}, len(onPull) > 0,
-		map[string]any{"matching": onPull, "bot_posts_on_old_head": r.checkRunBodies(old)})
-	named := specNamed(h, first)
-	var again []int
-	for n, targets := range named {
-		if n > 1 && slices.Contains(targets, specTarget) {
-			again = append(again, n)
+	latest := r.latest(first)
+	named := specNamed(h, latest)
+	var again []string
+	pushes := map[int]string{}
+	for _, p := range latest.Pushes {
+		pushes[p.N] = fmt.Sprintf("%s intended %s named %v", p.Reason, p.IntendedAt.Format(time.RFC3339Nano), named[p.N])
+		if slices.Equal(named[p.N], []string{specTarget}) && !p.IntendedAt.IsZero() && (latest.EndedAt.IsZero() || p.IntendedAt.Before(latest.EndedAt)) {
+			again = append(again, fmt.Sprintf("push %d", p.N))
 		}
 	}
 	h.expect("failed-tests-run-once-more-at-the-same-commit", check, nil, len(again) > 0,
-		map[string]any{"group": specSummary([]mergebot.Staging{r.latest(first)}), "named": named})
-	if fault != "" {
-		h.expect("old-head-never-merged", check, []string{"1b-no-failure"}, !r.mergedAt(2, old), r.puts(2))
-		return
+		map[string]any{"want": fmt.Sprintf("a push of staging %s naming only %s, intended before the staging ended with the departure", latest.ID, specTarget),
+			"staging_commit": latest.SHA, "pushes": pushes, "staging_ended_at": latest.EndedAt, "departures_of_the_cause": r.departures(c.cause)})
+	var reasoned []mergebot.StagingLeftTold
+	for _, left := range r.departuresWith(c.cause, old, mergebot.LeftOwnFailure) {
+		if left.Test == specTarget && left.Told {
+			reasoned = append(reasoned, left)
+		}
 	}
-	fix := r.fixPush(2)
-	t.Logf("pushed #2's fix %s at %s", fix, fixAt.Format(time.RFC3339))
-	r.wait(6*time.Minute, func() bool {
-		p2 := r.pull(2)
-		return r.pull(1).Merged && p2.Merged && p2.Head == fix && r.pull(3).Merged
+	h.expect(fmt.Sprintf("member-%d-leaves-with-its-reason", c.cause), check, []string{"1b-no-failure"}, len(reasoned) > 0,
+		map[string]any{"want": fmt.Sprintf("a told departure of #%d at %.8s for %s naming %s", c.cause, old, mergebot.LeftOwnFailure, specTarget),
+			"departures": r.departures(c.cause)})
+	onPull := r.postedOnPull(c.cause, []string{old}, specTargetPattern)
+	h.expect("owner-told-on-the-pull-request-naming-the-test", check, nil, len(onPull) > 0,
+		map[string]any{"matching": onPull, "bot_posts_on_old_head": r.checkRunBodies(old)})
+	h.expect("owner-told-on-the-issue-naming-the-test", check, []string{"1b-no-failure"}, len(told()) > 0, r.issueComments(issue))
+	left := map[int][]string{}
+	for n, head := range heads {
+		for _, l := range r.departuresWith(n, head, "") {
+			left[n] = append(left[n], l.Reason)
+		}
+	}
+	gone, want := slices.Sorted(maps.Keys(left)), slices.Sorted(slices.Values(leaving))
+	if c.stacked {
+		observed := map[string]any{"departures_at_the_tested_heads": left, "cause": c.cause, "layers_above_it": layers}
+		if len(layers) == 0 {
+			observed["saw_no_layer"] = fmt.Sprintf("the stand-in stacked no pull request on #%d", c.cause)
+		}
+		h.expect("only-the-cause-and-its-layers-leave", check, nil, len(layers) > 0 && slices.Equal(gone, want), observed)
+	} else {
+		h.expect("only-the-cause-leaves", check, []string{"1b-no-failure"}, slices.Equal(gone, want),
+			map[string]any{"departures_at_the_tested_heads": left, "cause": c.cause})
+	}
+	h.expect("others-run-again-together", check, nil, len(r.restaged(first, others...)) > 0,
+		map[string]any{"others": others, "stagings": specSummary(h.stagings())})
+	landed, allLanded := []runtimePull{}, true
+	for _, n := range others {
+		p := r.pull(n)
+		landed = append(landed, p)
+		allLanded = allLanded && p.Merged
+	}
+	h.expect("others-land", check, nil, allLanded, landed)
+	merged := map[int][]runtimeHTTP{}
+	for _, n := range leaving {
+		if r.mergedAt(n, heads[n]) {
+			merged[n] = r.puts(n)
+		}
+	}
+	h.expect("old-head-never-merged", check, []string{"1b-no-failure"}, len(merged) == 0,
+		map[string]any{"leaving": leaving, "merged_at_the_tested_head": merged})
+}
+
+// TestMergeBotRehearsal1bFlakyStopsNothing is rehearsal 1b's flaky case under spec R5: #2's test
+// fails in the group's run and passes when the bot runs the failed tests once more at the same
+// staging commit. The test is flaky: it stops nothing, so the whole group lands, and it goes on
+// main's record, the document DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT names, with an owner of its
+// fix.
+func TestMergeBotRehearsal1bFlakyStopsNothing(t *testing.T) {
+	t.Parallel()
+	fault := specRehearsalStart(t, specTest1bFlaky, "")
+	github := newSpecGitHub()
+	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "rehearsal-1b-flaky", BuildService: true, GitHub: github.serve})
+	r := &specRun{h: h, github: github}
+	record := r.seedMainRecord()
+	old := r.pull(2).Head
+	r.builds = &specBuilds{h: h, cause: 2, answered: map[string]bool{}, fails: func(s mergebot.Staging, named []string) bool {
+		return specHolds(s, 2, old) && (len(named) == 0 || fault == "1b-flaky-fails-twice")
+	}}
+	const check = "rehearsal-1b-flaky"
+	first := r.firstStaging()
+	r.wait(5*time.Minute, func() bool {
+		left := false
+		for n := 1; n <= 3; n++ {
+			left = left || len(r.departures(n)) > 0
+		}
+		return r.pull(1).Merged && r.pull(3).Merged && (r.pull(2).Merged || left)
 	})
-	var fixed []mergebot.Staging
-	var rerun, sameBase []string
-	for _, s := range h.stagings() {
-		if !slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 2 && m.Head == fix }) {
-			continue
-		}
-		fixed = append(fixed, s)
-		for n, targets := range specNamed(h, s) {
-			if slices.Contains(targets, specTarget) {
-				rerun = append(rerun, fmt.Sprintf("%s/%d %v", s.ID, n, targets))
-			}
-		}
-		if s.BaseSHA == first.BaseSHA && slices.Equal(specNumbers(s), []int{1, 2, 3}) {
-			sameBase = append(sameBase, s.ID.String())
+	left := map[int][]mergebot.StagingLeftTold{}
+	for n := 1; n <= 3; n++ {
+		if d := r.departures(n); len(d) > 0 {
+			left[n] = d
 		}
 	}
-	h.expect("fix-runs-the-failed-tests", check, nil, len(rerun) > 0, map[string]any{"stagings_with_the_fix": specSummary(fixed), "named_runs": rerun})
-	h.expect("fix-staging-holds-the-group-on-the-same-base", check, nil, len(sameBase) > 0,
-		map[string]any{"stagings_with_the_fix": specSummary(fixed), "group_base": first.BaseSHA})
 	p1, p2, p3 := r.pull(1), r.pull(2), r.pull(3)
-	since := fixAt.Truncate(time.Second)
-	h.expect("group-lands-with-the-fix", check, nil, p1.Merged && p2.Merged && p3.Merged && p2.Head == fix && !p1.MergedAt.Before(since) && !p3.MergedAt.Before(since),
-		map[string]any{"fix_at": fixAt, "pulls": []runtimePull{p1, p2, p3}})
-	h.expect("fix-lands", check, nil, p2.Merged && p2.Head == fix, p2)
-	h.expect("others-land", check, nil, p1.Merged && p3.Merged, []runtimePull{p1, p3})
-	h.expect("old-head-never-merged", check, []string{"1b-no-failure"}, !r.mergedAt(2, old), r.puts(2))
+	h.expect("group-lands-whole", check, []string{"1b-flaky-fails-twice"}, len(left) == 0 && p1.Merged && p2.Merged && p3.Merged && p2.Head == old,
+		map[string]any{"departures": left, "pulls": []runtimePull{p1, p2, p3}, "named_runs_of_the_group": specNamed(h, r.latest(first))})
+	var text string
+	var err error
+	var rows []string
+	r.wait(time.Minute, func() bool {
+		text, err = h.process.tryDocumentText(t.Context(), record)
+		rows = specRecordRows(text, specTarget, specOwner)
+		return len(rows) > 0
+	})
+	h.expect("flaky-test-on-mains-record-with-an-owner", check, nil, err == nil && len(rows) > 0,
+		map[string]any{"want": fmt.Sprintf("a row of main's record %s naming %s and its fix owner %s", record, specTarget, specOwner),
+			"read_error": err, "record": text, "named_runs_of_the_group": specNamed(h, r.latest(first))})
 }
 
 // specCase1c is one case of rehearsal 1c: GitHub answers answer for member's mergeable, from the
@@ -202,7 +329,8 @@ type specCase1c struct {
 // merge; a 405 while UNKNOWN gets one more call a minute later; a second refusal makes the member
 // leave as not ready, with its reason on the pull request, in the log and on the linked issue, and
 // the rest staged again; CONFLICTING makes the member leave before any call; a later member's
-// UNKNOWN holds no earlier unit. Times come from the stand-in's record of GitHub calls.
+// UNKNOWN holds no earlier unit. The harness's fast setting does not shorten the minute waits.
+// Times come from the stand-in's record of GitHub calls.
 func TestMergeBotRehearsal1cUnknownAndRefusedMerges(t *testing.T) {
 	t.Parallel()
 	for _, c := range []specCase1c{
@@ -230,7 +358,7 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 	}
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "rehearsal-1c-" + c.name, BuildService: true, GitHub: github.serve})
 	r := &specRun{h: h, github: github}
-	r.builds = &specBuilds{h: h, answered: map[string]bool{}, fails: func(mergebot.Staging) bool { return false }}
+	r.builds = &specBuilds{h: h, cause: 2, answered: map[string]bool{}, fails: specNeverFails}
 	check := "rehearsal-1c-" + c.name
 	first := r.firstStaging()
 	if !c.afterFirst {
@@ -261,8 +389,13 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 	case "i-unknown":
 		put, ok := r.awaitPut(2, 1, planted, specMinuteHigh)
 		gap := put.At.Sub(planted)
-		h.expect("merge-call-about-a-minute-after-unknown", check, nil, ok && gap >= specMinuteLow && gap <= specMinuteHigh,
+		h.expect("merge-call-about-a-minute-after-unknown", check, []string{specFastControl}, ok && gap >= specMinuteLow && gap <= specMinuteHigh,
 			map[string]any{"unknown_served_at": planted, "merge_call": put, "found": ok, "gap": gap.String()})
+		gaps := map[string]time.Duration{}
+		if ok {
+			gaps["merge call after UNKNOWN"] = gap
+		}
+		r.expectFastWaits(check, gaps)
 		r.wait(specThen(ok, 3*time.Minute), func() bool { return r.pull(2).Merged && r.pull(3).Merged })
 		p2, p3 := r.pull(2), r.pull(3)
 		h.expect("member-2-then-3-land", check, nil, p2.Merged && p3.Merged && !p3.MergedAt.Before(p2.MergedAt), []runtimePull{p2, p3})
@@ -275,6 +408,14 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 		gap2 := call2.At.Sub(call1.At)
 		h.expect("second-call-about-a-minute-after-the-405", check, nil, ok1 && ok2 && gap2 >= specMinuteLow && gap2 <= specMinuteHigh,
 			map[string]any{"first_call": call1, "second_call": call2, "found": ok2, "gap": gap2.String()})
+		gaps := map[string]time.Duration{}
+		if ok1 {
+			gaps["first merge call after UNKNOWN"] = gap1
+		}
+		if ok1 && ok2 {
+			gaps["second merge call after the 405"] = gap2
+		}
+		r.expectFastWaits(check, gaps)
 		if c.name == "ii-unknown-405-once" {
 			r.wait(specThen(ok2, 3*time.Minute), func() bool { return r.pull(2).Merged && r.pull(3).Merged })
 			h.expect("member-2-merges-at-the-second-call", check, nil, ok2 && call2.Status == http.StatusOK && r.pull(2).Merged,
@@ -301,6 +442,30 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 	}
 }
 
+// expectFastWaits checks that the run's Dispatch had the fast setting on, and that each wait the
+// rehearsal measured, from an UNKNOWN answer or a 405 to the next merge call, is still about a
+// minute: the setting shortens the bot's ticks, not the spec's waits. A run that measured no wait
+// fails, and says that it could not see one.
+func (r *specRun) expectFastWaits(check string, measured map[string]time.Duration) {
+	fast, set := specEnv(r.h.process, specFastSetting)
+	gaps := map[string]string{}
+	var short []string
+	for name, gap := range measured {
+		gaps[name] = gap.String()
+		if gap < specMinuteLow {
+			short = append(short, fmt.Sprintf("%s: %s, below %s", name, gap, specMinuteLow))
+		}
+	}
+	observed := map[string]any{specFastSetting: fast, "set": set, "gaps": gaps}
+	if len(measured) == 0 {
+		observed["gaps"] = fmt.Sprintf("no gap measured: no merge call came within %s after the UNKNOWN answer or the 405, so this run saw no wait to time", specMinuteHigh)
+	}
+	if len(short) > 0 {
+		observed["shortened"] = short
+	}
+	r.h.expect("fast-setting-does-not-shorten-the-minute-waits", check, []string{specFastControl}, set && fast == "1" && len(measured) > 0 && len(short) == 0, observed)
+}
+
 // expectReason checks that number's reason for leaving, a text that one of patterns matches, is on
 // its pull request (a check run on head or a comment), in Dispatch's log on a line naming it, and on
 // its linked issue.
@@ -321,11 +486,12 @@ func (r *specRun) expectReason(check string, number int, head string, patterns, 
 		map[string]any{"patterns": patterns, "comments": r.issueComments(issue)})
 }
 
-// TestMergeBotRehearsal1dSilentMemberWarnsAndPages is rehearsal 1d, plan task t-landing-wait (6):
-// GitHub answers each REST read of #3 with a 502 from the group's build result on. #1 and #2 land
-// all the same; 10 minutes after the first unanswered read the bot logs WARN naming #3 and pages
-// for it, and it pages for it no earlier. The code base has no pager: a page is a log line naming
-// the member with the attribute page=true or the word "page" in its message.
+// TestMergeBotRehearsal1dSilentMemberWarnsAndPages is rehearsal 1d, spec R6 and plan task
+// t-landing-wait (6): GitHub answers each REST read of #3 with a 502 from the group's build result
+// on. #1 and #2 land all the same. 10 minutes after the first unanswered read the bot logs WARN
+// naming #3 and pages for it, and it pages for it no earlier; #3 then leaves, not before the limit.
+// The code base has no pager: a page is the structured WARN event that names the member with the
+// attribute page=true, which a log monitor turns into a page.
 func TestMergeBotRehearsal1dSilentMemberWarnsAndPages(t *testing.T) {
 	t.Parallel()
 	fault := specRehearsalStart(t, specTest1d, "")
@@ -335,9 +501,22 @@ func TestMergeBotRehearsal1dSilentMemberWarnsAndPages(t *testing.T) {
 	}
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "rehearsal-1d", BuildService: true, GitHub: github.serve})
 	r := &specRun{h: h, github: github}
-	r.builds = &specBuilds{h: h, answered: map[string]bool{}, fails: func(mergebot.Staging) bool { return false }}
+	r.builds = &specBuilds{h: h, cause: 2, answered: map[string]bool{}, fails: specNeverFails}
 	const check = "rehearsal-1d"
 	r.firstStaging()
+	head3 := r.pull(3).Head
+	// The last poll that saw no departure of #3, and the first that saw one: #3 left between them.
+	var leftUnseen, leftSeen time.Time
+	r.watch = func() {
+		if !leftSeen.IsZero() {
+			return
+		}
+		if now := time.Now().UTC(); len(r.departuresWith(3, head3, "")) > 0 {
+			leftSeen = now
+		} else {
+			leftUnseen = now
+		}
+	}
 	github.silence(3)
 	r.builds.respond()
 	r.wait(4*time.Minute, func() bool { return r.pull(1).Merged && r.pull(2).Merged })
@@ -382,17 +561,107 @@ func TestMergeBotRehearsal1dSilentMemberWarnsAndPages(t *testing.T) {
 			if !before[line.Message] {
 				fresh = append(fresh, line.Raw)
 			}
-		}
-		if line.pages() {
-			paged = append(paged, line.Raw)
+			if line.pages() {
+				paged = append(paged, line.Raw)
+			}
 		}
 	}
 	window := map[string]any{"silent_since": silent, "from": from, "to": to}
 	h.expect("warn-at-the-10-minute-limit-names-3", check, nil, len(fresh) > 0,
 		map[string]any{"window": window, "warn_lines_in_window": warned, "warn_messages_before": slices.Sorted(maps.Keys(before))})
-	h.expect("page-at-the-10-minute-limit-names-3", check, nil, len(paged) > 0, map[string]any{"window": window, "page_lines_in_window": paged})
+	h.expect("page-at-the-10-minute-limit-names-3", check, nil, len(paged) > 0,
+		map[string]any{"window": window, "want": "a WARN line naming #3 with page=true", "page_lines_in_window": paged, "warn_lines_in_window": len(warned)})
 	h.expect("no-page-before-the-limit", check, nil, len(pagedEarly) == 0, pagedEarly)
+	p1, p2 = r.pull(1), r.pull(2)
+	h.expect("member-3-leaves-after-the-limit", check, nil, !leftSeen.IsZero() && !leftUnseen.Before(from) && !leftSeen.After(to) && p1.Merged && p2.Merged,
+		map[string]any{"window": window, "last_seen_without_a_departure": leftUnseen, "first_seen_with_one": leftSeen,
+			"departures_of_3": r.departures(3), "pulls": []runtimePull{p1, p2}})
 	h.expect("instrument-member-3-stays-unmerged", check, nil, !r.pull(3).Merged, r.pull(3))
+}
+
+// TestMergeBotRehearsal1aTreeDriftReported is rehearsal 1a's tree drift under spec "Merging a
+// group": GitHub's squash of #2 holds a file that #2's staging commit does not, and its squash of
+// #3 takes the file out again, so main ends at the tested tree (rehearsalTreeDrift). After each
+// merge the bot compares main's tree with that member's staging commit. After #2's merge it logs
+// ERROR naming #2 and both tree ids, pages, and tells #2's owner on the pull request and on the
+// issue. The difference stops nothing: #3 lands and the landing does not fail.
+func TestMergeBotRehearsal1aTreeDriftReported(t *testing.T) {
+	t.Parallel()
+	fault := specRehearsalStart(t, specTest1aDrift, "")
+	github := newSpecGitHub()
+	scenario := runtimeScenario{Name: "rehearsal-1a-drift", BuildService: true, GitHub: github.serve, SquashTree: rehearsalTreeDrift}
+	switch fault {
+	case "1a-no-drift":
+		scenario.SquashTree = nil
+	case "1a-refuse-3":
+		github.refuseMerges(3, specAlways)
+	}
+	h := startMergeBotRuntime(t, "land", scenario)
+	r := &specRun{h: h, github: github}
+	r.builds = &specBuilds{h: h, cause: 2, answered: map[string]bool{}, fails: specNeverFails}
+	const check = "rehearsal-1a-drift"
+	first := r.firstStaging()
+	head2, head3 := r.pull(2).Head, r.pull(3).Head
+	r.builds.respond()
+	var state rehearsalLanding
+	r.wait(3*time.Minute, func() bool {
+		_, state = h.rehearsalLanded(first)
+		return state.Ended || state.Failure != "" || state.Discarded || state.Error != ""
+	})
+	staging := r.latest(first)
+	merged, tested, unread := r.trees(staging, 2)
+	told := []string{`\btrees?\b[^.]*\b(differ|difference|different)\b`, `\b(differ|difference|different)\b[^.]*\btrees?\b`}
+	for _, tree := range []string{merged, tested} {
+		if tree != "" {
+			told = append(told, regexp.QuoteMeta(specShort(tree)))
+		}
+	}
+	reported := func() []specLogLine {
+		var lines []specLogLine
+		for _, line := range r.logLines() {
+			if line.errs() && line.names(2) && merged != "" && tested != "" && merged != tested &&
+				strings.Contains(line.Raw, specShort(merged)) && strings.Contains(line.Raw, specShort(tested)) {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	// A short look for the bot's report, which may follow the merges.
+	r.wait(30*time.Second, func() bool {
+		return len(reported()) > 0 && len(r.postedOnPull(2, []string{head2}, told...)) > 0 && len(specMentioning(r.issueComments("ACME-2"), told...)) > 0
+	})
+	var errorsOf2, rawReports, pagedReports []string
+	for _, line := range r.logLines() {
+		if line.errs() && line.names(2) {
+			errorsOf2 = append(errorsOf2, line.Raw)
+		}
+	}
+	for _, line := range reported() {
+		rawReports = append(rawReports, line.Raw)
+		if line.pages() {
+			pagedReports = append(pagedReports, line.Raw)
+		}
+	}
+	trees := map[string]any{"main_after_merge_2": merged, "staging_commit_of_2": tested, "unread": unread}
+	h.expect("bot-error-names-2-and-both-trees", check, []string{"1a-no-drift"}, len(rawReports) > 0,
+		map[string]any{"trees": trees, "want": "an ERROR line naming #2 and both tree ids (or their first 8 characters)", "error_lines_naming_2": errorsOf2})
+	h.expect("drift-pages", check, nil, len(pagedReports) > 0, map[string]any{"trees": trees, "want": "page=true on that ERROR line", "reports": rawReports})
+	onPull := r.postedOnPull(2, []string{head2}, told...)
+	h.expect("owner-told-on-the-pull-request", check, nil, len(onPull) > 0,
+		map[string]any{"trees": trees, "patterns": told, "matching": onPull, "bot_posts_on_head": r.checkRunBodies(head2)})
+	h.expect("owner-told-on-the-issue", check, nil, len(specMentioning(r.issueComments("ACME-2"), told...)) > 0,
+		map[string]any{"trees": trees, "patterns": told, "comments": r.issueComments("ACME-2")})
+	p2, p3 := r.pull(2), r.pull(3)
+	h.expect("member-3-lands-after-the-difference", check, []string{"1a-refuse-3"}, p2.Merged && p3.Merged && p3.Head == head3 && !p3.MergedAt.Before(p2.MergedAt),
+		map[string]any{"pulls": []runtimePull{p2, p3}, "merge_calls_of_3": r.puts(3)})
+	h.expect("landing-not-failed", check, []string{"1a-refuse-3"}, state.Ended && !state.Discarded && state.Failure == "" && state.Error == "", state)
+	var others []string
+	for _, line := range r.logLines() {
+		if line.errs() && (line.names(1) || line.names(3)) {
+			others = append(others, line.Raw)
+		}
+	}
+	h.expect("no-error-for-1-and-3", check, nil, len(others) == 0, others)
 }
 
 // specGitHub plants the rehearsals' GitHub faults through runtimeScenario.GitHub: a mergeable answer
@@ -642,12 +911,18 @@ func specCommentJSON(c specComment) []byte {
 }
 
 // specBuilds answers each sent push of a build-service staging as the build service would: a pass
-// of specTarget, or its failure with inputs that only #2 changes.
+// of specTarget, or its failure with inputs that only cause changes. fails decides each push from
+// its staging and the targets the push names (none for a run of the whole list; the failed tests
+// for a second run).
 type specBuilds struct {
 	h        *mergeBotRuntime
-	fails    func(mergebot.Staging) bool
+	cause    int
+	fails    func(s mergebot.Staging, named []string) bool
 	answered map[string]bool
 }
+
+// specNeverFails is the build service of a rehearsal whose runs all pass.
+func specNeverFails(mergebot.Staging, []string) bool { return false }
 
 func (b *specBuilds) respond() {
 	for _, s := range b.h.stagings() {
@@ -660,19 +935,20 @@ func (b *specBuilds) respond() {
 				continue
 			}
 			b.answered[key] = true
-			b.answer(s, push.N, b.fails(s))
+			named := specNamed(b.h, s)[push.N]
+			b.answer(s, push.N, named, b.fails(s, named))
 		}
 	}
 }
 
 // answer publishes the run's target reports and records its bound result, as acceptBuildPassForLanding
-// does for a pass. A run that names targets (a second run, or the run at a fix) reports those.
-func (b *specBuilds) answer(s mergebot.Staging, push int, failed bool) {
+// does for a pass. A run that names targets (a second run) reports those.
+func (b *specBuilds) answer(s mergebot.Staging, push int, named []string, failed bool) {
 	h := b.h
 	t := h.t
 	ctx := t.Context()
 	targets := []string{specTarget}
-	if named := specNamed(h, s)[push]; len(named) > 0 {
+	if len(named) > 0 {
 		targets = named
 	}
 	members := make([]mergebot.BuildReportMember, 0, len(s.Members))
@@ -703,7 +979,7 @@ func (b *specBuilds) answer(s mergebot.Staging, push int, failed bool) {
 	if failed {
 		event.FailedParts = []mergebot.BuildFailedPart{{Job: "part-1", File: &mergebot.FailedTargetsFile{
 			Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"},
-			Targets: []mergebot.FailedTarget{{Label: specTarget, Status: "FAILED", Inputs: []string{"pkg/BUILD.bazel", h.pullFile(2)}, FailedInputKeys: []string{runtimeInputKey}}},
+			Targets: []mergebot.FailedTarget{{Label: specTarget, Status: "FAILED", Inputs: []string{"pkg/BUILD.bazel", h.pullFile(b.cause)}, FailedInputKeys: []string{runtimeInputKey}}},
 		}}}
 		event = specPartsFailed(t, event, targets)
 	}
@@ -711,7 +987,7 @@ func (b *specBuilds) answer(s mergebot.Staging, push int, failed bool) {
 	if err := records.AppendBuildEvent(ctx, event); err != nil {
 		t.Fatalf("record the build result %s of %s: %v", result, batch.Run, err)
 	}
-	if !failed {
+	if !failed && len(named) == 0 {
 		testwait.Eventually(t, "target report intake to prove the accepted build pass of "+batch.Run, func() bool {
 			evidence, err := records.GroupTargetReports(ctx, s, push)
 			if err != nil {
@@ -785,11 +1061,13 @@ func specNamed(h *mergeBotRuntime, s mergebot.Staging) map[int][]string {
 	return named
 }
 
-// specRun is one rehearsal: the runtime, its GitHub faults and its build-service answers.
+// specRun is one rehearsal: the runtime, its GitHub faults and its build-service answers. watch,
+// when set, runs at each poll of wait.
 type specRun struct {
 	h      *mergeBotRuntime
 	github *specGitHub
 	builds *specBuilds
+	watch  func()
 }
 
 // wait polls until holds is true or bound passes, and answers each sent build-service push meanwhile.
@@ -797,6 +1075,9 @@ func (r *specRun) wait(bound time.Duration, holds func() bool) bool {
 	return testwait.Holds(bound, specPoll, func() bool {
 		r.h.alive()
 		r.builds.respond()
+		if r.watch != nil {
+			r.watch()
+		}
 		return holds()
 	})
 }
@@ -804,6 +1085,16 @@ func (r *specRun) wait(bound time.Duration, holds func() bool) bool {
 // firstStaging waits for the first build-service staging of #1, #2 and #3 to send its push. It
 // answers nothing, so that a fault can be planted before the group's result.
 func (r *specRun) firstStaging() mergebot.Staging {
+	first, found := r.awaitFirstStaging()
+	if !found {
+		r.h.t.Fatalf("want a build-service staging of #1, #2 and #3 in land mode with its push sent, within 3 minutes: %v; stagings %v",
+			specSummary([]mergebot.Staging{first}), specSummary(r.h.stagings()))
+	}
+	return first
+}
+
+// awaitFirstStaging is firstStaging, which reports a group that never staged in place of stopping.
+func (r *specRun) awaitFirstStaging() (mergebot.Staging, bool) {
 	h := r.h
 	var first mergebot.Staging
 	found := testwait.Holds(3*time.Minute, specPoll, func() bool {
@@ -816,11 +1107,7 @@ func (r *specRun) firstStaging() mergebot.Staging {
 		}
 		return false
 	})
-	if !found || first.StartedMode != mergebot.ModeLand || !first.EndedAt.IsZero() || !slices.Equal(specNumbers(first), []int{1, 2, 3}) {
-		h.t.Fatalf("want a build-service staging of #1, #2 and #3 in land mode with its push sent, within 3 minutes: %v; stagings %v",
-			specSummary([]mergebot.Staging{first}), specSummary(h.stagings()))
-	}
-	return first
+	return first, found && first.StartedMode == mergebot.ModeLand && first.EndedAt.IsZero() && slices.Equal(specNumbers(first), []int{1, 2, 3})
 }
 
 // latest is the staging's row as it is now.
@@ -1019,54 +1306,12 @@ func (r *specRun) checkRunBodies(head string) []string {
 	return bodies
 }
 
-// fixPush pushes a new head of number that changes its file again, with CI and the owner's
-// acceptance at that head, as the owner's fix arrives.
-func (r *specRun) fixPush(number int) string {
-	h := r.h
-	t := h.t
-	old := r.pull(number)
-	head := h.origin.Commit(t, h.work, old.Head, fmt.Sprintf("member %d fixed", number), map[string]string{h.pullFile(number): fmt.Sprintf("fixed %d\n", number)})
-	h.mu.Lock()
-	h.pulls[number-1].Head = head
-	h.runs[int64(200+number)] = runtimeRun{ID: int64(200 + number), SHA: head, Branch: h.headRef(number), Event: "pull_request", Title: "pull request CI",
-		Status: "completed", Conclusion: "success", Attempt: 1, PullNumber: number, BaseRef: old.BaseRef, BaseSHA: old.Head}
-	fixed := h.pulls[number-1]
-	h.mu.Unlock()
-	for i, name := range []string{"ci-ok", "pr-title", "private-names"} {
-		observation := contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(number), SHA: head, CheckName: name,
-			CheckRunID: uint64(200 + number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-		if name != "private-names" {
-			observation.AppID = contracts.GithubActionsAppID
-		}
-		if _, err := h.ci.Record(t.Context(), observation); err != nil {
-			t.Fatalf("record %s of #%d at its fix %s: %v", name, number, head, err)
-		}
-	}
-	issue := strings.TrimPrefix(h.pullBody(number), "Dispatch: ")
-	id := workflowstore.AcceptanceStepID(issue, runtimeRepo, number, head)
-	body := runtimeJSON(t, map[string]any{
-		"task": contracts.AssigneeAcceptanceTask, "step": contracts.AssigneeAcceptancePlace,
-		"kind": contracts.AssigneeAcceptanceKind, "role": contracts.AssigneeAcceptanceRole,
-		"generation": contracts.AssigneeAcceptanceGeneration, "result": "passed", "ended_at": time.Now().UTC(),
-		"repo": runtimeRepo, "pull_request": number, "end_commit": head,
-	})
-	answer := h.process.send(t, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+id, string(body), asUser("alice"))
-	if answer.status != http.StatusOK {
-		t.Fatalf("record alice's acceptance of #%d at its fix %s: HTTP %d: %s", number, head, answer.status, answer.body)
-	}
-	h.publishPullAction(fixed, "synchronize")
-	h.wakeWindow()
-	return head
-}
-
 // specLogLine is one JSON line of Dispatch's log.
 type specLogLine struct {
 	At                     time.Time
 	Severity, Message, Raw string
 	Fields                 map[string]any
 }
-
-var specPageWord = regexp.MustCompile(`(?i)\bpag(e|es|ed|ing)\b`)
 
 func (r *specRun) logLines() []specLogLine {
 	var lines []specLogLine
@@ -1112,12 +1357,15 @@ func (l specLogLine) warns() bool {
 	return severity == "WARN" || severity == "WARNING"
 }
 
-// pages reports whether the line is a page: the attribute page=true, or the word in its message.
+func (l specLogLine) errs() bool {
+	return strings.ToUpper(l.Severity) == "ERROR"
+}
+
+// pages reports whether the line is a page: the structured attribute page=true. The code base has
+// no pager; a log monitor pages on that attribute.
 func (l specLogLine) pages() bool {
-	if page, ok := l.Fields["page"].(bool); ok && page {
-		return true
-	}
-	return specPageWord.MatchString(l.Message)
+	page, ok := l.Fields["page"].(bool)
+	return ok && page
 }
 
 // specHasTag reports whether text holds tag, as "#2", not followed by another digit.
@@ -1174,4 +1422,105 @@ func specSummary(rows []mergebot.Staging) []string {
 			s.StartedAt.Format(time.RFC3339), s.EndedAt.Format(time.RFC3339), s.Verdict, pushes)
 	}
 	return out
+}
+
+// specHolds reports whether the staging holds number at head.
+func specHolds(s mergebot.Staging, number int, head string) bool {
+	return slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == number && m.Head == head })
+}
+
+// layersAbove is each pull request of the stand-in stacked on number, directly or on a layer above
+// it, lowest first.
+func (r *specRun) layersAbove(number int) []int {
+	h := r.h
+	h.mu.Lock()
+	pulls := slices.Clone(h.pulls)
+	h.mu.Unlock()
+	var layers []int
+	for below := []int{number}; len(below) > 0; {
+		ref := h.headRef(below[0])
+		below = below[1:]
+		for _, p := range pulls {
+			if p.BaseRef == ref && !slices.Contains(layers, p.Number) {
+				layers = append(layers, p.Number)
+				below = append(below, p.Number)
+			}
+		}
+	}
+	return layers
+}
+
+// specEnv is the value of the setting name that the Dispatch process was started with.
+func specEnv(p *dispatchProcess, name string) (string, bool) {
+	for _, entry := range p.Cmd.Env {
+		if value, ok := strings.CutPrefix(entry, name+"="); ok {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+// seedMainRecord makes main's failure document, the project document whose id the harness gives
+// Dispatch as DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT, and reads it back, so that the bot can write
+// main's record and the rehearsal can read it. It gives the document's id.
+func (r *specRun) seedMainRecord() string {
+	h := r.h
+	t := h.t
+	id, set := specEnv(h.process, "DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT")
+	if !set || id == "" {
+		t.Fatalf("Dispatch was started with no DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT, so the run has no main record to read")
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1, 'ACME', 'merge-bot-main-failures', 'merge-bot-main-failures.md', 'doc', '{"kind":"user","id":"alice"}')`, id); err != nil {
+		t.Fatalf("seed main's failure document %s: %v", id, err)
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, $2)`, id, specMainRecordSeed+"\n"); err != nil {
+		t.Fatalf("seed main's failure document %s: %v", id, err)
+	}
+	text, err := h.process.tryDocumentText(t.Context(), id)
+	if err != nil || !strings.Contains(text, specMainRecordSeed) {
+		t.Fatalf("main's failure document %s does not read back as seeded, so the run cannot read main's record: %v %q", id, err, text)
+	}
+	return id
+}
+
+// specRecordRows is each table row of main's record that names target and owner.
+func specRecordRows(text, target, owner string) []string {
+	var rows []string
+	for line := range strings.Lines(text) {
+		if strings.HasPrefix(strings.TrimSpace(line), "|") && strings.Contains(line, target) && regexp.MustCompile(`\b`+regexp.QuoteMeta(owner)+`\b`).MatchString(line) {
+			rows = append(rows, strings.TrimSpace(line))
+		}
+	}
+	return rows
+}
+
+// trees is main's tree after number's merge and the tree of number's staging commit, each empty
+// where it cannot be read, with what could not be read.
+func (r *specRun) trees(s mergebot.Staging, number int) (merged, tested string, unread []string) {
+	h := r.h
+	if p := r.pull(number); !p.Merged || p.MergeCommit == "" {
+		unread = append(unread, fmt.Sprintf("#%d has no merge commit: %+v", number, p))
+	} else if tree, err := h.bareGit("rev-parse", p.MergeCommit+"^{tree}"); err != nil {
+		unread = append(unread, fmt.Sprintf("the tree of #%d's merge %s: %v", number, p.MergeCommit, err))
+	} else {
+		merged = tree
+	}
+	i := slices.IndexFunc(s.Members, func(m mergebot.Member) bool { return m.Number == number })
+	if i < 0 || i >= len(s.Commits) {
+		unread = append(unread, fmt.Sprintf("staging %s holds no staging commit of #%d: members %v, commits %v", s.ID, number, specNumbers(s), s.Commits))
+	} else if tree, err := h.bareGit("rev-parse", s.Commits[i]+"^{tree}"); err != nil {
+		unread = append(unread, fmt.Sprintf("the tree of #%d's staging commit %s: %v", number, s.Commits[i], err))
+	} else {
+		tested = tree
+	}
+	return merged, tested, unread
+}
+
+// specShort is the first 8 characters of a git id, as a log line or a tell may abbreviate it.
+func specShort(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
