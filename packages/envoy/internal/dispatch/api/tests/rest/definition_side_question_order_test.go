@@ -97,10 +97,10 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 	rig.OweSideQuestion(defined.ID)
 	ctx := t.Context()
 	first, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
-	if err != nil || api.SideQuestionClaimAtForTest(&first).IsZero() {
+	if err != nil || core.SideQuestionClaimAtForTest(&first).IsZero() {
 		t.Fatalf("the first worker claims the question: %v, %v", first, err)
 	}
-	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !api.SideQuestionClaimAtForTest(&refused).IsZero() {
+	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !core.SideQuestionClaimAtForTest(&refused).IsZero() {
 		t.Fatalf("a live claim excludes a competing worker: %v, %v", refused, err)
 	}
 	if _, err := rig.Database.Pool.Exec(ctx, `
@@ -109,8 +109,8 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 		t.Fatal(err)
 	}
 	successor, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
-	if err != nil || api.SideQuestionClaimAtForTest(&successor).IsZero() || api.SideQuestionClaimAtForTest(&successor).Equal((*api.SideQuestionClaimAtForTest(&first))) ||
-		api.SideQuestionClaimWriterForTest(&successor) != apitest.AskWriter || api.SideQuestionClaimQuestionForTest(&successor) != question {
+	if err != nil || core.SideQuestionClaimAtForTest(&successor).IsZero() || core.SideQuestionClaimAtForTest(&successor).Equal((*core.SideQuestionClaimAtForTest(&first))) ||
+		core.SideQuestionClaimWriterForTest(&successor) != apitest.AskWriter || core.SideQuestionClaimQuestionForTest(&successor) != question {
 		t.Fatalf("a successor claims the same question after expiry: %v, %v", successor, err)
 	}
 	if err := api.ServerSettleSideQuestionForTest(rig.Served, first, false); err != nil {
@@ -122,7 +122,7 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 	if err := api.ServerSettleSideQuestionForTest(rig.Served, successor, true); err != nil {
 		t.Fatal(err)
 	}
-	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !api.SideQuestionClaimAtForTest(&refused).IsZero() {
+	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !core.SideQuestionClaimAtForTest(&refused).IsZero() {
 		t.Fatalf("the successor's settlement prevents another claim: %v, %v", refused, err)
 	}
 }
@@ -230,7 +230,7 @@ func testAnswerBehindAClearOfItsSideQuestion(t *testing.T, version string) {
 	}
 	defer clearing.Rollback(ctx)
 	cleared, err := clearing.Exec(ctx,
-		`update definitions set `+api.SettleUnsentSideQuestionSetForTest+` where id = $1::uuid and question_owed`, defined.ID)
+		`update definitions set `+core.SettleUnsentSideQuestionSetForTest+` where id = $1::uuid and question_owed`, defined.ID)
 	if err != nil || cleared.RowsAffected() != 1 {
 		t.Fatalf("clear definition %s's side question: %d rows, %v", defined.ID, cleared.RowsAffected(), err)
 	}
@@ -268,13 +268,13 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 	rig.OweSideQuestion(defined.ID)
 	ctx := context.Background()
 	claim, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
-	if err != nil || api.SideQuestionClaimAtForTest(&claim).IsZero() {
+	if err != nil || core.SideQuestionClaimAtForTest(&claim).IsZero() {
 		t.Fatalf("claim the side question: %v, %v", claim, err)
 	}
 	rig.EndSideQuestionWait(defined.ID)
 	if err := rig.Database.Pool.QueryRow(ctx, `
 		update definitions set side_question_claimed_at = now() - interval '20 seconds'
-		where id = $1 returning side_question_claimed_at`, defined.ID).Scan(&(*api.SideQuestionClaimAtForTest(&claim))); err != nil {
+		where id = $1 returning side_question_claimed_at`, defined.ID).Scan(&(*core.SideQuestionClaimAtForTest(&claim))); err != nil {
 		t.Fatal(err)
 	}
 	settling, err := rig.Database.Pool.Begin(ctx)
@@ -282,7 +282,7 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 		t.Fatalf("begin the side question's settle: %v", err)
 	}
 	defer settling.Rollback(ctx)
-	settled, err := settling.Exec(ctx, api.SettleSentSideQuestionSQLForTest, api.SideQuestionClaimIdForTest(&claim), (*api.SideQuestionClaimAtForTest(&claim)))
+	settled, err := settling.Exec(ctx, core.SettleSentSideQuestionSQLForTest, core.SideQuestionClaimIdForTest(&claim), (*core.SideQuestionClaimAtForTest(&claim)))
 	if err != nil || settled.RowsAffected() != 1 {
 		t.Fatalf("settle definition %s's side question as sent: %d rows, %v", defined.ID, settled.RowsAffected(), err)
 	}
