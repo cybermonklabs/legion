@@ -2541,7 +2541,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 				durable, binding, subjects[durable])
 		}
 	}
-	t.Logf("the standby bound both durables %v after the stop", time.Since(stopped))
+	t.Logf("the standby bound the delivery durable %v after the stop", time.Since(stopped))
 }
 
 const frozenHolderTakeOverWithin = 15*time.Second + 2*time.Second + 8*time.Second
@@ -3009,7 +3009,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 
 	testwait.Until(t, fmt.Sprintf("an intake to handle the merged pull request published on %s", subject), func() (withOutput[string], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("before the envelope published on %s was handled", subject))
-		return readWith("no failed handling logged by either process's intake: either no process delivered it, or its handling no longer fails at the fake's 404",
+		return readWith("no kept event logged by either process's intake: either no process delivered it, or its handling no longer keeps the event at the fake's 404",
 			outputs{{"A", pair.a}, {"B", pair.b}}), intakeHandlings(pair.a, subject)+intakeHandlings(pair.b, subject) > 0
 	})
 	t.Logf("the merged pull request's envelope was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
@@ -3047,7 +3047,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
 		if errorLines := deliveryOutcomeFor(process, durable).errors; len(errorLines) > 0 {
-			t.Errorf("%s logged a delivery error for %s; a NATS outage under the holder and a standby polling for a hold another process holds are both ordinary, and so is the fake's 404 for the pull request, which the intake logs at WARN and acknowledges:\n%s\n%s",
+			t.Errorf("%s logged an error that names %s; a NATS outage under the holder and a standby polling for a hold another process holds are both ordinary:\n%s\n%s",
 				pair.name(process), durable, strings.Join(errorLines, "\n"), pair.buffers())
 		}
 	}
@@ -3060,7 +3060,7 @@ func takeTriesEndAtTheGiveUp(t *testing.T, env map[string]string) {
 }
 
 func intakeHandlings(process *dispatchProcess, subject string) int {
-	return len(process.linesMatching(logLine("dispatch delivery: process event", "subject", subject)))
+	return len(process.linesMatching(logLine("dispatch delivery: saved an envelope for reconcile", "subject", subject)))
 }
 
 func addPopulationAuthor(t *testing.T, database *store.Store, author string) {
