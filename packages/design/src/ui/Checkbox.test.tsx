@@ -85,7 +85,7 @@ for (const [hold, own] of Object.entries({
 } as const)) {
   test(`a checkbox held by ${hold} takes no press, and Enter on it sends no form`, async () => {
     const calls: string[] = [];
-    const form = (props: typeof own | object) => (
+    const form = (props: Pick<CheckboxProps, "aria-disabled" | "readOnly">) => (
       <form
         onSubmit={(event) => {
           event.preventDefault();

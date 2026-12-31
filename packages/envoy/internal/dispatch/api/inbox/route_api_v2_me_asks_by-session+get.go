@@ -28,7 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"and most reads find them as they were: a read that names the tag of the counts it holds is answered " +
 				"304 with no body.",
 		},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: core.RefusalProblem,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

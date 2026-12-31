@@ -436,9 +436,14 @@ describe("envoy OMP extension", () => {
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const stop = rowSessionShutdown(fixture, context);
-        await onPassClock((clock) =>
-          clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context))
-        );
+        await onPassClock(async (clock) => {
+          await clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context));
+          await clock.wait(
+            "the start's pass to dial with the next trade's token",
+            () =>
+              natsState.failConnects === 0 && minted.size === 2 && natsState.presented.length === 3
+          );
+        });
         expect(natsState.failConnects, notifications.join(" | ")).toBe(0);
         const [refused, next] = [...minted.keys()];
         expect([...minted.values()]).toEqual(["ses_first_dial_refused", "ses_first_dial_refused"]);
