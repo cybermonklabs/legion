@@ -6,7 +6,7 @@
 // caller can work out - the key the sender gave the message, which the listener reads from how it
 // kept the copy - the caller hands in (Notice.Key).
 // Every copied value is bounded; listener keys retain their first 1024 escaped bytes.
-// The listener sends no notice whose encoded size reaches 16 KiB.
+// The listener sends no dead letter whose encoded size reaches 16 KiB.
 // The sender is never cut, since delivery compares the letter's topic with its whole agent subject.
 package rolenotice
 
@@ -91,10 +91,12 @@ const (
 	Expired Reason = listenerwire.ReasonExpired
 	// DeliveryMode: the session that held the role does not take the message's delivery mode.
 	DeliveryMode Reason = "delivery_mode"
-	// KeyConflict: the message's key names a withdrawn forward for another role.
+	// KeyConflict: the message's key belongs to another message or another role's withdrawn forward.
 	KeyConflict Reason = "key_conflict"
 	// TooLarge: the message no longer fits the bus with the data Envoy adds when it sends it to a session.
 	TooLarge Reason = "too_large"
+	// ForgedSource: the claimed publisher does not own the message's first-published subject.
+	ForgedSource Reason = "forged_source"
 	// RecipientRefused: the session that held the role took the message and refused it.
 	RecipientRefused Reason = listenerwire.ReasonRecipientRefused
 )
@@ -106,8 +108,9 @@ const (
 // belongs to Expired: a session holds the role at the drop, and did not take the message. It is no
 // id, because that session can be in a private project that the reader of the letter may not see.
 // Mode and Unreadable belong to DeliveryMode: the mode the message asked for, and that Envoy could
-// not read it. KeepFor gives a listener expiry's explicit keep duration. Zero means the ordinary
-// hour.
+// not read it. Metadata distinguishes required kept-copy identity metadata from an origin header
+// in a TooLarge refusal. KeepFor gives a listener expiry's explicit keep duration. Zero means the
+// ordinary hour.
 type Drop struct {
 	Reason     Reason
 	Forwarded  bool
@@ -115,6 +118,7 @@ type Drop struct {
 	Holder     bool
 	Mode       string
 	Unreadable bool
+	Metadata   bool
 	KeepFor    time.Duration
 }
 
@@ -143,7 +147,9 @@ func (d Drop) summary() string {
 func (d Drop) cause() string {
 	switch {
 	case d.Reason == KeyConflict:
-		return "its key is already in use for another role"
+		return "its key is already in use"
+	case d.Reason == ForgedSource:
+		return "Envoy cannot confirm the publisher that its source names"
 	case d.Reason == TooLarge && d.Forwarded:
 		return "it is too large for the message bus, and an earlier forward attempt may have reached a holder"
 	case d.Reason == TooLarge:
@@ -179,8 +185,13 @@ func (d Drop) explanation() string {
 func (d Drop) causeText() string {
 	switch d.Reason {
 	case KeyConflict:
-		return "Envoy could not send this copy because its key names a withdrawn forward for another role." + d.earlierForward()
+		return "Envoy could not send this copy. Its key belongs to another message or another role's withdrawn forward." + d.earlierForward()
+	case ForgedSource:
+		return "Envoy could not confirm the publisher that the message's source names from the subject on which it was first published." + d.earlierForward()
 	case TooLarge:
+		if d.Metadata {
+			return "The message and its required kept-copy identity metadata exceed the message bus's size limit. Envoy does not store a copy without that metadata." + d.earlierForward()
+		}
 		return "Envoy adds data to a message when it sends the message to a session. With that data, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
 	case DeliveryMode:
 		return d.modeText()
