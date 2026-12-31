@@ -342,9 +342,18 @@ func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	if err != nil && !errors.As(err, &refused) {
 		t.Fatalf("%s as %s: %v", query, login.User, err)
 	}
+	if err != nil {
+		// A refusal is what its caller checks (its code, such as the memory limit's 241); its peak
+		// is only logged, and the server can log a refused query with no peak (ExceptionBeforeStart,
+		// or a hard limit that refuses the allocation before it counts).
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+			t.Fatal(err)
+		}
+		return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'"), err
+	}
 	// The server can answer a query before it logs the query's end, and the peak of no logged row
-	// reads 0: a bound or a control on that peak would pass on nothing. So read the log until it
-	// holds the query's end, and take a peak of 0 as no measurement either.
+	// reads 0: a bound or a control on the peak of an answered read would pass on nothing. So read
+	// the log until it holds the query's end, and take a peak of 0 as no measurement either.
 	logged := ""
 	testwait.Eventually(t, "the end of the query "+comment+" in system.query_log", func() bool {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
@@ -358,7 +367,7 @@ func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	if convErr != nil || memory <= 0 {
 		t.Fatalf("UNKNOWN: system.query_log gave %q (rows, peak) for %s as %s (%s): no peak was measured", logged, query, login.User, comment)
 	}
-	return memory, err
+	return memory, nil
 }
 
 // mixFill fills project MIX beside the timeline fixture: MIX-1 to MIX-5, 600 state events each,
