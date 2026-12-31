@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -21,6 +23,19 @@ import (
 //
 //nolint:paralleltest // it holds a history of about a million CRDT items, as the upload regression does.
 func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testing.T) {
+	last := time.Now()
+	samples := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}, {Name: "/cpu/classes/gc/total:cpu-seconds"}}
+	metrics.Read(samples)
+	cycles, gcCPU := samples[0].Value.Uint64(), samples[1].Value.Float64()
+	phase := func(name string) {
+		now := time.Now()
+		metrics.Read(samples)
+		currentCycles, currentGC := samples[0].Value.Uint64(), samples[1].Value.Float64()
+		t.Logf("decisions phase %s: %s, GC cycles %d, GC CPU %.3f s", name, now.Sub(last), currentCycles-cycles, currentGC-gcCPU)
+		last, cycles, gcCPU = now, currentCycles, currentGC
+	}
+	t.Cleanup(func() { phase("cleanup") })
+	defer phase("check committed state")
 	const (
 		kept      = "Kept paragraph."
 		seed      = "# Spec\n\n" + kept + "\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"
@@ -57,21 +72,32 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		t.Fatalf("read the spec before growing its history: %v", err)
 	}
 	fragment := writer.GetXmlFragment(fragmentName)
+	phase("open issue, seed spec, and close the room")
+	var parsed, applied, appended, counted, built time.Duration
+	var writes, bytes int
 	writeTree := func(next *pmdoc.Node) {
 		t.Helper()
+		started := time.Now()
 		var update []byte
 		stop := writer.OnUpdate(func(changed []byte, _ any) { update = append([]byte(nil), changed...) })
 		err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) })
 		stop()
+		applied += time.Since(started)
 		if err != nil {
 			t.Fatalf("write a version over the spec's preceding tree: %v", err)
 		}
+		started = time.Now()
 		appendUpdates(t, versioned, issue.spec, update)
+		appended += time.Since(started)
+		writes++
+		bytes += len(update)
 		tree = next
 	}
 	write := func(markdown string) {
 		t.Helper()
+		started := time.Now()
 		next, err := pmdoc.ParseForWrite(markdown, tree)
+		parsed += time.Since(started)
 		if err != nil {
 			t.Fatalf("parse a version over the spec's preceding tree: %v", err)
 		}
@@ -79,7 +105,9 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}
 	items := func() uint64 {
 		t.Helper()
+		started := time.Now()
 		count, ok := updateItems(crdt.EncodeStateAsUpdateV1(writer, base))
+		counted += time.Since(started)
 		if !ok {
 			t.Fatal("the spec's added history names more than its writer's one client")
 		}
@@ -100,6 +128,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	itemsPerParagraph := added / historyParagraphs
 	versions := 1 + int((maxUpdateItems-margin-first)/added)
 	for index := 2; index < versions; index++ {
+		started := time.Now()
 		next := *tree
 		next.Children = slices.Clone(tree.Children)
 		start := len(next.Children) - historyParagraphs
@@ -129,6 +158,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 				t.Fatal("constructing the full history version changed a preserved block ID")
 			}
 		}
+		built += time.Since(started)
 		writeTree(&next)
 	}
 	count := items()
@@ -142,6 +172,8 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		t.Fatalf("the history after %d full versions and %d partial paragraphs holds %d added items, want within one paragraph's %d items below %d", versions, partialParagraphs, count, itemsPerParagraph, maxUpdateItems-margin)
 	}
 	writer, tree, fragment = nil, nil, nil
+	phase("build and store the full history")
+	t.Logf("decisions history %d writes, %d bytes: parser %s, direct trees and parser comparison %s, CRDT edits %s, appends %s, wire counts %s", writes, bytes, parsed, built, applied, appended, counted)
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	anchor, err := json.Marshal(model.Anchor{ArtifactID: issue.spec, MarkID: commentID, Version: 2, Quote: kept})
@@ -163,6 +195,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}); err != nil {
 		t.Fatalf("write the spec's comment anchor, row and margin record: %v", err)
 	}
+	phase("write the comment and margin")
 
 	loaded = loadDocument(t, versioned, issue.spec)
 	if refusal := refuseUndecodable(loaded.Doc); refusal != nil {
@@ -181,11 +214,13 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	beforeIDs := heldBlockIDs(before)
 	marginBefore := loaded.Doc.GetMap(marksMapName).Entries()
 	before, loaded = nil, LoadedDocument{}
+	phase("load the history and verify the starting state")
 
 	body := strings.Repeat(paragraph+"\n\n", conversionParagraphs)
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"## Keep each reading\n\n"+body+"## Keep files out\n\n"+other+"\n")
 	drainBlockIndex(t, service, "the complete decisions document before conversion")
+	phase("write and drain the decisions index")
 	versionsOf := func(document string) map[int]string {
 		t.Helper()
 		rows, err := issue.database.Pool.Query(ctx, `select number, to_jsonb(v)::text from artifact_versions v where artifact_id = $1 order by number`, document)
@@ -234,6 +269,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 			t.Fatalf("the refused ordinary live writer left history %+v, want unchanged %+v", history, historyBefore)
 		}
 	})
+	phase("refuse the ordinary writer")
 
 	t.Run("a room that may be open rolls back the pass and keeps its debt", func(t *testing.T) {
 		service.afterForkRead = onFirst(issue.spec, func() {
@@ -267,8 +303,10 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		rebuildRefused(t, service, issue.spec, "the decisions step beside another build", pass.Failed[0].Err,
 			roomOtherBuild, "The decisions step will try again on its next tick", historyBefore)
 	})
+	phase("refuse conversion beside another build")
 
 	result := issue.run(true)
+	phase("convert and rebuild")
 	if len(result.Restored) != 0 || result.Decisions != 2 || result.Dropped != 0 || result.Readings != 0 || result.Left != 0 || !result.Retired {
 		t.Fatalf("the conversion did %+v, want both sections converted to decisions, none left and the document retired", result)
 	}
