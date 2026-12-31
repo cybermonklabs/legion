@@ -9,6 +9,7 @@ go_test(
     srcs = [
         "deadlock_test.go",
         "held_test.go",
+        "hidden_ring_test.go",
         "hidden_trees_test.go",
         "import_ring_test.go",
         "kinds_test.go",
