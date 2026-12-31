@@ -322,9 +322,11 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		client, tap := rig.open(t, session, []string{relaySocketProject}, []string{relaySocketProject})
 		hidden := relaySocketOtherProject + "-2"
 		form := formSubject(t, relaySocketProject, session)
-		data := routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
+		// A Dispatch copy on a session subject carries a class, and a copy stored by hand has no delivery
+		// epoch, so it is a deliberate one in the broker form; a classless one the relay keeps owed.
+		data := deliberateFrame(t, routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
 			Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
-		}}), contracts.AgentSubject(relaySocketProject, session), "")
+		}}), contracts.AgentSubject(relaySocketProject, session), ""))
 		if _, err := rig.owner.harness.client.JS().Publish(form, data); err != nil {
 			t.Fatalf("store the event on %s: %v", form, err)
 		}
