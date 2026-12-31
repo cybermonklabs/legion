@@ -304,7 +304,9 @@ func classifyAlter(table relation, cmd *pgquery.AlterTableCmd) ([]columnChange, 
 func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange, bool) {
 	c := column{relation: table, name: def.GetColname()}
 	required := def.GetIsNotNull()
-	hasDefault, known := literalDefault(def.GetRawDefault())
+	defaultExpr := def.GetRawDefault()
+	hasDefault, known := literalDefault(defaultExpr)
+	var checks []*pgquery.Constraint
 	var changes []columnChange
 	for _, node := range def.GetConstraints() {
 		constraint := node.GetConstraint()
@@ -312,14 +314,23 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 		case pgquery.ConstrType_CONSTR_NOTNULL:
 			required = true
 		case pgquery.ConstrType_CONSTR_DEFAULT:
-			nonNull, classified := literalDefault(constraint.GetRawExpr())
+			defaultExpr = constraint.GetRawExpr()
+			nonNull, classified := literalDefault(defaultExpr)
 			hasDefault = nonNull
 			known = known && classified
 		case pgquery.ConstrType_CONSTR_NULL:
+		case pgquery.ConstrType_CONSTR_CHECK:
+			checks = append(checks, constraint)
 		default:
 			part, classified := classifyConstraint(table, constraint)
 			changes = append(changes, part...)
 			known = known && classified
+		}
+	}
+	// A column constraint may come before the DEFAULT, so the checks wait for the whole definition.
+	for _, check := range checks {
+		if problem := checkOnAddedColumn(c, def, defaultExpr, check.GetRawExpr()); problem != "" {
+			changes = append(changes, columnChange{column: column{relation: table}, risk: "adds a CHECK constraint to " + c.String() + " " + problem})
 		}
 	}
 	if required && !hasDefault {

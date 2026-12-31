@@ -1,0 +1,414 @@
+//go:build cgo
+
+package main
+
+import (
+	"fmt"
+	"math/big"
+	"strconv"
+	"strings"
+
+	pgquery "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// A previous daemon that does not know an added column leaves it out of its inserts and never
+// sets it in its updates, so each row it inserts holds the column's default, or NULL where the
+// column has none. A CHECK that reads only that column then accepts those rows exactly when it is
+// true or unknown (SQL NULL) for that value. checkOnAddedColumn decides this from the migration's
+// text, or says why it cannot.
+
+type sqlTruth int
+
+const (
+	truthUnknown sqlTruth = iota
+	truthFalse
+	truthTrue
+)
+
+func (t sqlTruth) not() sqlTruth {
+	switch t {
+	case truthTrue:
+		return truthFalse
+	case truthFalse:
+		return truthTrue
+	}
+	return truthUnknown
+}
+
+func truthOf(b bool) sqlTruth {
+	if b {
+		return truthTrue
+	}
+	return truthFalse
+}
+
+func and(args ...sqlTruth) sqlTruth {
+	result := truthTrue
+	for _, arg := range args {
+		if arg == truthFalse {
+			return truthFalse
+		}
+		if arg == truthUnknown {
+			result = truthUnknown
+		}
+	}
+	return result
+}
+
+func or(args ...sqlTruth) sqlTruth {
+	result := truthFalse
+	for _, arg := range args {
+		if arg == truthTrue {
+			return truthTrue
+		}
+		if arg == truthUnknown {
+			result = truthUnknown
+		}
+	}
+	return result
+}
+
+// sqlValue is a number or text value, or NULL. A NULL literal has no family; the added column's
+// value has the column's family when it is NULL too.
+type sqlValue struct {
+	family string // "number", "text", or "" for a NULL literal
+	null   bool
+	number *big.Rat
+	text   string
+	shown  string
+}
+
+func (v sqlValue) String() string {
+	if v.null {
+		return "NULL"
+	}
+	return v.shown
+}
+
+// undecided is why the migration's text cannot decide a CHECK.
+type undecided string
+
+func (u undecided) Error() string { return string(u) }
+
+var integerBounds = map[string][2]int64{
+	"int2": {-1 << 15, 1<<15 - 1},
+	"int4": {-1 << 31, 1<<31 - 1},
+	"int8": {-1 << 63, 1<<63 - 1},
+}
+
+// checkOnAddedColumn returns why the CHECK expression on the added column c can reject a row that
+// the previous daemon inserts, or "" when it cannot.
+func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgquery.Node) string {
+	if expr == nil {
+		return "whose expression the rollback check cannot read"
+	}
+	if other := otherColumnRead(c, expr); other != "" {
+		return "that reads " + other
+	}
+	value, err := effectiveDefault(def, defaultExpr)
+	if err == nil {
+		var truth sqlTruth
+		truth, err = addedColumnCheck{column: c, defaultValue: value}.truth(expr)
+		if err == nil {
+			if truth == truthFalse {
+				return "that is false for its default " + value.String()
+			}
+			return ""
+		}
+	}
+	return "whose result for its default the rollback check cannot decide: " + err.Error()
+}
+
+// otherColumnRead names a column, other than c, that expr reads.
+func otherColumnRead(c column, expr *pgquery.Node) string {
+	var other string
+	walkSQL(expr.ProtoReflect(), func(message protoreflect.ProtoMessage) {
+		ref, ok := message.(*pgquery.ColumnRef)
+		if !ok || other != "" || refersTo(ref, c) {
+			return
+		}
+		var names []string
+		for _, field := range ref.GetFields() {
+			if field.GetAStar() != nil {
+				names = append(names, "*")
+			} else {
+				names = append(names, field.GetString_().GetSval())
+			}
+		}
+		other = strings.Join(names, ".")
+		if len(names) == 1 {
+			other = column{relation: c.relation, name: names[0]}.String()
+		}
+	})
+	return other
+}
+
+func refersTo(ref *pgquery.ColumnRef, c column) bool {
+	var names []string
+	for _, field := range ref.GetFields() {
+		name := field.GetString_()
+		if name == nil {
+			return false
+		}
+		names = append(names, name.GetSval())
+	}
+	switch len(names) {
+	case 1:
+		return names[0] == c.name
+	case 2:
+		return names[0] == c.table && names[1] == c.name
+	case 3:
+		return names[0] == c.schema && names[1] == c.table && names[2] == c.name
+	}
+	return false
+}
+
+// effectiveDefault is the value that PostgreSQL gives the added column in a row whose insert
+// leaves it out: its literal default cast to the column's type, or NULL where it has no default.
+func effectiveDefault(def *pgquery.ColumnDef, expr *pgquery.Node) (sqlValue, error) {
+	family, bounds, err := columnFamily(def)
+	if err != nil {
+		return sqlValue{}, err
+	}
+	if expr == nil {
+		return sqlValue{family: family, null: true}, nil
+	}
+	literal := expr.GetAConst()
+	if literal == nil {
+		return sqlValue{}, undecided("its default is not a literal")
+	}
+	value, err := literalValue(literal)
+	if err != nil {
+		return sqlValue{}, err
+	}
+	switch {
+	case value.null:
+		return sqlValue{family: family, null: true}, nil
+	case value.family != family:
+		return sqlValue{}, undecided(fmt.Sprintf("its default %s is not a %s", value, family))
+	case bounds != nil && !value.number.IsInt():
+		return sqlValue{}, undecided(fmt.Sprintf("its default %s is not an integer", value))
+	case bounds != nil && (value.number.Num().Cmp(big.NewInt(bounds[0])) < 0 || value.number.Num().Cmp(big.NewInt(bounds[1])) > 0):
+		return sqlValue{}, undecided(fmt.Sprintf("its default %s is out of the column's range", value))
+	}
+	return value, nil
+}
+
+// columnFamily is "number", with the type's bounds, for smallint, integer and bigint, and "text"
+// for text without a COLLATE clause. Other types are undecided: the cast of a default to them, or
+// their comparisons, are not decided here.
+func columnFamily(def *pgquery.ColumnDef) (string, *[2]int64, error) {
+	typ := def.GetTypeName()
+	names := typ.GetNames()
+	unsupported := undecided("the column's type is not smallint, integer, bigint or text")
+	if typ == nil || len(names) == 0 || len(names) > 2 || typ.GetSetof() || typ.GetPctType() ||
+		len(typ.GetArrayBounds()) != 0 || len(typ.GetTypmods()) != 0 {
+		return "", nil, unsupported
+	}
+	if len(names) == 2 && names[0].GetString_().GetSval() != "pg_catalog" {
+		return "", nil, unsupported
+	}
+	name := names[len(names)-1].GetString_().GetSval()
+	if bounds, ok := integerBounds[name]; ok {
+		return "number", &bounds, nil
+	}
+	if name != "text" {
+		return "", nil, unsupported
+	}
+	if def.GetCollClause() != nil {
+		return "", nil, undecided("the column has a COLLATE clause")
+	}
+	return "text", nil, nil
+}
+
+func literalValue(literal *pgquery.A_Const) (sqlValue, error) {
+	if literal.GetIsnull() {
+		return sqlValue{null: true}, nil
+	}
+	switch val := literal.GetVal().(type) {
+	case *pgquery.A_Const_Ival:
+		number := val.Ival.GetIval()
+		return sqlValue{family: "number", number: big.NewRat(int64(number), 1), shown: strconv.FormatInt(int64(number), 10)}, nil
+	case *pgquery.A_Const_Fval:
+		number, ok := new(big.Rat).SetString(val.Fval.GetFval())
+		if !ok {
+			return sqlValue{}, undecided("it has the number " + val.Fval.GetFval())
+		}
+		return sqlValue{family: "number", number: number, shown: val.Fval.GetFval()}, nil
+	case *pgquery.A_Const_Sval:
+		text := val.Sval.GetSval()
+		return sqlValue{family: "text", text: text, shown: "'" + strings.ReplaceAll(text, "'", "''") + "'"}, nil
+	}
+	return sqlValue{}, undecided("it has a literal that is not a number, text or NULL")
+}
+
+// addedColumnCheck evaluates a CHECK on the added column, whose effective default is defaultValue.
+type addedColumnCheck struct {
+	column       column
+	defaultValue sqlValue
+}
+
+// truth evaluates a CHECK expression with PostgreSQL's three-valued logic. It decides comparisons,
+// IN, BETWEEN, IS [NOT] NULL, AND, OR and NOT over the column and literals, and nothing else.
+func (e addedColumnCheck) truth(node *pgquery.Node) (sqlTruth, error) {
+	switch {
+	case node.GetBoolExpr() != nil:
+		expr := node.GetBoolExpr()
+		var args []sqlTruth
+		for _, arg := range expr.GetArgs() {
+			truth, err := e.truth(arg)
+			if err != nil {
+				return truthUnknown, err
+			}
+			args = append(args, truth)
+		}
+		switch expr.GetBoolop() {
+		case pgquery.BoolExprType_AND_EXPR:
+			return and(args...), nil
+		case pgquery.BoolExprType_OR_EXPR:
+			return or(args...), nil
+		case pgquery.BoolExprType_NOT_EXPR:
+			if len(args) == 1 {
+				return args[0].not(), nil
+			}
+		}
+	case node.GetNullTest() != nil:
+		test := node.GetNullTest()
+		value, err := e.value(test.GetArg())
+		if err != nil {
+			return truthUnknown, err
+		}
+		switch test.GetNulltesttype() {
+		case pgquery.NullTestType_IS_NULL:
+			return truthOf(value.null), nil
+		case pgquery.NullTestType_IS_NOT_NULL:
+			return truthOf(!value.null), nil
+		}
+	case node.GetAExpr() != nil:
+		return e.aExpr(node.GetAExpr())
+	}
+	return truthUnknown, describe(node)
+}
+
+func (e addedColumnCheck) aExpr(expr *pgquery.A_Expr) (sqlTruth, error) {
+	unknownOperator := undecided("it has an operator the rollback check does not evaluate")
+	names := expr.GetName()
+	if len(names) != 1 || expr.GetLexpr() == nil || expr.GetRexpr() == nil {
+		return truthUnknown, unknownOperator
+	}
+	operator := names[0].GetString_().GetSval()
+	left, err := e.value(expr.GetLexpr())
+	if err != nil {
+		return truthUnknown, err
+	}
+	list := expr.GetRexpr().GetList()
+	var right []sqlValue
+	for _, item := range list.GetItems() {
+		value, err := e.value(item)
+		if err != nil {
+			return truthUnknown, err
+		}
+		right = append(right, value)
+	}
+	switch kind := expr.GetKind(); {
+	case kind == pgquery.A_Expr_Kind_AEXPR_OP && list == nil:
+		value, err := e.value(expr.GetRexpr())
+		if err != nil {
+			return truthUnknown, err
+		}
+		return compare(left, operator, value)
+	case kind == pgquery.A_Expr_Kind_AEXPR_IN && (operator == "=" || operator == "<>") && len(right) > 0:
+		var parts []sqlTruth
+		for _, value := range right {
+			part, err := compare(left, operator, value)
+			if err != nil {
+				return truthUnknown, err
+			}
+			parts = append(parts, part)
+		}
+		if operator == "<>" {
+			return and(parts...), nil
+		}
+		return or(parts...), nil
+	case (kind == pgquery.A_Expr_Kind_AEXPR_BETWEEN || kind == pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN) && len(right) == 2:
+		low, err := compare(left, ">=", right[0])
+		if err != nil {
+			return truthUnknown, err
+		}
+		high, err := compare(left, "<=", right[1])
+		if err != nil {
+			return truthUnknown, err
+		}
+		if kind == pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN {
+			return and(low, high).not(), nil
+		}
+		return and(low, high), nil
+	}
+	return truthUnknown, unknownOperator
+}
+
+func (e addedColumnCheck) value(node *pgquery.Node) (sqlValue, error) {
+	if ref := node.GetColumnRef(); ref != nil && refersTo(ref, e.column) {
+		return e.defaultValue, nil
+	}
+	if literal := node.GetAConst(); literal != nil {
+		return literalValue(literal)
+	}
+	return sqlValue{}, describe(node)
+}
+
+// compare applies a built-in comparison, which is strict: NULL on either side gives unknown.
+// Text compares for equality alone, since its order depends on the collation.
+func compare(left sqlValue, operator string, right sqlValue) (sqlTruth, error) {
+	if left.family != "" && right.family != "" && left.family != right.family {
+		return truthUnknown, undecided(fmt.Sprintf("it compares a %s with a %s", left.family, right.family))
+	}
+	text := left.family == "text" || right.family == "text"
+	if text && operator != "=" && operator != "<>" {
+		return truthUnknown, undecided("it orders text, which depends on the collation")
+	}
+	var order int
+	switch {
+	case left.null || right.null:
+	case text:
+		order = strings.Compare(left.text, right.text)
+	default:
+		order = left.number.Cmp(right.number)
+	}
+	var result bool
+	switch operator {
+	case "=":
+		result = order == 0
+	case "<>":
+		result = order != 0
+	case "<":
+		result = order < 0
+	case "<=":
+		result = order <= 0
+	case ">":
+		result = order > 0
+	case ">=":
+		result = order >= 0
+	default:
+		return truthUnknown, undecided("it has the operator " + operator)
+	}
+	if left.null || right.null {
+		return truthUnknown, nil
+	}
+	return truthOf(result), nil
+}
+
+func describe(node *pgquery.Node) error {
+	switch {
+	case node.GetFuncCall() != nil:
+		var names []string
+		for _, name := range node.GetFuncCall().GetFuncname() {
+			names = append(names, name.GetString_().GetSval())
+		}
+		return undecided("it calls " + strings.Join(names, "."))
+	case node.GetTypeCast() != nil:
+		return undecided("it has a type cast")
+	}
+	return undecided("it has an expression the rollback check does not evaluate")
+}

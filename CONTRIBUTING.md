@@ -144,6 +144,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
+  It accepts a CHECK on a column the migration adds when the CHECK reads only that column and the migration's text shows it true or unknown for the column's default, the literal cast to the column's type or NULL where there is none, since the previous build's inserts leave the column out.
+  It decides comparisons, `IN`, `BETWEEN`, `IS [NOT] NULL`, `AND`, `OR` and `NOT` over that column and literals, for `smallint`, `integer`, `bigint` and `text` columns, with text compared for equality alone, and refuses any other CHECK on an added column.
   It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.
   For a new non-unique B-tree index on an existing table, replay checks the previous catalog for a byte bound on each key and included column.
   It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
