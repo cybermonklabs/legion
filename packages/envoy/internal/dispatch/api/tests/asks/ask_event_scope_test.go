@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -143,7 +144,7 @@ func (f *askScopeFixture) shapeAnchored(t *testing.T, quote string) scopedAsk {
 func (f *askScopeFixture) shapeBoth(t *testing.T) (scopedAsk, string, string) {
 	t.Helper()
 	id, blockID, markdown := f.blockAsk(t, f.blocks)
-	apitest.SeedExec(t, f.database, "an anchor naming another document on a block ask", `
+	facts.ExecItems(t, f.database.Pool, `
 		update asks set anchor = jsonb_build_object(
 			'artifact_id', $2::text, 'block_id', null, 'mark_id', $3::text, 'version', 1,
 			'quote', 'quiet harbor', 'orphaned', false)
@@ -353,12 +354,9 @@ var askScopeScenarios = map[string]askScopeScenario{
 			}
 			f.Settle(t, f.blocks)
 			apitest.SeedExec(t, f.database, "an earlier release's retraction of an answered ask", `
-				update asks
-				set state = 'resolved', answer = null,
-				    resolution = jsonb_build_object(
+				select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 				      'kind', 'retracted', 'reason', 'removed from the document in version 3',
-				      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'), 'at', now())
-				where id = $1
+				      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'), 'at', now()))
 			`, answered.id)
 		}
 		block, both = f.Since(t, block), f.Since(t, both)
@@ -680,7 +678,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		if len(opened) == 0 {
 			t.Fatalf("ask %s has no ask.opened", moved.id)
 		}
-		apitest.SeedExec(t, f.database, "move the ask's block onto the spec", `update asks set block_artifact_id = $2 where id = $1`, moved.id, f.spec)
+		facts.ExecItems(t, f.database.Pool, `update asks set block_artifact_id = $2 where id = $1`, moved.id, f.spec)
 		for _, event := range storedAskEventsAfter(t, f.database, "ask.opened", moved.id, 0) {
 			requireScopeID(t, event.payload, f.blocks, fmt.Sprintf("ask.opened %d of ask %s after the ask moved to the spec", event.id, moved.id))
 		}
@@ -698,6 +696,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		}
 		ask := apitest.DecodeBody[model.Ask](t, created).ID
 		testserver.AwaitSettled(t, f.database, removed)
+		facts.LetRowsDiffer(t, f.database.Pool)
 		for _, table := range []string{"doc_snapshots", "doc_updates", "doc_checkpoints", "artifact_versions", "events"} {
 			apitest.SeedExec(t, f.database, "delete the document's "+table, "delete from "+table+" where artifact_id = $1", removed)
 		}
