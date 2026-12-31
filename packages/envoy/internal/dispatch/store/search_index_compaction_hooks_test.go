@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -236,4 +237,33 @@ func commentsOf(rows map[SearchItemKey]searchItemRow) map[SearchItemKey]searchIt
 		}
 	}
 	return comments
+}
+
+// TestABuiltKeywordIndexIsWrittenOutWithItsBuild saves a message between the build of its keyword
+// index and the end of the builder's work, as a save beside a concurrent build puts a row into the
+// new index's memory. That row's note can be cleared before the worker looks at the new index, so the
+// builder writes the memory out itself, and a write-out after it finds nothing.
+//
+// Negative control: a builder that leaves the memory as it is leaves the row to the second write-out.
+func TestABuiltKeywordIndexIsWrittenOutWithItsBuild(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	seedSearchItemsExec(t, s, "a database without the index", `drop index `+compactedIndex)
+	saved := 0
+	s.searchIndexHooks.afterStatement = func(_ context.Context, statement string) error {
+		if strings.Contains(statement, compactedIndex) {
+			saved++
+			seedSearchItemsExec(t, s, "a message beside the build", savedMessage, "late")
+		}
+		return nil
+	}
+	if _, err := s.BuildSearchIndexes(ctx); err != nil || saved != 1 {
+		t.Fatalf("the build saved %d messages beside it: %v, want one", saved, err)
+	}
+	built := compactionLevels(t, s)
+	seedSearchItemsExec(t, s, "a write-out", `select bm25_spill_index('`+compactedIndex+`')`)
+	if again := compactionLevels(t, s); len(built.Levels) == 0 || built.Levels[0] != 1 || !slices.Equal(again.Levels, built.Levels) {
+		t.Errorf("the built index has the segments %v, and %v after one more write-out, want one segment at the first level both times", built.Levels, again.Levels)
+	}
 }
