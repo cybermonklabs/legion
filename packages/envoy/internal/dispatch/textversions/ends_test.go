@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -446,6 +448,100 @@ func TestTheFillsLoopWritesTheEndsOnce(t *testing.T) {
 		t.Errorf("%d versions have a wrong end once the fill has logged that it wrote them", wrong)
 	}
 	requireBothFormsAlike(t, database, false)
+}
+
+func TestTheFillOfTheEndsRestsForItsLogAndGivesWayToEvents(t *testing.T) {
+	t.Parallel()
+	const rest = 100 * time.Millisecond
+	database := storeWithoutEnds(t)
+	textversionstest.SeedIssue(t, database)
+	fake := clocktest.New(fakeStart)
+	rests := make(chan struct{}, 1)
+	fill := startFillWith(t, database, nil, true, func(config *Config) {
+		config.Clock, config.endsVersions = fake, 5
+		config.EndsRest = func(_ time.Duration, walBytes int64) time.Duration {
+			if walBytes == 0 {
+				return 0
+			}
+			return rest
+		}
+		config.Pause = func(context.Context) error { return nil }
+		setBeforeWait(t, config, func(time.Duration) {
+			select {
+			case rests <- struct{}{}:
+			default:
+			}
+		})
+	})
+	stored := textversionstest.WrongEnds(t, database)
+	<-rests
+	left := textversionstest.WrongEnds(t, database)
+	if left == 0 || left > stored {
+		t.Fatalf("%d of %d ends are unwritten at the first rest, want some written and some not", left, stored)
+	}
+	comment := commitComment(t, database, events.NewBroker(), textversionstest.Project+"-1")
+	testwait.Eventually(t, "the fill to write the version of a comment that came during the rest", func() bool {
+		fill.Wake()
+		var written bool
+		err := database.Pool.QueryRow(t.Context(), `select exists (select from search_text_versions where event_id = $1 and length(id) = 36)`, comment.id).Scan(&written)
+		return err == nil && written
+	})
+	if got := textversionstest.WrongEnds(t, database); got != left {
+		t.Errorf("%d ends are unwritten after the event and %d before it, want no batch before the rest is over", got, left)
+	}
+	testwait.Eventually(t, "the fill to write every end once its rests are over", func() bool {
+		fake.Advance(rest)
+		return fill.Logged(t, wroteEndsMessage)
+	})
+	if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {
+		t.Errorf("%d versions have a wrong end once the fill has logged that it wrote them", wrong)
+	}
+}
+
+func TestTheFillOfTheEndsGivesWayToAWriterBeforeTheServerLooksForADeadlock(t *testing.T) {
+	t.Parallel()
+	database := storeWithoutEnds(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		create table public.lock_waits (allowed interval, deadlock_looked_for interval);
+		create function public.note_lock_wait() returns trigger language plpgsql as $$
+		begin
+		  insert into public.lock_waits values (current_setting('lock_timeout')::interval, current_setting('deadlock_timeout')::interval);
+		  return null;
+		end $$;
+		create trigger note_lock_wait after update on public.search_text_versions
+		  for each statement execute function public.note_lock_wait()`); err != nil {
+		t.Fatal(err)
+	}
+	writer, _ := textversionstest.BeginTransaction(t, database)
+	if _, err := writer.Exec(t.Context(), `select from search_text_versions where ended_at = 'infinity' and event_seq = 1 for update`); err != nil {
+		t.Fatal(err)
+	}
+	gaveWay := make(chan struct{}, 1)
+	fill := startFillWith(t, database, nil, true, func(config *Config) {
+		config.EndsRest = func(elapsed time.Duration, _ int64) time.Duration {
+			select {
+			case gaveWay <- struct{}{}:
+			default:
+			}
+			return elapsed
+		}
+	})
+	<-gaveWay
+	if err := writer.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fill.AwaitLine(t, wroteEndsMessage)
+	var batches, tooLong int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where allowed = '0' or allowed > deadlock_looked_for / 2) from public.lock_waits`).
+		Scan(&batches, &tooLong); err != nil {
+		t.Fatal(err)
+	}
+	if batches == 0 || tooLong != 0 {
+		t.Errorf("%d of %d batches wait for a row until the server looks for a deadlock or longer", tooLong, batches)
+	}
+	if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {
+		t.Errorf("%d versions have a wrong end once the fill has logged that it wrote them", wrong)
+	}
 }
 
 func TestTwoWritersOfOneItemLeaveEachVersionItsEnd(t *testing.T) {

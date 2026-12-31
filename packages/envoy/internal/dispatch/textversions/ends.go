@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -26,6 +25,9 @@ const (
 )
 
 const (
+	endsLogPlaceQuery = `select pg_current_wal_insert_lsn()::text, set_config('lock_timeout',
+		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
+	endsLoggedQuery = `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`
 	endsBoundsQuery = `select set_config(name, 'off', true)
 	  from unnest(array['enable_seqscan', 'enable_bitmapscan', 'enable_hashjoin', 'enable_mergejoin']) as setting (name)`
 	writeEndsQuery = `
@@ -79,8 +81,11 @@ type endsPass struct {
 	batches         int
 	versions        int
 	rows            int64
+	walBytes        int64
+	gaveWay         int
 	longest         time.Duration
 	began, loggedAt time.Time
+	restUntil       time.Time
 }
 
 func newEndsPass() *endsPass { return &endsPass{before: pastEveryVersion, share: 1} }
@@ -90,38 +95,43 @@ type endsResult struct {
 	last        versionKey
 	versions    int
 	rows        int64
+	walBytes    int64
 	took        time.Duration
 }
 
 func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fillFirst bool, err error) {
 	f := r.fill
 	for !pass.done {
+		if fillFirst, err := r.restBeforeEnds(held, pass.restUntil, until); fillFirst || err != nil {
+			return fillFirst, err
+		}
 		if f.pause != nil {
 			if err := f.pause(held); err != nil {
 				return false, err
 			}
 		}
 		started := f.clock.Now()
-		if pass.batches == 0 {
+		if pass.began.IsZero() {
 			pass.began, pass.loggedAt = started, started
 		}
 		result, err := f.endsBatch(held, pass.before, pass.share)
-		if store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) && held.Err() == nil && f.endsVersionsOf(pass.share) > 1 {
-			took := f.clock.Now().Sub(started)
-			pass.share *= 2
-			pass.longest = max(pass.longest, took)
-			f.logger.Warn(halvedEndsMessage, "versions", f.endsVersionsOf(pass.share), "bytes", f.endsBytesOf(pass.share), "error", err)
-			if fillFirst, err := r.restThenFill(held, took, until); fillFirst || err != nil {
-				return fillFirst, err
+		now := f.clock.Now()
+		took := now.Sub(started)
+		pass.restUntil = now.Add(r.cfg.EndsRest(took, result.walBytes))
+		if state := store.ReadSQLState(err); held.Err() == nil {
+			switch {
+			case state.Is(pgerrcode.LockNotAvailable):
+				pass.gaveWay++
+				r.logEnds(pass)
+				continue
+			case state.Is(pgerrcode.QueryCanceled) && f.endsVersionsOf(pass.share) > 1:
+				pass.share *= 2
+				pass.longest = max(pass.longest, took)
+				f.logger.Warn(halvedEndsMessage, "versions", f.endsVersionsOf(pass.share), "bytes", f.endsBytesOf(pass.share), "error", err)
+				continue
 			}
-			continue
 		}
 		if err != nil {
-			if !errors.Is(err, duty.ErrHoldLost) {
-				if rested := f.rest(held, f.clock.Now().Sub(started)); rested != nil {
-					return false, rested
-				}
-			}
 			return false, err
 		}
 		if result.reset {
@@ -131,13 +141,32 @@ func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fi
 		pass.batches++
 		pass.versions += result.versions
 		pass.rows += result.rows
+		pass.walBytes += result.walBytes
 		pass.longest = max(pass.longest, result.took)
 		r.logEnds(pass)
-		if fillFirst, err := r.restThenFill(held, result.took, until); fillFirst || err != nil {
-			return fillFirst, err
-		}
 	}
 	return false, nil
+}
+
+func (r *runner) restBeforeEnds(held context.Context, rested, until time.Time) (fillFirst bool, err error) {
+	now := r.fill.clock.Now()
+	wait := rested.Sub(now)
+	if wait <= 0 {
+		return false, nil
+	}
+	if !until.IsZero() {
+		wait = min(wait, until.Sub(now))
+	}
+	if wait > 0 && !r.await(held, wait, true) {
+		return false, held.Err()
+	}
+	select {
+	case <-r.cfg.Events:
+		return true, nil
+	default:
+	}
+	now = r.fill.clock.Now()
+	return now.Before(rested) || !until.IsZero() && !now.Before(until), nil
 }
 
 func (r *runner) logEnds(pass *endsPass) {
@@ -145,12 +174,12 @@ func (r *runner) logEnds(pass *endsPass) {
 	if pass.done {
 		message = wroteEndsMessage
 	}
-	if pass.versions == 0 || !pass.done && now.Sub(pass.loggedAt) < progressEvery {
+	if pass.versions+pass.gaveWay == 0 || !pass.done && now.Sub(pass.loggedAt) < progressEvery {
 		return
 	}
 	pass.loggedAt = now
 	r.fill.logger.Info(message, "batches", pass.batches, "versions", pass.versions, "rows", pass.rows,
-		"ends_ms", now.Sub(pass.began).Milliseconds(), "longest_batch_ms", pass.longest.Milliseconds())
+		"wal_bytes", pass.walBytes, "gave_way", pass.gaveWay, "ends_ms", now.Sub(pass.began).Milliseconds(), "longest_batch_ms", pass.longest.Milliseconds())
 }
 
 func (f *filler) endsVersionsOf(share int) int { return max(1, f.maxEndsVersions/share) }
@@ -179,6 +208,10 @@ func (f *filler) endsBatch(ctx context.Context, before versionKey, share int) (e
 	if err != nil || reset || cursor.endsWritten {
 		return endsResult{reset: reset, done: cursor.endsWritten, last: before}, err
 	}
+	var logPlace string
+	if err := tx.QueryRow(ctx, endsLogPlaceQuery).Scan(&logPlace, nil); err != nil {
+		return endsResult{}, fmt.Errorf("keyword version ends: read the log's place before the batch: %w", err)
+	}
 	limit := f.endsVersionsOf(share)
 	result, last := endsResult{last: before}, &versionKey{}
 	err = tx.QueryRow(ctx, writeEndsQuery, before.Kind, before.ID, before.EventSeq, limit, f.endsBytesOf(share)).
@@ -195,6 +228,9 @@ func (f *filler) endsBatch(ctx context.Context, before versionKey, share int) (e
 		if _, err := tx.Exec(ctx, recordEndsWritten); err != nil {
 			return endsResult{}, fmt.Errorf("keyword version ends: record that they are written: %w", err)
 		}
+	}
+	if err := tx.QueryRow(ctx, endsLoggedQuery, logPlace).Scan(&result.walBytes); err != nil {
+		return endsResult{}, fmt.Errorf("keyword version ends: read the log's place after the batch: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return endsResult{}, fmt.Errorf("keyword version ends: commit the batch: %w", err)
