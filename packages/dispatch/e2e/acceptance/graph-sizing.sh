@@ -43,7 +43,7 @@ script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 readonly script_dir
 readonly defer_source="$script_dir/../../../envoy/internal/dispatch/docs/reference_excerpts.go"
 readonly loop_source="$script_dir/../../../envoy/internal/dispatch/docs/block_index.go"
-readonly lease_source="$script_dir/../../../envoy/internal/dispatch/duty/exclusive.go"
+readonly lease_source="$script_dir/../../../envoy/internal/dispatch/store/advisorystore/rows.go"
 # shellcheck disable=SC2153 # PRODUCTION_PROJECT is the caller's input, checked by name above
 readonly production_project="$PRODUCTION_PROJECT"
 readonly production_metric=cloudsql.googleapis.com/database/disk/bytes_used
@@ -461,7 +461,7 @@ declared C10 "read the block index's lease" "$loop_source" \
   's/^const BlockIndexLease = "\(.*\)"$/\1/p'
 lease_name="$answer"
 declared C10 "read the first key of a loop lease" "$lease_source" \
-  's/^const LeaseNamespace int32 = \(0x[0-9A-Fa-f]*\)$/\1/p'
+  's/^\tLeaseNamespace  *int32 = \(0x[0-9A-Fa-f]*\)$/\1/p'
 lease_namespace=$(( answer ))
 [[ "$drain_documents" -le "$document_batch" ]] ||
   fail C10 "one tick carries the whole corpus" \
