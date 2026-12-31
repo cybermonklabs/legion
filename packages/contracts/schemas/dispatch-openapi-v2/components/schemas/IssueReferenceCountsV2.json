@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "linked_from_only": {
+      "type": "integer"
+    },
+    "links": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "links",
+    "linked_from_only"
+  ],
+  "type": "object"
+}

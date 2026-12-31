@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "also_references": {
+      "type": "boolean"
+    },
     "artifact": {
       "anyOf": [
         {
@@ -48,6 +51,7 @@
     "name",
     "kinds",
     "via",
+    "also_references",
     "artifact"
   ],
   "type": "object"
