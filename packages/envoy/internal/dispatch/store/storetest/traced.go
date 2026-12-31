@@ -133,6 +133,15 @@ func RequireNoStatements(t testing.TB, counter *StatementCounter, window time.Du
 	}
 }
 
+func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window time.Duration, what, why string) {
+	t.Helper()
+	before := counter.Count()
+	testwait.Span(t, window, why)
+	if made := counter.Count() - before; made != 0 {
+		t.Errorf("%s: %d statements over %v, want none", what, made, window)
+	}
+}
+
 type StatementRecorder struct {
 	mu  sync.Mutex
 	sql []string

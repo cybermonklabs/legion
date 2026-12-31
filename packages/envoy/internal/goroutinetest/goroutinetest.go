@@ -19,6 +19,23 @@ func Traces() []string {
 	}
 }
 
+func Labelled(key, value, frame string) []string {
+	label := key + ": " + value
+	return slices.DeleteFunc(Traces(), func(trace string) bool {
+		header, frames, _ := strings.Cut(trace, "\n")
+		header = strings.ReplaceAll(header, "\"", "")
+		labelled := strings.Contains(header, label+"}") || strings.Contains(header, label+",")
+		return !labelled || !strings.Contains(frames, frame)
+	})
+}
+
+func ParkedIn(state string, frames ...string) []string {
+	return slices.DeleteFunc(Traces(), func(trace string) bool {
+		header, calls, _ := strings.Cut(trace, "\n")
+		return !strings.Contains(header, "["+state) || slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(calls, frame) })
+	})
+}
+
 func ID() uint64 {
 	buf := make([]byte, 64)
 	header := string(buf[:runtime.Stack(buf, false)])
@@ -45,23 +62,6 @@ func Trace(id uint64) (string, bool) {
 		return traces[index], true
 	}
 	return header + "has returned", false
-}
-
-func Labelled(key, value, frame string) []string {
-	label := key + ": " + value
-	return slices.DeleteFunc(Traces(), func(trace string) bool {
-		header, frames, _ := strings.Cut(trace, "\n")
-		header = strings.ReplaceAll(header, "\"", "")
-		labelled := strings.Contains(header, label+"}") || strings.Contains(header, label+",")
-		return !labelled || !strings.Contains(frames, frame)
-	})
-}
-
-func ParkedIn(state string, frames ...string) []string {
-	return slices.DeleteFunc(Traces(), func(trace string) bool {
-		header, calls, _ := strings.Cut(trace, "\n")
-		return !strings.Contains(header, "["+state) || slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(calls, frame) })
-	})
 }
 
 func Running(frame string) []uint64 {
