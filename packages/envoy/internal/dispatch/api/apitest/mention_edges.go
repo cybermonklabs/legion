@@ -66,7 +66,7 @@ func BacklinkBaselines(t *testing.T, handler http.Handler, keys ...string) map[s
 // issueBacklinkCount is the referenced_by_count the issue read carries.
 func IssueBacklinkCount(t *testing.T, handler http.Handler, key string) int {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include=referenced_by_count", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read issue %s: status=%d body=%s", key, response.Code, response.Body.String())
 	}
@@ -90,11 +90,7 @@ func RequireBacklinkCount(t *testing.T, handler http.Handler, database *store.St
 // check lets each of a set through (it compares the words of the titles).
 func MentionTargetIssue(t *testing.T, handler http.Handler, project, title string) model.Issue {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	return CreateIssue(t, handler, map[string]any{
 		"project": project, "title": title, "force": true,
 	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create the target issue %q: status=%d body=%s", title, response.Code, response.Body.String())
-	}
-	return DecodeBody[model.Issue](t, response)
 }
