@@ -1,0 +1,101 @@
+//go:build natslive
+
+package copywrite
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/fanout/route"
+)
+
+func TestFirstTryCost(t *testing.T) {
+	js, _ := clusterWriter(t)
+	conn, err := nats.Connect(js.Conn().ConnectedUrl())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	all, err := conn.SubscribeSync(">")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	msg := func(seq uint64) owed {
+		return func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), seq) }
+	}
+	word := func(project string, id uint64) owed {
+		return func() (route.Copy, route.Message) { return removalWord(t, project, id) }
+	}
+	gap := func(id uint64) owed { return func() (route.Copy, route.Message) { return gapFor(t, 10, 0, id) } }
+	for i, tc := range []struct {
+		name   string
+		former []owed
+		own    []owed
+		next   owed
+	}{
+		{"message, new session", nil, nil, msg(11)},
+		{"message, new owner knows the row", []owed{msg(9)}, nil, msg(11)},
+		{"message, after an own message", []owed{msg(8)}, []owed{msg(9)}, msg(11)},
+		{"message, after an own word", []owed{msg(8)}, []owed{msg(9), word("ACME", 1)}, msg(11)},
+		{"gap, new session", nil, nil, gap(3)},
+		{"gap, new owner knows the row", []owed{msg(9)}, nil, gap(3)},
+		{"gap, after an own message", []owed{msg(8)}, []owed{msg(9)}, gap(3)},
+		{"word, new session", nil, nil, word("ACME", 1)},
+		{"word, new owner knows a message's row", []owed{msg(9)}, nil, word("ACME", 1)},
+		{"word, new owner knows the first word's row", []owed{msg(9), word("BETA", 2)}, nil, word("ACME", 1)},
+		{"word, new owner knows a gap's row", []owed{msg(9), gap(3)}, nil, word("ACME", 1)},
+		{"word, after an own message", []owed{msg(8)}, []owed{msg(9)}, word("ACME", 1)},
+		{"word, second of its entry", []owed{msg(9)}, []owed{word("BETA", 2)}, word("ACME", 1)},
+		{"word, later than an own word and message", []owed{msg(7)}, []owed{word("BETA", 2), msg(11)}, func() (route.Copy, route.Message) {
+			c, m := word("ACME", 1)()
+			m.Seq = 12
+			return c, m
+		}},
+		{"word, no message in ten entries", []owed{gap(3), gap(4), gap(5), gap(6), gap(7), gap(8), gap(9), gap(20), gap(21), gap(22)}, nil, word("ACME", 1)},
+	} {
+		session := fmt.Sprintf("cost-%d", i)
+		stood := store(t, js, session, tc.former...)
+		w := New(js, Config{MailboxID: "mailbox"})
+		w.Known(session, stood[len(stood)-1], 0)
+		for _, own := range tc.own {
+			c, m := own()
+			c.Session = session
+			send(t, w, c, m)
+		}
+		drain(all)
+		c, m := tc.next()
+		c.Session = session
+		got := send(t, w, c, m)
+		if got.Answer.Outcome != Stored || got.Header.MessageID != c.MessageID {
+			t.Errorf("%s: %+v", tc.name, got)
+		}
+		writes, reads, other := drain(all)
+		t.Logf("COST %-45s writes=%d reads=%d other=%d", tc.name, writes, reads, other)
+		closeWriter(t, w)
+	}
+}
+
+func drain(all *nats.Subscription) (writes, reads, other int) {
+	for {
+		m, err := all.NextMsg(300 * time.Millisecond)
+		if err != nil {
+			return
+		}
+		switch {
+		case strings.HasPrefix(m.Subject, "notifications.envoy.mailbox."):
+			writes++
+		case strings.HasPrefix(m.Subject, "$JS.API.STREAM.MSG.GET.") || strings.HasPrefix(m.Subject, "$JS.API.DIRECT.GET."):
+			reads++
+		case strings.HasPrefix(m.Subject, "$JS.API."):
+			other++
+		}
+	}
+}
