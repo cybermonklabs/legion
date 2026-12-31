@@ -1335,8 +1335,8 @@ func TestAPushDuringAPassLeavesReadAtOnlyWhereItMayChangeTheCodeOwnersFile(t *te
 				}
 				time.Sleep(time.Millisecond)
 			}
-			if !row.renews && readPasses == 0 {
-				t.Errorf("no pass read the CODEOWNERS file; want the passes after a push that may change it to read it")
+			if readPasses == 0 {
+				t.Errorf("no pass read the CODEOWNERS file; want the passes after the pushes to read it")
 			}
 			g.mu.Lock()
 			g.slowQuery, g.base = nil, tip
@@ -1354,71 +1354,94 @@ func TestAPushDuringAPassLeavesReadAtOnlyWhereItMayChangeTheCodeOwnersFile(t *te
 
 // The window does not follow the CODEOWNERS file while the rules ask for no code owner: a complete
 // read then counts with no file read and ends the file's owed read. So a pass that finds the
-// code-owner rule again keeps the file a pass stored while the rule was on before only where it is
-// the file of the tip this pass read. Where a push that may change the file lands during that pass,
-// the pass stores no file, and each pull request that needs a code owner is Not judged until a pass
-// reads the file.
+// code-owner rule again and stores no file keeps the file a pass stored while the rule was on
+// before only where it is the file of the tip the repository keeps. Where a push that may change
+// the file moves the branch on during that pass, the pass stores no file, and each pull request
+// that needs a code owner is Not judged until a pass reads the file. Where that push returns the
+// branch to the tip of the stored file, the file stays.
 //
-// Fails where the file of the earlier period stays: it judges those pull requests by a file that the
-// commits since may have changed.
+// Fails where the file of the earlier period stays beside another tip: it judges those pull
+// requests by a file that the commits since may have changed. Fails too where the pass drops the
+// file of the tip it keeps.
 func TestAPassThatFindsTheCodeOwnerRuleAgainKeepsNoFileOfAnotherTip(t *testing.T) {
 	t.Parallel()
-	on := codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})
-	g := &codeOwnersGitHub{rules: []any{on}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
-	r := newCodeOwnersReconcile(t, g)
-	ctx := t.Context()
-	feed := caughtUpFeed()
-	r.WithEventFeed(feed)
-	push := func(before, after, owed string) {
-		wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, fmt.Sprintf(
-			`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":%q}`, before, after, owed))
-		if err != nil || !wrote {
-			t.Errorf("record the push of main from %s to %s: wrote %t, %v", before, after, wrote, err)
-		}
-	}
-	repair := func(name string) {
-		t.Helper()
-		feed.consumer = caughtUpFeed().consumer
-		if err := r.Repair(ctx); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-	if err := r.Pass(ctx); err != nil {
-		t.Fatalf("the complete read while the rule asks for code owners: %v", err)
-	}
-	push("base", "base-2", "true")
-	g.mu.Lock()
-	g.rules = []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1})}
-	g.base, g.codeOwners = "base-2", map[string]string{".github/CODEOWNERS": "README.md @sjawhar\n"}
-	g.mu.Unlock()
-	repair("the pass that finds no code-owner rule")
-	var once sync.Once
-	g.mu.Lock()
-	g.rules = []any{on}
-	g.slowQuery = func(_, query string) {
-		if strings.Contains(query, "mergeQueue") {
-			once.Do(func() { push("base-2", "base-3", "true") })
-		}
-	}
-	g.mu.Unlock()
-	repair("the pass that finds the rule again, raced by a push that may change the file")
-	read, err := ReadWindow(ctx, r.pool, "acme/widgets")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if read.CodeOwners != nil {
-		t.Errorf("after the pass that found the code-owner rule again stored no file, the window holds the file %+v; want none, so code owners are Not judged", *read.CodeOwners)
-	}
-	g.mu.Lock()
-	g.slowQuery, g.base = nil, "base-3"
-	g.mu.Unlock()
-	repair("the next pass")
-	var base, content, unread string
-	if err := r.pool.QueryRow(ctx, `select base_sha, content, unread from merge_window_code_owners where repo = 'acme/widgets'`).Scan(&base, &content, &unread); err != nil {
-		t.Fatalf("control: the next pass stored no CODEOWNERS file: %v", err)
-	}
-	if base != "base-3" || content != "README.md @sjawhar\n" || unread != "" {
-		t.Errorf("control: the next pass stored the file %q at %s, unread %q; want README.md @sjawhar at base-3", content, base, unread)
+	for _, row := range []struct {
+		name, raced string // raced is the tip a push moves main to during the pass that finds the rule again
+		kept        bool
+	}{
+		{name: "a push moves main on to a new tip", raced: "base-3"},
+		{name: "a push returns main to the tip of the stored file", raced: "base", kept: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			on := codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})
+			g := &codeOwnersGitHub{rules: []any{on}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+			r := newCodeOwnersReconcile(t, g)
+			ctx := t.Context()
+			feed := caughtUpFeed()
+			r.WithEventFeed(feed)
+			push := func(before, after string) {
+				wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, fmt.Sprintf(
+					`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":"true"}`, before, after))
+				if err != nil || !wrote {
+					t.Errorf("record the push of main from %s to %s: wrote %t, %v", before, after, wrote, err)
+				}
+			}
+			repair := func(name string) {
+				t.Helper()
+				feed.consumer = caughtUpFeed().consumer
+				if err := r.Repair(ctx); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("the complete read while the rule asks for code owners: %v", err)
+			}
+			push("base", "base-2")
+			g.mu.Lock()
+			g.rules = []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1})}
+			g.base, g.codeOwners = "base-2", map[string]string{".github/CODEOWNERS": "README.md @sjawhar\n"}
+			g.mu.Unlock()
+			repair("the pass that finds no code-owner rule")
+			var stored string
+			if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_code_owners where repo = 'acme/widgets'`).Scan(&stored); err != nil || stored != "base" {
+				t.Fatalf("before the rule is found again, the stored CODEOWNERS file is of %q (%v); want the file of base, stored while the rule was on", stored, err)
+			}
+			var once sync.Once
+			g.mu.Lock()
+			g.rules = []any{on}
+			g.slowQuery = func(_, query string) {
+				if strings.Contains(query, "mergeQueue") {
+					once.Do(func() { push("base-2", row.raced) })
+				}
+			}
+			g.mu.Unlock()
+			repair("the pass that finds the rule again, raced by a push that may change the file")
+			read, err := ReadWindow(ctx, r.pool, "acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch owners := read.CodeOwners; {
+			case row.kept && (owners == nil || owners.Content != "skills/ @sjawhar\n" || owners.Unread != ""):
+				t.Errorf("after the push returned main to base during the pass, the window holds the file %+v; want the file of base kept", owners)
+			case !row.kept && owners != nil:
+				t.Errorf("after the pass that found the code-owner rule again stored no file, the window holds the file %+v; want none, so code owners are Not judged", *owners)
+			}
+			if row.kept {
+				return
+			}
+			g.mu.Lock()
+			g.slowQuery, g.base = nil, row.raced
+			g.mu.Unlock()
+			repair("the next pass")
+			var base, content, unread string
+			if err := r.pool.QueryRow(ctx, `select base_sha, content, unread from merge_window_code_owners where repo = 'acme/widgets'`).Scan(&base, &content, &unread); err != nil {
+				t.Fatalf("control: the next pass stored no CODEOWNERS file: %v", err)
+			}
+			if base != row.raced || content != "README.md @sjawhar\n" || unread != "" {
+				t.Errorf("control: the next pass stored the file %q at %s, unread %q; want README.md @sjawhar at %s", content, base, unread, row.raced)
+			}
+		})
 	}
 }
 
