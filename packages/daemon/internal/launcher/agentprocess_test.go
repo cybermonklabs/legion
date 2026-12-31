@@ -110,7 +110,7 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 		home := homes[name]
 		_, program, err := m.agentSettings(t.Context(), shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/" + name}, Agent: &shimwire.LauncherAgentOrder{
 			Program: name, Role: "tester", RoleTextFile: role,
-		}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, dir, "postgres://unused", nil)
+		}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, dir, "postgres://unused", &agentHost{m: m})
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
