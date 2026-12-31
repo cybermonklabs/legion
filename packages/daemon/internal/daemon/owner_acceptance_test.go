@@ -362,6 +362,62 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	}
 }
 
+func TestALatePauseStopReplayKeepsTheNewerOwnerStepMark(t *testing.T) {
+	t.Parallel()
+	base := time.Now().UTC().Truncate(time.Second)
+	r := newOwnerRig(t, ownerAt{state: supervise.StateQueued, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)})
+	stopped, found, err := r.st.ReadClaim(r.ctx, r.token)
+	if err != nil || !found {
+		t.Fatalf("read the stopped owner's claim: found %t, %v", found, err)
+	}
+	stopped.BootRelaunchCancelled = true
+
+	step := supervise.OwnerStepRun{Task: r.task, Kind: "step", Place: 5, Starts: 1}
+	olderWork := supervise.Delivery{ID: "outbox:9", Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: &step,
+		MinPluginContract: 1, QueuedAt: base.Add(-2 * time.Minute), ConfirmedAt: base.Add(-time.Minute)}
+	newer, newerWork := stopped, olderWork
+	newer.Generation, newer.State = 2, supervise.StateIdle
+	newer.Session, newer.SessionFile = "ses-fresh", "/tmp/ses-fresh.jsonl"
+	newer.BootRelaunchCancelled = false
+	newerWork.ID, newerWork.QueuedAt, newerWork.ConfirmedAt = "outbox:10", base.Add(-time.Second), base
+
+	checkOwnerTold := func(when string) {
+		t.Helper()
+		var launch int64
+		var session string
+		if err := r.pool.QueryRow(r.ctx, `select owner_told_launch, owner_told_session from retained_runs
+			where issue = $1 and generation = 1 and task = $2 and kind = 'step' and place = 5 and starts = 1 and run = 'open'`,
+			r.issue.Key, r.task).Scan(&launch, &session); err != nil {
+			t.Fatalf("%s, read whom the open owner step reached: %v", when, err)
+		}
+		if launch != 2 || session != "ses-fresh" {
+			t.Fatalf("%s, the open owner step records launch %d and session %q, want launch 2 and session %q", when, launch, session, "ses-fresh")
+		}
+	}
+	ownerStore := recordingOwnerTold(r.st, r.records)
+	if _, err := ownerStore.PutClaimAndDelivery(r.ctx, newer, newerWork); err != nil {
+		t.Fatalf("write the newer owner's confirmed delivery: %v", err)
+	}
+	checkOwnerTold("before replay")
+
+	if err := store.ReplayPauseStopWrite(r.ctx, pauseStopClaimOf(stopped), func(ctx context.Context) error {
+		_, err := ownerStore.PutClaimAndDelivery(ctx, stopped, olderWork)
+		return err
+	}); err != nil {
+		t.Fatalf("replay the late pause stop with its confirmed owner-step delivery: %v", err)
+	}
+	got, found, err := r.st.ReadClaim(r.ctx, r.token)
+	if err != nil || !found {
+		t.Fatalf("after replay, read the owner's claim: found %t, %v", found, err)
+	}
+	if got.Generation != 2 || got.Pending == nil || got.Pending.ID != "outbox:10" ||
+		got.Pending.Generation != 1 || !got.Pending.ConfirmedAt.Equal(base) {
+		t.Fatalf("after replay, claim generation %d holds delivery %+v, want generation 2 with confirmed delivery outbox:10 for issue generation 1",
+			got.Generation, got.Pending)
+	}
+	checkOwnerTold("after replay")
+}
+
 func markOwnerStepTold(ctx context.Context, tx pgx.Tx, records record.Store, issue string, notice record.NoticeStep, told record.OwnerTold) error {
 	run, found, err := records.RunOfNotice(ctx, tx, issue, notice)
 	if err != nil {

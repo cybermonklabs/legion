@@ -23,14 +23,14 @@ begin
 end
 $$`
 
-const servesRequests = `exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polpermissive
+const policyServesRequests = `exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polpermissive
 	and to_regrole('` + RequestRole + `')::oid = any(rule.polroles)
 	and false = any(array[public.dispatch_rule_is_false(rule.polqual), public.dispatch_rule_is_false(rule.polwithcheck)]))`
 
 const hiddenFromOpenRoleSQL = `select coalesce(array_agg(c.relname::text order by c.relname), '{}') from pg_catalog.pg_class c
 	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity
 		and has_any_column_privilege(to_regrole('` + RequestRole + `')::oid, c.oid, 'SELECT')
-		and ` + servesRequests + `
+		and ` + policyServesRequests + `
 		and not exists (select from pg_catalog.pg_policy rule
 			where rule.polrelid = c.oid and to_regrole('` + OpenRole + `')::oid = any(rule.polroles))`
 

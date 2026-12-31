@@ -33,6 +33,3 @@ func PeopleSeeingProjectsSQLIn(schema, projects string) string {
 		union select everyone.email from %[1]speople everyone
 			where everyone.member_kind = 'full' and exists (select from %[2]s p where p.visibility = 'public')`, schema, projects)
 }
-
-// SessionOwnerLock names the advisory lock of the sessions of one person.
-const SessionOwnerLock = "dispatch-session-owner"
