@@ -78,11 +78,11 @@ def saved_query_reference(qid):
         return message("query-sha256:{}", public_token(digest, "saved query id digest", "sha256"))
 
 
-def block_reference(row, *, framed=False):
+def block_reference(row):
     """Preserve equality with a deleted block without retaining its author-controlled ID."""
     raw, digest = row.get("block_id"), row.get("block_sha256")
     if raw is not None:
-        if framed or digest is not None or not isinstance(raw, str) or not raw or "\0" in raw:
+        if digest is not None or not isinstance(raw, str) or not raw or "\0" in raw:
             raise OutputRefused("invalid saved item block reference")
         digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     if digest is None:
@@ -90,13 +90,13 @@ def block_reference(row, *, framed=False):
     return {"block_sha256": public_token(digest, "saved block reference", "sha256")}
 
 
-def ranking_reference(row, *, framed=False):
+def ranking_reference(row):
     kind = choice(row.get("kind"), ITEM_KINDS, "saved item kind")
     identifier = public_token(row.get("id"), "saved item identifier", "issue" if kind == "issue" else "uuid")
     owner = row.get("owner")
     if owner is not None:
         owner = public_token(owner, "saved item owner", "owner")
-    return {"id": identifier, "kind": kind, "owner": owner, "block_id": None} | block_reference(row, framed=framed)
+    return {"id": identifier, "kind": kind, "owner": owner, "block_id": None} | block_reference(row)
 
 
 def bounded_number(value):

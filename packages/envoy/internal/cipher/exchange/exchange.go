@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 var (
@@ -19,6 +21,7 @@ var (
 	ErrNoPodBinding         = errors.New("exchange: the subject token is bound to no pod")
 	ErrSessionMismatch      = errors.New("exchange: the request names a session the entry does not fix")
 	ErrSessionRequired      = errors.New("exchange: the request names no session and the entry fixes none")
+	ErrSessionNotChosen     = errors.New("exchange: the request names no session and the entry fixes several")
 	ErrSessionInvalid       = errors.New("exchange: the request names an unusable session")
 	ErrClaimMissing         = errors.New("exchange: the subject token carries no such claim")
 	ErrEmailNotVerified     = errors.New("exchange: the subject token's email address is not verified")
@@ -108,9 +111,41 @@ type Reservation struct {
 }
 
 type Listing struct {
-	Where, Principal, Person, Project, Session, Service string
-	Job                                                 JobProjects
-	Issuers                                             []string
+	Where, Principal, Person, Project, Service string
+	Session                                    FixedSessions
+	Job                                        JobProjects
+	Issuers                                    []string
+}
+
+// FixedSessions is the session an exchange entry fixes, "" for an entry that fixes none, or the
+// several a pod's job entry fixes, joined by ">". No session name holds a ">" (ValidSession), so a
+// broker that does not read the list refuses to start on it rather than take it for one name.
+type FixedSessions string
+
+// Names is each session s fixes, in the entry's order.
+func (s FixedSessions) Names() []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(string(s), ">")
+}
+
+// String is the sessions as a refusal names them.
+func (s FixedSessions) String() string { return strings.Join(s.Names(), " or ") }
+
+// Resolve is the session a trade of identity, whose entry fixes s, writes under when it names
+// named: ResolveSession's answer, but one of several fixed sessions only where the trade names it.
+func (s FixedSessions) Resolve(named, identity string) (string, error) {
+	names := s.Names()
+	switch {
+	case len(names) < 2:
+		return ResolveSession(string(s), named, identity)
+	case named == "":
+		return "", fmt.Errorf("%w: %s's tokens name the session %s", ErrSessionNotChosen, identity, s)
+	case !slices.Contains(names, named):
+		return "", fmt.Errorf("%w: %s's tokens name the session %s", ErrSessionMismatch, identity, s)
+	}
+	return named, nil
 }
 
 func EntryFields(text string, want int) ([]string, bool) {
@@ -169,12 +204,12 @@ func NewSet(listings []Listing) (*Set, error) {
 		if other, listed := set.listed[listing.Principal]; listed {
 			return nil, fmt.Errorf("exchange: %s: %s lists the same identity, and one identity has one entry", listing.Where, other.Where)
 		}
-		if listing.Session != "" {
-			if other, fixed := fixedBy[listing.Session]; fixed {
-				return nil, fmt.Errorf("exchange: %s: %s fixes the same session name, and one name belongs to one identity", listing.Where, other)
+		for _, session := range listing.Session.Names() {
+			if other, fixed := fixedBy[session]; fixed {
+				return nil, fmt.Errorf("exchange: %s: %s fixes the session %q too, and one name belongs to one identity", listing.Where, other, session)
 			}
-			fixedBy[listing.Session] = listing.Where
-			set.reservations = append(set.reservations, Reservation{Session: listing.Session, Principal: listing.Principal})
+			fixedBy[session] = listing.Where
+			set.reservations = append(set.reservations, Reservation{Session: session, Principal: listing.Principal})
 		}
 		listing.Issuers = slices.Clone(listing.Issuers)
 		set.listed[listing.Principal] = listing
@@ -196,6 +231,15 @@ func (s *Set) MappedProjects(principal string) (person string, projects []string
 		return "", nil, false
 	}
 	return entry.person, slices.Clone(entry.projects), true
+}
+
+// MappedProjectsFrom is MappedProjects while principal's entry names issuer: the same account name
+// in another cluster is another ServiceAccount.
+func (s *Set) MappedProjectsFrom(principal, issuer string) (person string, projects []string, ok bool) {
+	if listing, listed := s.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
+		return "", nil, false
+	}
+	return s.MappedProjects(principal)
 }
 
 func (s *Set) Listed(principal string) (Listing, bool) {
@@ -247,7 +291,7 @@ func (c *Claims) Grant(identity, service, person, project string, job JobProject
 	return err
 }
 
-func CheckGrant(where, person, project string, job JobProjects, session string, account bool) error {
+func CheckGrant(where, person, project string, job JobProjects, session FixedSessions, account bool) error {
 	if job.Listed() {
 		if person != "" || project != "" {
 			return fmt.Errorf("exchange: %s: the entry names the job list %s beside a person or a project (person %q, project %q); an entry names a person and its project, or a job list, and never both", where, job, person, project)
@@ -268,11 +312,19 @@ func CheckGrant(where, person, project string, job JobProjects, session string, 
 			return fmt.Errorf("exchange: %s: the person is required, since a token acts for someone unless its entry names a job list", where)
 		}
 	}
-	if PersonPodNamed(session) {
-		return fmt.Errorf("exchange: %s names a session %s", where, PersonPodSessionRule)
+	names := session.Names()
+	if len(names) > 1 && !(account && job.Listed()) {
+		names = []string{string(session)}
 	}
-	if session != "" && !ValidSession(session) {
-		return fmt.Errorf("exchange: %s: %s", where, SessionRule)
+	for i, name := range names {
+		switch {
+		case PersonPodNamed(name):
+			return fmt.Errorf("exchange: %s names a session %s", where, PersonPodSessionRule)
+		case !ValidSession(name):
+			return fmt.Errorf("exchange: %s: %s", where, SessionRule)
+		case slices.Contains(names[:i], name):
+			return fmt.Errorf("exchange: %s: the entry fixes the session %q twice; list each session once", where, name)
+		}
 	}
 	return nil
 }
@@ -375,6 +427,20 @@ func ValidPersonPodSession(name string) bool {
 // writer refuses any other, so a stored name it refuses was written before those refusals.
 func ValidStoredSession(name string) bool {
 	return ValidSession(name) || ValidPersonPodSession(name)
+}
+
+// ReceiptSessionRule is the part of ReceiptSession's rule that ValidStoredSession does not hold, in
+// words, for a refusal.
+const ReceiptSessionRule = "it holds no '.', is not takeover and does not open " + contracts.TaskSubagentPrefix + ", since the broker sends that session its receipts through Envoy's listener, which refuses each of those as a target"
+
+// ReceiptSession is the rule for storing a session name: every writer of the broker stores, for an
+// enrollment or a request, only a name it takes. It takes a name some writer of the broker may
+// store (ValidStoredSession) that Envoy's listener takes as the target of the broker's receipt
+// (contracts.ServiceSendTarget). A broker with BROKER_ENVOY_WAKE_LANE set sends its receipts on a
+// lane that takes fewer names (package wake), so on that broker a name this rule takes can still
+// get no receipt.
+func ReceiptSession(name string) bool {
+	return ValidStoredSession(name) && contracts.ServiceSendTarget(name)
 }
 
 func validSessionSyntax(name string) bool {

@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -21,10 +20,12 @@ var utf8BOM = []byte("\xef\xbb\xbf")
 // ErrUnreadable identifies a frame whose role cannot be read.
 var ErrUnreadable = errors.New("the message's role cannot be read")
 
-// Frame holds raw fields borrowed from its input and the canonical role key.
+// Frame holds raw fields borrowed from its input, the topic and role mark they decode to (empty
+// where a field is absent or is no string), and the canonical role key.
 type Frame struct {
 	Data                 []byte
 	Topic, Mark, EventID json.RawMessage
+	TopicText, MarkText  string
 	Role                 string
 }
 
@@ -47,6 +48,7 @@ func Read(data []byte) (Frame, error) {
 	}
 	topic, topicErr := FieldText("topic", frame.Topic)
 	mark, markErr := FieldText("role", frame.Mark)
+	frame.TopicText, frame.MarkText = topic, mark
 	if role, ok := RoleOfTopic(topic); ok {
 		frame.Role = role
 		return frame, nil
@@ -111,17 +113,17 @@ func TopLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error)
 		}
 		key := data[i:keyEnd]
 		if !jsonStringTextValid(key[1 : len(key)-1]) {
-			return 0, fmt.Errorf("the key %s at byte %d holds a bad escape", shown(key[1:len(key)-1]), i)
+			return 0, fmt.Errorf("the key at byte %d holds a bad escape", i)
 		}
 		keyAt := i
 		i = skipJSONSpace(data, keyEnd)
 		if i == len(data) || data[i] != ':' {
-			return 0, fmt.Errorf("the key %s at byte %d has no colon after it", shown(key[1:len(key)-1]), keyAt)
+			return 0, fmt.Errorf("the key at byte %d has no colon after it", keyAt)
 		}
 		start := skipJSONSpace(data, i+1)
 		end, err := endOfJSONValue(data, start)
 		if err != nil {
-			return 0, fmt.Errorf("the value of the key %s at byte %d: %w", shown(key[1:len(key)-1]), keyAt, err)
+			return 0, fmt.Errorf("the value of the key at byte %d: %w", keyAt, err)
 		}
 		visit(key, data[start:end])
 		i = skipJSONSpace(data, end)
@@ -227,29 +229,6 @@ func hexDigit(digit byte) (rune, bool) {
 		return rune(digit-'A') + 10, true
 	}
 	return 0, false
-}
-
-const shownChars = 40
-
-func shown(text []byte) string {
-	var quoted strings.Builder
-	quoted.WriteByte('"')
-	i := 0
-	for i < len(text) {
-		_, size := utf8.DecodeRune(text[i:])
-		part := strconv.Quote(string(text[i : i+size]))
-		part = part[1 : len(part)-1]
-		if quoted.Len()-1+len(part) > shownChars {
-			break
-		}
-		quoted.WriteString(part)
-		i += size
-	}
-	quoted.WriteByte('"')
-	if i == len(text) {
-		return quoted.String()
-	}
-	return fmt.Sprintf("%s... (%d bytes)", quoted.String(), len(text))
 }
 
 // JSONKey decodes a validated JSON key token.

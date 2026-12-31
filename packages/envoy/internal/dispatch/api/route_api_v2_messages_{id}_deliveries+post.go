@@ -4,26 +4,28 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Retry delivering a targeted message delivery: btw, aside or steer (400 MESSAGE_INPUT otherwise); a " +
 			"bearer names its session in actor. It resumes the attempt a stopped send left owed in the same mode, carrying " +
 			"that attempt's urgency. An attempt owed in another mode is failed, whether or not its send went out, and the " +
 			"retry opens an attempt of its own, carrying none, as it does when none is owed. Answers 201 the attempt as the relay settled it within a second, " +
 			"or pending. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
-		Handler:  s.createMessageDeliveryV2,
-		Resource: "deliveries", Kind: kindCollection, Key: "{attempt}",
-		Body:  requestBody{Kind: bodyJSON, Type: createDeliveryInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: model.MessageDelivery{}},
-		Scope: scopeProject, ProjectOf: projectPathMessage,
+		Handler:  (&server{Server: s}).createMessageDeliveryV2,
+		Resource: "deliveries", Kind: core.KindCollectionForAPI, Key: "{attempt}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createDeliveryInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.MessageDelivery{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathMessageForAPI,
 		IDs: v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageMissingRefusal, messageInputRefusal, postDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, core.MessageInputRefusal, core.PostDeletedRefusal,
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -109,29 +110,15 @@ const rowColumns = `gen, phase, hold_id, reason, updated_at, updated_by, signed_
 
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
-const rollbackLimit = time.Second
-
 func (s Store) in(ctx context.Context, access pgx.TxAccessMode, fn func(pgx.Tx) error) error {
 	return s.inTx(ctx, pgx.TxOptions{AccessMode: access}, fn)
 }
 
 func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) error {
-	tx, err := s.Pool.BeginTx(ctx, options)
-	if err != nil {
-		return fmt.Errorf("natshold: begin: %w", err)
-	}
-	defer func() {
-		ending, cancel := context.WithTimeout(ctx, rollbackLimit)
-		defer cancel()
-		_ = tx.Rollback(ending)
-	}()
-	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
-		return fmt.Errorf("natshold: set the search path: %w", err)
-	}
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return logindb.InTx(ctx, s.Pool, options, func(tx pgx.Tx) (bool, error) {
+		err := fn(tx)
+		return err == nil, err
+	})
 }
 
 func scanRow(row pgx.Row, extra ...any) (Row, error) {

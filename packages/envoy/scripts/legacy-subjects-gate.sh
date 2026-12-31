@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   [ -z "${1:-}" ] || echo "legacy-subjects-gate.sh: $1" >&2
   echo "usage: legacy-subjects-gate.sh --context <kube-context> --record <file> [--since <earlier record>] [--listener <machine>=<url>]... [--insecure] [--bus-alias <nats-urls>]... [--token-file <path>] [--inbox-prefix <prefix>] [--deployment <owner/repo> --new-form-commit <commit> [--dotfiles <dir>]] [--hub-statefulset <name>] [--hub-server <name>]... [--publisher <identity>=<pin key>]... [--broker <namespace>/<deployment>]" >&2
-  echo "  <kube-context> is the kubectl context of the cluster that runs the listeners and the hub bridge" >&2
+  echo "  <kube-context> is the kubectl context of the cluster that runs the listeners and the hub" >&2
   echo "  <file> is where this reading is written; it must not exist" >&2
   echo "  <earlier record> is the first reading's --record, taken at least 180 s before" >&2
   echo "  <machine>=<url> names a listener outside the cluster: its ENVOY_MACHINE_ID and its https://host[:port]" >&2
@@ -87,11 +87,12 @@ for entry in ${publishers[@]+"${publishers[@]}"}; do
 done
 [ -z "$broker" ] || [[ $broker =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] ||
   usage "--broker $broker is not <namespace>/<deployment>"
-for tool in kubectl jq curl base64 date; do
+for tool in kubectl jq curl base64 date sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || usage "$tool is required and is not on PATH"
 done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$here/lib/hub-file.sh"
 readonly here context record since insecure token_file inbox_prefix deployment new_form_commit dotfiles
 readonly hub_statefulset broker
 readonly judge="$here/lib/legacy-subjects-gate-judge.jq"
@@ -320,10 +321,8 @@ if [ -n "$since" ]; then
   : >"$work/hub-servers"
   if [ -n "$hub_statefulset" ]; then
     if kc -n "$job_namespace" get statefulset "$hub_statefulset" -o json >"$work/hub.json" 2>"$work/hub.err"; then
-      if ! jq -r -e '(.spec.replicas // 1) as $want | (.metadata.name // "") as $name
-          | if (.status.replicas // -1) != $want or (.status.currentRevision // "") != (.status.updateRevision // "") or $name == "" then error("changing")
-            else range(0; $want) | "\($name)-\(.)" end' "$work/hub.json" >"$work/hub-servers" 2>/dev/null; then
-        hub_error="the StatefulSet $job_namespace/$hub_statefulset is no settled set of servers (its replicas or revisions differ between its spec and its status, or it cannot be read)"
+      if ! settled_hub_servers "$work/hub.json" >"$work/hub-servers"; then
+        hub_error="the StatefulSet $job_namespace/$hub_statefulset is no settled set of servers (its controller has not observed its last change, its replicas or revisions differ between its spec and its status, or it cannot be read)"
         : >"$work/hub-servers"
       fi
     else
@@ -356,31 +355,8 @@ if [ -n "$since" ]; then
     if [ -n "$hub_error" ]; then
       auth_error=$hub_error
     else
-      : >"$work/auth-holders"
-      while IFS= read -r configmap; do
-        if kc -n "$job_namespace" get configmap "$configmap" -o json >"$work/configmap.json" 2>"$work/configmap.err"; then
-          if jq -js 'if length != 1 then halt_error(11)
-            elif (.[0].data | type == "object" and has("auth.conf")) then .[0].data["auth.conf"]
-            else halt_error(10) end' "$work/configmap.json" >"$work/auth.tmp" 2>/dev/null; then
-            echo "$configmap" >>"$work/auth-holders"
-            mv "$work/auth.tmp" "$work/auth.conf"
-          elif [ "$?" != 10 ] && jq -e '.data | type == "object" and has("auth.conf")' "$work/configmap.json" >/dev/null 2>&1; then
-            echo "$configmap" >>"$work/auth-holders"
-            jq -j '.data["auth.conf"]' "$work/configmap.json" >"$work/auth.conf"
-          fi
-        else
-          auth_error="the ConfigMap $job_namespace/$configmap the StatefulSet mounts could not be read: $(first_line "$work/configmap.err")"
-          break
-        fi
-      done < <(jq -r '[.spec.template.spec.volumes[]? | (.configMap.name // empty), (.projected.sources[]? | .configMap.name // empty)] | unique[]' "$work/hub.json" 2>/dev/null)
-      if [ -z "$auth_error" ]; then
-        holders=$(wc -l <"$work/auth-holders")
-        case "$((holders))" in
-          1) auth_configmap=$(cat "$work/auth-holders") ;;
-          0) auth_error="no ConfigMap the StatefulSet $job_namespace/$hub_statefulset mounts holds auth.conf" ;;
-          *) auth_error="$((holders)) ConfigMaps the StatefulSet $job_namespace/$hub_statefulset mounts hold auth.conf: $(paste -sd' ' "$work/auth-holders")" ;;
-        esac
-      fi
+      auth_configmap=$(hub_auth_conf "$job_namespace" "$hub_statefulset" "$work/hub.json" "$work/auth.conf" kc) ||
+        { auth_error=$auth_configmap; auth_configmap=""; }
     fi
   fi
   broker_read='{"given": false}'

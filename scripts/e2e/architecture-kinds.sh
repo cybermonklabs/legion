@@ -112,7 +112,7 @@ if [ -z "$dispatch_bin" ]; then
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 pass
 
@@ -169,6 +169,7 @@ start_with_settings dispatch \
   DISPATCH_SERVER_URL="$dispatch_url" \
   DISPATCH_WEB_DIST="$work/web-dist" \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
+  ENVOY_MACHINE_ID=dispatch-local \
   NATS_URLS="$nats_url" \
   -- "$dispatch_bin"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \

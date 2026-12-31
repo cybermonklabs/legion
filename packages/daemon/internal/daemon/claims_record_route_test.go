@@ -96,10 +96,11 @@ func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 	}
 }
 
-func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
+func TestTheRecordRouteAnswersWhatTheWholeStateAnswers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newObservedRig(t)
+	r.seedRecordFields(t)
 	seedHistory(t, r.pool, false)
 	const withRecords = "LEGION-174"
 	if err := r.claims.RecordPodHold(ctx, store.PodHold{
@@ -142,13 +143,13 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "delivery_waiting" {
 		t.Fatalf("the whole state's standing hold = %+v, want the newest id at the tied time", hold)
 	}
-	unrecorded := []string{"LEGION-7", "LEGION-8"}
-	for _, key := range append(slices.Clone(r.keys), unrecorded...) {
+	keys := append(slices.Clone(r.keys), parkedRoot, parkedChild, lingeringRoot, lingeringChild, borrowingRoot, foreignPaced, foreignUnread, "LEGION-7", "LEGION-8")
+	recordAsIn := func(whole api.State, key string) string {
+		t.Helper()
 		inState, recorded := whole.Issues[key]
 		if !recorded {
 			t.Fatalf("the whole state does not list fixture issue %s", key)
 		}
-		mark := trace.mark()
 		record := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
 			return src.Record(ctx, tx, key)
 		})
@@ -166,6 +167,12 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		if string(got) != string(want) {
 			t.Errorf("the record of %s = %s,\nwant its entry in the whole state %s", key, got, want)
 		}
+		return string(got)
+	}
+	var answers strings.Builder
+	for _, key := range keys {
+		mark := trace.mark()
+		answers.WriteString(recordAsIn(whole, key))
 		sent := trace.since(mark)
 		var holdReads int
 		for _, statement := range sent {
@@ -192,7 +199,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		for _, read := range reads {
 			for _, method := range read.methods {
 				if !slices.Contains(recordRouteKinds, method.kind) {
-					t.Errorf("the record of %s sent a claims read of kind %s (%s), which reads beyond its issue, its live tree and the live claims: %v",
+					t.Errorf("the record of %s sent a claims read of kind %s (%s), which reads beyond its issue, its live tree and the workers of its runs: %v",
 						key, method.kind, method.key, read)
 				}
 			}
@@ -201,6 +208,13 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			if slices.ContainsFunc(read.stringArgs(), historyKey) {
 				t.Errorf("the record of %s read %v, which names an issue of the history", key, read)
 			}
+		}
+	}
+	for _, field := range []string{"architect", "assignments", "check", "claims", "designGate", "entryConfirmedAt", "entryQueuedAt", "gatedSteps", "givenEntry", "goal", "heldFrom",
+		"holdReason", "memoryGroup", "ownerPlanSelected", "phaseEntry", "podHold", "productionChecks", "quietHours", "rank", "rootRank",
+		"slot", "startWaitsForPod", "tasks", "treeRuns", "waitingLine", "waitingOn", "waits", "wake", "why"} {
+		if !strings.Contains(answers.String(), `"`+field+`":`) {
+			t.Errorf("no answer holds %s, so the comparison says nothing of the read it comes from", field)
 		}
 	}
 	mark := trace.mark()
@@ -214,6 +228,20 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		if recordPullRequestRead.MatchString(statement.SQL) || strings.Contains(statement.SQL, "from pod_holds") {
 			t.Errorf("missing issue sent an unnecessary read: %s", statement.SQL)
 		}
+	}
+	if _, err := r.pool.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', $1, 'operator', 'record fixture')`, observedAt); err != nil {
+		t.Fatal(err)
+	}
+	const withGoal = "LEGION-300"
+	paused := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+		state, _, err := src.State(ctx, tx)
+		return state, err
+	})
+	for _, key := range keys {
+		recordAsIn(paused, key)
+	}
+	if goal := paused.Issues[withGoal].Goal; whole.Issues[withGoal].Goal == nil || goal != nil {
+		t.Errorf("%s shows the goal %+v while the project is paused and %+v before, want none and one", withGoal, goal, whole.Issues[withGoal].Goal)
 	}
 	const root = "LEGION-170"
 	if got := whole.Issues[withRecords].RootRank; got != root {
@@ -231,7 +259,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		root, withRecords, whole.Issues[withRecords].RootRank, control.Issues[withRecords].RootRank)
 }
 
-var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
+var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "session", "tree", "tree-live"}
 
 var recordPullRequestRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s+)?(?:(?:"[^"]+"|[a-z_][\w$]*)\s*\.\s*)?(?:"pull_requests"|pull_requests)(?:[^\w$]|$)`)
 
@@ -240,12 +268,18 @@ type omitRecordIssue struct {
 	key string
 }
 
-func (s omitRecordIssue) ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
-	issues, err := s.Store.ProjectIssues(ctx, tx, project)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(issues, func(issue record.Issue) bool { return issue.Key == s.key }), nil
+func (s omitRecordIssue) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
+	issues, err := s.Store.LiveIssues(ctx, tx, project)
+	return s.without(issues), err
+}
+
+func (s omitRecordIssue) IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]record.Issue, error) {
+	issues, err := s.Store.IssuesOf(ctx, tx, project, keys)
+	return s.without(issues), err
+}
+
+func (s omitRecordIssue) without(issues []record.Issue) []record.Issue {
+	return slices.DeleteFunc(issues, func(issue record.Issue) bool { return issue.Key == s.key })
 }
 
 func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {

@@ -190,7 +190,7 @@ const PriorityShown = memo(function PriorityShown({
               />
             ) : (
               <span className={FIELD_CHIP}>
-                {owner.trim() === "" ? null : <span className="font-normal">Owner</span>}
+                {owner.trim() === "" ? null : <span className="shrink-0 font-normal">Owner</span>}
                 <span>{ownerOf(item)}</span>
               </span>
             )}

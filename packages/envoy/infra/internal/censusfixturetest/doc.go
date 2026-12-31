@@ -3,8 +3,7 @@
 // credentials mint through, and the broker's hold route.
 //
 // The fixture runs no kube-apiserver. Each Kubernetes rule a census test's verdict rests on
-// follows the upstream code named here, read at Kubernetes v1.37.0, the release of the module's
-// k8s.io/api v0.37.0:
+// follows the upstream code named here, read at Kubernetes v1.37.0:
 //
 //   - A created Job's pod template, and so each of its pods, carries the Job's UID under
 //     batch.kubernetes.io/controller-uid and controller-uid and its name under

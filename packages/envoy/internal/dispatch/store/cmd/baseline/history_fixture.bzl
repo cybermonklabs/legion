@@ -22,7 +22,7 @@ def _baseline_history_repository_impl(rctx):
         rctx.path("."),
         pins["main"],
         str(pins["depth"]),
-    ] + ["%s=%s" % (pin["commit"], pin["sha256"]) for pin in [pins["release"]] + pins["sources"]], environment = environment)
+    ] + ["%s=%s" % (pin["commit"], pin["sha256"]) for pin in [pins["release"]] + pins["sources"]], environment = environment, quiet = False)
     if result.return_code:
         fail("baseline history loading: %s%s" % (result.stdout, result.stderr))
     rctx.file("BUILD.bazel", """\
@@ -66,11 +66,13 @@ cp -- "$archive" "$out/repo.tar"
 
 export HOME="$work/home" GOROOT="$goroot" GOCACHE="$work/cache" GOMODCACHE="$work/mod" \\
   GOPATH="$work/path" GOENV=off GOFLAGS=-modcacherw GOWORK=off GOTOOLCHAIN=local \\
-  GOSUMDB=off
+  GOSUMDB=off GOPROXY="file://${archive%/*}/goproxy"
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
+echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 driver=internal/dispatch/store/cmd/baselinedriver
 build() (
   local kind=$1 commit=$2 main=$3 tree="$work/$1-$2"
-  export GOPROXY="file://${archive%/*}/goproxy/$commit"
   mkdir -p "$tree"
   "$git" -C "$work/repo" -c tar.umask=0002 archive --format=tar "$commit" -- packages/envoy |
     "$tar" -xf - -C "$tree" --strip-components=2

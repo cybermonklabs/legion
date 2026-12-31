@@ -204,8 +204,11 @@ func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *
 	ctx := t.Context()
 	releaseBefore := emptyStore(t)
 	migrateThrough(t, releaseBefore, idleReleaseRemovedVersion-1)
-	applyNoWayBackAbove(t, releaseBefore, idleReleaseRemovedVersion-1)
+	applyNoWayBackAbove(t, releaseBefore, idleReleaseRemovedVersion-1, 0)
 	want := databaseState(t, releaseBefore)
+	// The earlier daemon ignores the recovery version. Keep it recorded so a roll
+	// forward does not clear markers for notices the controller already received.
+	want = append(want, "version "+strconv.Itoa(quietTreeNoticeRecoveryVersion))
 
 	store := emptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {

@@ -78,14 +78,18 @@ test("a bare session id is named by its live title over the stored one", async (
   }
 });
 
-function spokenText(node: Node): string {
+function spokenParts(node: Node): string {
   if (node.nodeType === node.TEXT_NODE) return node.textContent ?? "";
   if (node.nodeType !== node.ELEMENT_NODE) return "";
   const element = node as Element;
   if (element.getAttribute("aria-hidden") === "true") return "";
   const label = element.getAttribute("aria-label");
   if (label !== null) return ` ${label} `;
-  return Array.from(element.childNodes, spokenText).join("").replace(/\s+/g, " ").trim();
+  return Array.from(element.childNodes, spokenParts).join("");
+}
+
+function spokenText(node: Node): string {
+  return spokenParts(node).replace(/\s+/g, " ").trim();
 }
 
 test("the owner and service attribution follow the name, outside its link, read once", async () => {
@@ -373,7 +377,8 @@ test("the control variant keeps the host control and puts the live link beside i
     expect(live.parentElement).toBe(host.parentElement);
     expect(live.getAttribute("href")).toBe(`/agents/${LISTED_ID}/live`);
     expect(live.classList.contains("dispatch-inline-link")).toBe(false);
-    expect(live.textContent?.trim()).not.toBe("");
+    expect(live.textContent).toBe("");
+    expect(live.querySelector('svg[data-icon="arrow-up-right"]')).not.toBeNull();
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(agentNode(view.container, LISTED_ID).textContent).toContain("Planner (for alice)");
   } finally {
