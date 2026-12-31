@@ -89,7 +89,7 @@ func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 			live := newScreen(t).apply(viewer.replay().Frames)
 			view, loaded := source.view(dispatchSession), seed%2 == 1
 			for i, line := range append(anyConversation(seed, 3, 60, 0), person("last", "Good.")) {
-				loaded = loaded && i < 100 && !strings.Contains(line, "_message_state")
+				loaded = loaded && !strings.Contains(line, "_message_state") && (i < 60 || !strings.Contains(line, `"_turn_started"`))
 				if loaded {
 					l.load(line)
 				} else {
@@ -99,7 +99,7 @@ func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 					viewer.waitFor("the lines so far", live, func() bool {
 						view.mu.Lock()
 						defer view.mu.Unlock()
-						return view.sent == int64(i)+1
+						return view.sent == int64(len(l.lines))
 					})
 				}
 			}

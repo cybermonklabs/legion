@@ -42,6 +42,7 @@ type reading struct {
 	want   span
 	first  int64
 	onward bool
+	loaded bool
 	keep   bool
 	long   bool
 	from   int64
@@ -151,12 +152,9 @@ func (r *reading) back(ctx context.Context, enough bool) (more bool, err error) 
 			return false, err
 		}
 		r.pieces, r.from = append(r.pieces, piece{from: from, to: r.from - 1, lines: lines}), from
-		r.start = 0
+		r.start = r.partStart(lines)
 		for _, raw := range lines {
 			r.bytes += len(raw)
-			if end := turnEnd(raw, r.want.session); r.start == 0 && end != 0 && end < r.want.to {
-				r.start = end + 1
-			}
 		}
 		r.at, r.later = firstTime(lines, r.start, r.later), firstTime(lines, 0, r.later)
 		if r.bytes > r.source.longRead {
@@ -200,6 +198,28 @@ func (r *reading) release() {
 	}
 }
 
+func (r *reading) partStart(lines []json.RawMessage) (start int64) {
+	for i, raw := range slices.Backward(lines) {
+		r.loaded = r.loaded || !bytes.Contains(raw, []byte(legionacp.KeyAt))
+		if end := turnEnd(raw, r.want.session); end != 0 && end < r.want.to {
+			start = end + 1
+		}
+		if !r.loaded || i == 0 || !bytes.Contains(raw, []byte("user_message_chunk")) {
+			continue
+		}
+		l, _ := readLine(raw)
+		if before, _ := readLine(lines[i-1]); l.session == r.want.session && l.beginsMessage(before) {
+			start = l.number
+		}
+	}
+	return start
+}
+
+func (l line) beginsMessage(before line) bool {
+	u, last := l.update, before.update
+	return u.Kind == "user_message_chunk" && (last.Kind != u.Kind || last.MessageID != u.MessageID || u.MessageID == "")
+}
+
 func turnEnd(raw json.RawMessage, session string) int64 {
 	if !bytes.Contains(raw, []byte(legionacp.UpdateTurnComplete)) && !bytes.Contains(raw, []byte(legionacp.UpdateSessionEnded)) {
 		return 0
@@ -239,7 +259,7 @@ func (r *reading) forward(ctx context.Context, f *fold) error {
 	}
 	f.last = r.want.to
 	if f.open != nil {
-		f.open.streaming = r.want.live
+		f.open.streaming = r.want.live && r.client.turn != ""
 	}
 	return nil
 }

@@ -243,6 +243,9 @@ func (l *launcher) loadAt(at int64, update string) {
 	l.t.Helper()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if strings.Contains(update, `"_turn_started"`) || strings.Contains(update, `"turn_complete"`) {
+		return
+	}
 	known := ""
 	if at != 0 {
 		known = fmt.Sprintf(`,%q:%d`, "dev.theorem.legion/at", at)

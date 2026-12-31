@@ -255,9 +255,27 @@ func TestCodexSendsTheOutputAfterTheEndWhenItLoads(t *testing.T) {
 		`{"sessionUpdate":"tool_call_update","toolCallId":"c1","_meta":{"terminal_output_delta":{"data":"hi\n","terminal_id":"c1"},"terminal_exit":{"exit_code":0,"signal":null,"terminal_id":"c1"}}}`,
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-assistant (streaming)
+assistant
   exec_command { "command": "echo hi" } "echo hi"
 result c1 ok: hi⏎`)
+}
+
+func TestNothingIsBeingWrittenAfterANewStartOfTheProgram(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.load(person("d1", "Hello."), said("m1", "Hi."))
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	shown := newScreen(t).apply(v.replay().Frames)
+	shown.want(`
+user (message d1) (user ana@example.com)
+  text: Hello.
+assistant
+  text: Hi.`)
+	l.say(programSession, said("m1", " Again."))
+	v.waitFor("words without a turn", shown, func() bool { return strings.Contains(shown.text(), "Hi. Again.") })
+	if strings.Contains(shown.text(), "streaming") {
+		t.Errorf("without a turn the page shows a reply that is being written:\n%s", shown.text())
+	}
 }
 
 func TestEventsBesideTheTurns(t *testing.T) {

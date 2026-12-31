@@ -92,6 +92,48 @@ func TestALongTurnIsReadFromItsStart(t *testing.T) {
 	}
 }
 
+func TestALoadedConversationIsReadFromItsNewestMessages(t *testing.T) {
+	t.Parallel()
+	for name, live := range map[string]func(l *launcher){
+		"and nobody wrote since": func(*launcher) {},
+		"and a turn ran since": func(l *launcher) {
+			l.say(programSession, turnStarted("t1"), person("now", "Go on."), said("now", "I go on."), turnEnded("t1", "end_turn"))
+		},
+		"and a turn runs": func(l *launcher) { l.say(programSession, turnStarted("t1"), said("now", "I go on.")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.partBytes = 1500
+			for i := range 50 {
+				message, call := fmt.Sprint("m", i), fmt.Sprint("c", i)
+				l.load(text("user_message_chunk", fmt.Sprint("u", i), fmt.Sprintf("Question %d, ", i)), text("user_message_chunk", fmt.Sprint("u", i), "please."),
+					said(message, "I look."), asked(call), fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":"ok"}`, call),
+					said(message+"b", fmt.Sprintf("Answer %d.", i)))
+			}
+			live(l)
+			source := newSource(t, l, agentstream.NewMemory())
+			source.rows = 8
+			replay := watch(t, source).replay()
+			opening, _ := l.counted()
+			if text := newScreen(t).apply(replay.Frames).text(); !strings.Contains(text, "Answer 49.") || strings.Contains(text, "Answer 40.") {
+				t.Errorf("the page shows\n%s", text)
+			}
+			if replay.Earlier == nil {
+				t.Fatal("the page does not say that earlier messages are there")
+			}
+			if _, before := page(t, source, *replay.Earlier); before == "" {
+				t.Error("the first page of earlier rows is the last one")
+			}
+			all, _ := l.counted()
+			if opening > 6 || all-opening > 6 {
+				t.Errorf("the page took %d parts of 80, and the rows before it %d", opening, all-opening)
+			}
+			source.rows = 7
+			partsOfSizesGiveTheWhole(t, l, partSize{1, 1}, partSize{7, 900}, partSize{40, 3000})
+		})
+	}
+}
+
 func TestAPageDoesNotDependOnWhereItsReadingBegan(t *testing.T) {
 	t.Parallel()
 	answers := func(partBytes, rows int) (all []string) {
@@ -623,7 +665,7 @@ func TestCallsBeforeOnesThatGotShorterAreNotMissing(t *testing.T) {
 	ends := func(call int, output string) string {
 		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c%d","status":"completed","rawOutput":%q}`, call, output)
 	}
-	l.load(turnStarted("t0"), person("d0", "Before."), turnEnded("t0", "end_turn"), turnStarted("t1"))
+	l.load(person("d0", "Before."), person("d1", "Run them."))
 	for i := range 60 {
 		l.load(asked(fmt.Sprint("c", i)), ends(i, strings.Repeat("界", 7900)))
 	}

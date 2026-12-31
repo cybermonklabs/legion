@@ -267,6 +267,9 @@ func (f *fold) userMessage(l line) {
 	u := l.update
 	r := f.writing
 	if r == nil || u.MessageID == "" || r.message != u.MessageID {
+		if f.turnID == "" {
+			f.endPart(l.number - 1)
+		}
 		id := u.Meta.DeliveryID
 		if u.Meta.ActingFor != "" {
 			id = cmp.Or(id, u.MessageID)
@@ -406,7 +409,7 @@ func (r *row) hasCalls() bool {
 func (f *fold) startReply(l line) *row {
 	f.closeReply(l)
 	r := f.newRow(l, "a:")
-	r.streaming, r.model = true, f.model
+	r.streaming, r.model = f.turnID != "", f.model
 	f.open, f.callEnded = r, false
 	return r
 }
@@ -530,25 +533,29 @@ func (f *fold) turn(number int64, turn string) {
 
 func (f *fold) endTurn(l line, stopped bool) {
 	f.closeReply(l)
-	clear(f.replies)
-	clear(f.events)
 	f.turn(l.number, "")
-	began := f.began
-	f.began = l.number + 1
-	f.turnEnds = append(f.turnEnds, l.number)
-	for id, c := range f.calls {
-		if stopped && c.ended == 0 && c.row != nil && c.first >= began {
+	for _, c := range f.calls {
+		if stopped && c.ended == 0 && c.row != nil && c.first >= f.began {
 			c.failed = true
 			if c.streamed.units == 0 {
 				c.output = stoppedOutput
 			}
 			f.end(c, l)
 		}
-		if c.ended == 0 {
-			continue
+	}
+	f.endPart(l.number)
+}
+
+func (f *fold) endPart(end int64) {
+	clear(f.replies)
+	clear(f.events)
+	f.began = end + 1
+	f.turnEnds = append(f.turnEnds, end)
+	for id, c := range f.calls {
+		if c.ended != 0 {
+			delete(f.calls, id)
+			f.done = append(f.done, c)
 		}
-		delete(f.calls, id)
-		f.done = append(f.done, c)
 	}
 }
 
