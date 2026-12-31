@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A message that Claude Code left without a word at the end of a step, in a pod, no longer waits
+  until the process ends. It comes again in the same process, and where the conversation does not
+  hold it, with a last line that says that it may be a repeat.
+time: 2026-12-31T06:00:00Z
+custom:
+  Issue: INFRA-8612

@@ -52,6 +52,7 @@ describe("one registration", () => {
       }
     );
     return {
+      outage,
       told,
       outages,
       restored,
@@ -197,6 +198,23 @@ describe("one registration", () => {
     report.at(BOUND + 105_000);
     await report.withRelay(Promise.resolve("registered"));
     expect([report.told, report.restored]).toEqual([[NO_RELAY], [BOUND + 15_000]]);
+  });
+
+  test.each([
+    ["is refused too hears of the outage, and once of its end", [NO_RELAY], [BOUND]],
+    ["is accepted hears nothing of the outage", [], []],
+  ])("the next session of the process, whose registration %s", (_, told, restored) => {
+    const report = reportOnClock();
+    report.outage.noRelay(new Error(NO_RELAY));
+    report.at(BOUND);
+    report.outage.noRelay(new Error(NO_RELAY));
+    expect(report.told.splice(0)).toEqual([NO_RELAY]);
+
+    report.outage.sessionChanged();
+    if (told.length > 0) report.outage.noRelay(new Error(NO_RELAY));
+    report.outage.accepted();
+    report.outage.accepted();
+    expect([report.told, report.restored]).toEqual([told, restored]);
   });
 
   test("a registration refused while the start race is held is told at once", async () => {
