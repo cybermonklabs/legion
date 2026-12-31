@@ -1,10 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -38,7 +37,7 @@ type walkProduct struct {
 func newWalkProduct(w *walkWorld) *walkProduct {
 	p := &walkProduct{world: w, now: w.at, sent: map[*walkCreate]*bus.SentCreate{}, release: func() {}}
 	p.delivery = &sessionDelivery{}
-	p.relays = &sessionRelays{delivery: p.delivery, log: &relayLog{logger: logging.NewWithWriter(walkMachine, p), processID: "walk"}}
+	p.relays = &sessionRelays{delivery: p.delivery, log: &relayLog{logger: logging.NewWithHandler(walkMachine, p), processID: "walk"}}
 	looks := &p.relays.looks
 	looks.keepEnded = time.Minute
 	looks.relayed = func(entry session.SessionEntry) bool { return entry.MachineID == walkMachine }
@@ -76,25 +75,40 @@ func (p *walkProduct) disturbs() []string {
 	return nil
 }
 
-func (p *walkProduct) Write(line []byte) (int, error) {
-	records := &p.records
-	switch {
-	case bytes.Contains(line, []byte(relayEventBoundaryRaised)):
-		records = &p.raised
-	case !bytes.Contains(line, []byte(relayEventConsumerRecreated)):
-		return len(line), nil
+func (p *walkProduct) Enabled(context.Context, slog.Level) bool { return true }
+
+func (p *walkProduct) WithAttrs([]slog.Attr) slog.Handler { return p }
+
+func (p *walkProduct) WithGroup(string) slog.Handler { return p }
+
+func (p *walkProduct) Handle(_ context.Context, line slog.Record) error {
+	var records *[]walkWriter
+	var record walkWriter
+	line.Attrs(func(a slog.Attr) bool {
+		switch a.Key {
+		case "event":
+			switch a.Value.String() {
+			case relayEventBoundaryRaised:
+				records = &p.raised
+			case relayEventConsumerRecreated:
+				records = &p.records
+			}
+			return records != nil
+		case "relay_id":
+			record.relay = a.Value.String()
+		case "run_id":
+			record.run = a.Value.String()
+		case "last_seq":
+			record.reading = a.Value.Uint64()
+		case "boundary":
+			record.boundary = a.Value.Uint64()
+		}
+		return true
+	})
+	if records != nil {
+		*records = append(*records, record)
 	}
-	var record struct {
-		Relay    string `json:"relay_id"`
-		Run      string `json:"run_id"`
-		Reading  uint64 `json:"last_seq"`
-		Boundary uint64 `json:"boundary"`
-	}
-	if err := json.Unmarshal(line, &record); err != nil {
-		return 0, err
-	}
-	*records = append(*records, walkWriter{relay: record.Relay, run: record.Run, reading: record.Reading, boundary: record.Boundary})
-	return len(line), nil
+	return nil
 }
 
 func (p *walkProduct) drain() (causes []string, records []walkWriter) {

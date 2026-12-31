@@ -74,7 +74,22 @@ var (
 	walkTime    = reflect.TypeFor[time.Time]()
 	walkRunType = reflect.TypeFor[*relayRun]()
 	walkMutex   = reflect.TypeFor[sync.Mutex]()
+
+	walkRunID, _   = walkRunType.Elem().FieldByName("id")
+	walkFieldNames sync.Map
 )
+
+func walkFields(of reflect.Type) []string {
+	if held, ok := walkFieldNames.Load(of); ok {
+		return held.([]string)
+	}
+	names := make([]string, of.NumField())
+	for i := range names {
+		names[i] = of.Field(i).Name
+	}
+	walkFieldNames.Store(of, names)
+	return names
+}
 
 func (s *walkShape) add(field string, v reflect.Value) {
 	switch v.Kind() {
@@ -84,7 +99,7 @@ func (s *walkShape) add(field string, v reflect.Value) {
 			return
 		}
 		if v.Type() == walkRunType {
-			s.name(v.Elem().FieldByName("id").String())
+			s.name(v.Elem().FieldByIndex(walkRunID.Index).String())
 			return
 		}
 		address := v.Pointer()
@@ -108,8 +123,8 @@ func (s *walkShape) add(field string, v reflect.Value) {
 			}
 			return
 		}
-		for i := range v.NumField() {
-			s.add(v.Type().Field(i).Name, v.Field(i))
+		for i, name := range walkFields(v.Type()) {
+			s.add(name, v.Field(i))
 		}
 	case reflect.Slice:
 		s.text = append(s.text, '[')
@@ -292,28 +307,33 @@ func (s *walkSearch) isNew(key walkStateKey, order *walkOrder) bool {
 }
 
 func (s *walkSearch) goesOn(order *walkOrder, choices bool) (next []*walkOrder) {
-	played, traces := 0, map[string]struct{}{}
-	for _, event := range replayWalk(s.mode, order).events() {
+	count, traces := 0, map[string]struct{}{}
+	w := replayWalk(s.mode, order)
+	for _, event := range w.events() {
 		if event.choice != choices {
 			continue
 		}
-		w := replayWalk(s.mode, order)
+		if w == nil {
+			w = replayWalk(s.mode, order)
+		}
 		w.p.relays.looks.onLook = func(look consumerLook) { traces[lookTrace(look)] = struct{}{} }
-		played++
-		if wrong := w.plays(event); len(wrong) > 0 {
+		count++
+		played := w
+		w = nil
+		if wrong := played.plays(event); len(wrong) > 0 {
 			s.fails(order, event.name, wrong)
 			continue
 		}
 		longer := order.then(event)
-		if !s.isNew(w.key(), longer) {
+		if !s.isNew(played.key(), longer) {
 			continue
 		}
 		next = append(next, longer)
 		for i, closing := range closings {
 			if i > 0 {
-				w = replayWalk(s.mode, longer)
+				played = replayWalk(s.mode, longer)
 			}
-			if wrong := w.closes(closing.end, closing.then); len(wrong) > 0 {
+			if wrong := played.closes(closing.end, closing.then); len(wrong) > 0 {
 				s.fails(longer, closing.name, wrong)
 			}
 		}
@@ -321,7 +341,7 @@ func (s *walkSearch) goesOn(order *walkOrder, choices bool) (next []*walkOrder) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	maps.Copy(s.traces, traces)
-	s.played, s.longest = s.played+played, max(s.longest, order.length)
+	s.played, s.longest = s.played+count, max(s.longest, order.length)
 	return next
 }
 
