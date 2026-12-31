@@ -97,6 +97,7 @@ import { PageReadTogether, usePageReadsPending } from "./features/refs/reference
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
+import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
@@ -723,7 +724,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
   useEffect(() => {
-    setTimeout(() => void loadPanelParts().catch(() => undefined), 0);
+    setTimeout(() => {
+      void loadPanelParts().catch(() => undefined);
+      void loadDialogParts().catch(() => undefined);
+    }, 0);
   }, []);
   const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);

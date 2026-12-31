@@ -2,7 +2,15 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
@@ -26,7 +34,7 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import { buildIssuePath, routeProjectOf } from "../refs/page-routes";
-import { useCaretAfterTyped } from "../shell/useCaretAfterTyped";
+import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { useDialog } from "../shell/useDialog";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -36,11 +44,11 @@ const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issu
   api.createIssue(input, bounds);
 
 export function CreateIssueDialog({
-  initialTitle = "",
+  early,
   onClose,
   createIssue: create = createIssue,
 }: {
-  initialTitle?: string;
+  early?: EarlyWords;
   onClose: () => void;
   createIssue?: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>;
 }): ReactNode {
@@ -50,21 +58,25 @@ export function CreateIssueDialog({
   const titleRef = useRef<HTMLInputElement>(null);
   const specRef = useRef<MentionFieldHandle | null>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
-  useCaretAfterTyped(titleRef);
+  useTakeCaret(early, titleRef);
   const projects = useQuery(projectsQuery());
   const here = useThreadsHere(location.pathname, location.search);
   const routeProject = here.unknownToShell ? undefined : routeProjectOf(location.pathname);
   const [project, setProject] = useState<string | undefined>(undefined);
   const [projectListOpen, setProjectListOpen] = useState(false);
-  const [title, setTitle] = useState(initialTitle);
+  const [title, setTitle] = useState(early?.text ?? "");
   const [spec, setSpec] = useState("");
   const [forcedDuplicateMessage, setForcedDuplicateMessage] = useState<string>();
   const submitGuard = useSubmitGuard();
+  const [owed, setOwed] = useState(early?.submits === true);
   const refusalId = useId();
   const mutation = useKeyedWrite({
     inline: true,
     label: (input: CreateIssueInput) => `New issue “${input.title}”`,
-    onSettled: () => submitGuard.release(),
+    onSettled: () => {
+      submitGuard.release();
+      setOwed(false);
+    },
     method: "POST",
     write: create,
     onSuccess: (issue) => {
@@ -80,7 +92,8 @@ export function CreateIssueDialog({
       setSpec("");
     },
   });
-  const held = useHeldThroughAnswer(mutation.isPending);
+  const sending = useHeldThroughAnswer(mutation.isPending);
+  const held = sending || owed;
 
   const available = projects.data ?? [];
   const projectLabels = new Map(
@@ -103,8 +116,7 @@ export function CreateIssueDialog({
   const duplicateMessage =
     forcing && !mutation.isError ? forcedDuplicateMessage : duplicate?.message;
   const showCreateAnyway = duplicateMessage !== undefined;
-  const submit = (force: boolean) => {
-    if (held || refusal !== null) return;
+  const send = (force: boolean) => {
     submitGuard.guard(() => {
       setForcedDuplicateMessage(force ? duplicate?.message : undefined);
       mutation.mutate({
@@ -115,6 +127,17 @@ export function CreateIssueDialog({
       });
     });
   };
+  const submit = (force: boolean) => {
+    if (!held && refusal === null) send(force);
+  };
+  const sendOwed = useEffectEvent(() => {
+    if (refusal === null) send(false);
+    else setOwed(false);
+  });
+  const projectsRead = !projects.isPending;
+  useEffect(() => {
+    if (owed && projectsRead) sendOwed();
+  }, [owed, projectsRead]);
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     submit(false);

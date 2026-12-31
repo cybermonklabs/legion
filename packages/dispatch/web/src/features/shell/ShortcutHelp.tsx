@@ -6,9 +6,9 @@ import { useNamedScrollers } from "../../components/scroll-box-names";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { backdrop50, borderDefault, card, textMutedOnSurface } from "../../theme/shell-classes";
 import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
+import { type EarlyWords, useTakeCaret } from "./early-words";
 import { KeyHints } from "./KeyHints";
 import type { KeyBindingDescription, KeymapScope } from "./keymap";
-import { useCaretAfterTyped } from "./useCaretAfterTyped";
 import { useCloseOnNavigation, useDialog } from "./useDialog";
 
 const SCOPE_LABELS: Record<KeymapScope, string> = {
@@ -146,19 +146,19 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
 const WRITING_LABEL = "Writing";
 
 export function ShortcutHelp({
-  initialFilter = "",
+  early,
   onClose,
   snapshot,
 }: {
-  initialFilter?: string;
+  early?: EarlyWords;
   onClose: () => void;
   snapshot: readonly KeyBindingDescription[] | null;
 }): ReactNode {
   const open = snapshot !== null;
-  const [filter, setFilter] = useState(initialFilter);
+  const [filter, setFilter] = useState(early?.text ?? "");
   const filterRef = useRef<HTMLInputElement>(null);
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: filterRef, onClose, open });
-  useCaretAfterTyped(filterRef);
+  useTakeCaret(early, filterRef);
   const list = useRef<HTMLDivElement>(null);
   useNamedScrollers(list, { enabled: open, name: SHORTCUT_LIST, selfOnly: true });
   useCloseOnNavigation(open, onClose);
