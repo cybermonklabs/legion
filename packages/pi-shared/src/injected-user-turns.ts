@@ -1,4 +1,5 @@
 import { envoyPluginInterface } from "./interface";
+import { storedTag } from "./read-once";
 
 export type SentUserTurn =
   | { readonly via: "typed"; readonly messageId: string }
@@ -63,7 +64,7 @@ export function matchInjectedUserTurn(sessionID: string, message: unknown): stri
   if (!("timestamp" in message) || typeof message.timestamp !== "number") return undefined;
   const session = envoyPluginInterface().injectedUserTurns.get(sessionID);
   if (session === undefined) return undefined;
-  const tag = messageTag(message);
+  const tag = storedTag(message);
   const memo = tag === undefined ? `${message.timestamp}` : `${message.timestamp}:${tag}`;
   const known = session.found.get(memo);
   if (known !== undefined) return known;

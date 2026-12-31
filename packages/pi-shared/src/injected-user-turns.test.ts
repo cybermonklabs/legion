@@ -8,6 +8,7 @@ import {
   noteTypedUserTurn,
 } from "./injected-user-turns";
 import { envoyPluginInterface, resetEnvoyPluginInterfaceForTests } from "./interface";
+import { storedFacts } from "./read-once";
 
 function user(timestamp: number, text: string) {
   return { content: [{ text, type: "text" }], role: "user", timestamp };
@@ -100,6 +101,23 @@ describe("the user turns sent into a session", () => {
     expect(matchInjectedUserTurn("s1", first)).toBe("m-1");
     expect(matchInjectedUserTurn("s1", first)).toBe("m-1");
     expect(matchInjectedUserTurn("s1", { ...user(20, "ship it"), tag: "m-1" })).toBeUndefined();
+  });
+
+  test("read a message's tag once, however often they are asked after its facts are read", () => {
+    noteTypedUserTurn("s1", "m-1");
+    let reads = 0;
+    const message = {
+      ...user(20, "ship it"),
+      get tag() {
+        reads += 1;
+        return "m-1";
+      },
+    };
+
+    storedFacts(message);
+    expect(matchInjectedUserTurn("s1", message)).toBe("m-1");
+    expect(matchInjectedUserTurn("s1", message)).toBe("m-1");
+    expect(reads).toBe(1);
   });
 
   test("sent as typed input are found by their tag alone, never by a message's text", () => {
