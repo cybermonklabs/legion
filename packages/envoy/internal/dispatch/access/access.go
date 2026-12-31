@@ -290,10 +290,10 @@ func PersonClause(loginExpr, viewerParam string) string {
 // is public, the open viewer sees each one, no pair is of a private project, and a viewer that is
 // not open reads a session by its pairs alone, as before (R9).
 //
-// session_projects places every session in the projects it acted in only once the backfill a later
-// slice adds has written session_projects_filled's row: migration
-// 20261116081157_session_projects_proven empties both tables, and the backfill's reset does again
-// in a deployment that may already hold a private project, then refills the pairs one by one.
+// Triggers write a session_projects pair for each project in which an act names the session,
+// whether or not a credential proved it. So an unproved act in a private project can only hide the
+// session, and one in a public project can show a session that has no pair in the private one.
+// session_projects_filled's row says that the acts on issues before those triggers have pairs too.
 // Until the row is written a session of a private project may have no row placing it there, or
 // have its pair in a project the viewer sees back before its pair in one the viewer does not, so
 // while any project is private no arm passes a session but the viewer's own: the open arm and the
@@ -407,7 +407,7 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 //     whatever else it did; another person's credential acting in it ties it to them, which the
 //     live view's re-ask before the replay and before each batch of frames reads.
 //   - An open viewer, while a project is private, is relayed a session that wrote in no project
-//     the viewer does not see, once the later slice's backfill has filled the pairs
+//     the viewer does not see, once the pairs of the acts on issues are all written
 //     (session_projects_filled). Where the listener record lists the session's credential's
 //     projects, each must be one the viewer sees ([] included), and the session must have written
 //     in a project or list one. That list is the whole rule for such a session: a full member's
