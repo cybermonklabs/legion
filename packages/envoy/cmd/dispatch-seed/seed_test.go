@@ -124,9 +124,6 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 // its earlier event's time, which the group by's first_at holds the trigger to. The session event
 // at position 5 is the project's and names no pair.
 //
-// The seed's other writers of events, the asks' opening events (writeAsks) and the deliveries
-// (writeDeliveries), are held to the same check over a whole seed in TestSeedAtASmallScale.
-//
 // Control: a second database, written by the same fixture with events_issue_sessions_inserted
 // disabled, holds no pair, and the check must fail it.
 func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {

@@ -182,7 +182,7 @@ type Options struct {
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// release builds on it.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this

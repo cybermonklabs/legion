@@ -50,12 +50,6 @@ For write measurements of a document, create one through the API and overwrite i
 The profile's block and version counts come from a production census; its issue and thread distributions are synthetic, not measured production percentiles.
 
 With `--no-migrate`, use a schema that already includes project access.
-From the repository root, run the reduced profile test against a private test Postgres:
-
-```sh
-DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -tags testhooks -count=1 -run '^TestExpertPressSeedProfile$' ./packages/envoy/cmd/dispatch-seed
-```
 
 Run the statement-count regression test on a small fixture.
 Keep several comments, ask replies and ask followers in that fixture, so that a query for each row changes the count:
