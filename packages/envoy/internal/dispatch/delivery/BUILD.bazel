@@ -1,14 +1,16 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
-WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
-
-# Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
-# keep
-WALL_CLOCK = [
-    "TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap",
-    "TestTheDeliveryWritersLocksWaitPastTheRolesDefault",
-]
+_SHARED_PARTS = {
+    "delivery_window_unread_test": ["TestWindowReconcileRecordsAndLogsEachUnreadCause"],
+    # Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
+    "delivery_wall_clock_test": [
+        "TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap",
+        "TestTheDeliveryWritersLocksWaitPastTheRolesDefault",
+    ],
+    "delivery_window_reads_test": ["TestAWindowsReadAnswersWhatItsTwoReadsAnswer"],
+    "delivery_readiness_census_test": ["TestGitHubReadinessCensusesFitSeparateBudgets"],
+}
 
 # gazelle:build_tags testhooks
 
@@ -423,7 +425,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + WALL_CLOCK),
+        anchored([test for tests in _SHARED_PARTS.values() for test in tests]),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
@@ -528,34 +530,22 @@ go_test(
 )
 
 # keep
-go_test_part(
-    name = "delivery_window_unread_test",
-    size = "small",
-    timeout = "short",
-    of = "delivery_test",
-    args = [
-        "-test.run",
-        anchored(WINDOW_UNREAD),
-    ],
-    deadline = 60,
-    shared = True,
-    tools = ["git"],
-)
-
-# keep
-go_test_part(
-    name = "delivery_wall_clock_test",
-    size = "small",
-    timeout = "short",
-    of = "delivery_test",
-    args = [
-        "-test.run",
-        anchored(WALL_CLOCK),
-    ],
-    deadline = 60,
-    shared = True,
-    tools = ["git"],
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "delivery_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        shared = True,
+        tools = ["git"],
+    )
+    for name, tests in _SHARED_PARTS.items()
+]
 
 # keep
 go_test_part(
