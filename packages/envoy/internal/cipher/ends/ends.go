@@ -1,10 +1,11 @@
 // Package ends holds the records that have ended and whose connections at the NATS hub have to go, in the
 // login's own database (internal/cipher/logindb), and the pods and accounts that the operator ended.
 //
-// The transaction that ends a record writes a row with Write. The row is open until each server of the hub
-// has answered that it holds none of the record's connections, however long that takes. Each end is a
-// row of its own, also of a record whose last row is still open, since a connection can begin between two
-// ends. A kind is spelled as natscallout spells it on a connection's label, and nothing here asks the hub.
+// The transaction that ends a record writes a row with Write or WriteAll. The row is open until each
+// server of the hub has answered that it holds none of the record's connections, however long that takes.
+// Each end is a row of its own, also of a record whose last row is still open, since a connection can
+// begin between two ends. A kind is spelled as natscallout spells it on a connection's label, and nothing
+// here asks the hub.
 package ends
 
 import (
@@ -42,6 +43,9 @@ type Row struct {
 	Age                 time.Duration
 }
 
+// End is one record that ends, as WriteAll takes it: what Write takes for each.
+type End struct{ Kind, Record, Cause string }
+
 // Ended is one end that the operator asked for: the time that it counts from, by the database's clock, and
 // the number of the row that has its connections cut.
 type Ended struct {
@@ -55,6 +59,19 @@ func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}
 // alone.
 func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string) (number int64, err error) {
 	return s.write(ctx, tx, kind, record, cause, nil)
+}
+
+// WriteAll writes the row of each of ends in tx with one statement, however many there are.
+func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) error {
+	kinds, records, causes := make([]string, len(ends)), make([]string, len(ends)), make([]string, len(ends))
+	for i, end := range ends {
+		kinds[i], records[i], causes[i] = end.Kind, end.Record, end.Cause
+	}
+	if _, err := tx.Exec(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause)
+		select kind, record, cause from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause)`, kinds, records, causes); err != nil {
+		return fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
+	}
+	return nil
 }
 
 // WritePath is Write for a link of session's path that is replaced. The row names the session for
@@ -76,7 +93,7 @@ func (s Store) write(ctx context.Context, tx pgx.Tx, kind, record, cause string,
 // one of the session, since a path can have had other links before its last one.
 func (s Store) PathIsCut(session, number string) string {
 	cuts := s.table("nats_cuts")
-	return `(exists (select from ` + cuts + ` cut where cut.number = ` + number + ` and cut.finished_at is not null)
+	return `(coalesce((select cut.finished_at is not null from ` + cuts + ` cut where cut.number = ` + number + `), false)
 		and not exists (select from ` + cuts + ` cut where cut.session = ` + session + ` and cut.number < ` + number + ` and cut.finished_at is null))`
 }
 
@@ -140,9 +157,10 @@ func (s Store) Looked(ctx context.Context, part string) error {
 // 10,000. A row of another kind stays for ever: a restore of the broker's own database can bring back a
 // credential that has ended, and the row still names it.
 func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
-		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1 for update skip locked)
-		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
+	err := logindb.DeleteInBatches(ctx, s.Pool, logindb.Rows{
+		Table: s.table("nats_cuts"), Key: "number", Order: "finished_at",
+		Condition: "p.finished_at <= clock_timestamp() - interval '1 day' and p.kind in ('token', 'path')",
+	})
 	if err != nil {
 		return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)
 	}

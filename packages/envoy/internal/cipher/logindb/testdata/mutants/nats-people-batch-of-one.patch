@@ -1,0 +1,14 @@
+# nats-people-batch-of-one: each sign-in waits for a commit of its own.
+# package: ./internal/cipher/logindb/
+# must fail: TestTheSignInsThatWaitAtTheSameMomentShareOneCommit
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -34,7 +34,7 @@
+ // (Ask). A statement has to bear that: over the row that its first try stored, it has to answer as it would
+ // for the session's next sign-in.
+ func (w Write) Send(ctx context.Context, pool *pgxpool.Pool, with *Writes) error {
+-	if with != nil {
++	if with != nil && w.Table == "" {
+ 		waiting, end, err := Wait(ctx)
+ 		if err != nil {
+ 			return err

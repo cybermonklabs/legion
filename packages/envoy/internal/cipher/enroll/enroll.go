@@ -1582,7 +1582,7 @@ func (s *Service) RetireCredential(ctx context.Context, id, actor string) error 
 	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
 		return err
 	}
-	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
+	if err := oauthstore.RetireCredentialTokens(ctx, tx, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.retired',$1,
@@ -1627,6 +1627,7 @@ func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, r
 const NoAccountSignInActor = "broker:sign-in-recording-no-account"
 
 func (s *Service) RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, credentialSubject string) (store.SignInState, error) {
+	in.CredentialSubject = credentialSubject
 	state, err := store.RecordPersonSignIn(ctx, tx, in)
 	if err != nil || !state.Ended {
 		return state, err

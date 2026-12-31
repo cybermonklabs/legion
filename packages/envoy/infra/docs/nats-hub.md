@@ -748,7 +748,9 @@ The broker also needs its own pod's token for the audience of `BROKER_NATS_K8S_A
 While the writer hold is held the auth service refuses each new login of this kind.
 A connection that a broker already has goes on cutting until its login ends, 15 minutes later at most.
 After that nothing is cut, and an end stays open: `broker_nats_cut_overdue_total` counts it as `server_silent`.
-The brokers sign in again within a few seconds after the release, also where they had no connection left.
+A broker that has no connection left signs in again within a few seconds after the release.
+One that still has a connection can take up to half a minute until it signs in at a server that it lacks.
+Until then it cuts there over the connections that it has.
 
 The hub's `authorization` timeout has to stay at 2 seconds or less, the server's default and what the render leaves.
 A sign-in can take twice that time, and the cut waits 5 seconds after it finds an end for a sign-in that was judged just before it.
@@ -795,6 +797,17 @@ in the broker's own database, and rows that are there stay.
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
   `path`, `project_list`, `label_key` or `end` is the login's own database, and under `token` the
   broker's.
+- **Why the path of a session could not be read** is in the broker's log. The line
+  `broker: a token request could not be told its session's mail path` has these fields where a read
+  failed: `used_ms`, how long the request had run when the read began; `left_ms`, the time that the
+  read had; `pod_cluster_ms`, how long the request's calls to the cluster of the persons' pods took;
+  `pool_busy`, `pool_open` and `pool_opening`, the connections of the read's pool at its start; and the
+  same three with `_at_end`. The line `natscallout: refused NATS connections` has the first refusal of
+  each reason with its time, and in `path_try_again_first` the same numbers but `pod_cluster_ms`. A
+  `left_ms` of 0 is a request that came too late to the read. A `pool_busy` as large as the pool is a
+  pool with no free connection. With time left and a free connection, the database or the way to it was
+  slow. `broker_nats_path_pool_connections` and `broker_nats_path_pool_waits_total` show the pool all
+  the time.
 - **Where tables have to be made**, at the first start with a database and at a release that adds a
   table, a try gets 10 minutes. The copies of the broker take one lock for it, so one of them makes the
   tables and the others wait, and the hub admits the operator alone: a copy is healthy after its first 5
@@ -994,7 +1007,10 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too. No session is let
    in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
-2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
+2. Restore the database. If it is the broker's own, run `envoy-broker after-restore` on it before any
+   broker or auth process starts on it: "After a restore of the broker's database" in
+   `docs/site/src/content/docs/broker/operate.md`. The login's own database alone needs no such run.
+   Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
    reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
    the writer hold by its own log, before any path. If the backup brought the row, the request gets 409

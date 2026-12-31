@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -59,6 +60,7 @@ var sweepStatements = []struct{ what, sql string }{
 	{"pane session registrations", sweepDelete("oauth_pane_sessions", "expires_at <= now()", "machine", "session")},
 	{"result grants", sweepDelete("result_grants", "expires_at <= now()", "id")},
 	{"approve grants", sweepDelete("approve_grants", "expires_at <= now()", "id")},
+	{"losses of access", sweepDelete("access_losses", "expires_at <= now()", "id")},
 }
 
 // sweepDelete is the delete of one batch of a table's spent rows, oldest first, by the table's primary key.
@@ -75,22 +77,29 @@ func sweepDelete(table, spent string, key ...string) string {
 		delete from ` + table + ` t using spent where ` + strings.Join(same, " and ")
 }
 
-const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
-	where (expires_at, signature) > (coalesce($2::timestamptz, '-infinity'), $3) order by expires_at, signature limit $1`
+// refreshTokenOver holds for a token that is of no use by itself. It is spent once no token of its family is good any more.
+const refreshTokenOver = `(not active or expires_at <= now() or grace_until < now())`
 
-const sweepRefreshDelete = `with spent as materialized (select t.signature from oauth_refresh_tokens t where t.signature = any($1)
-	and (not t.active or t.expires_at <= now() or t.grace_until < now())
-	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
-		and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())
-	for update of t skip locked)
-	delete from oauth_refresh_tokens t using spent where t.signature = spent.signature`
+// sweepRefreshPage deletes the spent ones of the next $1 refresh tokens, and answers how many it looked at, the last of them and where the pass ends.
+// The signatures stay in the database: a sweep looks at every token, and nearly all of them stay.
+const sweepRefreshPage = `with page as materialized (select signature, expires_at, ` + refreshTokenOver + ` as over from oauth_refresh_tokens
+		where (expires_at, signature) > (coalesce($2::timestamptz, '-infinity'), $3) and expires_at <= coalesce($4::timestamptz, 'infinity')
+		order by expires_at, signature limit $1),
+	spent as materialized (select t.signature from oauth_refresh_tokens t where t.signature = any(array(select signature from page where over))
+		and ` + refreshTokenOver + `
+		and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
+			and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())
+		for update of t skip locked),
+	gone as (delete from oauth_refresh_tokens t using spent where t.signature = spent.signature)
+	select count(*), max(expires_at), coalesce(max(signature) filter (where expires_at = (select max(expires_at) from page)), ''),
+		coalesce($4, (select max(expires_at) from oauth_refresh_tokens)) from page`
 
 // sweepPlans has PostgreSQL plan a sweep's delete, and the deletes that a foreign key adds to it, for the tables as they are now.
 // A plan that was kept while a table was nearly empty compares each row with the whole batch once the table is full.
 const sweepPlans = `select set_config('plan_cache_mode', 'force_custom_plan', true)`
 
 // deleteSpent sends the setting and the delete together, in one transaction and one trip to the database.
-func (s *Store) deleteSpent(ctx context.Context, sql string, batch any) (int64, error) {
+func (s *Store) deleteSpent(ctx context.Context, sql string, batch int) (int64, error) {
 	var both pgx.Batch
 	var deleted int64
 	both.Queue(sweepPlans)
@@ -105,6 +114,8 @@ func (s *Store) deleteSpent(ctx context.Context, sql string, batch any) (int64, 
 type sweepCursor struct {
 	expiresAt pgtype.Timestamptz
 	signature string
+	// passEnds is the last expiry of a token that was there when the pass began. Without it, a pass never ends while a page of new tokens comes in at each sweep.
+	passEnds pgtype.Timestamptz
 }
 
 func (s *Store) Sweep(ctx context.Context) error {
@@ -122,32 +133,21 @@ func (s *Store) Sweep(ctx context.Context) error {
 	s.sweepMu.Lock()
 	defer s.sweepMu.Unlock()
 	for range sweepMaxBatches {
-		rows, err := s.db(ctx).Query(ctx, sweepRefreshCandidates, sweepBatch, s.sweepAt.expiresAt, s.sweepAt.signature)
-		if err != nil {
+		var looked int
+		var last sweepCursor
+		var both pgx.Batch
+		both.Queue(sweepPlans)
+		both.Queue(sweepRefreshPage, sweepBatch, s.sweepAt.expiresAt, s.sweepAt.signature, s.sweepAt.passEnds).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&looked, &last.expiresAt, &last.signature, &last.passEnds)
+		})
+		if err := s.db(ctx).SendBatch(ctx, &both).Close(); err != nil {
 			return fmt.Errorf("sweep refresh tokens: %w", err)
 		}
-		var signatures []string
-		next := s.sweepAt
-		for rows.Next() {
-			if err := rows.Scan(&next.signature, &next.expiresAt); err != nil {
-				rows.Close()
-				return fmt.Errorf("sweep refresh tokens: %w", err)
-			}
-			signatures = append(signatures, next.signature)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("sweep refresh tokens: %w", err)
-		}
-		if len(signatures) > 0 {
-			if _, err := s.deleteSpent(ctx, sweepRefreshDelete, signatures); err != nil {
-				return fmt.Errorf("sweep refresh tokens: %w", err)
-			}
-		}
-		if len(signatures) < sweepBatch {
+		if looked < sweepBatch {
 			s.sweepAt = sweepCursor{}
 			break
 		}
-		s.sweepAt = next
+		s.sweepAt = last
 	}
 	return nil
 }
@@ -190,6 +190,29 @@ type Querier interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
+// findByKeys goes out in one batch with a read that finds its rows by their keys, and ends with their transaction.
+// Without it, a plan that was kept while the table was small reads the whole table for each key once it is full.
+const findByKeys = `select set_config('enable_seqscan', 'off', true)`
+
+// ReadByKey reads the row that sql finds by key, and its error wraps pgx.ErrNoRows where there is none.
+func ReadByKey(ctx context.Context, db Querier, sql, key string, into ...any) error {
+	var both pgx.Batch
+	var missing error
+	both.Queue(findByKeys)
+	both.Queue(sql, key).QueryRow(func(row pgx.Row) error {
+		err := row.Scan(into...)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// pgx drops the prepared statements of a batch that fails.
+			missing, err = err, nil
+		}
+		return err
+	})
+	if err := db.SendBatch(ctx, &both).Close(); err != nil {
+		return err
+	}
+	return missing
+}
+
 type txKey struct{}
 
 type txState struct {
@@ -198,10 +221,12 @@ type txState struct {
 	// fence is the issuer fence the transaction took, shared by every context that joins it, so
 	// its writes read the generation row once (fenceIssuer). It holds nothing before the first.
 	fence *issuerFence
+	// held are the counts that the transaction has locked (HoldAccess), shared as fence is.
+	held map[accesscount.Name]bool
 }
 
 func WithTx(ctx context.Context, tx pgx.Tx) context.Context {
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}})
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}, held: map[accesscount.Name]bool{}})
 }
 
 func TxFrom(ctx context.Context) (pgx.Tx, bool) {
@@ -218,13 +243,13 @@ func (s *Store) db(ctx context.Context) Querier {
 
 func (s *Store) BeginTX(ctx context.Context) (context.Context, error) {
 	if state, ok := ctx.Value(txKey{}).(txState); ok {
-		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence}), nil
+		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence, held: state.held}), nil
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return ctx, fmt.Errorf("begin OAuth storage transaction: %w", err)
 	}
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}}), nil
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}, held: map[accesscount.Name]bool{}}), nil
 }
 
 func (s *Store) Commit(ctx context.Context) error {
@@ -538,6 +563,9 @@ func sessionJSON(request oauth2.Requester) ([]byte, *oauth2.DefaultSession, any,
 
 func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, request oauth2.Requester) error {
 	return s.issuerWrite(ctx, func(ctx context.Context, signer string) error {
+		if err := s.holdTokenAccess(ctx, request); err != nil {
+			return err
+		}
 		if !request.GetGrantedScopes().Has(oauthwire.ScopeRead) {
 			return s.insertAccessToken(ctx, signature, request, signer)
 		}
@@ -731,27 +759,27 @@ func (s *Store) GetAccessTokenSessions(ctx context.Context, signatures []string,
 	if len(signatures) == 0 {
 		return read, nil
 	}
-	rows, err := s.db(ctx).Query(ctx, `select t.position, state.request, state.active
+	var both pgx.Batch
+	both.Queue(findByKeys)
+	both.Queue(`select t.position, state.request, state.active
 		from unnest($1::text[]) with ordinality as t(signature, position)
-		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures)
-	if err != nil {
+		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures).Query(func(rows pgx.Rows) error {
+		decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
+		undecoded := make(chan tokenRow, decoders)
+		var decoding sync.WaitGroup
+		for range decoders {
+			decoding.Go(func() {
+				for row := range undecoded {
+					s.decodeTokenRow(ctx, row)
+				}
+			})
+		}
+		err := readTokenRows(rows, read, newSession, undecoded)
+		decoding.Wait()
+		return err
+	})
+	if err := s.db(ctx).SendBatch(ctx, &both).Close(); err != nil {
 		return nil, fmt.Errorf("read token sessions: %w", err)
-	}
-	defer rows.Close()
-	decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
-	undecoded := make(chan tokenRow, decoders)
-	var decoding sync.WaitGroup
-	for range decoders {
-		decoding.Go(func() {
-			for row := range undecoded {
-				s.decodeTokenRow(ctx, row)
-			}
-		})
-	}
-	err = readTokenRows(rows, read, newSession, undecoded)
-	decoding.Wait()
-	if err != nil {
-		return nil, err
 	}
 	return read, nil
 }
@@ -795,21 +823,18 @@ func readTokenRows(rows pgx.Rows, read []TokenSession, newSession func() oauth2.
 			active   bool
 		)
 		if err := rows.Scan(&position, &raw, &active); err != nil {
-			return fmt.Errorf("read token sessions: %w", err)
+			return err
 		}
 		if position < 1 || position > int64(len(read)) {
-			return fmt.Errorf("read token sessions: the statement answered position %d of %d signatures", position, len(read))
+			return fmt.Errorf("the statement answered position %d of %d signatures", position, len(read))
 		}
 		if given[position-1] {
-			return fmt.Errorf("read token sessions: the statement answered position %d twice", position)
+			return fmt.Errorf("the statement answered position %d twice", position)
 		}
 		given[position-1] = true
 		undecoded <- tokenRow{at: &read[position-1], raw: raw, active: active, session: newSession()}
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read token sessions: %w", err)
-	}
-	return nil
+	return rows.Err()
 }
 
 func (s *Store) DeleteAccessTokenSession(ctx context.Context, signature string) error {
@@ -857,7 +882,7 @@ func (s *Store) getToken(ctx context.Context, query, signature string, session o
 		raw    []byte
 		active bool
 	)
-	err := s.db(ctx).QueryRow(ctx, query, signature).Scan(&raw, &active)
+	err := ReadByKey(ctx, s.db(ctx), query, signature, &raw, &active)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, oauth2.ErrNotFound
 	}
@@ -880,7 +905,14 @@ func (s *Store) tokenOf(ctx context.Context, raw []byte, active bool, session oa
 	return request, nil
 }
 
+// DeleteRefreshTokenSession is the library's first step once a used refresh token comes again. It locks
+// the token's login before it deletes the token, since each end of a login takes them in that order, and
+// RevokeRefreshToken, the library's next step, ends the login.
 func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string) error {
+	if _, err := s.db(ctx).Exec(ctx, `select 1 from launcher_credentials
+		where id = (select credential_id from oauth_refresh_tokens where signature = $1) for no key update`, signature); err != nil {
+		return fmt.Errorf("lock the refresh token's login: %w", err)
+	}
 	if _, err := s.db(ctx).Exec(ctx, `delete from oauth_refresh_tokens where signature = $1`, signature); err != nil {
 		return fmt.Errorf("delete refresh token: %w", err)
 	}
@@ -981,7 +1013,9 @@ func LockHeldCredential(ctx context.Context, subject string) (string, error) {
 	return id, nil
 }
 
-func lockKey(ctx context.Context, db Querier, thumbprint string) error {
+// LockKey keeps each other request that binds a login or a read token to the key waiting until the
+// transaction of db ends. A request that makes a login takes it before the lock of any login.
+func LockKey(ctx context.Context, db Querier, thumbprint string) error {
 	if _, err := db.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('launcher-key ' || $1, 0))`, thumbprint); err != nil {
 		return fmt.Errorf("lock the key %s: %w", thumbprint, err)
 	}
@@ -989,7 +1023,7 @@ func lockKey(ctx context.Context, db Querier, thumbprint string) error {
 }
 
 func keyHoldsLauncherCredential(ctx context.Context, db Querier, thumbprint string) (bool, error) {
-	if err := lockKey(ctx, db, thumbprint); err != nil {
+	if err := LockKey(ctx, db, thumbprint); err != nil {
 		return false, err
 	}
 	var held bool
@@ -1001,7 +1035,7 @@ func keyHoldsLauncherCredential(ctx context.Context, db Querier, thumbprint stri
 }
 
 func KeyHoldsReadToken(ctx context.Context, db Querier, thumbprint string) (bool, error) {
-	if err := lockKey(ctx, db, thumbprint); err != nil {
+	if err := LockKey(ctx, db, thumbprint); err != nil {
 		return false, err
 	}
 	var held bool
@@ -1019,19 +1053,22 @@ func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, er
 	if _, err := tx.Exec(ctx, `update oauth_refresh_tokens set active = false where credential_id = $1 and active`, credentialID); err != nil {
 		return 0, fmt.Errorf("end the credential's refresh tokens: %w", err)
 	}
-	tag, err := tx.Exec(ctx, `update oauth_access_tokens set active = false where credential_id = $1 and active`, credentialID)
+	tag, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID)
 	if err != nil {
 		return 0, fmt.Errorf("end the credential's access tokens: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
 }
 
-func DeleteCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
+// RetireCredentialTokens ends the credential's access tokens and leaves their rows to the sweep, since a
+// later loss names a token by its row. It deletes the refresh tokens: one that has only ended counts as
+// reused when it comes again, and revokes the login.
+func RetireCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
 	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = $1`, credentialID); err != nil {
 		return fmt.Errorf("delete the credential's refresh tokens: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from oauth_access_tokens where credential_id = $1`, credentialID); err != nil {
-		return fmt.Errorf("delete the credential's access tokens: %w", err)
+	if _, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID); err != nil {
+		return fmt.Errorf("end the credential's access tokens: %w", err)
 	}
 	return nil
 }

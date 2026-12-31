@@ -69,6 +69,10 @@ func replicaSlots(n int) replicaOption {
 	return func(rs *replicaSettings) { rs.slots = n }
 }
 
+func replicaCommits(n int) replicaOption {
+	return func(rs *replicaSettings) { rs.commits = n }
+}
+
 func replicaWaitingBound(n int) replicaOption {
 	return func(rs *replicaSettings) { rs.maxWaiting = n }
 }

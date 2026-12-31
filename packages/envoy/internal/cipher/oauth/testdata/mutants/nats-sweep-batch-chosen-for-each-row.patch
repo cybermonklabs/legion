@@ -20,4 +20,4 @@
 +		and ` + spent
  }
  
- const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
+ // refreshTokenOver holds for a token that is of no use by itself. It is spent once no token of its family is good any more.

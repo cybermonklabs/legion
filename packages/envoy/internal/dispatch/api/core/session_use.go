@@ -29,11 +29,11 @@ const (
 type missedRecord struct{ what, reason string }
 
 func heldToOneProject(caller ciphertoken.Caller) bool {
-	return (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	return boundToItsList(caller.ProjectScope, caller.ResultsOnly) && len(caller.Projects) == 1
 }
 
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
-	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Broker: true}
+	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Lost: caller.RefusedProjects(), Broker: true}
 	if heldToOneProject(caller) {
 		use.Project = caller.Projects[0]
 	}
@@ -49,7 +49,7 @@ func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 		use.Person = model.CanonicalLogin(*caller.Owner)
 	}
 	if caller.Credential != nil {
-		use.Projects = caller.Credential.Projects
+		use.Projects, use.Lost = caller.Credential.Projects, caller.Credential.LostProjects
 	}
 	return s.recordSessionUse(ctx, use)
 }
@@ -234,7 +234,7 @@ func (records *sessionRecords) recorded(use store.SessionUse) bool {
 	records.order.MoveToFront(element)
 	last := element.Value.(*sessionRecord).use
 	return last.Session == use.Session && last.Person == use.Person && last.Project == use.Project &&
-		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
+		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects) && slices.Equal(last.Lost, use.Lost)
 }
 
 func (records *sessionRecords) miss(what, reason string) int {

@@ -61,6 +61,10 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		{"a colleague after a limited member", []SessionUse{carol, dave, carol}, []bool{true, true, true}, "ALPHA personal - {ALPHA,BETA}"},
 		{"a limited member after a credential of no person", []SessionUse{{}, carol}, []bool{true, true}, "- - - {ALPHA}"},
 		{"a credential of no person after a limited member", []SessionUse{carol, {}, carol}, []bool{true, true, true}, "ALPHA personal - {ALPHA}"},
+		{"a colleague whose token lost its whole list, after a limited member", []SessionUse{carol, {Person: "dave", Lost: []string{"BETA"}, Broker: true}}, []bool{true, true}, "ALPHA personal - {ALPHA,BETA}"},
+		{"a limited member's token that lost its only project", []SessionUse{{Person: "carol", Lost: []string{"ALPHA"}, Broker: true}}, []bool{true}, "- - carol {ALPHA}"},
+		{"a limited member's token that lost one of two projects", []SessionUse{{Person: "carol", Projects: []string{"BETA"}, Lost: []string{"ALPHA"}, Broker: true}}, []bool{true}, "BETA broker carol {ALPHA,BETA}"},
+		{"a full member's token whose lost project the row lacks", []SessionUse{dave, {Person: "dave", Projects: []string{"BETA"}, Lost: []string{"ALPHA"}}}, []bool{false, false}, "- - dave {ALPHA,BETA}"},
 		{"a limited member after a worker", []SessionUse{worker("BETA"), carol}, []bool{true, true}, "BETA broker - {ALPHA,BETA}"},
 		{"wrote-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
 		{"acted-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
@@ -366,7 +370,8 @@ func TestASessionOfAPersonOfAnUnknownKindIsHeldToItsOneProject(t *testing.T) {
 }
 
 // TestTheRowKeepsWhoUsedTheSessionWithoutAList: each person stays, and a use by no person is kept as an empty text. A use
-// with a list adds nobody, and leaves a row for which no use is recorded as it is.
+// with a list adds nobody, and leaves a row for which no use is recorded as it is. So does a use whose list lost every
+// project.
 func TestTheRowKeepsWhoUsedTheSessionWithoutAList(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -375,21 +380,25 @@ func TestTheRowKeepsWhoUsedTheSessionWithoutAList(t *testing.T) {
 	listed := []string{"SEEDA", "SEEDB"}
 	for _, step := range []struct {
 		session, person string
-		projects        []string
+		projects, lost  []string
 		broker          bool
 		want            string
 	}{
-		{"new", "dave", listed, true, "{}"},
-		{"new", "dave", nil, true, "{dave}"},
-		{"new", "erin", listed, false, "{dave}"},
-		{"new", "erin", nil, false, "{dave,erin}"},
-		{"new", "", nil, false, `{"",dave,erin}`},
-		{"new", "dave", nil, false, `{"",dave,erin}`},
-		{"new-by-nobody", "", nil, false, `{""}`},
-		{"from-before", "dave", listed, false, "nothing recorded"},
-		{"from-before", "dave", nil, false, "{dave}"},
+		{"new", "dave", listed, nil, true, "{}"},
+		{"new", "dave", nil, nil, true, "{dave}"},
+		{"new", "erin", listed, nil, false, "{dave}"},
+		{"new", "erin", nil, listed, true, "{dave}"},
+		{"new", "erin", nil, nil, false, "{dave,erin}"},
+		{"new", "", nil, nil, false, `{"",dave,erin}`},
+		{"new", "dave", nil, nil, false, `{"",dave,erin}`},
+		{"new-by-nobody", "", nil, nil, false, `{""}`},
+		{"new-by-a-lost-list", "dave", nil, listed, true, "{}"},
+		{"new-by-a-lost-list", "erin", nil, listed, true, "{}"},
+		{"from-before", "dave", listed, nil, false, "nothing recorded"},
+		{"from-before", "dave", nil, listed, true, "nothing recorded"},
+		{"from-before", "dave", nil, nil, false, "{dave}"},
 	} {
-		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: step.session, Person: step.person, Projects: step.projects, Broker: step.broker}); err != nil {
+		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: step.session, Person: step.person, Projects: step.projects, Lost: step.lost, Broker: step.broker}); err != nil {
 			t.Fatal(err)
 		}
 		contentWant(t, database, `select coalesce(used_without_list_by::text, 'nothing recorded') from agent_sessions where id = '`+step.session+`'`, step.want)
