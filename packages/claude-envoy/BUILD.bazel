@@ -324,17 +324,45 @@ _RECORD_TESTS = [
     "src/claude-keeper.test.ts",
     "src/claude-record-rows.test.ts",
     "src/host-file-records.test.ts",
+    "tests/claude-cleared-cards.test.ts",
+    "tests/claude-left-command.test.ts",
+    "tests/claude-record-delivery.test.ts",
+    "tests/claude-record-positions.test.ts",
+    "tests/claude-record-scope.test.ts",
+    "tests/claude-record-session.test.ts",
+    "tests/claude-record-stop.test.ts",
+    "tests/claude-record-sync.test.ts",
+    "tests/claude-record-takeover.test.ts",
+    "tests/claude-review-identity.test.ts",
+    "tests/claude-two-sessions.test.ts",
+    "tests/mod-record-attribution.test.ts",
 ]
+
+_STOP_TESTS = [
+    "tests/claude-stop-told.test.ts",
+]
+
+_STOP_ROWS = {
+    "pod": "on the bridge of a pod, .* stays away after ",
+    "terminal": "on a terminal, .* stays away after ",
+}
+
+_RECORD_TURN_TESTS = [
+    "tests/claude-busy-note.test.ts",
+    "tests/claude-record-turns.test.ts",
+] + _STOP_TESTS
 
 _CODEX_RECORD_DELIVERY_TESTS = [
     "tests/codex-record-delivery.test.ts",
 ]
 
+_CODEX_DIRECT_POST_TESTS = ["tests/codex-direct-posts.test.ts"]
+
 _CODEX_RECORD_DELIVERY_ROWS = {
     "cards": "a (card|command|run|server|shown) ",
-    "messages": "a (direct|message|person.s|session.s) ",
+    "messages": "a (message|person.s|session.s) ",
     "moves": "(after a kill, |cards |outside a pod|the |words )",
-    "turns": "after a kill during a turn",
+    "turns": "(a direct |after a kill during a turn)",
 }
 
 _CODEX_POD_SESSION_TESTS = [
@@ -368,7 +396,7 @@ _CODEX_RECORD_TESTS = [
     "tests/codex-record-sync.test.ts",
 ]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_POD_SESSION_TESTS + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -453,6 +481,39 @@ bun_test(
             [_PACK_SKILLS],
         ),
         ("bun_test_codex_artifacts", _CODEX_ARTIFACT_TESTS, _CODEX_STAGED),
+    ]
+]
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = srcs,
+        bun_args = bun_args,
+        data = _TEST_MAIN_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, srcs, bun_args in [
+        (
+            "bun_test_record_turns",
+            _RECORD_TURN_TESTS,
+            [
+                "-t",
+                "'^(?!.*(%s))'" % "|".join(_STOP_ROWS.values()),
+            ],
+        ),
+    ] + [
+        (
+            "bun_test_record_stops_" + part,
+            _STOP_TESTS,
+            [
+                "-t",
+                "'%s'" % rows,
+            ],
+        )
+        for part, rows in _STOP_ROWS.items()
     ]
 ]
 
@@ -565,6 +626,7 @@ bun_test(
                 "'^(?!a message )'",
             ],
         ),
+        ("bun_test_codex_direct_posts", _CODEX_DIRECT_POST_TESTS, []),
         (
             "bun_test_codex_record_delivery_rest",
             _CODEX_RECORD_DELIVERY_TESTS,
@@ -832,3 +894,16 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_unsent_step",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'a step that ended before its request has read nothing'"],
+    env = {"LEGION_CONTROL": "unsent-step", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
