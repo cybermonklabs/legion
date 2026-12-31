@@ -1,5 +1,5 @@
 NAME=Rt SCALE=1 LIVE=41000
-git fetch -q --no-tags https://github.com/cybermonklabs/legion.git refs/heads/infra-7377-tester-kit-load && KITPIN=$(git rev-parse FETCH_HEAD) || { echo 'PROVES NOTHING: no kit'; exit 71; }  # for the gate of the settings alone: afterwards this Job follows the branch
+git fetch -q --no-tags https://github.com/cybermonklabs/legion.git refs/heads/infra-7377-tester-kit-diag && KITPIN=$(git rev-parse FETCH_HEAD) || { echo 'PROVES NOTHING: no kit'; exit 71; }  # for the gate of the settings alone: afterwards this Job follows the branch
 mkdir -p /work/tmp/first && git show $KITPIN:settings.py > /work/tmp/first/settings.py && git show $KITPIN:production-settings.tsv > /work/tmp/first/production.tsv && psql "$DISPATCH_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -At -F $'\t' -c 'select name, setting, coalesce(unit, chr(32)) from pg_settings' > /work/tmp/first/here.tsv && python3 /work/tmp/first/settings.py /work/tmp/first/production.tsv /work/tmp/first/here.tsv || { echo "PROVES NOTHING: a setting of this server is not production's, so nothing is built"; exit 71; }
 O=/work/out/times; mkdir -p "$O" /work/tmp/bins; A=packages/envoy/internal/dispatch/api
 SH=af8d418221db93536f8ed7c9804bb2458d246f70; SHP=c291de1737b279c2d9dee8a654ade4b1a9441cdc; TX=c7d1438e43b7223a48113b9496ed814ba536524f
