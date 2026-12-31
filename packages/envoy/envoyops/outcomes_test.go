@@ -76,9 +76,9 @@ func scriptSocketRoutes(r *envoyopstest.Rig) {
 }
 
 // scriptListenerRoutes answers the listener's interest and role routes as the listener does for
-// a role whose live holder is holder, or that no session holds when holder is empty: POST
-// /v1/roles/set takes a free role or one the caller (A) holds, and refuses another holder's with
-// the 409 of cmd/listener's role set handler, whose error is store.ErrRoleHeld's text.
+// a role whose live holder is holder, or that no session holds when holder is empty. POST
+// /v1/roles/set with no soft flag and no condition takes the role whoever holds it, as
+// store.SetRoleWithPrevious does: only a soft or conditional claim is refused with 409.
 func scriptListenerRoutes(r *envoyopstest.Rig, holder string) {
 	for _, session := range []string{sessionA, sessionB} {
 		r.Listener.Script(http.MethodGet, "/v1/interests/"+session, listenerclienttest.Answer{Body: interestOf(session)})
@@ -90,11 +90,7 @@ func scriptListenerRoutes(r *envoyopstest.Rig, holder string) {
 	} else {
 		r.Listener.Script(http.MethodGet, "/v1/roles/"+claimed, listenerclienttest.Answer{Body: `{"role":"` + claimed + `","holder":"` + holder + `","holder_state":"connected","machine_id":"m","claim_revision":1}`})
 	}
-	if holder == "" || holder == sessionA {
-		r.Listener.Script(http.MethodPost, "/v1/roles/set", listenerclienttest.Answer{Body: `{"session_id":"` + sessionA + `","machine_id":"m","dir":"/w","topics":["notifications.role.` + claimed + `"],"updated_at":7,"holder_epoch":3}`})
-	} else {
-		r.Listener.Script(http.MethodPost, "/v1/roles/set", listenerclienttest.Answer{Status: http.StatusConflict, Body: `{"error":"role ` + claimed + ` is held by ` + holder + `","role":"` + claimed + `","holder":"` + holder + `"}`})
-	}
+	r.Listener.Script(http.MethodPost, "/v1/roles/set", listenerclienttest.Answer{Body: `{"session_id":"` + sessionA + `","machine_id":"m","dir":"/w","topics":["notifications.role.` + claimed + `"],"updated_at":7,"holder_epoch":3}`})
 }
 
 func wantTradesFor(t *testing.T, r *envoyopstest.Rig, session string) {
@@ -388,7 +384,7 @@ func TestClaimRoleUnderEachOutcomeOfR42(t *testing.T) {
 		{"socket/declined/a role B holds", true, false, true, sessionB, map[string]int{session: 1, holder: 1}, envoyops.CodeRoleHeld},
 		{"socket/declined/a free role", true, false, true, "", map[string]int{session: 2, holder: 1, post: 1, interest: 1}, ""},
 		{"socket/declined/a role the caller holds", true, false, true, sessionA, map[string]int{session: 2, holder: 1, post: 1, interest: 1}, ""},
-		{"no socket/yes/a role B holds", false, true, false, sessionB, map[string]int{set: 1}, envoyops.CodeRoleHeld},
+		{"no socket/yes/a role B holds", false, true, false, sessionB, map[string]int{set: 1}, ""},
 		{"no socket/yes/a free role", false, true, false, "", map[string]int{set: 1}, ""},
 		{"no socket/declined/a role B holds", false, true, true, sessionB, map[string]int{holder: 1}, envoyops.CodeRoleHeld},
 		{"no socket/declined/a free role", false, true, true, "", map[string]int{holder: 1, set: 1}, ""},

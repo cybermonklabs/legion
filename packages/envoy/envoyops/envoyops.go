@@ -987,11 +987,12 @@ func (o *Ops) Interest(ctx context.Context) (listenerclient.Result[listenerwire.
 
 // ClaimRole takes a role for the calling session through the socket's POST /role. Without a
 // socket it fails with NO_SOCKET unless Config.SocketlessListener, which claims the role through
-// the listener's POST /v1/roles/set; the listener refuses a role another session holds, and that
-// refusal is ROLE_HELD with the listener's text. Under Config.RefuseHeldRole it first reads the
-// role's holder from the listener and refuses a role another session holds (ROLE_HELD) with no
-// write. With a socket that read needs the session first, so the claim reads GET /session twice:
-// once for the holder read and once on the write's own connection.
+// the listener's POST /v1/roles/set with no soft flag and no condition; the listener writes such
+// a claim over another session's, as the socket's POST /role takes a held role. Under
+// Config.RefuseHeldRole it first reads the role's holder from the listener and refuses a role
+// another session holds (ROLE_HELD) with no write. With a socket that read needs the session
+// first, so the claim reads GET /session twice: once for the holder read and once on the write's
+// own connection.
 func (o *Ops) ClaimRole(ctx context.Context, role string) (ClaimResult, error) {
 	if strings.TrimSpace(role) == "" {
 		return ClaimResult{}, invalid("name a role")
@@ -1009,7 +1010,7 @@ func (o *Ops) ClaimRole(ctx context.Context, role string) (ClaimResult, error) {
 		}
 		answer, err := client.SetRole(ctx, listenerwire.RoleSetRequest{SessionID: session, Role: role})
 		if err != nil {
-			return ClaimResult{}, roleSetRefusal(err)
+			return ClaimResult{}, err
 		}
 		return ClaimResult{Listener: &answer}, nil
 	}
@@ -1051,17 +1052,6 @@ func (o *Ops) refuseHeldRole(ctx context.Context, client *listenerclient.Caller,
 		return &Error{Code: CodeRoleHeld, Detail: "role " + role + " is held by " + lookup.Holder.Holder, Applied: listenerclient.AppliedNo}
 	}
 	return nil
-}
-
-// roleSetRefusal is the error of POST /v1/roles/set: its 409, which the listener gives only for a
-// role another session holds, is ROLE_HELD with the listener's text, such as "role ROLE is held by
-// HOLDER"; any other error is as it came.
-func roleSetRefusal(err error) error {
-	var refusal *listenerclient.Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict {
-		return &Error{Code: CodeRoleHeld, Detail: refusal.Detail, Applied: listenerclient.AppliedNo}
-	}
-	return err
 }
 
 // CompletionRequest is the GET /v1/sessions request that completes a session id. It carries the
