@@ -336,7 +336,7 @@ func TestAListingTakesFromAnotherCopyOnlyWhereItIsAsNewAsTheList(t *testing.T) {
 				t.Errorf("the listing made %d watches, want %d", copied.made, row.watches)
 			}
 			if row.unread == nil {
-				if err != nil || !slices.Equal(slices.Sorted(slices.Values(listed.FromCopy)), neither) || len(listed.Deleted) != 1 || listed.Deleted["gone"].Revision() != deletedAt {
+				if err != nil || !slices.Equal(slices.Sorted(slices.Values(listed.FromCopy)), neither) || len(listed.Deleted) != 1 || listed.Deleted[0].Key() != "gone" || listed.Deleted[0].Revision() != deletedAt {
 					t.Errorf("HeldEntries took %v from another copy and holds the deletions %v (%v), want both keys, gone deleted at %d, and no error", listed.FromCopy, listed.Deleted, err, deletedAt)
 				}
 				return

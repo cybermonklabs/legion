@@ -43,7 +43,7 @@ func (r *rig) finishSwitch(t *testing.T, key string) {
 		finished, err := access.FinishSwitch(t.Context(), tx, key, revision, access.SwitchConditions{
 			Events: events.NewBroker(), Stores: []string{"fixture"},
 			Checks:  []access.SwitchCondition{func(context.Context, pgx.Tx, string, int64) (string, error) { return "", nil }},
-			Confirm: func(context.Context) (bool, error) { return true, nil },
+			Confirm: func(context.Context) error { return nil },
 		})
 		if err == nil && !finished.Finished {
 			return fmt.Errorf("fixture switch did not finish: %v", finished.Missing)
@@ -130,7 +130,6 @@ func TestAFailedPreparationHoldsBackItsOwnProjectAlone(t *testing.T) {
 	require.NoError(t, err)
 	allow := r.refusePreparationsOf(t, "AA")
 	writer := r.restarted(t)
-	writer.Count = NewCount(CountConfig{Bucket: writer.Bucket, DB: writer.DB, Events: writer.Events, Logger: writer.Logger})
 	compared := make(chan error, 1)
 	writer.Compared = compared
 	writer.pass(t.Context())
@@ -389,7 +388,6 @@ func TestAPrivateProjectWhoseEntryIsLostReadsAsGoingPrivateUntilItsNewSwitchStan
 	r := newPublicRig(t)
 	r.create(t, "AA", owner)
 	writer := r.restarted(t)
-	writer.Count = NewCount(CountConfig{Bucket: writer.Bucket, DB: writer.DB, Events: writer.Events, Logger: writer.Logger})
 	r.finishedPrivate(t, writer, "AA")
 	committed := r.newestRevision(t, "AA")
 	require.True(t, writer.Count.Compared())
@@ -410,16 +408,9 @@ func TestAPrivateProjectWhoseEntryIsLostReadsAsGoingPrivateUntilItsNewSwitchStan
 	require.True(t, writer.Count.Lost("AA", committed), "a read from before the new switch takes AA for private")
 }
 
-func (r *rig) countedWriter(t *testing.T) *Writer {
-	t.Helper()
-	writer := r.restarted(t)
-	writer.Count = NewCount(CountConfig{Bucket: writer.Bucket, DB: writer.DB, Events: writer.Events, Logger: writer.Logger})
-	return writer
-}
-
 func TestASecondLossLeavesTheFirstLostRowLost(t *testing.T) {
 	r := newPublicRig(t)
-	writer := r.countedWriter(t)
+	writer := r.restarted(t)
 	r.finishedPrivate(t, writer, "ONE")
 	first := r.newestRevision(t, "ONE")
 	r.loseEntry(t, "ONE")
@@ -438,7 +429,7 @@ func TestASecondLossLeavesTheFirstLostRowLost(t *testing.T) {
 
 func TestALostEntryThatStandsAgainNoLongerReadsAsLost(t *testing.T) {
 	r := newPublicRig(t)
-	writer := r.countedWriter(t)
+	writer := r.restarted(t)
 	r.finishedPrivate(t, writer, "ONE")
 	earlier := r.newestRevision(t, "ONE")
 	r.loseEntry(t, "ONE")
@@ -467,7 +458,7 @@ func TestALossBesideAKeyThatNobodyCanReadReadsAsGoingPrivate(t *testing.T) {
 	relayed := *r
 	relayed.server = unread.URL()
 	r.bucket = relayed.connect(t, "unread-beside-a-loss")
-	writer := r.countedWriter(t)
+	writer := r.restarted(t)
 	r.finishedPrivate(t, writer, "AA")
 	r.finishedPrivate(t, writer, "ONE")
 	lost, standing := r.newestRevision(t, "AA"), r.newestRevision(t, "ONE")
@@ -489,7 +480,7 @@ func TestALossBesideAKeyThatNobodyCanReadReadsAsGoingPrivate(t *testing.T) {
 
 func TestASwitchThatAnotherProcessEndsBesideALostEntryIsPutOffToTheNextPass(t *testing.T) {
 	r := newPublicRig(t)
-	writer := r.countedWriter(t)
+	writer := r.restarted(t)
 	r.setVisibility(t, "ONE", "private")
 	writer.pass(t.Context())
 	r.requireKeys(t, "ONE")

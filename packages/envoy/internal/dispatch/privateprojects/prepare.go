@@ -30,9 +30,7 @@ func privacyOf(privacy access.ProjectPrivacy) envoybus.ProjectPrivacy {
 func (w *Writer) prepare(ctx context.Context, projects []envoybus.MissingProject) (map[string]envoybus.ProjectPrivacy, error) {
 	prepared := make(map[string]envoybus.ProjectPrivacy, len(projects))
 	var failures []error
-	if w.Count != nil {
-		w.Count.noteLost(projects)
-	}
+	w.Count.noteLost(projects)
 	for _, project := range projects {
 		privacy, err := w.prepareOne(ctx, project, 0)
 		switch {
@@ -106,9 +104,7 @@ func (w *Writer) prepareOne(ctx context.Context, project envoybus.MissingProject
 	if changed {
 		return privacyOf(now), nil
 	}
-	if w.Count != nil {
-		w.Count.noteLost([]envoybus.MissingProject{{Project: project.Project, Revision: now.Newest}})
-	}
+	w.Count.noteLost([]envoybus.MissingProject{{Project: project.Project, Revision: now.Newest}})
 	return envoybus.ProjectPrivacy{Deferred: true}, nil
 }
 

@@ -38,7 +38,7 @@ func TestARepeatedVisibilityWritesNoRowAndNoEvent(t *testing.T) {
 }
 
 func TestFinishSwitchRequiresItsOwnRowAndEveryCondition(t *testing.T) {
-	for _, name := range []string{"ready", "stale", "public", "checks unavailable", "nil check", "additional check missing", "stores unavailable", "store missing", "old acknowledgement", "entry changed", "confirmation unavailable", "confirmation failed", "confirmation late"} {
+	for _, name := range []string{"ready", "stale", "public", "checks unavailable", "nil check", "additional check missing", "stores unavailable", "store missing", "old acknowledgement", "confirmation unavailable", "confirmation failed", "confirmation late"} {
 		t.Run(name, func(t *testing.T) {
 			database := seedAccess(t)
 			setSwitches(t, database, name != "public", []storedSwitch{{5, "preparing", olga}})
@@ -64,7 +64,7 @@ func TestFinishSwitchRequiresItsOwnRowAndEveryCondition(t *testing.T) {
 					}
 					return "", nil
 				}},
-				Confirm: func(context.Context) (bool, error) { return true, nil },
+				Confirm: func(context.Context) error { return nil },
 			}
 			var unconfirmed error
 			switch name {
@@ -78,19 +78,16 @@ func TestFinishSwitchRequiresItsOwnRowAndEveryCondition(t *testing.T) {
 				})
 			case "stores unavailable":
 				conditions.Stores = nil
-			case "entry changed":
-				conditions.Confirm = func(context.Context) (bool, error) { return false, nil }
-				unconfirmed = errEntryChanged
 			case "confirmation unavailable":
 				conditions.Confirm = nil
 			case "confirmation failed":
 				unconfirmed = errors.New("unread store")
-				conditions.Confirm = func(context.Context) (bool, error) { return false, unconfirmed }
+				conditions.Confirm = func(context.Context) error { return unconfirmed }
 			case "confirmation late":
 				unconfirmed = context.DeadlineExceeded
-				conditions.Confirm = func(ctx context.Context) (bool, error) {
+				conditions.Confirm = func(ctx context.Context) error {
 					<-ctx.Done()
-					return true, nil
+					return nil
 				}
 			}
 			revision := int64(5)

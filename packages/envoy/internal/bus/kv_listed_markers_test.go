@@ -23,9 +23,12 @@ func TestHeldEntriesGivesTheDeletionOfAListedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker := held.Deleted["ONE"]
-	if len(held.Entries) != 0 || len(held.Deleted) != 1 || marker == nil || marker.Operation() != nats.KeyValueDelete || marker.Revision() != written+1 {
-		t.Fatalf("HeldEntries = %+v, want ONE's deletion at revision %d alone", held, written+1)
+	if len(held.Entries) != 0 || len(held.Deleted) != 1 {
+		t.Fatalf("HeldEntries = %+v, want one deletion alone", held)
+	}
+	marker := held.Deleted[0]
+	if marker.Key() != "ONE" || marker.Operation() != nats.KeyValueDelete || marker.Revision() != written+1 {
+		t.Fatalf("HeldEntries holds the deletion %+v, want ONE's at revision %d", marker, written+1)
 	}
 	if !marker.Created().After(put.Created()) {
 		t.Errorf("the deletion was made at %v, want a time after its key's at %v", marker.Created(), put.Created())

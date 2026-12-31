@@ -865,18 +865,6 @@
   },
   {
     "Package": "internal/dispatch/delivery",
-    "Function": "heldDurable.readStreamEnds",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "takeOver; returns and releases the lease for the next attempt",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/dispatch/delivery.TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/dispatch/delivery",
     "Function": "onConnection",
     "Helper": "RequestOnConnection",
     "Calls": 1,
@@ -892,7 +880,7 @@
     "Function": "readHeld",
     "Helper": "RequestOnConnectionWithoutWait",
     "Calls": 1,
-    "RecoversIn": "readDurable and readStreamEnds under takeOver; the take-over ends at ERROR naming the loss and releases the lease, and the next attempt reads again",
+    "RecoversIn": "readDurable, readStreamEnds and messageStoredAt under takeOver; the take-over ends at ERROR naming the loss and releases the lease, and the next attempt reads again",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",

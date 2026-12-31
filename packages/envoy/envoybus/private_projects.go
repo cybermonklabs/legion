@@ -64,7 +64,8 @@ type PreparePrivacy = func(context.Context, []MissingProject) (map[string]Projec
 // PrivateProjectsSync reports the comparison and the exact entries and store it observed.
 // StoreID is empty while the list lacks its completion marker, since a listener then reads no list.
 // Again asks the caller to continue unfinished work without its normal interval.
-// Missing names each project whose entry the list lacks, also where an unread key ended the comparison.
+// MissingRows holds the newest switch's revision of each project whose entry the list lacks. It is nil where
+// none is missing. Where an unread key ended the comparison, it names them only after an earlier Sync has compared.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Put, Deleted []string
@@ -72,7 +73,6 @@ type PrivateProjectsSync struct {
 	Entries      map[string]StoredPrivateProject
 	StoreID      string
 	Again        bool
-	Missing      []string
 	MissingRows  map[string]int64
 }
 
@@ -128,8 +128,7 @@ func (p *PrivateProjects) Sync(ctx context.Context, read func(context.Context, m
 	}, prepareRows)
 	result := PrivateProjectsSync{
 		Compared: synced.Compared, Put: synced.Put, Deleted: synced.Deleted,
-		StoreID: synced.StoreID, Again: synced.Again, Missing: synced.Missing,
-		MissingRows: synced.MissingRows,
+		StoreID: synced.StoreID, Again: synced.Again, MissingRows: synced.MissingRows,
 	}
 	if synced.Entries != nil {
 		result.Entries = make(map[string]StoredPrivateProject, len(synced.Entries))

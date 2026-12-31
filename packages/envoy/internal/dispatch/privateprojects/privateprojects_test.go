@@ -88,10 +88,15 @@ func (r *rig) provision(t *testing.T) {
 }
 
 func (r *rig) writer(interval time.Duration, wake <-chan struct{}) *Writer {
-	return &Writer{
+	return withCount(&Writer{
 		Bucket: r.bucket, DB: r.database.Pool, Events: events.NewBroker(), Admins: []string{firstAdmin, secondAdmin},
 		Wake: wake, Interval: interval, Logger: slog.New(slog.NewTextHandler(r.logs, nil)),
-	}
+	})
+}
+
+func withCount(writer *Writer) *Writer {
+	writer.Count = NewCount(CountConfig{Bucket: writer.Bucket, DB: writer.DB, Events: writer.Events, Logger: writer.Logger})
+	return writer
 }
 
 func (r *rig) run(t *testing.T, interval time.Duration, wake <-chan struct{}) {

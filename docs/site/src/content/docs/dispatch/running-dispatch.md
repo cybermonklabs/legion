@@ -1561,10 +1561,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 139 | 49 |
-| `api,worker` or `all` | 144 | 52 |
+| `worker` or `rooms,worker` | 140 | 50 |
+| `api,worker` or `all` | 145 | 53 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-nine with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and fifty with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 
@@ -1752,6 +1752,8 @@ files and configuration that its servers will use:
    prerequisites every two seconds without running them, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
+
+On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 A migration baseline takes the place of the files it covers on an empty database only.
@@ -2230,9 +2232,11 @@ For a project that was made private after the database's backup, the bucket is t
    If you must run it first, give it a NATS login that cannot write the bucket, and let nobody reach it.
    With that login it deletes nothing, but it does not make those projects private again either: every full member can read them there until this release runs.
 5. Look in Dispatch's log for `dispatch: compared the list of private projects with the database before serving`.
-   With that line, Dispatch made each project of the bucket private again before it served a request, but for those that the third line of the table below names.
+   With that line, Dispatch made each project of the bucket private again before it served a request, but for those that the fourth line of the table below names.
    With the last line of the table in its place, Dispatch serves although a private project can be public: stop it, repair the cause, and start it again.
-   The cause is the line's `reason`, or, where the `reason` is `no comparison ended in time`, in the lines before it.
+   The cause is the line's `reason`.
+   Where the `reason` is `no comparison ended in time`, look for the cause in a line about the private-projects bucket, before this line or within about a minute after it.
+   If that line is `dispatch: the private-projects bucket holds the private projects`, the comparison was only slow, and it has ended since.
    With neither line, Dispatch compared nothing, because it runs without NATS or connects as a static NATS user: stop it, give it the NATS login that writes the bucket, and start it again.
 6. For each project that the log names with `found="no project"`, an administrator sets its default repository again.
    Until then the event store's views show everybody the project's rows from GitHub and CI, and about a minute after it they hide them.

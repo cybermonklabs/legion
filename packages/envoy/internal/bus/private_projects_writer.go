@@ -31,10 +31,11 @@ var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 type PrivateProjects struct {
 	client *Client
 
-	mu     privateProjectsGate
-	kv     KeyValue
-	listed *privateProjectsListed
-	copies CopyNote
+	mu       privateProjectsGate
+	kv       KeyValue
+	listed   *privateProjectsListed
+	compared bool
+	copies   CopyNote
 }
 
 type privateProjectsListed struct {
@@ -85,7 +86,9 @@ type StoredPrivateProject struct {
 // PrivateProjectsSync reports the comparison and the exact entries and store it observed.
 // StoreID is empty while the list lacks its completion marker, since a listener then reads no list.
 // Again asks the caller to continue unfinished work without its normal interval.
-// Missing names each project whose entry the list lacks, also where an unread key ended the comparison.
+// MissingRows holds the newest switch's revision of each project whose entry the list lacks. It is nil where
+// none is missing. Where an unread key ended the comparison, it names them only after an earlier Sync has compared:
+// before that no answer calls a project private, so nobody needs them.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Put, Deleted []string
@@ -93,7 +96,6 @@ type PrivateProjectsSync struct {
 	Entries      map[string]StoredPrivateProject
 	StoreID      string
 	Again        bool
-	Missing      []string
 	MissingRows  map[string]int64
 }
 
@@ -159,7 +161,9 @@ type privateProjectsPass struct {
 }
 
 func (pass *privateProjectsPass) miss(project string, says ProjectPrivacy) {
-	pass.Missing = append(pass.Missing, project)
+	if pass.MissingRows == nil {
+		pass.MissingRows = map[string]int64{}
+	}
 	pass.MissingRows[project] = says.Newest
 }
 
@@ -187,7 +191,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 	if err != nil {
 		return pass, err
 	}
-	pass.Compared = true
+	pass.Compared, p.compared = true, true
 	pass.StoreID = standing.state.StreamID
 	pass.Entries = map[string]StoredPrivateProject{}
 	recovering := standing.state.RecoveryBefore != "" && (standing.state.StreamID == "" || standing.confirmed != standing.state.StreamID)
@@ -206,7 +210,6 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 		}
 	}
 	compared := standing.compared()
-	pass.MissingRows = map[string]int64{}
 	var missing []MissingProject
 	for _, project := range compared {
 		key, says := standing.keys[project], standing.projects[project]
@@ -427,7 +430,7 @@ func (s privateProjectsStanding) compared() []string {
 func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pass *privateProjectsPass) (privateProjectsStanding, error) {
 	for {
 		listed, err := p.kv.HeldEntries(ctx, ">")
-		if unread, ok := errors.AsType[*UnreadKeysError](err); ok {
+		if unread, ok := errors.AsType[*UnreadKeysError](err); ok && p.compared {
 			err = errors.Join(err, pass.missBeside(ctx, read, listed, unread.Keys))
 		}
 		if err != nil {
@@ -436,7 +439,7 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 		p.copies.Listed(p.client.log(), PrivateProjectsBucket, listed)
 		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(listed.Entries)+len(listed.Deleted)), state: listed.State, fromCopy: listed.FromCopy}
 		changed := false
-		for _, entry := range slices.Concat(listed.Entries, slices.Collect(maps.Values(listed.Deleted))) {
+		for _, entry := range slices.Concat(listed.Entries, listed.Deleted) {
 			switch {
 			case entry.Key() == PrivateProjectsSyncedKey:
 				standing.marker = entry.Revision()
@@ -488,9 +491,8 @@ func (pass *privateProjectsPass) missBeside(ctx context.Context, read ReadPrivac
 	for _, entry := range listed.Entries {
 		held = append(held, entry.Key())
 	}
-	pass.MissingRows = map[string]int64{}
-	for _, project := range slices.Sorted(maps.Keys(projects)) {
-		if says := projects[project]; says.standsOnTheList() && !slices.Contains(held, project) {
+	for project, says := range projects {
+		if says.standsOnTheList() && !slices.Contains(held, project) {
 			pass.miss(project, says)
 		}
 	}

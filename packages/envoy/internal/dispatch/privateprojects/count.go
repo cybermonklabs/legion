@@ -41,8 +41,9 @@ const (
 )
 
 var (
-	errNotCompared = errors.New("Envoy's list was not compared with the database")
-	errStoppedLate = errors.New("the waiting time stopped while the switch ended")
+	errNotCompared  = errors.New("Envoy's list was not compared with the database")
+	errEntryChanged = errors.New("the entry on Envoy's list is not the one that was counted")
+	errStoppedLate  = errors.New("the waiting time stopped while the switch ended")
 )
 
 // CountConfig is what a Count asks before it ends a switch. A part that is nil or zero has not
@@ -392,12 +393,17 @@ func (c *Count) finish(ctx context.Context, project string, count *counted, wait
 		var err error
 		ended, err = access.FinishSwitch(ctx, tx, project, count.entry.Entry.Revision, access.SwitchConditions{
 			Events: c.config.Events, Stores: c.config.Stores, Checks: c.checks(count),
-			Confirm: func(ctx context.Context) (bool, error) {
+			Confirm: func(ctx context.Context) error {
 				confirmed, err := c.confirm(ctx, project, count.storeID, count.entry)
-				if err == nil && confirmed && !c.stillThrough(count) {
-					return false, errStoppedLate
+				switch {
+				case err != nil:
+					return err
+				case !confirmed:
+					return errEntryChanged
+				case !c.stillThrough(count):
+					return errStoppedLate
 				}
-				return confirmed, err
+				return nil
 			},
 		})
 		return err

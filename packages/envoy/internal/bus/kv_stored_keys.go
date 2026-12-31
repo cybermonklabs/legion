@@ -62,13 +62,13 @@ func (e *UnreadKeysError) Error() string {
 
 func (e *UnreadKeysError) Is(target error) bool { return target == ErrUnreadableSubject }
 
-// Held is what a bucket holds: the leader's state that the listing started from, and the live entries in the
-// list's order. Deleted is, by key, the deletion that is the newest message of a listed key. FromCopy names the
+// Held is what a bucket holds: the leader's state that the listing started from, the live entries, and in
+// Deleted each deletion that is the newest message of a listed key, both in the list's order. FromCopy names the
 // keys that the leader lists and did not give, and that another copy of the stream gave.
 type Held struct {
 	State    StreamState
 	Entries  []nats.KeyValueEntry
-	Deleted  map[string]nats.KeyValueEntry
+	Deleted  []nats.KeyValueEntry
 	FromCopy []string
 }
 
@@ -101,14 +101,14 @@ func (kv KeyValue) HeldEntriesFrom(ctx context.Context, keys string, state Strea
 	}
 	entries, unread, err := kv.readListed(ctx, listed)
 	held := func() Held {
-		answer := Held{State: state, Deleted: map[string]nats.KeyValueEntry{}}
+		answer := Held{State: state}
 		for _, entry := range entries {
 			switch {
 			case entry == nil:
 			case entry.Operation() == nats.KeyValuePut:
 				answer.Entries = append(answer.Entries, entry)
 			default:
-				answer.Deleted[entry.Key()] = entry
+				answer.Deleted = append(answer.Deleted, entry)
 			}
 		}
 		return answer

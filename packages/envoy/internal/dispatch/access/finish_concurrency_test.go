@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -46,7 +47,7 @@ func TestFinishSwitchChecksBeforeItsLockAndConfirmsUnderIt(t *testing.T) {
 				}
 				return "", nil
 			}},
-			Confirm: func(ctx context.Context) (bool, error) {
+			Confirm: func(ctx context.Context) error {
 				confirmed = true
 				if tryProject(ctx) {
 					t.Error("final entry confirmation ran without the project's lock")
@@ -55,7 +56,7 @@ func TestFinishSwitchChecksBeforeItsLockAndConfirmsUnderIt(t *testing.T) {
 				if !bounded || time.Until(deadline) > time.Second {
 					t.Error("final entry confirmation has more than one second")
 				}
-				return true, nil
+				return nil
 			},
 		})
 		return err
@@ -90,9 +91,9 @@ func TestFinishSwitchDoesNotReplaceAPublicDecisionWhileWaitingForItsLock(t *test
 			result, err = FinishSwitch(t.Context(), tx, "PUB", 5, SwitchConditions{
 				Events: events.NewBroker(), Stores: []string{"sessions"},
 				Checks: []SwitchCondition{func(context.Context, pgx.Tx, string, int64) (string, error) { return "", nil }},
-				Confirm: func(context.Context) (bool, error) {
+				Confirm: func(context.Context) error {
 					confirmed = true
-					return true, nil
+					return nil
 				},
 			})
 			return err
@@ -131,7 +132,7 @@ func TestAConfirmationFailureLeavesItsPreparationAndNoEvent(t *testing.T) {
 		result, err = FinishSwitch(t.Context(), tx, "PUB", 5, SwitchConditions{
 			Events: events.NewBroker(), Stores: []string{"sessions"},
 			Checks:  []SwitchCondition{func(context.Context, pgx.Tx, string, int64) (string, error) { return "", nil }},
-			Confirm: func(context.Context) (bool, error) { return false, nil },
+			Confirm: func(context.Context) error { return errors.New("another entry stands") },
 		})
 		return err
 	}); err != nil {

@@ -3,7 +3,6 @@ package access
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -20,17 +19,18 @@ type SwitchCondition func(context.Context, pgx.Tx, string, int64) (missing strin
 
 // SwitchConditions supplies the checks outside the switch record. Checks run before the
 // project lock so a row-security check can hold its share lock first. Confirm verifies the
-// counted entry after the project's lock, within one second. Missing checks hold completion.
+// counted entry after the project's lock, within one second, and its error says why the entry
+// does not count. Missing checks hold completion.
 type SwitchConditions struct {
 	Events  *events.Broker
 	Stores  []string
 	Checks  []SwitchCondition
-	Confirm func(context.Context) (bool, error)
+	Confirm func(context.Context) error
 }
 
 // FinishedSwitch reports completion, its unmet conditions and its event to publish after commit.
 // Superseded means that revision is no longer the project's current private preparation, so no
-// later call can finish it. Unconfirmed says why Confirm did not verify the entry.
+// later call can finish it. Unconfirmed is Confirm's error.
 type FinishedSwitch struct {
 	Finished    bool
 	Superseded  bool
@@ -38,8 +38,6 @@ type FinishedSwitch struct {
 	Unconfirmed error
 	Event       model.Event
 }
-
-var errEntryChanged = errors.New("the entry on Envoy's list is not the one that was counted")
 
 // UnacknowledgedStoresSQL selects, in order, each of stores that has not acknowledged revision of
 // the project key. Each argument is an SQL expression, never a value.
@@ -106,12 +104,8 @@ func FinishSwitch(ctx context.Context, tx pgx.Tx, key string, revision int64, co
 		return result, nil
 	}
 	confirmCtx, cancel := context.WithTimeout(ctx, time.Second)
-	confirmed, err := conditions.Confirm(confirmCtx)
-	err = cmp.Or(err, confirmCtx.Err())
+	err = cmp.Or(conditions.Confirm(confirmCtx), confirmCtx.Err())
 	cancel()
-	if err == nil && !confirmed {
-		err = errEntryChanged
-	}
 	if err != nil {
 		result.Missing, result.Unconfirmed = []string{"Envoy"}, err
 		return result, nil

@@ -117,7 +117,7 @@ func (r *rig) process(t *testing.T, logs *logtest.Buffer) *Writer {
 	writer := r.writer(Interval, nil)
 	writer.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 	writer.lockWait = time.Minute
-	return writer
+	return withCount(writer)
 }
 
 func (r *rig) visibility(t *testing.T, key string) string {

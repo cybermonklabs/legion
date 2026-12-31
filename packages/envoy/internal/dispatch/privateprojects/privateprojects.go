@@ -110,9 +110,7 @@ const (
 func (w *Writer) Run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	var loops sync.WaitGroup
-	if w.Count != nil {
-		loops.Go(func() { w.Count.Run(ctx) })
-	}
+	loops.Go(func() { w.Count.Run(ctx) })
 	defer loops.Wait()
 	defer cancel()
 	timers := cmp.Or(w.Clock, clock.Real())
@@ -162,9 +160,7 @@ func (w *Writer) pass(ctx context.Context) {
 	}
 	switch {
 	case synced.Compared && unrepaired == nil && !errors.Is(err, errUnprepared):
-		if w.Count != nil {
-			w.Count.NoteCompared()
-		}
+		w.Count.NoteCompared()
 		w.tellCompared(nil)
 	case !synced.Compared && (errors.Is(err, envoybus.ErrRefused) || envoybus.BucketMissing(err)):
 		w.tellCompared(err)
@@ -175,7 +171,7 @@ func (w *Writer) pass(ctx context.Context) {
 		synced, err = w.sync(ctx)
 		syncErr = err
 	}
-	if w.Count != nil && ctx.Err() == nil {
+	if ctx.Err() == nil {
 		if syncErr != nil && !errors.Is(syncErr, errUnprepared) {
 			synced.Compared = false
 		}
@@ -212,12 +208,10 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 			w.lostEntry(key)
 		}
 	}
-	if w.Count != nil {
-		if err != nil && !result.Compared {
-			w.Count.noteLost(w.committed(result.MissingRows))
-		}
-		w.Count.noteStanding(result.Entries)
+	if err != nil && !result.Compared {
+		w.Count.noteLost(w.committed(result.MissingRows))
 	}
+	w.Count.noteStanding(result.Entries)
 	for key, entry := range result.Entries {
 		w.seen[key] = entry.Entry.Revision
 		delete(w.lostEntries, key)

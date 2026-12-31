@@ -484,7 +484,7 @@ func TestOnlyAWriteThatHidesTheProjectTellsThePageToReadAgain(t *testing.T) {
 				ended, err := access.FinishSwitch(t.Context(), tx, "VAULT", revision, access.SwitchConditions{
 					Events: broker, Stores: []string{"sessions"},
 					Checks:  []access.SwitchCondition{func(context.Context, pgx.Tx, string, int64) (string, error) { return "", nil }},
-					Confirm: func(context.Context) (bool, error) { return true, nil },
+					Confirm: func(context.Context) error { return nil },
 				})
 				if err == nil && !ended.Finished {
 					return errNothingWritten

@@ -64,7 +64,7 @@ func testSixtyLostEntries(t *testing.T, whileLocked func(*privateprojects.Writer
 			finished, err := access.FinishSwitch(ctx, tx, key, revision, access.SwitchConditions{
 				Events: broker, Stores: []string{"fixture"},
 				Checks:  []access.SwitchCondition{func(context.Context, pgx.Tx, string, int64) (string, error) { return "", nil }},
-				Confirm: func(context.Context) (bool, error) { return true, nil },
+				Confirm: func(context.Context) error { return nil },
 			})
 			if err != nil {
 				return err
@@ -94,9 +94,11 @@ func testSixtyLostEntries(t *testing.T, whileLocked func(*privateprojects.Writer
 		first = "P01"
 	}
 	held := proxy.Withhold("$KV.envoy_private_projects."+first, "")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	writer := &privateprojects.Writer{
 		Bucket: bucket, DB: database.Pool, Events: broker, Admins: []string{by.ID},
-		Clock: hub.clock, Interval: time.Hour, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Count: privateprojects.NewCount(privateprojects.CountConfig{Bucket: bucket, DB: database.Pool, Events: broker, Logger: logger}),
+		Clock: hub.clock, Interval: time.Hour, Logger: logger,
 	}
 	if locked {
 		whileLocked(writer)
