@@ -228,6 +228,10 @@ TOOLS = {
     ),
     "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
+    "python": struct(
+        files = {"LEGION_TEST_PYTHON": "@python_3_11//:python3"},
+        data = ["@python_3_11//:files"],
+    ),
     "pyyaml": struct(
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["@pyyaml//:yaml"],

@@ -651,3 +651,12 @@ npm_pinned_tarball(
     pin_integrity = True,
     version = "{version}-linux-arm64",
 )
+
+# The python tool (bazel/tools/defs.bzl) is the CPython 3.11 toolchain that rules_python's own
+# MODULE.bazel registers: a python-build-standalone build whose sha256 rules_python pins in
+# python/versions.bzl. This file adds no download of its own and no toolchain; it imports that
+# toolchain's hub repository, so a test can declare the interpreter and its standard library.
+bazel_dep(name = "rules_python", version = "1.7.0")
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+use_repo(python, "python_3_11")
