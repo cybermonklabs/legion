@@ -454,7 +454,7 @@ const TABLE: readonly TableRow[] = [
       "doc-read: --blocks",
       "doc-read: a project document",
     ],
-    calledAtACutBy: ["read: a block of an issue document", "read: a block of a project document"],
+    calledAtACutBy: ["read: a block of an issue document"],
   },
   {
     routes: ["GET /api/v2/artifacts/{id}/versions"],
@@ -812,8 +812,11 @@ function answerFor(
     case "GET /api/v2/artifacts/{id}": {
       const document = DOCUMENTS.get(id);
       if (document === undefined) return NOT_FOUND();
-      const text = { markdown: document.markdown, token: `sha256:${id}`, version: 1 };
-      if (query.get("include") !== "text,blocks") return Response.json(text);
+      const include = query.get("include")?.split(",") ?? [];
+      const text = include.includes("text")
+        ? { markdown: document.markdown, token: `sha256:${id}`, version: 1 }
+        : { id };
+      if (!include.includes("blocks")) return Response.json(text);
       if (!atACut) return Response.json({ ...text, blocks: document.blocks });
       const { blocks, absent } = blocksAtTheCut(document.blocks);
       const answered = Response.json({ ...text, blocks });

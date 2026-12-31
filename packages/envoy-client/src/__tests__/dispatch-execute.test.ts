@@ -8366,7 +8366,7 @@ describe("executeDispatchTool", () => {
       expect(requests.sort()).toEqual([
         `/api/v1/references?from=${encodeURIComponent(blockRef)}`,
         `/api/v1/references?to=${encodeURIComponent(blockRef)}`,
-        "/api/v2/issues/CORE-1/artifacts?include=blocks&slug=spec&limit=20&offset=0",
+        "/api/v2/issues/CORE-1/artifacts?slug=spec&limit=200&offset=0",
       ]);
     });
 
