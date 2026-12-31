@@ -211,8 +211,8 @@ func Install(value BlockSchema) error {
 // AsServed is value, the store's block schema, as this build serves it once Install has made it the
 // installed manifest: read at this build's version where value's is higher, with this build's own
 // nodes and marks, and with each typed block, attribute, enum choice and issue-tree reference
-// created from the later of value's version and the embedded manifest's. It changes nothing of
-// value.
+// created from the later of value's version and the embedded manifest's, but for the plan fields that
+// CreateHeldPlanFields opens, which are created from value's. It changes nothing of value.
 func AsServed(value BlockSchema) BlockSchema {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
@@ -229,7 +229,7 @@ func AsServed(value BlockSchema) BlockSchema {
 		typ.Attributes = slices.Clone(typ.Attributes)
 		for index := range typ.Attributes {
 			attribute := &typ.Attributes[index]
-			if ownAttribute, declared := own.Attributes.Lookup(attribute.Name); declared {
+			if ownAttribute, declared := own.Attributes.Lookup(attribute.Name); declared && !createsHeldPlanField(typ.Name, attribute.Name) {
 				holdBackAttribute(&attribute.BlockAttributeSchema, ownAttribute)
 			}
 		}

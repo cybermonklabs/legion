@@ -6,11 +6,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const firstTextOfLinkedImages = `
@@ -197,5 +199,46 @@ func TestThisBuildCreatesByItsOwnNumbersFromTheStoreOfAnEarlierBuild(t *testing.
 	}
 	if version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(); version != 26 || creatable != 18 {
 		t.Errorf("this build serves schema version %d and creates up to %d, want 26 and 18", version, creatable)
+	}
+}
+
+// CreateHeldPlanFields opens plan_task's role, agent, model, fixes_defect and attests from the
+// store's version, 25, and moves nothing else of what this build serves: the other staged elements
+// stay staged. Off again, the build serves its own manifest again.
+//
+//nolint:paralleltest // it installs pmdoc's process-wide block schema and sets what the process creates.
+func TestTheHeldPlanFieldsOpenAloneWhereTheProcessIsTold(t *testing.T) {
+	ctx := context.Background()
+	pool := storetest.Open(t).Pool
+	own := decodeSchema(t, pmdoc.SchemaJSON())
+	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
+	testcleanup.Add(t, func() { pmdoc.CreateHeldPlanFields(false) })
+	held := []string{"role", "agent", "model", "fixes_defect", "attests"}
+	opened := decodeSchema(t, pmdoc.SchemaJSON())
+	for _, typ := range opened.Types {
+		if typ.Name != "plan_task" {
+			continue
+		}
+		for index := range typ.Attributes {
+			if slices.Contains(held, typ.Attributes[index].Name) {
+				typ.Attributes[index].CreatableSince = 25
+			}
+		}
+	}
+	for _, step := range []struct {
+		name string
+		on   bool
+		want pmdoc.BlockSchema
+	}{{"before", false, own}, {"on", true, opened}, {"off again", false, own}} {
+		pmdoc.CreateHeldPlanFields(step.on)
+		if err := InstallFromStore(ctx, pool); err != nil {
+			t.Fatalf("%s: install the store's schema: %v", step.name, err)
+		}
+		if served, want := encodeSchema(t, decodeSchema(t, pmdoc.SchemaJSON())), encodeSchema(t, step.want); string(served) != string(want) {
+			t.Errorf("%s: this build serves\n%s\nwant\n%s", step.name, served, want)
+		}
+		if step.on && pmdoc.SchemaCreatable() != 25 {
+			t.Errorf("%s: this build creates up to schema version %d, want 25", step.name, pmdoc.SchemaCreatable())
+		}
 	}
 }

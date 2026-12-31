@@ -514,6 +514,7 @@ go_test(
         "guard_coverage_hooks_test.go",
         "guarded_cut_receipt_test.go",
         "guarded_markers_test.go",
+        "held_plan_fields_admission_test.go",
         "history_fold_test.go",
         "history_growth_test.go",
         "history_merge_hooks_test.go",

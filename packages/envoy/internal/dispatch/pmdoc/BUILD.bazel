@@ -82,6 +82,7 @@ go_library(
         "footnotes.go",
         "fragment.go",
         "headline_tags.go",
+        "held_plan_fields.go",
         "html_flow.go",
         "image_links.go",
         "layout.go",
