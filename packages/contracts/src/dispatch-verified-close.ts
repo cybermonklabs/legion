@@ -1,6 +1,27 @@
 import { z } from "zod";
 import { lazySchema } from "./lazy-schema";
 
+const BLANK_GLYPHS = new Set([0x115f, 0x1160, 0x3164, 0xffa0, 0x2800]);
+const MARK = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const UNASSIGNED = /\p{Cn}/u;
+const IGNORED = /[\p{Noncharacter_Code_Point}\p{Default_Ignorable_Code_Point}]/u;
+
+/**
+ * Whether a reader sees at least one mark in `text`, by the rule Dispatch applies to a close's
+ * reason: a letter, digit, punctuation mark or symbol other than the Hangul fillers and the blank
+ * Braille pattern, or an unassigned code point that is neither a noncharacter nor ignorable.
+ */
+export function hasVisibleCharacter(text: string): boolean {
+  for (const character of text) {
+    if (MARK.test(character)) {
+      if (!BLANK_GLYPHS.has(character.codePointAt(0) ?? 0)) return true;
+    } else if (UNASSIGNED.test(character) && !IGNORED.test(character)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const key = /* @__PURE__ */ lazySchema("verifiedCloseKey", () => z.string().min(1));
 const revision = /* @__PURE__ */ lazySchema("verifiedCloseRevision", () =>
   z.number().int().nonnegative()
@@ -39,12 +60,12 @@ const refusalCode = /* @__PURE__ */ lazySchema("verifiedCloseRefusalCode", () =>
  * revision takes a new ID. A `reason` asks to cancel work that was abandoned or superseded, and
  * needs at least one visible character. It takes the proven architect of the issue's current
  * managing parent or, when the issue has no other proven architect, of the nearest issue above it
- * in its Legion tree that has one. The issue's tree is the one the Legion daemon reports for the
- * issue or, where it reports none, for its nearest ancestor that reports one. The walk stops at
- * the Legion-labelled root, at an issue that reports itself as its tree's root, and before an
- * ancestor that reports another tree; an ancestor that reports no tree does not stop it. The
- * parent's architect may not cancel an issue that reports itself as a tree root, or one whose tree
- * differs from the tree the parent reports. Dispatch
+ * in its Legion tree that has one. The tree of the issue, and of each ancestor, is the one the
+ * Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports
+ * one. The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's
+ * root, and before an ancestor whose tree differs from the issue's. The parent's architect may not
+ * cancel an issue that reports itself as a tree root, or one whose tree differs from the parent's.
+ * Dispatch
  * refuses it with `CLOSE_CHILD_OPEN` while a child is open and closes the issue as verified when
  * nothing blocks. Otherwise it records a cancelled close with the request ID and the reason,
  * never a pass, and keeps the check results.
@@ -57,7 +78,7 @@ export const VerifiedCloseRequestSchema = /* @__PURE__ */ lazySchema(
       expected_revision: revision,
       reason: z
         .string()
-        .refine((reason) => reason.trim().length > 0 && !reason.includes("\0"))
+        .refine((reason) => hasVisibleCharacter(reason) && !reason.includes("\0"))
         .optional(),
     })
 );

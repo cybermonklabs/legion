@@ -222,15 +222,15 @@ export const issueFieldWrites = ({
             "Close a child whose work was abandoned or superseded, and say so in the reason. Do not end delivered work whose checks fail or have not run: fix it. " +
               "From the proven session of the architect of the child's current parent, or of the nearest issue above it in its Legion tree that has a proven architect " +
               "when the child has no other proven architect, run dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>. " +
-              "The child's tree is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. " +
-              "The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, and before an ancestor that reports another tree; " +
-              "an ancestor that reports no tree does not stop it. The parent's architect may not cancel a child that reports itself as a tree root, " +
-              "or one whose tree differs from the tree the parent reports. The reason needs a visible character: a letter, digit, punctuation mark or symbol. " +
+              "The tree of the child, and of each ancestor, is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. " +
+              "The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, and before an ancestor whose tree differs from the child's. " +
+              "The parent's architect may not cancel a child that reports itself as a tree root, " +
+              "or one whose tree differs from the parent's. The reason needs a visible character: a letter, digit, punctuation mark or symbol. " +
               "The CLI sends one request to POST /api/v2/issues/{key}/close with a new request_id, expected_revision and the reason, posts no separate message, " +
               "and prints Dispatch's answer: closed as cancelled, closed as verified, or the refusal with its code. " +
               "Dispatch refuses it with 409 CLOSE_CHILD_OPEN while a direct child of the issue is not done. When nothing blocks a verified close, Dispatch closes the issue as verified. " +
               "Otherwise it records a cancelled close with the request_id and the reason, never a pass, and keeps the check results. " +
-              "Dispatch counts a cancelled blocker as met, but Legion's daemon keeps an issue that waits on it waiting, so before the close move or remove the link of each issue that waits on the child. " +
+              "Dispatch counts a cancelled blocker as met, so work that waits on the child can start after the close: before the close, move or remove the link of each issue that waits on the child. " +
               "Give ended with status done, a reason and expected_sequence alone, and without folded_into."
           )
           .optional(),

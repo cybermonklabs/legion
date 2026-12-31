@@ -6,6 +6,7 @@ import {
 } from "../dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "../dispatch-api-core";
 import { underAsk, underMessage } from "../dispatch-api-under";
+import { hasVisibleCharacter } from "../dispatch-verified-close";
 import {
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
@@ -563,7 +564,6 @@ const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
 const ISSUE_UPDATE_ENDED_RULE =
   "ended goes with status done, reason and expected_sequence alone, and without folded_into";
 const ISSUE_UPDATE_ENDED_REFUSAL = `${ISSUE_UPDATE_ENDED_RULE}: an ended close sends one close request to Dispatch for work that was abandoned or superseded, and names no carrier. Use folded_into alone for a fold, and send other fields in a call of their own.`;
-const VISIBLE_CHARACTER = /[\p{L}\p{N}\p{P}\p{S}]/u;
 const ISSUE_UPDATE_ENDED_REASON_REFUSAL =
   "an ended close's reason needs a visible character, a letter, digit, punctuation mark or symbol: Dispatch records it on the cancelled close for the person who reads why the work ended.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
@@ -684,7 +684,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     ],
     [!ended || (input.status === "done" && endedAlone), ISSUE_UPDATE_ENDED_REFUSAL],
     [
-      !ended || typeof input.reason !== "string" || VISIBLE_CHARACTER.test(input.reason),
+      !ended || typeof input.reason !== "string" || hasVisibleCharacter(input.reason),
       ISSUE_UPDATE_ENDED_REASON_REFUSAL,
     ],
     [

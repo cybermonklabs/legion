@@ -71,7 +71,7 @@ func closeInputProblem(input IssueCloseInput) error {
 	}
 	if input.Reason != nil && (!visibleText(*input.Reason) || strings.ContainsRune(*input.Reason, 0)) {
 		return InputErrorf("reason", apicode.CloseInput, "reason must hold at least one visible character, a letter, digit, punctuation mark or symbol, "+
-			"and no NUL character: a reason of spaces, zero-width or control characters alone shows nothing to the person who reads the close")
+			"and no NUL character: a reason of spaces, blank fillers, zero-width or control characters alone shows nothing to the person who reads the close")
 	}
 	return nil
 }
@@ -100,5 +100,20 @@ func IssueCloserRefuses(caller RuleCaller, key string, input IssueCloseInput) bo
 }
 
 func visibleText(text string) bool {
-	return strings.IndexFunc(text, func(r rune) bool { return unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) }) >= 0
+	return strings.IndexFunc(text, VisibleCharacter) >= 0
+}
+
+var blankVisibleGlyphs = map[rune]bool{0x115F: true, 0x1160: true, 0x3164: true, 0xFFA0: true, 0x2800: true}
+
+// VisibleCharacter is whether a reader sees character as a mark: a letter, digit, punctuation mark
+// or symbol other than the Hangul fillers and the blank Braille pattern, or an unassigned code point
+// that is neither a noncharacter nor default-ignorable.
+func VisibleCharacter(character rune) bool {
+	switch {
+	case unicode.In(character, unicode.L, unicode.N, unicode.P, unicode.S):
+		return !blankVisibleGlyphs[character]
+	case unicode.Is(unicode.Cn, character):
+		return !unicode.In(character, unicode.Noncharacter_Code_Point, unicode.Other_Default_Ignorable_Code_Point)
+	}
+	return false
 }

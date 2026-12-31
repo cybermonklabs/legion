@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { VerifiedCloseRequestSchema } from "./dispatch-verified-close";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { goValueLists } from "../scripts/gen-go-value-lists";
@@ -218,6 +219,8 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
     ).toEqual([`project is not a project key: ${PROJECT_KEY_RULE}`]);
   }
 }
+
+const REQUEST_UUID = "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93";
 
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request.";
@@ -1157,7 +1160,7 @@ describe("dispatchToolSpecs", () => {
       expected_sequence: 4,
     };
     expect(schema.safeParse(ended).success).toBe(true);
-    for (const reason of ["\u200b", "\u00ad\u2060", "\u0007\u001b", "\u200b \u00ad"]) {
+    for (const reason of ["\u200b", "\u00ad\u2060", "\u0007\u001b", "\u200b \u00ad", "\u3164", "\u2800"]) {
       const refused = schema.safeParse({ ...ended, reason });
       expect(refused.success, JSON.stringify(reason)).toBe(false);
       expect(
@@ -1165,6 +1168,21 @@ describe("dispatchToolSpecs", () => {
         JSON.stringify(reason)
       ).toEqual([expect.stringContaining("an ended close's reason needs a visible character")]);
     }
+    expect(schema.safeParse({ ...ended, include_children: false }).success).toBe(true);
+    for (const reason of ["\u200b", "\u3164", "\u2800", "\u0007", " "]) {
+      expect(
+        VerifiedCloseRequestSchema.safeParse({ request_id: REQUEST_UUID, expected_revision: 4, reason })
+          .success,
+        JSON.stringify(reason)
+      ).toBe(false);
+    }
+    expect(
+      VerifiedCloseRequestSchema.safeParse({
+        request_id: REQUEST_UUID,
+        expected_revision: 4,
+        reason: "The work was superseded.",
+      }).success
+    ).toBe(true);
     const withOption = schema.safeParse({ ...ended, include_children: true });
     expect(withOption.success).toBe(false);
     expect(withOption.error?.issues.map((issue) => issue.message)).toEqual([

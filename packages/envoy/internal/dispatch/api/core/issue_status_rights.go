@@ -139,8 +139,11 @@ var treeCloseBoundsSQL = `with recursive ` + issueChainSQL(`
 	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 ), tree_root as (
 	select min(depth) as depth from reported where tree = key
+), effective as (
+	select r.depth, (select t.tree from reported t where t.depth >= r.depth and t.tree is not null order by t.depth limit 1) as tree
+	from reported r
 ), other_tree as (
-	select min(a.depth) as depth from reported a, own where a.tree is not null and a.tree <> own.tree
+	select min(a.depth) as depth from effective a, own where a.tree is not null and a.tree <> own.tree
 ), reach as (
 	select least(root.depth, coalesce((select depth from tree_root), root.depth),
 		coalesce((select depth from other_tree) - 1, root.depth)) as depth
@@ -155,7 +158,7 @@ var treeCloseBoundsSQL = `with recursive ` + issueChainSQL(`
 select exists (select 1 from managing m where m.session = $3 and m.depth = (select min(depth) from managing))
 		and not exists (select 1 from architects a where a.depth = 0 and a.session <> $3),
 	exists (select 1 from reported where depth = 0 and tree = key)
-		or exists (select 1 from reported p, own where p.depth = 1 and p.tree is not null and p.tree <> own.tree)`
+		or exists (select 1 from effective p, own where p.depth = 1 and p.tree is not null and p.tree <> own.tree)`
 
 type treeCloseBounds struct {
 	nearest, parentOutside bool
@@ -174,10 +177,9 @@ func authorizeManagingParentClose(ctx context.Context, q Queryer, writer IssueWr
 	refuse := func() error {
 		return Errorf(apicode.CloseCallerForbidden, "closing %s on behalf of its parent requires the current managing parent's proven architect session. "+
 			"A close with a reason also takes the proven architect of the nearest issue above %s in its Legion tree that has one, when %s has no other proven architect. "+
-			"Its tree is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. "+
-			"The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, and before an ancestor that reports another tree; "+
-			"an ancestor that reports no tree does not stop it. The parent's architect may not cancel an issue that reports itself as a tree root, "+
-			"or one whose tree differs from the tree the parent reports", key, key, key)
+			"Its tree, and each ancestor's, is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. "+
+			"The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, and before an ancestor whose tree differs from %s's. "+
+			"The parent's architect may not cancel an issue that reports itself as a tree root, or one whose tree differs from the parent's", key, key, key, key)
 	}
 	if parent == nil || !provesManagingCloseSession(writer, project) {
 		return refuse()

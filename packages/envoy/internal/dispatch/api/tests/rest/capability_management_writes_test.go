@@ -224,7 +224,8 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 // leaves the close to its call, which closes the issue. A personal token with no session acts as its
 // person, as its call does, so its close with a reason is denied CLOSE_CALLER_FORBIDDEN. The check
 // refuses 400 INVALID_BODY each ended close the command refuses to send: one without status done,
-// without a reason, with folded_into, or with a reason that has no visible character.
+// without a reason, with folded_into, with a status option set, with expected_sequence 0, or with a
+// reason that has no visible character, and takes one with a status option set false.
 func TestAnEndedCloseIsJudgedAsTheCloseItSends(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.ListedProject.Serving)
@@ -266,6 +267,9 @@ func TestAnEndedCloseIsJudgedAsTheCloseItSends(t *testing.T) {
 		{map[string]any{"ended": true, "status": "done", "expected_sequence": sequence}, "ended goes with status done"},
 		{map[string]any{"ended": true, "status": "done", "reason": reason, "expected_sequence": sequence, "folded_into": issue}, "ended goes with status done"},
 		{map[string]any{"ended": true, "status": "done", "reason": "\u200b\u00ad", "expected_sequence": sequence}, "needs a visible character"},
+		{map[string]any{"ended": true, "status": "done", "reason": "\u3164\u2800", "expected_sequence": sequence}, "needs a visible character"},
+		{map[string]any{"ended": true, "status": "done", "reason": reason, "expected_sequence": 0}, "ended goes with status done"},
+		{map[string]any{"ended": true, "status": "done", "reason": reason, "expected_sequence": sequence, "include_children": true}, "ended goes with status done"},
 	} {
 		asked := architect.Send(t, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
 			"command": "dispatch_issue_update", "targets": map[string]any{"issue": open}, "policy": refused.policy,
@@ -273,6 +277,15 @@ func TestAnEndedCloseIsJudgedAsTheCloseItSends(t *testing.T) {
 		if answer := apitest.DecodeBody[apitest.RefusalAnswer](t, asked); asked.Code != http.StatusBadRequest || answer.Code != "INVALID_BODY" ||
 			!strings.Contains(answer.Error, refused.says) {
 			t.Errorf("the check of the ended close %v answered %d %s, want 400 INVALID_BODY saying %q", refused.policy, asked.Code, asked.Body, refused.says)
+		}
+	}
+	for _, option := range []string{"include_children", "unlink_children"} {
+		asked := architect.Send(t, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
+			"command": "dispatch_issue_update", "targets": map[string]any{"issue": open},
+			"policy": map[string]any{"ended": true, "status": "done", "reason": reason, "expected_sequence": sequence, option: false},
+		})
+		if asked.Code != http.StatusOK {
+			t.Errorf("the check of the ended close with %s false, which the command sends as the close alone, answered %d %s, want 200", option, asked.Code, asked.Body)
 		}
 	}
 	judge(t, architect, issue, apitest.WantDenied("CLOSE_CHILD_OPEN"))

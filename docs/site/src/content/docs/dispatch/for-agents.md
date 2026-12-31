@@ -548,14 +548,13 @@ Run `dispatch issue-update --issue <KEY> --status done --ended --reason '<why>' 
 from the proven session of the architect of the issue's current parent.
 When the issue has no other proven architect,
 the proven architect of the nearest issue above it in its Legion tree that has one can run it too.
-The issue's tree is the one the Legion daemon reports for it or,
+The tree of the issue, and of each ancestor, is the one the Legion daemon reports for it or,
 where it reports none, for its nearest ancestor that reports one.
 The walk up stops at the Legion-labelled root,
 at an issue that reports itself as its tree's root,
-and before an ancestor that reports another tree;
-an ancestor that reports no tree does not stop it.
+and before an ancestor whose tree differs from the issue's.
 The parent's architect may not cancel an issue that reports itself as a tree root,
-or one whose tree differs from the tree the parent reports.
+or one whose tree differs from the parent's.
 The reason needs at least one visible character: a letter, digit, punctuation mark or symbol.
 The command sends one reasoned close request to `POST /api/v2/issues/{key}/close`.
 Each run sends a new request ID. If the reply is lost, read the issue,
@@ -567,8 +566,8 @@ and the checks keep their results.
 
 Do not end delivered work whose checks fail or have not run: fix the work or the checks.
 Say in the reason why the work was abandoned or superseded.
-Dispatch counts a cancelled blocker as met, but Legion's daemon keeps an issue that waits on it waiting,
-so before the close, move or remove the link of each issue that waits on the cancelled issue.
+Dispatch counts a cancelled blocker as met, so work that waits on the cancelled issue can start after the close.
+Before the close, move or remove the link of each issue that waits on it.
 
 ## References
 

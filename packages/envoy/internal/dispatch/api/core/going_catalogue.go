@@ -197,10 +197,12 @@ func CheckGoingEndedClose(action string, arguments goingtools.Arguments) string 
 	if action != "dispatch_issue_update" || !arguments.Picks("ended", goingtools.GuardTrue{}) {
 		return ""
 	}
-	_, sequenced := arguments["expected_sequence"]
+	var sequence int64
+	sequenced := json.Unmarshal(arguments["expected_sequence"], &sequence) == nil && sequence >= 1
 	alone := true
 	for name := range arguments {
-		alone = alone && slices.Contains(endedCloseArguments, name)
+		option := name == "include_children" || name == "unlink_children"
+		alone = alone && (slices.Contains(endedCloseArguments, name) || option && !arguments.Picks(name, goingtools.GuardTrue{}))
 	}
 	_, reasoned := arguments["reason"]
 	switch {
