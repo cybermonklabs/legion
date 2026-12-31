@@ -1,0 +1,63 @@
+package rolescenarios
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+const soft = native.RoleClaimModeSoft
+
+func (a *agent) nobodyKnows(when string, other *agent) {
+	a.r.t.Helper()
+	other.role = a.role
+	if got := other.triesToClaim(soft); got.Result != native.RoleClaimResultUnavailable {
+		a.r.t.Errorf("%s: a soft claim of %s hears %+v", when, a.role.Name, got)
+	}
+	if got := other.triesToAsk(); got.Result != native.LeaseResultUnavailable {
+		a.r.t.Errorf("%s: the question who holds %s hears %+v", when, a.role.Name, got)
+	}
+	text := a.role.Name + ", " + when
+	if got := a.r.triesToSend(a.r.daemon, a.r.request(a.r.daemon, a.role, text, text)); got.Outcome != rolelease.SendUnavailable {
+		a.r.t.Errorf("%s: a daemon's send to %s hears %+v", when, a.role.Name, got)
+	}
+}
+
+func (a *agent) losesTo(when string, other *agent) {
+	a.r.t.Helper()
+	other.role = a.role
+	if got := other.claim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= a.epoch {
+		a.r.t.Errorf("%s: a soft claim of %s hears %+v with %+v", when, a.role.Name, got, got.Holder)
+	}
+}
+
+func TestAHolderIsNotSilentBeforeItsFirstHeartbeat(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	unseen, again, other := r.agent("ses_unseen"), r.agent("ses_again"), r.agent("ses_other")
+	again.role.Name = "planner"
+	again.beat()
+	r.clock.Pass(10 * time.Minute)
+	for _, a := range []*agent{unseen, again} {
+		if got := a.claim(soft); got.Result != native.RoleClaimResultHeld {
+			t.Fatalf("the claim of %s hears %+v", a.by.identity, got)
+		}
+		a.nobodyKnows("just after the claim", other)
+	}
+	r.clock.Pass(100 * time.Second)
+	unseen.nobodyKnows("100 s after the claim", other)
+	again.nobodyKnows("100 s after the claim", other)
+	r.clock.Pass(21 * time.Second)
+	for a, state := range map[*agent]native.HolderState{unseen: native.HolderGone, again: native.HolderUnresponsive} {
+		other.role = a.role
+		if got := other.asks(); got.Holder == nil || got.Holder.HolderState != state {
+			t.Errorf("121 s after its claim %s is named %+v, want %s", a.by.identity, got.Holder, state)
+		}
+		if got := r.send(r.daemon, a.role, "late", "late"); got.Reason != rolelease.SendHolderLapsed {
+			t.Errorf("121 s after the claim of %s a daemon's send hears %+v", a.by.identity, got)
+		}
+		a.losesTo("121 s after the claim", other)
+	}
+}

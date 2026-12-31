@@ -33,7 +33,7 @@ func TidyLease(f Facts, mailWaits bool) (Lease, Tidy) {
 		}
 		return l, Keep
 	}
-	state := f.Presence.State(f.Now)
+	state := f.state()
 	switch gone := !l.GoneAt.IsZero(); {
 	case state == native.HolderLive, state == native.HolderUnresponsive:
 		if gone {

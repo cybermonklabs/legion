@@ -34,6 +34,10 @@ func storeAge(age time.Duration) func(*rolelease.Facts) {
 
 func noPresenceAnswer(f *rolelease.Facts) { f.Presence = rolelease.Presence{} }
 
+func claimed(age time.Duration) func(*rolelease.Lease) {
+	return func(l *rolelease.Lease) { l.Holder.ClaimedAt = ago(age) }
+}
+
 func handedBack(age time.Duration) func(*rolelease.Lease) {
 	return func(l *rolelease.Lease) { l.Holder.HandedBackAt = ago(age) }
 }
@@ -45,19 +49,24 @@ func leaseless() rolelease.Lease { return rolelease.Lease{Role: architect} }
 func onlyGap() rolelease.Lease { return rolelease.Lease{Role: architect, GapAt: ago(minute)} }
 
 var states = map[string]rolelease.Facts{
-	"no lease":                      facts(leaseless()),
-	"a lease that only notes a gap": facts(onlyGap()),
-	"released":                      facts(released(ago(minute), time.Time{})),
-	"live":                          facts(heldBy(), seen(0)),
-	"seen 300 s ago":                facts(heldBy(), seen(live)),
-	"seen 301 s ago":                facts(heldBy(), seen(301*time.Second)),
-	"seen 2 h ago":                  facts(heldBy(), seen(2*time.Hour)),
-	"no presence":                   facts(heldBy()),
-	"no presence, store 300 s old":  facts(heldBy(), storeAge(live)),
-	"no presence, store 301 s old":  facts(heldBy(), storeAge(301*time.Second)),
-	"presence unread":               facts(heldBy(), noPresenceAnswer),
-	"handed back 299 s ago, live":   facts(heldBy(handedBack(299*time.Second)), seen(0)),
-	"handed back 300 s ago, live":   facts(heldBy(handedBack(live)), seen(0)),
+	"no lease":                           facts(leaseless()),
+	"a lease that only notes a gap":      facts(onlyGap()),
+	"released":                           facts(released(ago(minute), time.Time{})),
+	"live":                               facts(heldBy(), seen(0)),
+	"seen 300 s ago":                     facts(heldBy(), seen(live)),
+	"seen 301 s ago":                     facts(heldBy(), seen(301*time.Second)),
+	"seen 2 h ago":                       facts(heldBy(), seen(2*time.Hour)),
+	"no presence":                        facts(heldBy()),
+	"no presence, store 300 s old":       facts(heldBy(), storeAge(live)),
+	"no presence, store 301 s old":       facts(heldBy(), storeAge(301*time.Second)),
+	"presence unread":                    facts(heldBy(), noPresenceAnswer),
+	"handed back 299 s ago, live":        facts(heldBy(handedBack(299*time.Second)), seen(0)),
+	"handed back 300 s ago, live":        facts(heldBy(handedBack(live)), seen(0)),
+	"claimed 119 s ago, no presence":     facts(heldBy(claimed(119 * time.Second))),
+	"claimed 120 s ago, no presence":     facts(heldBy(claimed(120 * time.Second))),
+	"claimed 119 s ago, seen 10 min ago": facts(heldBy(claimed(119*time.Second)), seen(10*minute)),
+	"claimed 120 s ago, seen 10 min ago": facts(heldBy(claimed(120*time.Second)), seen(10*minute)),
+	"claimed 119 s ago, seen 300 s ago":  facts(heldBy(claimed(119*time.Second)), seen(live)),
 }
 
 func table(t *testing.T, columns []string, lines map[string][]string, check func(t *testing.T, f rolelease.Facts, column, want string)) {
