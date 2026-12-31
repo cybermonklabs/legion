@@ -355,6 +355,13 @@ var copyWrittenAfter = map[string][]string{
 	"legion_current":                {"legion_observations"},
 	"check_state_serials":           {"artifact_reviews"},
 	"check_state_pull_scope_owed":   {"issues"},
+	"comment_list_marks":            {"artifacts", "issues"},
+	"comment_watermarks":            {"artifacts", "issues"},
+	"doc_ask_block_authors":         {"artifacts"},
+	"item_person_mentions":          {"asks", "comments", "messages"},
+	"question_document_revisions":   {"artifacts"},
+	"question_owner_revisions":      {"artifacts", "issues"},
+	"question_version_revisions":    {"artifacts"},
 }
 
 var copyReplicaIDs = map[string][]string{
@@ -784,6 +791,11 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.finishSeed(ctx); err != nil {
 		return err
 	}
+	if rec.carriesKeys() {
+		if err := mp.fillStoredKeys(ctx, logger); err != nil {
+			return err
+		}
+	}
 	if err := mp.writeTexts(ctx, logger, opts, tables); err != nil {
 		return err
 	}
@@ -810,6 +822,11 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	}
 	for r := 1; r < mp.rec.Multiple; r++ {
 		began := time.Now()
+		if rec.carriesKeys() {
+			if err := mp.replicateSessions(ctx, r); err != nil {
+				return fmt.Errorf("replicate agent_sessions replica %d: %w", r, err)
+			}
+		}
 		for _, table := range tables {
 			if err := mp.replicate(ctx, logger, table, r); err != nil {
 				return fmt.Errorf("replicate %s replica %d: %w", table, r, err)
@@ -876,7 +893,15 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := setKeyTriggers(ctx, database.Pool, true); err != nil {
 		return err
 	}
+	if rec.carriesKeys() {
+		if err := openServerKeyFill(ctx, database.Pool); err != nil {
+			return err
+		}
+	}
 	if err := mp.vacuumLarge(ctx, logger); err != nil {
+		return err
+	}
+	if err := mp.renewStatistics(ctx, copyStepStatistics, logger); err != nil {
 		return err
 	}
 	logger.Printf("the schema %s is gone, which the title check left out of its count as it holds the multiply's snapshots of rows from before the shift", copyScratchSchema)
@@ -1288,7 +1313,7 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 		col := quoteIdent(c.Name)
 		switch out, origin, timed := copyShifted(table, c, col, bound); {
 		case timed && c.TimeTZ && rule.OwnTimes:
-			sets = append(sets, col+" = case when "+col+" > $2 then "+col+" else "+out+" end")
+			sets = append(sets, col+" = "+mp.rec.ownTimeSQL(col, out))
 		case timed:
 			sets = append(sets, col+" = "+out)
 		case origin != "":
@@ -1301,7 +1326,7 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 	}
 	args := []any{shift}
 	if rule.OwnTimes {
-		args = append(args, mp.rec.Clone.RecoveryPoint)
+		args = append(args, mp.rec.ownTimeArgs()...)
 	}
 	return mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
 		if table == "delivery_session_groups" {
@@ -1495,6 +1520,9 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return fmt.Sprintf("loadtest_copy.node(t.%s, t.%s, $1)", strings.TrimSuffix(c.Name, "_id")+"_kind", c.Name), true
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
+	if in(copyEmptyOf(table)) {
+		return storedKeyExpr(c.Name, col), true
+	}
 	if in(rule.VectorCols) {
 		if c.UDT == "halfvec" {
 			return fmt.Sprintf("loadtest_copy.vec(%s::vector, $1)::halfvec", col), true
@@ -1783,9 +1811,9 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 		}
 		persist := docs.NewPgVersioned(mp.db)
 		for _, x := range seeds {
-			seed, err := docs.CopySeedUpdate(x.markdown)
+			seed, err := copyDocumentSeed(x.id, x.markdown)
 			if err != nil {
-				return fmt.Errorf("CopySeedUpdate for %s: %w", x.id, err)
+				return err
 			}
 			if err := reseedOneDocumentRoomTx(ctx, tx, persist, x.id, seed); err != nil {
 				return fmt.Errorf("seed room of %s: %w", x.id, err)
@@ -1907,7 +1935,11 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	if err := checkReplicaDeltaVersions(ctx, mp.db.Pool, mp.rec.Multiple); err != nil {
 		return err
 	}
-	if err := truncateNonKeptTables(ctx, mp.db.Pool); err != nil {
+	var filled []string
+	if mp.rec.carriesKeys() {
+		filled = []string{"agent_sessions", "key_fills"}
+	}
+	if err := truncateNonKeptTables(ctx, mp.db.Pool, filled...); err != nil {
 		return fmt.Errorf("empty omit, derived and cache tables after the multiply: %w", err)
 	}
 	tx, err := mp.db.Pool.Begin(ctx)
@@ -2199,7 +2231,7 @@ func copyIDFor(recoveryPoint time.Time, multiple int) string {
 	if multiple > 0 {
 		m = strconv.Itoa(multiple)
 	}
-	return fmt.Sprintf("copy-%s-m%s", recoveryPoint.UTC().Format("20060102T150405Z"), m)
+	return scrubOnlyCopyID(recoveryPoint) + "-m" + m
 }
 
 func countCopySide(ctx context.Context, pool *store.Pool, rec *copyRecord) error {

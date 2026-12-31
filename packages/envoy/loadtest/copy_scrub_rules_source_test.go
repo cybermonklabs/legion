@@ -33,6 +33,7 @@ func TestTheScrubsRulesHoldEachFileItsCodeStandsIn(t *testing.T) {
 		"copy_parallel.go eachPausedTrigger":       "it sets the mode of each trigger of a list that its caller gives",
 		"copy_parallel.go inParallel":              "it runs a function over a list in several connections",
 		"copy_parallel.go setKeyTriggers":          "it turns the triggers that copyKeyTriggers names off or on",
+		"row_text.go rowTextHash":                  "it names a row's text in a refusal, so nothing that the copy writes holds it",
 		"stubembed.go stubEmbedDimension":          "it is the length of a vector",
 		"stubembed.go stubEmbedVectorOf":           "it makes the vector that replaces a private one, from the seed and the row's id alone",
 	}

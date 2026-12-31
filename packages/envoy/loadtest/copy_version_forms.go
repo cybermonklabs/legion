@@ -76,7 +76,8 @@ begin
 		begin
 			perform ` + versions.TextOf("a") + ` from public.artifact_versions a where a.id = v.replica_id;
 		exception when others then
-			refusal := sqlerrm;
+			-- The message of a data exception quotes the value that it refuses.
+			refusal := case when sqlstate like '22%' then 'SQLSTATE ' || sqlstate else sqlerrm end;
 			begin
 				perform ` + versions.TextOf("o") + ` from public.artifact_versions o where o.id = v.source_id;
 				source_version := v.source_id::text;

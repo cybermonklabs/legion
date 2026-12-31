@@ -80,13 +80,14 @@ func seedSource(m *seedManifest, raw []byte, name, issue string, start, restored
 }
 
 type restoreSeedOptions struct {
-	Manifest string
-	Issue    string
-	Dir      string
-	Wait     time.Duration
-	Poll     time.Duration
-	Start    time.Time
-	Jobs     int
+	Manifest  string
+	Issue     string
+	Dir       string
+	Wait      time.Duration
+	Poll      time.Duration
+	Start     time.Time
+	Jobs      int
+	OutputDir string
 }
 
 func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logger *log.Logger) (copySource, error) {
@@ -110,6 +111,7 @@ func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logge
 	if err != nil {
 		return copySource{}, err
 	}
+	target.outputDir = opts.OutputDir
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return copySource{}, fmt.Errorf("connect to the target: %w", err)

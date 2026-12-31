@@ -194,8 +194,8 @@ func TestASnapshotOfAnUnknownFormStopsTheScrub(t *testing.T) {
 
 // TestAFilePathWithNoReplacementStopsTheCopyBeforeItsFirstWrite holds every two-character name
 // that the public pattern matches in a public pull request, so the private one's file has no
-// replacement with its owners: the copy names the table and the repository alone, and the private
-// project's texts are as they were.
+// replacement with its owners: the copy names the table, and the file and the repository by the hashes
+// that find them there, and the private project's texts are as they were.
 func TestAFilePathWithNoReplacementStopsTheCopyBeforeItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -217,9 +217,9 @@ func TestAFilePathWithNoReplacementStopsTheCopyBeforeItsFirstWrite(t *testing.T)
 	if err == nil {
 		t.Fatal("the copy replaced a file path that has no replacement with its owners")
 	}
-	if message := err.Error(); !strings.Contains(message, "pull_request_window_files") || !strings.Contains(message, "octo/app") ||
-		strings.Contains(message, "a~") || strings.Contains(message, "a?") {
-		t.Errorf("the refusal reads %q, want the table and the repository, and neither the path nor the pattern", message)
+	if message := err.Error(); !strings.Contains(message, "pull_request_window_files: the file path "+rowTextHash("a~")+" of "+rowTextHash("octo/app")) ||
+		strings.Contains(message, "octo/app") || strings.Contains(message, "a~") || strings.Contains(message, "a?") {
+		t.Errorf("the refusal reads %q, want the table and the hashes of the file and the repository, and no name, path or pattern", message)
 	}
 	if got := filePathRows[string](t, ctx, database, `select title from issues where key = 'FPRIV-1'`); !slices.Equal(got, []string{"Private"}) {
 		t.Errorf("after the refusal FPRIV-1's title is %q, want it unwritten", got)
@@ -377,8 +377,9 @@ func TestAPatternThatCutsAPrivateNameStopsTheCopy(t *testing.T) {
 	if err == nil {
 		t.Fatal("the copy keeps a pattern that matches the file by a part of a private key")
 	}
-	if message := err.Error(); !strings.Contains(message, "merge_window_code_owners") || !strings.Contains(message, "octo/app") || strings.Contains(message, "FP") {
-		t.Errorf("the refusal reads %q, want the table and the repository alone", message)
+	if message := err.Error(); !strings.Contains(message, "merge_window_code_owners: the file path "+rowTextHash("docs/FPRIV-1.md")+" of "+rowTextHash("octo/app")) ||
+		strings.Contains(message, "octo/app") || strings.Contains(message, "FP") {
+		t.Errorf("the refusal reads %q, want the table and the hashes of the file and the repository alone", message)
 	}
 }
 
@@ -650,8 +651,9 @@ func TestTheCopyJudgesOwnersByTheKeysItWrites(t *testing.T) {
 	if err == nil {
 		t.Fatal("the copy wrote a key that no pattern matches, and left docs/FPRIV-1.md without its owner")
 	}
-	if message := err.Error(); !strings.Contains(message, "merge_window_code_owners") || !strings.Contains(message, "octo/app") || strings.Contains(message, "FPRI") {
-		t.Errorf("the refusal reads %q, want the table and the repository alone", message)
+	if message := err.Error(); !strings.Contains(message, "merge_window_code_owners: the file path "+rowTextHash("docs/FPRIV-1.md")+" of "+rowTextHash("octo/app")) ||
+		strings.Contains(message, "octo/app") || strings.Contains(message, "FPRI") {
+		t.Errorf("the refusal reads %q, want the table and the hashes of the file and the repository alone", message)
 	}
 }
 
@@ -690,8 +692,9 @@ func TestANameThatPatternsShowTogetherIsCut(t *testing.T) {
 		switch {
 		case c.image == "" && err == nil:
 			t.Errorf("under %q the private name is copied as %s, want a refusal", c.content, plan.path("vault_key.go"))
-		case c.image == "" && (!strings.Contains(err.Error(), "octo/app") || strings.Contains(err.Error(), "vault")):
-			t.Errorf("under %q the refusal reads %q, want the table and the repository alone", c.content, err)
+		case c.image == "" && (!strings.Contains(err.Error(), "pull_request_window_files: the file path "+rowTextHash("vault_key.go")+" of "+rowTextHash("octo/app")) ||
+			strings.Contains(err.Error(), "octo/app") || strings.Contains(err.Error(), "vault")):
+			t.Errorf("under %q the refusal reads %q, want the table and the hashes of the file and the repository alone", c.content, err)
 		case c.image != "" && err != nil:
 			t.Errorf("under %q: %v", c.content, err)
 		case c.image != "" && plan.path("vault_key.go") != c.image:

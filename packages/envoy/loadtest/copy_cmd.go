@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 
 type copyOptions struct {
 	CopyID            string
+	ScrubOnly         bool
 	Multiple          int
 	Baselines         copyBaselines
 	MaxMultiple       int
@@ -34,6 +36,7 @@ type copyOptions struct {
 	OutDir            string
 	RecoveryPoint     time.Time
 	BuildStart        time.Time
+	Accept            *acceptedDump
 	WriteTargetsFrom  time.Time
 	WriteTargetsTo    time.Time
 	Candidates        int
@@ -59,6 +62,8 @@ type copyOptions struct {
 	SkipMigrate       bool
 	ImageMigrated     bool
 	WriteDisplayTrees bool
+	FileSearch        string
+	StoredKeys        string
 	AfterCopyFills    []string
 	Probe             copyTargetProbe
 	StopAfterSteps    int
@@ -71,6 +76,7 @@ type copyOptions struct {
 	IndexAllowance    time.Duration
 	WriteWorkers      int
 	ServerCommit      string
+	BuiltFrom         string
 
 	TupleIndexMemoryGiB  int
 	TupleIndexWorkers    int
@@ -181,7 +187,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 	}
 
 	seed := opts.scrubSeed()
-	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint, opts.BuildStart)
+	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint, opts.BuildStart, opts.Accept)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +197,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 
 	progress := copyProgress{pool: database.Pool, copyID: opts.CopyID}
 	if progress.copyID == "" {
-		progress.copyID = copyIDFor(source.SnapshotTime, opts.Multiple)
+		if progress.copyID, err = progress.defaultCopyID(ctx, source.SnapshotTime, opts); err != nil {
+			return nil, err
+		}
 	}
 	ctx, release, err := progress.holdDatabase(ctx)
 	if err != nil {
@@ -227,6 +235,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if rec.ImageMigrated && rec.WriteDisplayTrees != opts.WriteDisplayTrees {
 			return nil, errors.New("the saved copy's write_display_trees mode differs from this invocation")
 		}
+		if err := rec.requireMultiple(opts); err != nil {
+			return nil, err
+		}
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
 	}
 	if !opts.SkipMigrate && !opts.ImageMigrated {
@@ -248,6 +259,26 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			return nil, fmt.Errorf("copy schema refused before writing:\n%s", strings.Join(failures, "\n"))
 		}
 	}
+	fileSearch, err := copyFileSearch(ctx, database.Pool, opts.FileSearch)
+	if err != nil {
+		return nil, err
+	}
+	if rec != nil && rec.FileSearch != fileSearch {
+		return nil, fmt.Errorf("the saved copy's file_search is %q and this invocation's is %q: go on with the saved one (-file-search)", rec.FileSearch, fileSearch)
+	}
+	logger.Printf("the rows of uploaded text files in search_items: %s", fileSearch)
+	storedKeys, err := copyStoredKeys(ctx, database.Pool, opts.StoredKeys)
+	if err != nil {
+		return nil, err
+	}
+	if rec != nil {
+		// Only the multiply uses the value, so a copy that ended after its scrub takes the one of this run.
+		if saved := cmp.Or(rec.StoredKeys, copyStoredKeysEmpty); rec.Multiple > 0 && saved != storedKeys {
+			return nil, fmt.Errorf("the saved copy's stored_keys is %q and this invocation's is %q: go on with the saved one (-stored-keys)", saved, storedKeys)
+		}
+		rec.StoredKeys = storedKeys
+	}
+	logger.Printf("the stored keys of row security: %s", storedKeys)
 	counts, err := progress.requireDumpCounts(ctx, opts, rec, logger)
 	if err != nil {
 		return nil, err
@@ -276,6 +307,14 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			return nil, fmt.Errorf("the source holds values in %s, columns that the copy expects no server to fill (copyEmptyColumns): it reads none of them, "+
 				"so it copies nothing until each has a class in its table's rule", strings.Join(filled, ", "))
 		}
+		direct, err := copyDirectComments(ctx, database.Pool)
+		if err != nil {
+			return nil, err
+		}
+		if direct > 0 {
+			return nil, fmt.Errorf("the source holds %d comments with a direct_session_id or a broadcast_id: the copy expects no server to write one, and its rules would keep the text of a private conversation, "+
+				"so it copies nothing until they say who may read such a comment", direct)
+		}
 		end, err := copyDataEnd(ctx, database.Pool, source)
 		if err != nil {
 			return nil, err
@@ -288,29 +327,28 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		rec.DumpCounts = counts
 		rec.ImageMigrated = opts.ImageMigrated
 		rec.WriteDisplayTrees = opts.ImageMigrated && opts.WriteDisplayTrees
+		rec.FileSearch = fileSearch
+		rec.StoredKeys = storedKeys
 		openChecks, err := countOpenChecks(ctx, database.Pool)
 		if err != nil {
 			return nil, err
 		}
 		rec.MultipleRule = copyMultipleRule{
-			Rule:         copyRuleGivenMultiple,
-			Floors:       copyFloors(opts.Baselines),
 			SourceCounts: copySourceCounts(rec, func(k copyKindCount) int64 { return k.Clone }, openChecks),
 		}
-		rec.Multiple = opts.Multiple
-		if rec.Multiple <= 0 {
-			if rec.Multiple, err = chooseCopyMultiple(rec.MultipleRule.Floors, rec.MultipleRule.SourceCounts); err != nil {
-				return nil, fmt.Errorf("choose the multiple: %w", err)
-			}
-			rec.MultipleRule.Rule = copyRuleSmallestMultiple
-		}
-		if opts.MaxMultiple > 0 && rec.Multiple > opts.MaxMultiple {
-			return nil, fmt.Errorf("the copy needs multiple %d (%s), above the %d the database's disk was sized for (-max-multiple): give the Postgres pod a claim for multiple %d",
-				rec.Multiple, rec.MultipleRule.Rule, opts.MaxMultiple, rec.Multiple)
+		if err := rec.chooseMultiple(opts); err != nil {
+			return nil, err
 		}
 		rec.CopyID = progress.copyID
 		rec.TimeShiftSeconds = rec.StartedAt.Sub(rec.Clone.RecoveryPoint).Seconds()
 		if rec.ProjectSpans, err = readProjectSpans(ctx, database.Pool); err != nil {
+			return nil, err
+		}
+		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
+			return nil, err
+		}
+	} else if rec.Multiple == 0 && !opts.ScrubOnly {
+		if err := rec.multiplyScrubbed(opts, targetInfo); err != nil {
 			return nil, err
 		}
 		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
@@ -340,6 +378,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 	}
 	if !scrubbed {
 		if err := checkCopyJSON(ctx, database.Pool); err != nil {
+			return nil, err
+		}
+		if err := progress.recordBuild(ctx, rec, &rec.Builds.Scrub, opts.BuiltFrom); err != nil {
 			return nil, err
 		}
 		checkpoint := &copyScrubCheckpoint{progress: progress, record: rec}
@@ -376,7 +417,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if started {
 			return nil, errors.New("the image-migrated copy has started multiplying without a saved five-kind search source snapshot")
 		}
-		rec.SearchSources, err = copySearchExpectedCounts(ctx, database.Pool)
+		rec.SearchSources, err = copySearchExpectedCounts(ctx, database.Pool, rec.FileSearch == copyFileSearchAll)
 		if err != nil {
 			return nil, fmt.Errorf("count eligible search source rows: %w", err)
 		}
@@ -396,7 +437,32 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		}
 		logger.Printf("wrote census markdown: %s", censusPath)
 	}
+	if opts.ScrubOnly {
+		if err := (&copyMultiplier{db: database, progress: progress}).renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {
+			return nil, err
+		}
+		logCopyBuilds(logger, rec)
+		if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
+			return nil, err
+		}
+		if err := refuseDatabasesBeside(ctx, probe, targetInfo.DatabaseName); err != nil {
+			return nil, err
+		}
+		logger.Printf("copy %s ended after its scrub; %s. Go on with it, on this database or on a copy of its disk, with -copy-id %s and -multiple N; no server runs on it before that multiply ends",
+			rec.CopyID, copyScrubOnlyPrivacy, rec.CopyID)
+		return rec, nil
+	}
 
+	multiplied, err := progress.done(ctx, copyStepStatistics, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	if !multiplied {
+		if err := progress.recordBuild(ctx, rec, &rec.Builds.Multiply, opts.BuiltFrom); err != nil {
+			return nil, err
+		}
+	}
+	logCopyBuilds(logger, rec)
 	if err := multiplyCopy(ctx, database, rec, opts, progress); err != nil {
 		return nil, fmt.Errorf("multiply: %w", err)
 	}
@@ -540,6 +606,25 @@ func setServerRoleLimit(ctx context.Context, pool *store.Pool) error {
 }
 
 var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits", "loadtest_mix_edit_sources", "loadtest_replay_anchors", "loadtest_replay_ids"}
+
+// copyDirectComments counts the comments of a direct conversation with a session and those that a
+// broadcast made. The schema admits them one release before a server writes one. Such a comment can name no
+// issue and no document, and each rule that reads who may see a comment takes that one for public.
+func copyDirectComments(ctx context.Context, pool *store.Pool) (int64, error) {
+	var admitted bool
+	if err := pool.QueryRow(ctx, `select exists (select from pg_attribute
+		where attrelid = 'public.comments'::regclass and attname = 'direct_session_id' and not attisdropped)`).Scan(&admitted); err != nil {
+		return 0, fmt.Errorf("read whether a comment can belong to a session: %w", err)
+	}
+	if !admitted {
+		return 0, nil
+	}
+	var direct int64
+	if err := pool.QueryRow(ctx, `select count(*) from comments where direct_session_id is not null or broadcast_id is not null`).Scan(&direct); err != nil {
+		return 0, fmt.Errorf("count the comments of direct conversations and broadcasts: %w", err)
+	}
+	return direct, nil
+}
 
 func copyNodesReservedAmiss(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select kind, id from graph_nodes where visibility = '`+graphstore.VisibilityAuthor+`'`)
@@ -785,6 +870,7 @@ type copyCLIConfig struct {
 	writeTargetsFrom  string
 	writeTargetsTo    string
 	copyID            string
+	scrubOnly         bool
 	candidates        int
 	scrubSeed         uint64
 	probeProjects     bool
@@ -800,6 +886,8 @@ type copyCLIConfig struct {
 	serviceUser       string
 	imageMigrated     bool
 	writeDisplayTrees bool
+	fileSearch        string
+	storedKeys        string
 	afterCopyFills    []string
 	titleCheckAccept  string
 	endBy             string
@@ -844,7 +932,8 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    census-<recovery point>.md under -out. Before the time shift, sample the
                    source's session titles and origin directories; after it, count them in every
                    column, and stop before the first replica at a column holding one, unless
-                   -title-check-accept names it. The HNSW indexes of embeddings and, at a
+                   -title-check-accept names it. Then fill the keys of row security in the
+                   source's rows, unless -stored-keys is empty. The HNSW indexes of embeddings and, at a
                    multiple above 1, those of the partitions of meaning_vectors and the secondary
                    indexes of graph_tuples are dropped before the shift and built after the last
                    replica, one at a time, from the definitions the drop recorded; the copy
@@ -857,6 +946,13 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    of every text, the rows of search_items and its indexes, and vacuum each large
                    table; -index-allowance covers these too. A copy run again under its -copy-id
                    repeats no replica table and no index build that ended.
+  -scrub-only      Do the default's work up to the end of the scrub and its checks, and stop before a
+                   multiple is chosen. Then each copy of the database's disk can take its own: run
+                   the copy again there with the same -copy-id and -multiple N, 1 or more, once. That
+                   run counts the time shift from its own start. Finish every copy of the disk this
+                   way before a server runs on it. Until its multiply ends, the database still holds
+                   production's session titles, session group names and origin directories, so keep it
+                   and each copy of its disk as closed as the dump.
   -probe-projects  Create the probe projects, public, through Dispatch and record expected counts in
                    copy.json.
   -probe-visibility private|public
@@ -882,9 +978,12 @@ restore's start) the restore recorded; a target no restore loaded is a seed, or 
 the pod for -target cloudsql, whose snapshot -recovery-point gives (required there) and whose build
 start, its creation, -build-start gives (required for -target cloudsql; a seed's is its snapshot).
 The copy refuses a build that starts more than 24 hours after its source's snapshot, unless
--accept-dump names that snapshot, as the restore of such a dump needed too; a table without a copy
+-accept-dump names that snapshot or the restore that loaded the dump took it so; a table without a copy
 rule or a column its rule does not classify; and a copy whose chosen multiple leaves a kind below
 its floor. The live catalog is checked after migrations and before the census on every run.
+
+No message quotes a row: sha256: and 8 digits stand for a text, the start of its SHA-256. The database
+finds it with left(encode(sha256(convert_to(<column>, 'UTF8')), 'hex'), 8) = '<the 8 digits>'.
 
 Use -dsn-file for the database credential. The in-cluster guard reads the Postgres Service's run
 label and the lock's run id through the pod's ServiceAccount (KUBERNETES_SERVICE_HOST and
@@ -903,6 +1002,8 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
 	fs.BoolVar(&cfg.imageMigrated, "image-migrated", false, "the Dispatch image already migrated this database: check its supported schema without running the load generator's compiled migrations")
 	fs.BoolVar(&cfg.writeDisplayTrees, "write-display-trees", false, "with -image-migrated: opt in to building display trees with the load generator's parser; ordinary copies always build them")
+	fs.StringVar(&cfg.fileSearch, "file-search", copyFileSearchAll, "the rows of uploaded text files in search_items, as a server with that DISPATCH_FILE_SEARCH writes them: all, or off for none; a schema whose server cannot search files gets none")
+	fs.StringVar(&cfg.storedKeys, "stored-keys", copyStoredKeysCarry, "the keys of row security in the copy's rows: carry to have the server's own fill write them once, before the first replica, and give each replica its source's, or empty to leave them to a server; a schema without key_fills gets none")
 	fs.Func("after-copy-fill", "a harness fill preparation will run after the multiply; search_items is required with -image-migrated", func(name string) error {
 		if name != "search_items" {
 			return fmt.Errorf("-after-copy-fill %q is unknown; the supported fill is search_items", name)
@@ -913,6 +1014,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 		cfg.afterCopyFills = append(cfg.afterCopyFills, name)
 		return nil
 	})
+	fs.BoolVar(&cfg.scrubOnly, "scrub-only", false, "end the copy after its scrub, before its multiple is chosen; a later run with the same -copy-id and -multiple N goes on with it")
 	fs.IntVar(&cfg.multiple, "multiple", 0, "corpus multiple m (>= 1), or 0 for the smallest at which every kind reaches its floor, which needs the three -baseline- flags")
 	fs.Int64Var(&cfg.baselineDocuments, "baseline-documents", 0, "documents created on or before 2026-12-01, read from production (130089 in dispatch://INFRA-7159/comment/e1bbd56e-5abe-4fe7-809a-47fd737d8dab); the floor of documents is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
@@ -923,6 +1025,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
 	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (required there); a restored dump's own snapshot otherwise")
 	fs.StringVar(&cfg.buildStart, "build-start", "", "start of the copy's build on a source no restore loaded, the database's creation, RFC3339 UTC (required for -target cloudsql; a seed's snapshot by default); a restored dump's restore start otherwise")
+	acceptDumpFlags(fs)
 	fs.StringVar(&cfg.writeTargetsDay, "write-targets-day", "", "UTC day (YYYY-MM-DD) for census write_targets")
 	fs.StringVar(&cfg.writeTargetsFrom, "write-targets-from", "", "start of write_targets window in RFC3339 UTC (inclusive)")
 	fs.StringVar(&cfg.writeTargetsTo, "write-targets-to", "", "end of write_targets window in RFC3339 UTC (exclusive)")
@@ -987,6 +1090,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	opts := copyOptions{
 		CountDump:         true,
 		CopyID:            strings.TrimSpace(cfg.copyID),
+		ScrubOnly:         cfg.scrubOnly,
 		Multiple:          cfg.multiple,
 		PublicProjects:    strings.TrimSpace(cfg.publicProjects),
 		OutDir:            strings.TrimSpace(cfg.outDir),
@@ -995,6 +1099,8 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		CheckTargetOnly:   cfg.checkTarget,
 		ImageMigrated:     cfg.imageMigrated,
 		WriteDisplayTrees: cfg.writeDisplayTrees,
+		FileSearch:        cfg.fileSearch,
+		StoredKeys:        cfg.storedKeys,
 		AfterCopyFills:    cfg.afterCopyFills,
 		ProxyAddress:      strings.TrimSpace(cfg.proxyAddress),
 		CheckComplete:     cfg.checkComplete,
@@ -1017,6 +1123,12 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	if len(opts.AfterCopyFills) > 0 && !opts.ImageMigrated {
 		return nil, copyOptions{}, errors.New("-after-copy-fill requires -image-migrated")
 	}
+	if cfg.fileSearch != copyFileSearchAll && cfg.fileSearch != copyFileSearchOff {
+		return nil, copyOptions{}, fmt.Errorf("-file-search %q is neither all nor off", cfg.fileSearch)
+	}
+	if cfg.storedKeys != copyStoredKeysCarry && cfg.storedKeys != copyStoredKeysEmpty {
+		return nil, copyOptions{}, fmt.Errorf("-stored-keys %q is neither carry nor empty", cfg.storedKeys)
+	}
 
 	for _, v := range []struct{ flag, value string }{{"-probe-visibility", cfg.probeVisibility}, {"-check-visibility", cfg.checkVisibility}} {
 		if v.value != "" && !slices.Contains(model.ProjectVisibilities, v.value) {
@@ -1034,6 +1146,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 	if modeCount > 1 {
 		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -make-rank-copy, -drop-rank-copy, -probe-projects, -probe-visibility, -check-visibility, -rank, or -mark-ready")
+	}
+	if cfg.scrubOnly && modeCount > 0 {
+		return nil, copyOptions{}, errors.New("-scrub-only goes with the multiply alone: it ends that run after its scrub")
 	}
 	if cfg.upkeepCounted && !cfg.checkComplete {
 		return nil, copyOptions{}, errors.New("-upkeep-counted goes with -check-complete")
@@ -1107,13 +1222,16 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	if cfg.multiple < 0 {
 		return nil, copyOptions{}, fmt.Errorf("-multiple must be 0 (choose) or >= 1, got %d", cfg.multiple)
 	}
-	if cfg.multiple == 0 {
+	if cfg.scrubOnly && (cfg.multiple != 0 || cfg.maxMultiple != 0 || opts.Baselines != copyBaselines{}) {
+		return nil, copyOptions{}, errors.New("-scrub-only ends the copy before its multiple is chosen: give -multiple, -max-multiple and the -baseline- flags to the run that goes on with it")
+	}
+	if cfg.multiple == 0 && !cfg.scrubOnly {
 		for _, b := range []struct {
 			flag string
 			n    int64
 		}{{"-baseline-documents", cfg.baselineDocuments}, {"-baseline-comments", cfg.baselineComments}, {"-baseline-asks", cfg.baselineAsks}} {
 			if b.n <= 0 {
-				return nil, copyOptions{}, fmt.Errorf("%s is required: -multiple 0 chooses the multiple from every kind's floor, and that kind's count of 2026-12-01 is read from production, so it has no default", b.flag)
+				return nil, copyOptions{}, fmt.Errorf("%s is required: -multiple 0 chooses the multiple from every kind's floor, and that kind's count of 2026-12-01 is read from production, so it has no default; a copy that -scrub-only ended takes -multiple N instead", b.flag)
 			}
 		}
 	}
@@ -1143,6 +1261,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		}
 		opts.BuildStart = bs.UTC()
 	}
+	if opts.Accept, err = acceptedDumpOf(fs); err != nil {
+		return nil, copyOptions{}, err
+	}
 	if strings.TrimSpace(cfg.endBy) != "" {
 		eb, err := time.Parse(time.RFC3339, strings.TrimSpace(cfg.endBy))
 		if err != nil {
@@ -1154,6 +1275,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		return nil, copyOptions{}, fmt.Errorf("-index-allowance must be >= 0, got %s", cfg.indexAllowance)
 	}
 	opts.IndexAllowance = cfg.indexAllowance
+	opts.BuiltFrom = builtCommit()
 	if opts.ServerCommit = strings.TrimSpace(cfg.serverCommit); opts.ServerCommit != "" && !copyServerCommit.MatchString(opts.ServerCommit) {
 		return nil, copyOptions{}, fmt.Errorf("-server-commit %q is not a full commit id of 40 lower-case hexadecimal characters", cfg.serverCommit)
 	}

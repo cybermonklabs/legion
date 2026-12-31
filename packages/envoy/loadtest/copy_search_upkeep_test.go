@@ -140,9 +140,9 @@ func stopCopyAtSearchUpkeepReset(t *testing.T, database *store.Store, opts copyO
 // copy's migrations then make, and dumps taken after the upkeep was active: one multiplied, one at
 // multiple 1 whose upkeep an older server turned off, and one whose copy stops at the reset of the
 // state and is resumed. In each copy the upkeep's tables are empty, but for its state, which owes a
-// first count, and the rows that writers lock. A server's first count then agrees with the server's
-// own recount of the copy's rows, gives each current window its age, and queues each text that waits
-// in embeddings.
+// first count, and the rows that writers lock, of which the copy keeps each one of the dump's. A
+// server's first count then agrees with the server's own recount of the copy's rows, gives each
+// current window its age, and queues each text that waits in embeddings.
 func TestAServerCountsTheSearchUpkeepOfACopy(t *testing.T) {
 	t.Parallel()
 	for _, dump := range []struct {
@@ -158,7 +158,9 @@ func TestAServerCountsTheSearchUpkeepOfACopy(t *testing.T) {
 					search_upkeep_state, search_upkeep_window_ages, search_upkeep_window_slots, server_process_search_upkeep`,
 				`do $$ begin execute (select 'drop function ' || string_agg(oid::regprocedure::text, ', ') || ' cascade' from pg_proc
 					where pronamespace = 'public'::regnamespace and (starts_with(proname, 'search_upkeep_') or proname = 'embedding_windows_enqueue')); end $$`,
-				`delete from schema_migrations where version between 20261224030000 and 20261224030651`)
+				// The later ones change what the first ones make, so each runs again.
+				`delete from schema_migrations where version between 20261224030000 and 20261224030651
+					or version in (20261230073259, 20261230073300, 20261230094000)`)
 		}},
 		{"of a server with the upkeep active", copyTestMultiple, false, false, leaveSearchUpkeepActive},
 		{"at multiple 1 with the upkeep off", 1, false, false, leaveSearchUpkeepOff},
@@ -169,6 +171,12 @@ func TestAServerCountsTheSearchUpkeepOfACopy(t *testing.T) {
 			database := openSearchUpkeepSource(t)
 			ctx := t.Context()
 			dump.prepare(t, database)
+			var slots string
+			if !dump.migrate {
+				if slots = searchUpkeepRead(t, database, `select coalesce(string_agg(slot::text, ','), '') from search_upkeep_window_slots`); slots == "" {
+					t.Fatal("premise: the dump holds no row that writers lock")
+				}
+			}
 			opts := copyOptions{CopyID: "search-upkeep", Multiple: dump.multiple, SkipMigrate: !dump.migrate, RecoveryPoint: time.Now().UTC()}
 			if dump.stop {
 				stopCopyAtSearchUpkeepReset(t, database, opts)
@@ -184,7 +192,8 @@ func TestAServerCountsTheSearchUpkeepOfACopy(t *testing.T) {
 			}
 			for _, kept := range []struct{ what, query, want string }{
 				{"the upkeep's state, as marking and the number of its other values", `select concat_ws(' ', marking, ` + searchUpkeepStateHeld + `) from search_upkeep_state`, "t 0"},
-				{"the rows that writers lock", `select concat_ws(' ', count(*), min(slot), max(slot)) from search_upkeep_window_slots`, "65536 0 65535"},
+				{"the dump's rows that writers lock and the copy lacks", `select count(*)::text from unnest('{` + slots + `}'::int[]) held (slot)
+					where not exists (select from search_upkeep_window_slots s where s.slot = held.slot)`, "0"},
 				{"the upkeep's triggers that are off", `select count(*)::text from pg_trigger where starts_with(tgname, 'search_upkeep_') and tgenabled = 'D'`, "0"},
 			} {
 				if got := searchUpkeepRead(t, database, kept.query); got != kept.want {

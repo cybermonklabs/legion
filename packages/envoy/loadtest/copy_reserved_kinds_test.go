@@ -23,6 +23,7 @@ type reservedKindsCopy struct {
 	Multiple        int
 	PrivateProjects []string
 	OutDir          string
+	StoredKeys      string
 }
 
 func copyReservedKinds(t *testing.T, database *store.Store, asked reservedKindsCopy) {
@@ -63,7 +64,7 @@ func copyReservedKindsHere(t *testing.T) bool {
 	t.Cleanup(database.Pool.Close)
 	if _, err := copyDatabase(t.Context(), newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple: asked.Multiple, PrivateProjects: asked.PrivateProjects, OutDir: asked.OutDir,
-		SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+		SkipMigrate: true, RecoveryPoint: time.Now().UTC(), StoredKeys: asked.StoredKeys,
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}

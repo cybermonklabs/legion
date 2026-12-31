@@ -74,7 +74,6 @@ var copyLogins = map[string]map[string]string{
 	"deploys":                         {"recorded_by": copyLoginActor},
 	"doc_pending_authors":             {"actor": copyLoginActor, "actor_id": copyLoginActorID},
 	"doc_settlements_pending":         {"last_actor": copyLoginActor, "last_person": copyLoginActor},
-	"going_requests":                  {"author": copyLoginActor, "card_person": copyLoginValue},
 	"graph_nodes":                     {"id": `case when t.kind = 'person' then %[1]s end`, "parties": copyLoginParties},
 	"graph_tuples":                    {"from_id": `case when t.from_kind = 'person' then %[1]s end`, "to_id": `case when t.to_kind = 'person' or t.kind = 'recorded_as' then %[1]s end`},
 	"issues":                          {"assignee": copyLoginValue},
@@ -364,11 +363,7 @@ func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]b
 	if len(privates) == 0 {
 		return "false"
 	}
-	predicate := "(" + strings.Join(privates, " or ") + ")"
-	if depth == 0 && !strings.Contains(predicate, "$1") {
-		predicate += " and ($1::text[] is null or true)"
-	}
-	return predicate
+	return "(" + strings.Join(privates, " or ") + ")"
 }
 
 type copyOwnershipEdge struct {

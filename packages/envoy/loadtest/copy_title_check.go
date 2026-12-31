@@ -278,6 +278,8 @@ func (t copyTitleTable) qualified(column string) string {
 	return t.schema + "." + t.name + "." + column
 }
 
+// copyTitleColumnsSQL asks for each table's size once, since every call reads the state of each of the
+// table's files.
 const copyTitleColumnsSQL = `select n.nspname::text, c.relname::text, a.attname::text,
 		case
 			when bt.typname = 'bytea' then 'bytea'
@@ -285,14 +287,14 @@ const copyTitleColumnsSQL = `select n.nspname::text, c.relname::text, a.attname:
 			when bt.typcategory = 'S' then 'text'
 			when bt.typcategory = 'A' and (et.typcategory = 'S' or et.typname in ('json', 'jsonb')) then 'array'
 		end
-	from pg_class c
+	from (select oid, relname, relnamespace, pg_total_relation_size(oid) as size from pg_class where relkind = 'r') c
 	join pg_namespace n on n.oid = c.relnamespace
 	join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
 	join pg_type ty on ty.oid = a.atttypid
 	join pg_type bt on bt.oid = case when ty.typtype = 'd' then ty.typbasetype else ty.oid end
 	left join pg_type et on et.oid = bt.typelem
-	where c.relkind = 'r' and n.nspname not in ('pg_catalog', 'information_schema', $1) and n.nspname not like 'pg\_%'
-	order by pg_total_relation_size(c.oid) desc, n.nspname, c.relname, a.attnum`
+	where n.nspname not in ('pg_catalog', 'information_schema', $1) and n.nspname not like 'pg\_%'
+	order by c.size desc, n.nspname, c.relname, a.attnum`
 
 func copyTitleTables(ctx context.Context, pool *store.Pool) ([]copyTitleTable, error) {
 	rows, err := pool.Query(ctx, copyTitleColumnsSQL, copyScratchSchema)

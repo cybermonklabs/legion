@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -102,6 +106,36 @@ func copyTestSend(t *testing.T, handler http.Handler, method, path, body string)
 		t.Fatalf("%s %s -> %d: %s", method, path, rec.Code, rec.Body.String())
 	}
 	return rec.Body.Bytes()
+}
+
+// uploadTextFile uploads body as the file name through the server, and answers the artifact's id.
+func uploadTextFile(t *testing.T, handler http.Handler, path, name, body string) string {
+	t.Helper()
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	named := writer.WriteField("name", name)
+	part, err := writer.CreateFormFile("file", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, written := io.WriteString(part, body)
+	if err := errors.Join(named, written, writer.Close()); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, &form)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("X-Dispatch-User", "alice")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &uploaded); err != nil || rec.Code != http.StatusCreated || uploaded.Artifact.ID == "" {
+		t.Fatalf("POST %s -> %d: %s (%v)", path, rec.Code, rec.Body.String(), err)
+	}
+	return uploaded.Artifact.ID
 }
 
 const copyTestMultiple = 3

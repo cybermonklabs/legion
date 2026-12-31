@@ -158,7 +158,7 @@ func (m copyVersionMaps) value(blockType string, value pmdoc.VersionValueSpan, a
 func (m copyVersionMaps) collect(markdown string) error {
 	spans, err := pmdoc.VersionSourceSpans(markdown)
 	if err != nil {
-		return errPrivateDocumentUnread
+		return errDocumentUnread
 	}
 	for _, typed := range spans.Typed {
 		attributes, _ := pmdoc.BlockTypeAttributes(typed.Block.Type)
@@ -179,9 +179,9 @@ func (m copyVersionMaps) collect(markdown string) error {
 	return nil
 }
 
-// errPrivateDocumentUnread leaves out the parser's reason: it can quote the private document, and a
-// Job's log keeps the error.
-var errPrivateDocumentUnread = errors.New("its blocks do not read; the parser's reason can quote the document, so it is left out")
+// errDocumentUnread leaves out the parser's reason: it can quote the document, and a Job's log keeps
+// the error.
+var errDocumentUnread = errors.New("its blocks do not read; the parser's reason can quote the document, so it is left out")
 
 var (
 	copyMarkIdentities = map[string]bool{"data-id": true, "data-by": true}
@@ -427,7 +427,7 @@ func (d *copyDocumentText) image(block, attribute, raw string, draw func(fill fu
 			return image, nil
 		}
 	}
-	return "", fmt.Errorf("block %q holds more texts of %d bytes than the copy makes up others for", block, len(raw))
+	return "", fmt.Errorf("block %s holds more texts of %d bytes than the copy makes up others for", rowTextHash(block), len(raw))
 }
 
 type copyEdit struct {
@@ -441,7 +441,7 @@ func (d *copyDocumentText) version(markdown string) (string, error) {
 	}
 	spans, err := pmdoc.VersionSourceSpans(markdown)
 	if err != nil {
-		return "", errPrivateDocumentUnread
+		return "", errDocumentUnread
 	}
 	var edits []copyEdit
 	for _, span := range spans.Text {
@@ -655,7 +655,7 @@ func verifyCopiedVersion(original pmdoc.VersionSpans, ids []string, copied strin
 			typed++
 		}
 		if got.Path != block.Path || got.Type != block.Type || got.SavedID != want {
-			return fmt.Errorf("its copy reads block %s as %s %s %q, where it read a %s whose copied id is %q", block.Path, got.Path, got.Type, got.SavedID, block.Type, want)
+			return fmt.Errorf("its copy reads block %s as %s %s %s, where it read a %s whose copied id is %s", block.Path, got.Path, got.Type, rowTextHash(got.SavedID), block.Type, rowTextHash(want))
 		}
 		if block.Typed == nil {
 			continue
@@ -720,7 +720,7 @@ func (h *copyHistory) blockTexts(number int, copied bool) (map[string]string, er
 				return nil, readErr
 			}
 			if original != nil {
-				return nil, fmt.Errorf("version %d of document %s reads no blocks once copied, as it did before: %w", number, h.document, err)
+				return nil, fmt.Errorf("version %d of document %s reads no blocks once copied, as it did before: %w", number, h.document, errDocumentUnread)
 			}
 		}
 	}
@@ -743,7 +743,7 @@ func (h *copyHistory) copiedBlock(block string, number int) (string, error) {
 	}
 	copied, held := texts[h.mapped(block)]
 	if !held {
-		return "", fmt.Errorf("block %s of version %d of document %s is in no block of its copy", block, number, h.document)
+		return "", fmt.Errorf("block %s of version %d of document %s is in no block of its copy", rowTextHash(block), number, h.document)
 	}
 	return copied, nil
 }

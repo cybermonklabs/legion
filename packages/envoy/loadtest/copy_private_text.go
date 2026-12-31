@@ -284,22 +284,13 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 		}
 		key := quoteIdent(rule.PKCols[0])
 		_, hasProject := types[nodes]["project_key"]
-		frameColumns := `'null'::jsonb, false`
-		if nodes == "graph_nodes" {
-			frameColumns = `case when t.kind = '` + graphstore.AttributeFrame + `' then
-				(select e.data from going_events e where e.request_id::text = t.from_id
-				  and e.sequence = (t.to_id::jsonb->>'sequence')::integer) end,
-				case when t.kind = '` + graphstore.AttributeFrame + `' then exists (
-					select 1 from going_events e where e.request_id::text = t.from_id
-					  and e.sequence = (t.to_id::jsonb->>'sequence')::integer) else false end`
-		}
 		rows, err := pool.Query(ctx, fmt.Sprintf(`
-			select t.%[1]s, t.kind, t.to_id, coalesce(a.kind, ''), coalesce(a.choices, '[]'::jsonb), %[7]s
+			select t.%[1]s, t.kind, t.to_id, coalesce(a.kind, ''), coalesce(a.choices, '[]'::jsonb)
 			from %[2]s t
 			join %[3]s n on n.kind = t.from_kind and n.id = t.from_id
 			left join lateral (%[4]s) a on true
 			where t.to_kind = 'value' and t.kind not in (%[5]s) and %[6]s
-			order by t.%[1]s`, key, quoteIdent(table), quoteIdent(nodes), declaredAttributeSQL, base, privateNodeWhere(table, hasProject), frameColumns), privateProjects)
+			order by t.%[1]s`, key, quoteIdent(table), quoteIdent(nodes), declaredAttributeSQL, base, privateNodeWhere(table, hasProject)), privateProjects)
 		if err != nil {
 			return fmt.Errorf("read the private values of %s: %w", table, err)
 		}
@@ -311,22 +302,16 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 		var seq int64
 		var name, value, kind string
 		var choices []string
-		var frameData []byte
-		var frameHeld bool
-		if _, err := pgx.ForEachRow(rows, []any{&seq, &name, &value, &kind, &choices, &frameData, &frameHeld}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&seq, &name, &value, &kind, &choices}, func() error {
 			if nodes == "graph_nodes" && name == graphstore.AttributeFrame {
 				var frame map[string]json.RawMessage
 				if err := json.Unmarshal([]byte(value), &frame); err != nil {
 					return fmt.Errorf("decode interaction frame %d: %w", seq, err)
 				}
-				data := frameData
-				if !frameHeld {
-					var err error
-					data, err = replacePrivateJSON(frame["data"], hashScrubSeed(seedBase, table, "to_id", uint64(seq)), nil,
-						copyKept{fields: copyRules["going_events"].KeptJSONFields, seed: seedBase})
-					if err != nil {
-						return err
-					}
+				data, err := replacePrivateJSON(frame["data"], hashScrubSeed(seedBase, table, "to_id", uint64(seq)), nil,
+					copyKept{fields: copyRules["going_events"].KeptJSONFields, seed: seedBase})
+				if err != nil {
+					return err
 				}
 				frame["data"] = data
 				out, err := json.Marshal(frame)
@@ -410,7 +395,7 @@ func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map
 			index++
 			var held map[string]any
 			if err := json.Unmarshal(raw, &held); err != nil {
-				return fmt.Errorf("decode the attributes of %s %s: %w", kind, id, err)
+				return fmt.Errorf("decode the attributes of the %s %s of %s: %w", kind, rowTextHash(id), nodes, err)
 			}
 			changed := false
 			for _, name := range slices.Sorted(maps.Keys(held)) {
@@ -632,7 +617,7 @@ func nameCopyRepositories(seed uint64, private, public []string, documented map[
 		attempt := 0
 		for held[copyRepositoryImage(seed, repo, attempt)] {
 			if attempt++; attempt == copyRepositoryImageDraws {
-				return nil, fmt.Errorf("every made-up repository for %s, which only private documents name, is held after %d draws", repo, copyRepositoryImageDraws)
+				return nil, fmt.Errorf("every made-up repository for %s, which only private documents name, is held after %d draws", rowTextHash(repo), copyRepositoryImageDraws)
 			}
 		}
 		name := copyRepositoryImage(seed, repo, attempt)

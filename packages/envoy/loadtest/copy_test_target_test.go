@@ -27,6 +27,17 @@ func newStoreTestCopyTarget(t testing.TB, database *store.Store) copyTarget {
 	return storeTestCopyTarget{database: database}
 }
 
+// ownServerProbe answers for a test's database as a server that holds no database of another test.
+type ownServerProbe struct {
+	pgCopyProbe
+	beside []string
+}
+
+func (p ownServerProbe) listDatabases(ctx context.Context) ([]string, error) {
+	own, err := p.currentDatabase(ctx)
+	return append([]string{"cloudsqladmin", "postgres", "template0", "template1", own}, p.beside...), err
+}
+
 func (t storeTestCopyTarget) targetKind() string          { return "storetest" }
 func (t storeTestCopyTarget) targetDSN() string           { return "" }
 func (t storeTestCopyTarget) existingStore() *store.Store { return t.database }

@@ -150,6 +150,87 @@ func TestCopySearchFillStoresNoKey(t *testing.T) {
 	}
 }
 
+// openTextFileFillFixture is a copy at multiple 2 that records file_search all and holds two text files
+// beside the ten items of the fixture's seed.
+func openTextFileFillFixture(t *testing.T) *store.Store {
+	t.Helper()
+	db := storetest.Open(t)
+	seed, err := os.ReadFile(filepath.Join("testdata", "fillcompat", "seed.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillFixtureExec(t, db, string(seed), pgx.QueryExecModeSimpleProtocol)
+	fillFixtureExec(t, db, `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select key, 'FILL', 'survey-log', 'survey.log', 'file', '{"kind":"user","id":"fixture@example.invalid"}' from issues where project_key = 'FILL';
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		select id, 1, 'Kestrel survey.', 'text/plain', 15, encode(sha256('Kestrel survey.'), 'hex'), '[]' from artifacts where kind = 'file';
+		update file_text set state = 'text', text = 'Kestrel survey.'`, pgx.QueryExecModeSimpleProtocol)
+	prepareFillFixture(t, db)
+	fillFixtureExec(t, db, `update public.loadtest_copy_progress
+		set record = record || '{"file_search":"all","search_sources":{"issue":1,"document":2,"comment":1,"ask":1,"message":1}}'::jsonb
+		where copy_id = 'fixture' and step = 'census'`)
+	return db
+}
+
+// TestCopySearchFillWritesTheRowsOfTextFiles fills search_items on a copy that records file_search all.
+// The queue also holds a comment that no longer exists. The fill clears the queue of its own items alone,
+// so that row still waits when the files' turn comes, and the server's worker takes a file after every
+// other row unless the batch asks for files first.
+func TestCopySearchFillWritesTheRowsOfTextFiles(t *testing.T) {
+	t.Parallel()
+	db := openTextFileFillFixture(t)
+	fillFixtureExec(t, db, `insert into search_items_queue (kind, item_id) values ('comment', gen_random_uuid()::text)`)
+	if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := copyTextFiles(t.Context(), db.Pool, nil); err != nil || files.Texts != 2 || files.Unsearched != 0 {
+		t.Errorf("the copy's text files: %+v, %v, want 2 and each with its row of search_items", files, err)
+	}
+	if rows := fillRowVersions(t, db); len(rows) != 12 {
+		t.Errorf("search_items holds %d rows, want 2 of each of the five kinds and 2 files", len(rows))
+	}
+}
+
+// TestCopySearchFillLeavesOutATextFileThatPostgreSQLRefuses fills search_items on a copy with one file
+// whose row ends as PostgreSQL's text parser ends a text that passes its stack. The fill records that
+// file, writes every other row, and finds its own counts again when it runs a second time.
+func TestCopySearchFillLeavesOutATextFileThatPostgreSQLRefuses(t *testing.T) {
+	t.Parallel()
+	db := openTextFileFillFixture(t)
+	var refused string
+	if err := db.Pool.QueryRow(t.Context(), `select min(id::text) from artifacts where kind = 'file'`).Scan(&refused); err != nil {
+		t.Fatal(err)
+	}
+	fillFixtureExec(t, db, `create function public.refuse_a_text() returns trigger language plpgsql as $$ begin
+			raise exception 'stack depth limit exceeded' using errcode = '54001'; end $$;
+		create trigger refuse_a_text before insert on public.search_items for each row when (new.id = '`+refused+`') execute function public.refuse_a_text()`,
+		pgx.QueryExecModeSimpleProtocol)
+	out := t.TempDir()
+	for _, run := range []string{"first", "second"} {
+		if err := runCopySearchFill(t.Context(), db, "fixture", out); err != nil {
+			t.Fatalf("the %s fill: %v", run, err)
+		}
+	}
+	leftOut, err := copyFilesLeftOut(t.Context(), db.Pool, "fixture")
+	if err != nil || !reflect.DeepEqual(leftOut, []string{refused}) {
+		t.Errorf("the fill records %v as left out, %v, want %s alone", leftOut, err, refused)
+	}
+	if rows := fillRowVersions(t, db); len(rows) != 11 || rows["document:"+refused] != "" {
+		t.Errorf("search_items holds %d rows, want 11, all but that of the refused file", len(rows))
+	}
+	raw, err := os.ReadFile(filepath.Join(out, "copy-fills.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record copySearchFillRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.FilesLeftOut != 1 || !maps.Equal(record.Expected, record.Actual) {
+		t.Errorf("copy-fills.json: %s, want one file left out and the counts expected equal to the actual ones", raw)
+	}
+}
+
 func TestCopySearchFillCommitsRowsWithItsCursor(t *testing.T) {
 	t.Parallel()
 	db := openFillCompatibilityDatabase(t, "f860341")

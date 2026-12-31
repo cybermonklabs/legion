@@ -67,6 +67,7 @@ type judgeInput struct {
 	EntryCodes              map[string]codeTally
 	RouteCalls              []runRouteCalls
 	Explained               explainedRoutes
+	AcceptCopyAge           *acceptedCopyAge
 	RequestLineP95          map[routeFamily]float64
 	SearchCosts             *searchCostsReading
 	IO                      *pgIOWindow

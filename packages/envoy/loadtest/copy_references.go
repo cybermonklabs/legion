@@ -123,7 +123,7 @@ func privateDocumentRepositories(ctx context.Context, pool *store.Pool, privateP
 	return named, eachPrivateDocumentText(ctx, pool, documents, func(markdown string) error {
 		spans, err := pmdoc.VersionSourceSpans(markdown)
 		if err != nil {
-			return fmt.Errorf("read its blocks: %w", err)
+			return errDocumentUnread
 		}
 		for _, typed := range spans.Typed {
 			for _, value := range typed.Values {
@@ -157,10 +157,10 @@ func (b *copyBranchMap) image(m copyVersionMaps, branch string) (string, error) 
 		image = m.ids.text(image)
 	}
 	if source, held := b.sources[image]; held {
-		return "", fmt.Errorf("the branches %q and %q would both be copied as %q", source, branch, image)
+		return "", fmt.Errorf("the branches %s and %s would both be copied as one name", rowTextHash(source), rowTextHash(branch))
 	}
 	if copyBranchName(branch) && !copyBranchName(image) {
-		return "", fmt.Errorf("the branch %q would be copied as %q, which names no branch", branch, image)
+		return "", fmt.Errorf("the branch %s would be copied as a name that is no branch's", rowTextHash(branch))
 	}
 	b.images[branch], b.sources[image] = image, branch
 	return image, nil
@@ -259,7 +259,7 @@ func (m copyVersionMaps) branchEntry(entry string) (string, error) {
 		image = m.names(repo) + ":" + image
 	}
 	if !copyBranchEntry(image) {
-		return "", fmt.Errorf("the branches entry %q would be copied as %q, which names no branch", entry, image)
+		return "", fmt.Errorf("the branches entry %s would be copied as one that names no branch", rowTextHash(entry))
 	}
 	return image, nil
 }
@@ -304,7 +304,7 @@ func (m copyVersionMaps) writeBranches(ctx context.Context, tx pgx.Tx) error {
 				}
 				image, err := m.branches.image(m, *branch)
 				if err != nil {
-					return fmt.Errorf("%s.%s of %s#%d: %w", table, columns[i], repo, number, err)
+					return fmt.Errorf("%s.%s of pull request %d of the repository %s: %w", table, columns[i], number, rowTextHash(repo), err)
 				}
 				changed = changed || image != *branch
 				row = append(row, image)

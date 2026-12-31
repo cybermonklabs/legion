@@ -327,6 +327,9 @@ var copyPlantPartners = map[string]map[string]copyPlantTie{
 			return "coalesce(" + value("text_sha256") + ", sha256(''::bytea))"
 		}},
 	},
+	"file_text": {
+		"state": {reads: []string{"text"}, form: func(func(string) string) string { return "'text'" }},
+	},
 	"search_records": {
 		"result_kinds": {reads: []string{"result_ids"}, form: func(value func(string) string) string {
 			length := "cardinality(" + value("result_ids") + ")"
@@ -420,16 +423,15 @@ func (s *ownedSchema) observePlanting(table, column, operation, statement string
 
 func plantPrivateNativeRows(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, issueKey, marker string) {
 	t.Helper()
-	var project, request, artifact, comment, message string
-	query := `select i.project_key, r.id::text, a.id::text, c.id::text, m.id::text
+	var project, artifact, comment, message string
+	query := `select i.project_key, a.id::text, c.id::text, m.id::text
 		from issues i
-		cross join lateral (select id from going_requests where project = i.project_key order by id limit 1) r
 		cross join lateral (select id from artifacts where issue_key = i.key and is_primary order by id limit 1) a
 		cross join lateral (select id from comments where issue_key = i.key order by created_at, id limit 1) c
 		cross join lateral (select id from messages where issue_key = i.key order by created_at, id limit 1) m
 		where i.key = $1`
 	done := s.observePlanting("issues", "", "native-parents", query)
-	err := database.Pool.QueryRow(ctx, query, issueKey).Scan(&project, &request, &artifact, &comment, &message)
+	err := database.Pool.QueryRow(ctx, query, issueKey).Scan(&project, &artifact, &comment, &message)
 	done()
 	if err != nil {
 		t.Fatalf("find the native fixture's private parents: %v", err)
@@ -438,9 +440,6 @@ func plantPrivateNativeRows(t *testing.T, ctx context.Context, database *store.S
 		table, statement string
 		args             []any
 	}{
-		{"going_events", `insert into going_events as t (request_id, sequence, name, data)
-			select $1::uuid, coalesce(max(sequence), 0) + 1, $2, jsonb_build_object('text', $2::text)
-			from going_events where request_id = $1::uuid`, []any{request, markerCandidates(marker, "name")[0]}},
 		{"doc_ask_block_authors", `insert into doc_ask_block_authors as t (artifact_id, block_id, actor)
 			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb)`, []any{artifact, "b-native-" + marker}},
 		{"session_projects", `insert into session_projects as t (session_id, project_key)

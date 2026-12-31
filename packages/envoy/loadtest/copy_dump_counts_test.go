@@ -348,13 +348,13 @@ func TestTheDumpCountsNameWhatAnOlderDumpLacks(t *testing.T) {
 	t.Parallel()
 	database := openDumpBase(t)
 	whole := countTestDump(t, database).PrivateLogins.ColumnsRead
-	plantDump(t, database, `drop table item_person_mentions, project_privacy_preparations cascade; alter table going_requests drop column card_person cascade;
-		insert into going_requests (id, author, project, words, ends_at) values (gen_random_uuid(), '{"kind":"user","id":"asker@dump.example"}', 'DUMP', 'Words', now())`)
+	plantDump(t, database, `drop table item_person_mentions, project_privacy_preparations cascade; alter table core_outage_items drop column assignee cascade;
+		insert into user_issue_state (login, issue_key) values ('reader@dump.example', 'DUMP-1')`)
 	got := countTestDump(t, database).PrivateLogins
 	slices.Sort(got.Absent)
-	if absent := []string{"going_requests.card_person", "item_person_mentions.login", "item_person_mentions.writer", "project_privacy_preparations.asked_by"}; !slices.Equal(got.Absent, absent) ||
-		got.ColumnsRead != whole-len(absent) || !maps.Equal(got.Places, map[string]int64{"going_requests.author": 1}) {
-		t.Errorf("the counts read %d of %d columns, name %v as absent and find logins in %v, want %v absent and the one login of going_requests.author", got.ColumnsRead, whole, got.Absent, got.Places, absent)
+	if absent := []string{"core_outage_items.assignee", "item_person_mentions.login", "item_person_mentions.writer", "project_privacy_preparations.asked_by"}; !slices.Equal(got.Absent, absent) ||
+		got.ColumnsRead != whole-len(absent) || !maps.Equal(got.Places, map[string]int64{"user_issue_state.login": 1}) {
+		t.Errorf("the counts read %d of %d columns, name %v as absent and find logins in %v, want %v absent and the one login of user_issue_state", got.ColumnsRead, whole, got.Absent, got.Places, absent)
 	}
 }
 
@@ -369,7 +369,6 @@ var dumpLoginColumns = map[string][]string{
 	"delivery_pull_requests":          {"author"},
 	"doc_pending_authors":             {"actor", "actor_id"},
 	"doc_settlements_pending":         {"last_actor", "last_person"},
-	"going_requests":                  {"author", "card_person"},
 	"graph_nodes":                     {"id", "parties"},
 	"graph_tuples":                    {"from_id", "to_id"},
 	"issues":                          {"assignee"},
@@ -650,7 +649,6 @@ insert into spec_sources (project_key, repo, branch, created_by) select project,
 insert into architecture_sources (project_key, repo, branch, installation_id, created_by) select project, 'repo' || n, 'main', n, pg_temp.person(way, 'architecture_sources.created_by') from way where n < 3;
 insert into legion_settings (project, state_url, created_by) select project, '', pg_temp.person(way, 'legion_settings.created_by') from way where n < 3;
 insert into core_outage_items (project, item, assignee) select project, n, pg_temp.login(way, 'core_outage_items.assignee') from way where n < 3;
-insert into going_requests (id, author, project, words, ends_at, card_person) select ask, pg_temp.person(way, 'going_requests.author'), project, 'Words', now(), pg_temp.login(way, 'going_requests.card_person') from way;
 insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec_sha256, issue_key, refuse_score, nudge_score) select project, 'user', pg_temp.login(way, 'near_copy_checks.actor_id'), 'passed', false, 'Title', '', issue, 1, 1 from way;
 insert into design_gate_publications (issue, published_at, published_by) select issue, now(), pg_temp.person(way, 'design_gate_publications.published_by') from way;
 insert into handoffs (issue_key, phase, version, body, author) select issue, 'plan', 1, 'Text', pg_temp.person(way, 'handoffs.author') from way;

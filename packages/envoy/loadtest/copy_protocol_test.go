@@ -202,7 +202,7 @@ func TestH26PrivateRetroRatingEventIsScrubbed(t *testing.T) {
 	}
 }
 
-func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
+func TestH26GoingRunIsReadWithoutItsFramesInTheCopy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -267,6 +267,10 @@ func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
 	}
 	handler := newCopyTestServer(t, database)
 	for id, names := range map[string][]string{run: {"text", "end"}, noModel: {"error"}} {
+		var requests int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from going_requests`).Scan(&requests); err != nil || requests != 0 {
+			t.Fatalf("the copy holds %d requests of the command bar, want none: %v", requests, err)
+		}
 		var reader string
 		if err := database.Pool.QueryRow(ctx, `select made_by->>'id' from graph_nodes where kind = 'interaction' and id = $1`, id).Scan(&reader); err != nil {
 			t.Fatal(err)
@@ -275,42 +279,33 @@ func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
 			Node model.GraphNode `json:"node"`
 		}
 		copyProtocolRead(t, handler, "/api/v2/references?to=dispatch://interaction/"+id, reader, &read)
-		if len(read.Node.Frames) != len(names) {
-			t.Fatalf("the copy's references read of %s holds %d frames, want %d", id, len(read.Node.Frames), len(names))
+		if read.Node.ID != id || len(read.Node.Frames) != 0 {
+			t.Errorf("the copy's references read of %s answers the node %q with %d frames, want the node and no frame of a run that is over", id, read.Node.ID, len(read.Node.Frames))
 		}
-		for i, frame := range read.Node.Frames {
-			if frame.Sequence != i+1 || frame.Name != names[i] {
-				t.Errorf("frame %d of %s = %+v, want sequence %d and name %s", i, id, frame, i+1, names[i])
-			}
-			var stored []byte
-			if err := database.Pool.QueryRow(ctx, `select data from going_events where request_id = $1::uuid and sequence = $2`, id, frame.Sequence).Scan(&stored); err != nil {
-				t.Fatal(err)
-			}
-			var streamed map[string]any
-			if err := json.Unmarshal(stored, &streamed); err != nil {
-				t.Fatal(err)
-			}
-			got, _ := json.Marshal(frame.Data)
-			want, _ := json.Marshal(streamed)
-			if string(got) != string(want) || strings.Contains(strings.ToLower(string(got)), strings.ToLower(marker)) {
-				t.Errorf("the references read answers %s for a frame whose stream row is %s, want the same payload without the private words", got, want)
-			}
-			var canonical bool
-			if err := database.Pool.QueryRow(ctx, `select count(*) = 1 and bool_and(t.to_id = `+
-				graphstore.FrameValueSQL("e.sequence", "e.name", "e.data")+`)
-				from graph_tuples t join going_events e on e.request_id::text = t.from_id
-				and e.sequence = (t.to_id::jsonb->>'sequence')::integer
-				where t.from_kind = 'interaction' and t.from_id = $1 and t.kind = 'frame' and t.to_kind = 'value'
-				and t.asserted and e.sequence = $2`, id, frame.Sequence).Scan(&canonical); err != nil {
-				t.Fatal(err)
-			}
-			if !canonical {
-				t.Errorf("%s's frame %d differs from the canonical stream projection", id, frame.Sequence)
-			}
+		rows, err := database.Pool.Query(ctx, `select to_id from graph_tuples where from_kind = 'interaction' and from_id = $1
+			and kind = 'frame' and to_kind = 'value' and asserted order by (to_id::jsonb->>'sequence')::integer`, id)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if id == noModel {
-			if code := frameString(t, read.Node.Frames[0], "code"); code != "NO_MODEL_CONFIGURED" {
-				t.Errorf("the no-model frame's code = %q, want NO_MODEL_CONFIGURED", code)
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(held) != len(names) {
+			t.Fatalf("the node of %s holds %d frames, want %d", id, len(held), len(names))
+		}
+		for i, value := range held {
+			var frame model.GraphFrame
+			if err := json.Unmarshal([]byte(value), &frame); err != nil {
+				t.Fatal(err)
+			}
+			if frame.Sequence != i+1 || frame.Name != names[i] || strings.Contains(strings.ToLower(value), strings.ToLower(marker)) {
+				t.Errorf("frame %d of %s = %s, want sequence %d and name %s without the private words", i, id, value, i+1, names[i])
+			}
+			if id == noModel {
+				if code := frameString(t, frame, "code"); code != "NO_MODEL_CONFIGURED" {
+					t.Errorf("the no-model frame's code = %q, want NO_MODEL_CONFIGURED", code)
+				}
 			}
 		}
 	}

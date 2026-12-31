@@ -313,6 +313,8 @@ func (s *copyJSONShape) write(in *json.Decoder, out *bytes.Buffer, path string, 
 			field, at, keyImage := s.Fields[key], path+"."+key, copyJSONImage(keepJSONValue)
 			if s.Kind == copyJSONMap {
 				field, at, keyImage = s.Element, path+".*", image
+			} else if field == nil {
+				at = path + ".(a key of " + rowTextHash(key) + ")"
 			}
 			if err := writeCopyJSONString(out, copyJSONIdentity, key, keyImage); err != nil {
 				return err
@@ -472,7 +474,12 @@ func (c copyJSONColumn) each(ctx context.Context, q store.Queryer, private strin
 		c.read, private, quoteIdent(c.table), c.read), args...)
 	if err == nil {
 		var row copyJSONRow
-		_, err = pgx.ForEachRow(rows, []any{&row.rel, &row.tid, &row.raw, &row.private}, func() error { return read(row) })
+		_, err = pgx.ForEachRow(rows, []any{&row.rel, &row.tid, &row.raw, &row.private}, func() error {
+			if err := read(row); err != nil {
+				return fmt.Errorf("the row at %s: %w", row.tid, err)
+			}
+			return nil
+		})
 	}
 	if err != nil {
 		return fmt.Errorf("read the documents of %s.%s: %w", c.table, c.column, err)

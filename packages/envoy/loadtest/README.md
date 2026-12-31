@@ -331,6 +331,16 @@ On a machine for heavy runs the manual target `loadtest_restore_proof_run` runs 
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
 `start --reuse-copy` restarts a finished copy.
+`loadgen copy -scrub-only` ends a copy after its scrub, before a multiple is chosen, so one scrub serves several copies of the database's disk.
+Finish each of them with the same `-copy-id` and its own `-multiple N` (1 or more, once), by a build with the same scrub, before a server runs on it.
+Its times count from the start of that second run; *copy.json* keeps the scrub's start as `scrub_started_at`.
+Until that run ends, the database still holds production's session titles, session group names and token names, the directory, host, machine, tmux session and pane of each origin, and the titles in delivery errors and delivery events.
+The disk also holds old row versions, index pages and log from before the scrub, which a superuser can read after that run too.
+A copy of the disk also takes every other database of the server, above all the ranking copy `dispatch_rank`, a file copy of the unscrubbed source.
+While the server holds one, `-scrub-only` records its scrub and ends with an error that names it: drop it (`loadgen copy -drop-rank-copy`), run the same command again, and copy the disk after that.
+Keep the database and each copy of its disk as closed as the dump.
+Each part ends by emptying PostgreSQL's statistics of every table and analyzing it, since they hold values that the scrub and the shift replaced; `-check-complete` requires that step.
+*copy.json* and the copy's census name the commits that built `loadgen` for each part (`builds`), and the copy prints a line where they differ: the digests below leave out what the multiply replaces (*copy_multiply.go*).
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
 Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse.
@@ -361,13 +371,24 @@ Go on with the copy id that the refusal names, or restore the dump afresh and co
 A source whose server had not ended a move of a project's meaning vectors at the recovery point is refused before anything is written: a partition detached from `meaning_vectors` holds vectors that the copy would lose, and a `meaning_vectors_p_*_unchecked` table holds none and shows a move whose check had not ended.
 Take another recovery point, or, where each project with such a table is public, run that server's Dispatch on the restored database until its pass over the partitions has ended, and then start the copy; a project that is not public stops the copy after that pass too.
 A copy that stopped after its own rename ends such a move itself.
-The copy holds no stored key of row security (`copyEmptyColumns`): the scrub first empties those columns in each table that holds one, and a table without one is only read.
+The scrub first empties the stored keys of row security (`copyEmptyColumns`) in each table that holds one, and a table without one is only read.
 A start that goes on with a stopped scrub empties them again, since a migration that it applies first can turn such a trigger on and write rows.
-The triggers that fill them are off from the start of the scrub until the multiply ends, and again while `copy-fills` writes `search_items`.
-So a row of the copy has no stored key until a server writes it.
+With `-stored-keys carry`, the default, the multiply then has the server's own fill (`Store.FillKeys`) write them once, before the first replica, and each replica takes over its source's: only a session's id changes to the replica's session.
+The copy then holds a row of `agent_sessions` for each session of its events, and `key_fills` with each step done.
+*copy.json* records the rows, the seconds and the bytes of write-ahead log of each step in `key_fill`.
+The fill has one walker, and no replica is written before it has ended; a multiply that stopped in it goes on where it was.
+The scrub pauses the server's own background fill in `key_fill_control`, and the multiply ends that pause once every step has ended, every replica is written and the triggers are on again.
+A server takes the keys for whole only then, so `-check-complete` refuses a copy with `carry` whose fill is paused or has a step that has not ended.
+With `empty` the fill stays paused, so no server starts one during a run, and `-check-complete` refuses a copy where it is not.
+*copy.json* records `carry` or `empty` as `stored_keys`, and a resumed multiply with the other value is refused.
+A copy that `-scrub-only` ended takes the value of the run that multiplies it.
+The triggers that fill the keys are off from the start of the scrub until the multiply ends, except in that fill and, with `carry`, in the tables whose rows the multiply does not take from a source row with keys (`copyStampedTables`).
+With `empty` they are off again while `copy-fills` writes `search_items`.
+With `empty`, or a schema without `key_fills`, a row of the copy has no stored key until a server writes it.
 The one exception is a migration that writes rows at a start after the scrub has ended: the copy keeps the keys that it stores, which can name only the replacements that the scrub made.
 Each trigger ends in the normal mode, so the copy refuses a source that has one off or in another mode, and `-check-complete` refuses a copy that does.
 In a table without such a trigger no server fills these columns, so the copy refuses a source with a value in one there.
+It also refuses a source with a comment that has a `direct_session_id` or a `broadcast_id`: the schema admits such a comment one release before a server writes one, and the scrub's rules would take a private conversation's text for public.
 Before a real copy, count the rows of `embeddings` with a stored key: `select count(*) from embeddings where num_nonnulls(subject_project, owner, parties, target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties) > 0`.
 Each of them goes into the HNSW indexes once more, since the scrub empties its keys before the multiply drops those indexes.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
@@ -389,6 +410,7 @@ Before the multiply, after migrations and the scrub, this mode saves `search_sou
 A resumed copy keeps that baseline instead of counting already-multiplied rows.
 Before the multiply, `cluster.sh prepare` runs `loadgen copy-fills -before-multiply`, which counts by kind the rows of the dump's own `search_items`, the eligible items and the items still in `search_items_queue`, and writes the counts into *prepare.json* as `search_items_before_multiply`.
 A kind with no row counts 0, and for a database with no `search_items` the field says so.
+The eligible documents leave out uploaded files: `text_files` counts those, and `text_files_unsearched` those of them with neither a row nor a queued write of it, which are all of them where production runs with `off`.
 Rows that differ from the eligible items stop nothing: the dump's index can be stale, and the copy's is written anew.
 Only a kind that `search_items` holds and the copy does not fill stops `prepare` before the multiply, because the copy would lack that part of production's search.
 A stopped multiply accepts disabled triggers only from its own unfinished pause record, with the same copy ID and multiple.
@@ -400,6 +422,17 @@ It then refuses missing trees among that fill's eligible texts, using its record
 Document versions are outside that fill; their first display reads store their trees.
 The check logs the native parser version, cutoff and eligible text counts by kind.
 
+The copy holds the text of each uploaded text file (`file_text`), with made-up words where the file is private.
+A file whose text the source still owes is owed in each replica too. Where its bytes are only in production's file store, a server on the copy cannot read them: the text stays owed, and the server tries again after waits that grow to a day.
+In a replica the issue keys in a file's text are the replica's own, while the stored file keeps those of its source.
+By default it also holds the file's row of `search_items`, as a server with `DISPATCH_FILE_SEARCH=all` writes it.
+For a copy of a production that stays at `off`, give the multiply `-file-search off`, and it writes none; a schema whose server cannot search files gets none either.
+*copy.json* records `all` or `off` as `file_search`, a resumed multiply with the other value is refused, and `-check-complete` refuses a text file without its row only in a copy that records `all`.
+PostgreSQL can refuse to index a file's text (an error of class 54), and the server then writes no row for that file either. The multiply and `copy-fills` leave such a file out, log its id with the error's code, and record it. `-check-complete` accepts exactly the recorded files, and prints how many they are, how many files hold a text and how many still wait for theirs.
+Run each server of a copy that records `all` with `DISPATCH_FILE_SEARCH=all`, or with `uploads`: with `off`, its default, a server deletes the row of each file that is changed, renamed or moved.
+Run each server of a copy that records `off` with `off`: with `all` it writes the missing rows in the background for days.
+A server built before cybermonklabs/legion#17938 has no such setting and searches files always, so it fills a copy that records `off` by itself: make a copy for it with `all`.
+
 Keep Dispatch stopped after the multiply, then run `loadgen copy-fills -dsn-file FILE -target cloudsql|incluster -copy-id ID -out DIR -image-migrated -after-copy-fill search_items` with the same target guard flags as `copy`.
 The command runs the harness's compiled search fill in bounded transactions, with its cursor in `loadtest_fills`, and prints each committed batch.
 Each batch commits its rows, cursor and removal of those items from `search_items_queue` together.
@@ -407,7 +440,7 @@ It leaves other queued work and entries for items it did not write for the serve
 The target's insert triggers maintain word counts and long-text BM25 terms.
 The command compares all five counts from live source tables with the recorded source times the multiple and with `search_items`.
 Only equal counts produce the `search-fill` success step and remove the cursor schema.
-`copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind.
+`copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind, uploaded files apart from documents as `file`.
 Before any server starts on the database, run the same guarded command with `-mark-serving` instead of `-copy-id ID -out DIR`; the cluster scripts do this for each start path.
 The mark follows the database's newest image-copy census, requires that copy's successful fill, and survives cloning. Before a census exists, it does nothing.
 The serving mark checks the target guard, the newest image-copy census and its matching success record, but does not recheck the older build's migration ledger.
