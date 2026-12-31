@@ -730,35 +730,45 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 		{name: "a version without them", version: renderTypedVersion(t, paragraphs), want: graphstore.StateGone + " " + DecisionSupertag},
 		{name: "a version that holds them as paragraphs", version: renderTypedTree(t, retyped), want: graphstore.StateLive + " " + BlockSupertag},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the plan: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			facts, err := versionFacts(ctx, tx, document.artifact, 2, test.version, writerSources(tx, document.artifact, alice))
-			if err != nil {
-				t.Fatalf("read the facts: %v", err)
-			}
-			index, err := ReadTypedIndex(ctx, tx, document.artifact)
-			if err != nil {
-				t.Fatalf("read the index: %v", err)
-			}
-			plan, err := PlanDecisionNodes(ctx, tx, index, document.artifact, 2, second.at, facts, graphstore.Uncaused{})
-			if err != nil {
-				t.Fatalf("plan the typed blocks: %v", err)
-			}
-			got := map[string]string{}
-			for _, node := range plan.Stated().Nodes {
-				if node.Kind == BlockNodeKind {
-					got[node.ID] = node.State + " " + node.Supertag
+		for _, index := range []struct{ name, drop string }{
+			{name: "through the two indexes"},
+			{name: "while neither index is built", drop: "drop index block_refs_typed, graph_nodes_typed_address"},
+		} {
+			t.Run(test.name+", "+index.name, func(t *testing.T) {
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the plan: %v", err)
 				}
-			}
-			want := map[string]string{document.address("d1"): test.want, document.address("d3"): test.want, document.address("d4"): test.want}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("the plan writes the nodes %v, want %v: nothing places d2, and one fact places each of the others", got, want)
-			}
-		})
+				defer tx.Rollback(ctx)
+				if index.drop != "" {
+					if _, err := tx.Exec(ctx, index.drop); err != nil {
+						t.Fatalf("take the indexes: %v", err)
+					}
+				}
+				facts, err := versionFacts(ctx, tx, document.artifact, 2, test.version, writerSources(tx, document.artifact, alice))
+				if err != nil {
+					t.Fatalf("read the facts: %v", err)
+				}
+				links, err := ReadTypedIndex(ctx, tx, document.artifact)
+				if err != nil {
+					t.Fatalf("read the index: %v", err)
+				}
+				plan, err := PlanDecisionNodes(ctx, tx, links, document.artifact, 2, second.at, facts, graphstore.Uncaused{})
+				if err != nil {
+					t.Fatalf("plan the typed blocks: %v", err)
+				}
+				got := map[string]string{}
+				for _, node := range plan.Stated().Nodes {
+					if node.Kind == BlockNodeKind {
+						got[node.ID] = node.State + " " + node.Supertag
+					}
+				}
+				want := map[string]string{document.address("d1"): test.want, document.address("d3"): test.want, document.address("d4"): test.want}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("the plan writes the nodes %v, want %v: nothing places d2, and one fact places each of the others", got, want)
+				}
+			})
+		}
 	}
 }
 

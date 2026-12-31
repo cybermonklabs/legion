@@ -169,12 +169,16 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 	return whole, nil
 }
 
-// storedLinks is the rows of block_refs of artifactID, of every kind where kinds is nil.
+// storedLinks is the rows of block_refs of artifactID, of every kind where kinds is nil. The kinds stand as literals,
+// so that the plan that Postgres makes for every value can take an index on some of them.
 func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
+	ofKinds := ""
+	if kinds != nil {
+		ofKinds = " and kind in (" + store.QuoteLiterals(kinds) + ")"
+	}
 	rows, err := q.Query(ctx, `
 		select block_id, kind, to_kind, to_id, to_types, created_at, source_seq, node_kind, node_address
-		from block_refs where artifact_id = $1 and ($2::text[] is null or kind = any($2::text[]))
-	`, artifactID, kinds)
+		from block_refs where artifact_id = $1`+ofKinds, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
 	}

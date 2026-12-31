@@ -4,4 +4,5 @@ body: |-
 
   - The edit reads the issues that the document already cites before it takes the lock, and writes only the references that it adds. Before this change it read and wrote each of them again under the lock.
   - An edit that gives over 3,000 blocks a new position, such as a paragraph added at the top of a document of 4,000 blocks, leaves the block index to the background pass. A request that names a block of that edit returns `409 BLOCK_INDEX_OWED` until the pass is done. `envoy_dispatch_block_index_left_total` counts such an edit with the reason `many_moves`.
+  - Two small indexes, `block_refs_typed` and `graph_nodes_typed_address`, give an edit the decisions, readings and typed links of its own document. Before this change the edit looked through each link of the document for them under the lock. Where a table is larger than 64 MiB, the background job builds its index after the release starts.
 time: 2026-12-30T23:30:00Z
