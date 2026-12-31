@@ -29,10 +29,10 @@ type blockMark struct {
 type markRuns struct {
 	runs  int
 	at    map[MarkRef]int
-	marks []markRun
+	marks []anchoredRun
 }
 
-type markRun struct {
+type anchoredRun struct {
 	ref         MarkRef
 	first, last int
 	split       bool
@@ -55,7 +55,7 @@ func (r *markRuns) text(marks []Mark) {
 			r.at = make(map[MarkRef]int)
 		}
 		r.at[ref] = len(r.marks)
-		r.marks = append(r.marks, markRun{ref: ref, first: r.runs, last: r.runs})
+		r.marks = append(r.marks, anchoredRun{ref: ref, first: r.runs, last: r.runs})
 	}
 }
 
