@@ -662,11 +662,7 @@ const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
     const waiting = await openDashboard(page, issue.key);
     await expect(itemsOf(waiting)).toHaveCount(5);
     const control = nextFive(waiting);
-    return {
-      act: () => control.press("Enter"),
-      control,
-      target: focusedIn(itemsOf(waiting).nth(5)),
-    };
+    return { act: () => control.press("Enter"), control, target: itemsOf(waiting).nth(5) };
   },
   "Show the next 20 of a dashboard tile": async (page) => {
     await createProject({ key: "CORE", name: "Core" });
