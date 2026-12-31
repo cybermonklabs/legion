@@ -25,7 +25,7 @@ type tourPart struct {
 func tourParts() []tourPart {
 	return []tourPart{
 		{TestV2RouteTourPart1, TestV2RouteTourRefusalsAreListedOnTheirOperationsPart1, []string{"issues"}},
-		{TestV2RouteTourPart2, TestV2RouteTourRefusalsAreListedOnTheirOperationsPart2, []string{"projects"}},
+		{TestV2RouteTourPart2, TestV2RouteTourRefusalsAreListedOnTheirOperationsPart2, []string{"projects", "issues"}}, // INFRA-9347 plant: issues doubled
 		{TestV2RouteTourPart3, TestV2RouteTourRefusalsAreListedOnTheirOperationsPart3, []string{"artifacts"}},
 		{TestV2RouteTourPart4, TestV2RouteTourRefusalsAreListedOnTheirOperationsPart4, []string{"me"}},
 		{TestV2RouteTourPart5, TestV2RouteTourRefusalsAreListedOnTheirOperationsPart5, []string{"agents", "asks", "comments", "messages"}},
