@@ -55,6 +55,7 @@ import {
   selectHistoryPage,
   type TranscriptEntry,
   TranscriptRows,
+  transcriptIndexKey,
   type UncountedRows,
 } from "./agent-stream-history";
 import {
@@ -1861,7 +1862,7 @@ export class AgentStreamPublisher {
   #drop(key: string, evicted = false): void {
     const entry = this.#history.get(key);
     if (entry === undefined) return;
-    this.#pageIndex?.rows.move(entry.historyTie, entry.at);
+    this.#pageIndex?.rows.move(transcriptIndexKey(key), entry.at);
     const kept = this.#coverage;
     if (kept?.borrowed.has(key)) kept.stale = true;
     this.#ringBytes -= entry.charge;
@@ -2556,8 +2557,8 @@ export class AgentStreamPublisher {
     const { key, message } = slot;
     if ((position?.at ?? message.timestamp) >= walk.priorTo) return undefined;
     if (key === walk.restartAt) order.reset();
-    const tie = indexed === undefined ? undefined : historyTie({ key, at: 0 });
-    const first = tie === undefined ? walked.get(key) : indexed?.atOfTie(tie);
+    const indexKey = indexed === undefined ? undefined : transcriptIndexKey(key);
+    const first = indexKey === undefined ? walked.get(key) : indexed?.rowOf(indexKey)?.at;
     const held = heldAt(key);
     const own = first ?? position?.at;
     const at = held ?? own ?? order.next(message.timestamp, key);
@@ -2568,8 +2569,8 @@ export class AgentStreamPublisher {
     )
       borrowed(key);
     order.count({ at, key });
-    if (first === undefined && tie === undefined) walked.set(key, at);
-    return { at, key, raw, ...(tie !== undefined && { historyTie: tie }) };
+    if (first === undefined && indexKey === undefined) walked.set(key, at);
+    return { at, key, raw, indexKey };
   }
 
   #kindOf(written: boolean, committed: boolean): ConversationRow {
@@ -2841,7 +2842,7 @@ export class AgentStreamPublisher {
       const raw = messages[position];
       const entry =
         raw === undefined ? undefined : this.#placeNext(index.walk, raw, positionOf, index.rows);
-      if (entry !== undefined) index.rows.add(historyTie(entry), entry.at, position);
+      if (entry?.indexKey !== undefined) index.rows.add(entry.indexKey, entry.at, position);
       index.read = position + 1;
       if (!slice.spent) continue;
       await slice.next();
@@ -2876,10 +2877,8 @@ export class AgentStreamPublisher {
         at,
         historyTie,
       }));
-      const kept = new Set(rows.map(({ historyTie: tie }) => tie));
-      const indexed = index.rows
-        .page(boundary, kept)
-        .map(({ at, tie, position }) => ({ at, tie, position }));
+      const kept = new Set(rows.map(({ key }) => transcriptIndexKey(key)));
+      const indexed = index.rows.page(boundary, kept);
       const selection = selectHistoryPage([...rows, ...indexed], boundary);
       if (selection === undefined) return undefined;
       let moved = false;
@@ -2898,17 +2897,18 @@ export class AgentStreamPublisher {
           if (raw === undefined) return undefined;
           return materialize(raw).then((data) => {
             if (!current()) return undefined;
+            const indexedRow = index.rows.rowOf(entry.indexKey);
             if (
               messages[entry.position] !== raw ||
-              index.rows.atOfTie(entry.tie) !== entry.at ||
-              index.rows.positionOfTie(entry.tie) !== entry.position
+              indexedRow?.at !== entry.at ||
+              indexedRow.position !== entry.position
             ) {
               moved = true;
               return undefined;
             }
             const slot = readSlot(data, entry.at);
             if (slot === null) return { kind: "hidden" } as const;
-            if (historyTie({ key: slot.key, at: entry.at }) !== entry.tie) return undefined;
+            if (transcriptIndexKey(slot.key) !== entry.indexKey) return undefined;
             const body = this.#render(
               slot.message,
               slot.key,
@@ -3033,7 +3033,12 @@ export class AgentStreamPublisher {
     const generation = this.#historyRevision;
     const index = await this.#indexed(history, transcript.messages, transcript.positionOf, watch);
     if (index === undefined || generation !== this.#historyRevision) return undefined;
-    const position = index.rows.positionOfTie(place.tie);
+    const current = () =>
+      generation === this.#historyRevision &&
+      this.#attachedHistory() === history &&
+      (!watch || this.watched);
+    const position = await index.rows.positionOfTie(place.tie, current);
+    if (!current()) return undefined;
     const raw = position === undefined ? undefined : transcript.messages[position];
     if (raw === undefined) return undefined;
     return transcript.withMessageBodies(async (materialize) => {

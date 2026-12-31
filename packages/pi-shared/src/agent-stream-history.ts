@@ -13,8 +13,10 @@ import {
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts";
 import type { DescribedFrame, FrameResult } from "./agent-stream-render";
+import { LoopSlice } from "./loop-slice";
 
 const INDEX_ROW_BYTES = 288;
+const TRANSCRIPT_INDEX_KEY_CHARS = 43;
 
 type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
 
@@ -43,6 +45,7 @@ export interface OrderedHistoryEntry {
 
 export interface TranscriptEntry<M> extends OrderedHistoryEntry {
   readonly raw: M;
+  readonly indexKey?: string;
 }
 
 interface HistoryPosition {
@@ -419,21 +422,35 @@ export function selectHistoryPage<T extends OrderedHistoryEntry | HistoryPositio
   return found ? { candidates, more } : undefined;
 }
 
-export interface TranscriptRow extends HistoryPosition {
+interface TranscriptRow {
   at: number;
+  readonly indexKey: string;
   position: number;
 }
 
-function firstAtOrAfter(
-  rows: readonly TranscriptRow[],
-  position: OrderedHistoryEntry | HistoryPosition
-): number {
+export function transcriptIndexKey(key: string): string {
+  return key.length <= TRANSCRIPT_INDEX_KEY_CHARS && /^[mt]:[ -~]*$/.test(key)
+    ? key
+    : historyTie({ key, at: 0 });
+}
+
+function transcriptTie({ at, indexKey }: TranscriptRow): string {
+  return indexKey[1] === ":" ? historyTie({ key: indexKey, at }) : indexKey;
+}
+
+function firstAtOrAfter(rows: readonly TranscriptRow[], position: HistoryPosition): number {
   let low = 0;
   let high = rows.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
     const row = rows[mid];
-    if (row !== undefined && compareHistory(row, position) < 0) low = mid + 1;
+    if (
+      row !== undefined &&
+      compareAgentStreamHistoryPosition<TranscriptRow | HistoryPosition>(row, position, (entry) =>
+        "tie" in entry ? entry.tie : transcriptTie(entry)
+      ) < 0
+    )
+      low = mid + 1;
     else high = mid;
   }
   return low;
@@ -442,62 +459,86 @@ function firstAtOrAfter(
 export class TranscriptRows {
   readonly #rows: TranscriptRow[] = [];
   #unsorted = false;
-  readonly #byTie = new Map<string, TranscriptRow>();
+  readonly #byKey = new Map<string, TranscriptRow>();
+  #imageRow: { readonly tie: string; readonly row: TranscriptRow } | undefined;
 
   retained(): { rows: number; bytes: number } {
-    const bytes = this.#rows.reduce((sum, { tie }) => sum + 2 * tie.length + INDEX_ROW_BYTES, 0);
+    const bytes = this.#rows.reduce(
+      (sum, { indexKey }) => sum + 2 * indexKey.length + INDEX_ROW_BYTES,
+      0
+    );
     return { rows: this.#rows.length, bytes };
   }
 
-  add(tie: string, at: number, position: number): void {
-    const held = this.#byTie.get(tie);
+  add(indexKey: string, at: number, position: number): void {
+    const held = this.#byKey.get(indexKey);
     if (held !== undefined) {
       held.position = position;
       return;
     }
-    const row: TranscriptRow = { at, tie, position };
+    const detached = Buffer.from(indexKey, "utf16le").toString("utf16le");
+    const row: TranscriptRow = { at, indexKey: detached, position };
     const last = this.#rows.at(-1);
-    if (last !== undefined && compareHistory(last, row) > 0) this.#unsorted = true;
+    if (last !== undefined && last.at >= at) this.#unsorted = true;
     this.#rows.push(row);
-    this.#byTie.set(tie, row);
+    this.#byKey.set(detached, row);
   }
 
-  move(tie: string, at: number): void {
-    const row = this.#byTie.get(tie);
+  move(indexKey: string, at: number): void {
+    const row = this.#byKey.get(indexKey);
     if (row === undefined || row.at === at) return;
-    if (this.#unsorted) {
-      row.at = at;
-      return;
-    }
-    this.#rows.splice(firstAtOrAfter(this.#rows, row), 1);
     row.at = at;
-    this.#rows.splice(firstAtOrAfter(this.#rows, row), 0, row);
+    this.#unsorted = true;
   }
 
-  atOfTie(tie: string): number | undefined {
-    return this.#byTie.get(tie)?.at;
+  rowOf(indexKey: string): TranscriptRow | undefined {
+    return this.#byKey.get(indexKey);
   }
 
-  positionOfTie(tie: string): number | undefined {
-    return this.#byTie.get(tie)?.position;
+  async positionOfTie(tie: string, current: () => boolean): Promise<number | undefined> {
+    if (this.#imageRow?.tie === tie) return this.#imageRow.row.position;
+    const hashed = this.#byKey.get(tie);
+    if (hashed !== undefined) return hashed.position;
+    const slice = new LoopSlice();
+    for (const row of this.#byKey.values()) {
+      if (transcriptTie(row) === tie) {
+        this.#imageRow = { row, tie };
+        return row.position;
+      }
+      if (!slice.spent) continue;
+      await slice.next();
+      if (!current()) return undefined;
+    }
+    return undefined;
   }
 
-  page(boundary: HistoryBoundary, held: ReadonlySet<string>): TranscriptRow[] {
+  page(
+    boundary: HistoryBoundary,
+    held: ReadonlySet<string>
+  ): (HistoryPosition & { readonly indexKey: string; readonly position: number })[] {
     if (this.#unsorted) {
-      this.#rows.sort(compareHistory);
+      const ties = new Map<TranscriptRow, string>();
+      const tieOfRow = (row: TranscriptRow): string => {
+        const known = ties.get(row);
+        if (known !== undefined) return known;
+        const tie = transcriptTie(row);
+        ties.set(row, tie);
+        return tie;
+      };
+      this.#rows.sort((left, right) => compareAgentStreamHistoryPosition(left, right, tieOfRow));
       this.#unsorted = false;
     }
     const rows = this.#rows;
     const end = boundary === "tail" ? rows.length : firstAtOrAfter(rows, boundary);
     const page: TranscriptRow[] = [];
     const edge = rows[end];
-    if (edge !== undefined && !held.has(edge.tie)) page.push(edge);
+    if (edge !== undefined && !held.has(edge.indexKey)) page.push(edge);
     const limit = page.length + AGENT_STREAM_LIMITS.historyMessages + 1;
     for (let index = end - 1; index >= 0 && page.length < limit; index -= 1) {
       const row = rows[index];
-      if (row !== undefined && !held.has(row.tie)) page.push(row);
+      if (row !== undefined && !held.has(row.indexKey)) page.push(row);
     }
-    return page;
+    return page.map((row) => ({ ...row, tie: transcriptTie(row) }));
   }
 }
 
