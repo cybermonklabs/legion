@@ -47,7 +47,6 @@ bun_test(
         "--concurrent",
         "--max-concurrency",
         "2",
-        "--timeout=50000",
         "--test-name-pattern",
         "'^a genuine named review |^periodic 503 deployment gate proof .*/attempts/.*jobs\\?page='",
         "scripts/owner-proxy/" + _WIRE_MATRIX,
