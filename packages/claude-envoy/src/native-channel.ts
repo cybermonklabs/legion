@@ -345,7 +345,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       })().catch(failed("the listener's answer to a follow was not saved"))
     },
     async saveFollows(runtime) {
-      if (unsaved.size === 0) return
+      if (runtime !== undefined) return
       try {
         await runtime.savesSettled()
         const view = await runtime.read()

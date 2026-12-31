@@ -357,7 +357,6 @@ export function createRecordedUserTurns<Effort>(
             inTime: () => undefined,
             mayWrite: async () => checked(),
             isEnded: work.isTaken,
-            sessionId,
           })
       const word: GivenWord = (await given?.word) ?? { as: "taken" }
       if (word.as === "withdrawn") return giveUp("not-run")

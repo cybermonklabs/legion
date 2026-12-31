@@ -395,6 +395,7 @@ import { encode } from "@toon-format/toon";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
+import { controlBuild } from "../src/control-build";
 import {
   endsEval,
   PLAN_REREAD_MS,
@@ -1363,7 +1364,7 @@ function askNudgeSettingFor(): SessionSwitchSetting | Promise<SessionSwitchSetti
 
 export default async function envoyExtension(
   hostApi: PiApi,
-  nativePath?: NativeBuild
+  nativePath: NativeBuild | undefined = controlBuild
 ): Promise<void> {
   const pi = scrubbedHost(hostApi);
   const vars = newEnvoyExtensionState();
@@ -4461,6 +4462,7 @@ function startBtwSideTurn(
       readonly owner: Relay;
       readonly claim: RelayDeliveryClaim;
       readonly session: string;
+      readonly identity: HandledIdentity;
       readonly delivery: DispatchDelivery;
       readonly offWorker: (work: () => Promise<void>) => void;
       readonly refuse: (delivery: DispatchDelivery, error: string) => Promise<void>;
@@ -4473,6 +4475,7 @@ function startBtwSideTurn(
     owner,
     claim,
     session,
+    identity,
     delivery,
     offWorker,
     refuse,
@@ -4488,6 +4491,7 @@ function startBtwSideTurn(
         attempt: delivery.attempt,
       };
       const outcome = await answerOnce(address, async () => {
+        await owner.records.save("hand-over", { identity });
         const result = await answer({ prompt: delivery.body }).then(
           ({ replyText }) => ({ body: replyText }),
           (error: unknown) => ({ error: messageFor(error) })
@@ -5302,12 +5306,6 @@ function installDelivery(
         });
         owner.heldInputs.delete(claim);
       } else if (rendered.delivery?.mode === "btw") {
-        if (!isAnswering && sideTurn(vars.activeSessionContext) !== undefined) {
-          await owner.records.save("hand-over", { identity }).catch((error: unknown) => {
-            if (relayOpen(owner)) throw error;
-          });
-          if (returnBtw?.() === true) return;
-        }
         noteBtw(envelope?.event_id);
         owner.waitingHandoffs.delete(claim);
         const delivery = rendered.delivery;
@@ -5318,6 +5316,7 @@ function installDelivery(
           owner,
           claim,
           session,
+          identity,
           delivery,
           offWorker,
           refuse,
@@ -6210,8 +6209,8 @@ function installDelivery(
     if (!vars.hasRelayedSubagentTopics) return undefined;
     const mail = { subject, storedAtMs: storedAt };
     const written = followingSubagents(mail).map(async (target) => target.deliver(frame));
-    if (written.length === 0) return undefined;
     const showsHere = isForMainConversation(owner.sessionID, parentFollows(), mail);
+    if (showsHere && written.length === 0) return undefined;
     const taken = Promise.allSettled(written).then((results) => {
       if (results.some(isStillSaving)) throw new Error("a task subagent still saves this message");
       return "this message was for the task subagents that follow its topic";

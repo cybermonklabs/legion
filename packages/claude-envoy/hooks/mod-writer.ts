@@ -1122,7 +1122,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const session = sessionsEnded
     const behind = writing.get(key)
     const run = (async (): Promise<MessageResult> => {
-      if (behind !== undefined) await behind.catch(() => undefined)
+      await behind?.catch(() => undefined)
       const known = name.isRecorded
         ? written.get(key)?.write
         : await earlierWrite(engine, key, args.serverVerifiedAbsent === true)
