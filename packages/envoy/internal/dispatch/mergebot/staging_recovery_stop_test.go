@@ -317,6 +317,24 @@ func TestMergeBotStagingResumesARecoveryBesideAnEarlierBuildsLostWork(t *testing
 	}
 }
 
+// A pod of the release before this one reads no stored timeout before its insert, so it can store
+// lost work for a push whose timeout a pod of this release stored, and then stop before its next
+// push. The bot goes on with that lost work and sends the next push.
+func TestMergeBotStagingGoesOnWhereAnEarlierBuildStoresLostWorkBesideATimeout(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = timedOutPushJobs()
+	storeATimeoutAndDefer(t, r)
+	if _, err := r.p.Exec(t.Context(), earlierBuildLostWork, stagingRepo, r.first(t).ID, 1, 100, []string{"start"}); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel {
+		t.Fatalf("the bot did not go on with an earlier build's lost work beside a timeout: verdict %q, pushes %+v; %s", s.Verdict, s.Pushes, r.logs.String())
+	}
+}
+
 // A confirmed timeout stored with a cancelled run's end is a result, whatever a later jobs list
 // shows beside a cancelled sibling: the timed-out job missing, an ordinary job or private-names, a
 // passing job under its name, or no verdict job. The group splits, and is not run again.

@@ -667,7 +667,9 @@ Its lost work is each job that GitHub cancelled, or `workflow (<conclusion>)`, s
 `workflow (startup_failure)`, where no job explains the end. The exception is a `cancelled` run with
 a job that GitHub stopped at its time limit: the bot stores the timed-out jobs with the run's end,
 and that stored timeout stays failed work, whatever a later jobs read shows. A push holds a stored
-timeout or stored lost work, never both. The first lost work stored for a push is its recovery, with
+timeout or stored lost work, never both, but for a pod of the release before, which reads no stored
+timeout and can store lost work beside it: the bot then goes on with that lost work.
+The first lost work stored for a push is its recovery, with
 the next push's reason and the pull requests that a third such end names: a stop before the next
 push is finished from it at the next step, and a pod that read the push earlier stores no second
 recovery, binds no run to the push and does not end the staging from the run it read.

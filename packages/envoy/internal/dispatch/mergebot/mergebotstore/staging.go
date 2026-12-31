@@ -307,7 +307,9 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // The reason and names are the push's own, stored once with that first lost work. Lost work that
 // an earlier build stored has neither: its reason reads as an outside cancel's, and its names as
 // not known.
-// A push with a stored timeout has a result, so a call for it stores nothing and answers false.
+// A push with a stored timeout has a result, so a call for it stores nothing and answers false,
+// unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
+// goes on with that lost work, which a stop before the next push would otherwise leave standing.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var counts map[string]int
@@ -319,7 +321,7 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
  from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
 			return false, err
 		}
-		if timedOut {
+		if timedOut && len(stored) == 0 {
 			return false, nil
 		}
 		slices.Sort(stored)
