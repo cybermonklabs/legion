@@ -3504,7 +3504,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		})
 		refuseUnproven := func(err error) {
 			if errors.Is(err, errRegistrationContinuity) {
-				writeJSONError(w, http.StatusForbidden, err.Error())
+				refusals.writeError(w, r, refusedRegistrationNotProven, http.StatusForbidden, err.Error())
 				return
 			}
 			if errors.Is(err, errSessionEntryUnread) {

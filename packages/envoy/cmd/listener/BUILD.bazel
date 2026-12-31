@@ -477,6 +477,12 @@ _LISTENER_DEFS = {
         ("main.sendRequestBudgetBuild", "2h0m0s"),
     ],
     "store_wait": [("main.storeRequestWaitBuild", "2h0m0s")],
+    "held_session_waits": [
+        ("main.sessionAckWaitBuild", "2h0m0s"),
+        ("main.sessionPullStallBuild", "2h0m0s"),
+        ("main.relayReceiptWaitBuild", "2h0m0s"),
+        ("main.storeRequestWaitBuild", "2h0m0s"),
+    ],
     "held_bounds": _PROMPT_DEFS + [
         ("main.storeRequestWaitBuild", "2h0m0s"),
         ("main.sendRequestBudgetBuild", "2h0m0s"),
@@ -648,6 +654,13 @@ listener_variant(
     name = "listener_test_store_wait",
     program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
+)
+
+# keep
+listener_variant(
+    name = "listener_test_held_session_waits",
+    program = ":listener_test_plain",
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_session_waits"]},
 )
 
 # keep
@@ -908,6 +921,7 @@ _LISTENER_TEST_DATA = _LISTENER_FIXTURES + [
     ":listener_test_held_exits",
     ":listener_test_held_interest_scan",
     ":listener_test_held_request_wait",
+    ":listener_test_held_session_waits",
     ":listener_test_held_windows",
     ":listener_test_observation",
     ":listener_test_observation_fast_health",
@@ -1402,8 +1416,11 @@ go_test(
         "relay_scope_subject_test.go",
         "relay_sending_test.go",
         "relay_socket_caller_test.go",
+        "relay_socket_cause_test.go",
+        "relay_socket_control_writes_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",
+        "relay_socket_join_test.go",
         "relay_socket_live_control_test.go",
         "relay_socket_live_driver_fixture_test.go",
         "relay_socket_live_driver_test.go",
@@ -1413,6 +1430,7 @@ go_test(
         "relay_socket_reconnect_test.go",
         "relay_socket_scope_test.go",
         "relay_socket_test.go",
+        "relay_socket_transport_test.go",
         "relay_stored_subject_test.go",
         "relay_too_large_fixture_test.go",
         "relay_too_large_notice_test.go",
@@ -1602,6 +1620,7 @@ go_test(
         "session_ids_query_test.go",
         "session_members_hooks_test.go",
         "session_members_test.go",
+        "session_old_end_test.go",
         "session_pages_test.go",
         "session_presence_rig_test.go",
         "session_presence_test.go",

@@ -13,6 +13,7 @@ import {
   type DeliveryOutcome,
   deliveryModesOf,
   deliveryOutcomeState,
+  failedMentions,
   failureGuidance,
   isSafeRetry,
   keptForRole,
@@ -24,6 +25,7 @@ import {
   rowAnsweredWithError,
   safeRetryGuidance,
   takenLater,
+  withAnswer,
   withGuidance,
 } from "./delivery";
 
@@ -275,3 +277,66 @@ test("a withdrawn attempt reads out no accepted failure, whatever its stored sta
     })
   ).toBeUndefined();
 });
+
+const MARLIN = "session:marlin";
+const HERON = "session:heron";
+
+function sent(attempt: number, state: string, target = MARLIN) {
+  return { attempt, state, target };
+}
+
+for (const [name, rows, failed] of [
+  ["nothing was sent", [], []],
+  ["the one attempt failed", [sent(1, "failed")], [sent(1, "failed")]],
+  ["the one attempt is under way", [sent(1, "pending")], []],
+  ["a later attempt was taken", [sent(1, "failed"), sent(2, "sent")], []],
+  ["a later attempt is under way", [sent(1, "failed"), sent(2, "pending")], []],
+  ["the later attempt is listed first", [sent(2, "queued"), sent(1, "failed")], []],
+  ["a later attempt failed too", [sent(1, "failed"), sent(2, "failed")], [sent(2, "failed")]],
+  [
+    "one of two agents was reached",
+    [sent(1, "failed"), sent(1, "sent", HERON)],
+    [sent(1, "failed")],
+  ],
+] as const) {
+  test(`the failed mentions of a post where ${name}`, () => {
+    expect(failedMentions<ReturnType<typeof sent>>(rows)).toEqual([...failed]);
+  });
+}
+
+for (const [name, rows, answer, after] of [
+  [
+    "a new attempt is added",
+    [sent(1, "failed")],
+    sent(2, "sent"),
+    [sent(1, "failed"), sent(2, "sent")],
+  ],
+  [
+    "the attempt under way takes its answer",
+    [sent(1, "failed"), sent(2, "pending")],
+    sent(2, "failed"),
+    [sent(1, "failed"), sent(2, "failed")],
+  ],
+  [
+    "an answer older than what is held changes nothing",
+    [sent(1, "failed"), sent(3, "sent")],
+    sent(2, "failed"),
+    [sent(1, "failed"), sent(3, "sent")],
+  ],
+  [
+    "an answer to an attempt that is settled changes nothing",
+    [sent(2, "sent")],
+    sent(2, "failed"),
+    [sent(2, "sent")],
+  ],
+  [
+    "a newer attempt to another agent does not hold it back",
+    [sent(1, "failed"), sent(3, "sent", HERON)],
+    sent(2, "sent"),
+    [sent(1, "failed"), sent(3, "sent", HERON), sent(2, "sent")],
+  ],
+] as const) {
+  test(`a Retry's answer beside the attempts held: ${name}`, () => {
+    expect(withAnswer<ReturnType<typeof sent>>(rows, answer)).toEqual([...after]);
+  });
+}
