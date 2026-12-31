@@ -470,9 +470,10 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 // earliest ready first, and then drops every candidate at its head.
 //
 // The replay calls it for each outcome it tries, so it keeps, for each candidate, the number of
-// candidates still left that hold a subject below it and the number of eligible candidates of its
-// readiness that outrank it, and updates them as candidates leave or become eligible: about n²
-// steps for n candidates, where a scan of every pair at each step took about n³.
+// candidates still left that hold a subject below it, updated as candidates leave, and compares
+// ranks only once, to give each candidate its place in the order of ranks (capRanks): each step then
+// costs about n integer steps for n candidates, where a scan of every pair of candidates at each
+// step, each pair comparing every pair of their sources, took about n³ comparisons of ranks.
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 	n := len(candidates)
 	order := make([]capCandidate, 0, n)
@@ -498,50 +499,39 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 			}
 		}
 	}
-	// outranks[o] is each candidate of o's readiness that o outranks; above[k] counts those of k
-	// that are eligible.
-	outranks, above := make([][]int, n), make([]int, n)
-	for o, oc := range candidates {
-		for k, c := range candidates {
-			if c.ready == oc.ready && w.ranksAbove(oc.sources, c.sources, CompareRank) {
-				outranks[o] = append(outranks[o], k)
-			}
-		}
-	}
+	pos, outrankable := w.capRanks(candidates)
 	left := make([]bool, n)
 	eligible := make([]bool, n)
 	leftCount, eligibleCount := n, 0
-	enter := func(k int) {
-		eligible[k] = true
-		eligibleCount++
-		for _, j := range outranks[k] {
-			above[j]++
-		}
-	}
 	for k := range candidates {
 		left[k] = true
-	}
-	for k := range candidates {
 		if blockers[k] == 0 {
-			enter(k)
+			eligible[k] = true
+			eligibleCount++
 		}
 	}
 	for leftCount > 0 {
-		next := -1
+		from := eligible
 		if eligibleCount == 0 {
-			next = w.capNextOfAll(candidates, left)
-		} else {
-			ready := false
-			for k := range candidates {
-				ready = ready || eligible[k] && candidates[k].ready
+			from = left
+		}
+		ready := false
+		for k, c := range candidates {
+			ready = ready || from[k] && c.ready
+		}
+		highest := -1
+		for k, c := range candidates {
+			if from[k] && c.ready == ready {
+				highest = max(highest, pos[k])
 			}
-			for k, c := range candidates {
-				if !eligible[k] || c.ready != ready || above[k] > 0 {
-					continue
-				}
-				if next < 0 || readyBefore(c, candidates[next]) {
-					next = k
-				}
+		}
+		next := -1
+		for k, c := range candidates {
+			if !from[k] || c.ready != ready || outrankable[k] && pos[k] < highest {
+				continue
+			}
+			if next < 0 || readyBefore(c, candidates[next]) {
+				next = k
 			}
 		}
 		order = append(order, candidates[next])
@@ -554,14 +544,12 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 			if eligible[k] {
 				eligible[k] = false
 				eligibleCount--
-				for _, j := range outranks[k] {
-					above[j]--
-				}
 			}
 			for _, j := range blocks[k] {
 				blockers[j]--
 				if blockers[j] == 0 && left[j] {
-					enter(j)
+					eligible[j] = true
+					eligibleCount++
 				}
 			}
 		}
@@ -569,30 +557,39 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 	return order
 }
 
-// capNextOfAll is capOrder's step where no candidate left is eligible: of every candidate left, the
-// ready ones where any is, the one that no other such candidate outranks, the earliest ready first.
-func (w *window) capNextOfAll(candidates []capCandidate, left []bool) int {
-	ready := false
+// capRanks gives each candidate its place in the order of the highest known rank among its sources
+// (pos, higher above; -1 where none of its sources has a known rank), and whether another candidate
+// can outrank it: one whose sources all have known ranks. CompareRank orders known ranks totally,
+// so one candidate outranks another (ranksAbove) exactly where the other can be outranked and the
+// first's place is above the other's.
+func (w *window) capRanks(candidates []capCandidate) (pos []int, outrankable []bool) {
+	n := len(candidates)
+	top := make([]int, n)
+	pos, outrankable = make([]int, n), make([]bool, n)
+	var ranked []int
 	for k, c := range candidates {
-		ready = ready || left[k] && c.ready
-	}
-	next := -1
-	for k, c := range candidates {
-		if !left[k] || c.ready != ready {
-			continue
-		}
-		outranked := false
-		for o, oc := range candidates {
-			if left[o] && oc.ready == ready && w.ranksAbove(oc.sources, c.sources, CompareRank) {
-				outranked = true
-				break
+		top[k], pos[k], outrankable[k] = -1, -1, true
+		for _, s := range c.sources {
+			if !w.prs[s].Rank.Known {
+				outrankable[k] = false
+			} else if top[k] < 0 || CompareRank(w.prs[s].Rank, w.prs[top[k]].Rank) == Above {
+				top[k] = s
 			}
 		}
-		if !outranked && (next < 0 || readyBefore(c, candidates[next])) {
-			next = k
+		if top[k] >= 0 {
+			ranked = append(ranked, k)
 		}
 	}
-	return next
+	rankOf := func(k int) DeliveryRank { return w.prs[top[k]].Rank }
+	slices.SortFunc(ranked, func(a, b int) int { return -postOrder(rankOf(a), rankOf(b)) })
+	place := -1
+	for at, k := range ranked {
+		if at == 0 || CompareRank(rankOf(k), rankOf(ranked[at-1])) != Equal {
+			place++
+		}
+		pos[k] = place
+	}
+	return pos, outrankable
 }
 
 func readyBefore(a, b capCandidate) bool {

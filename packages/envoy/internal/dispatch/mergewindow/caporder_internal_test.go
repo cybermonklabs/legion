@@ -52,10 +52,12 @@ func (w *window) capOrderByScan(candidates []capCandidate) []capCandidate {
 
 // capOrder keeps the order that a scan of every pair of candidates at each step gives, over random
 // candidates: shared heads, subjects below other candidates (cycles among them too), both
-// readinesses, ranks of two projects with ties, and readiness times with ties and gaps.
+// readinesses, ranks of two projects with ties, unread ranks, ranks with no Dispatch issue,
+// candidates with no sources, and readiness times with ties and gaps.
 //
-// Fails where capOrder's counts drift from the candidates left or eligible, or its ties break
-// another way.
+// Fails where capOrder's counts drift from the candidates left or eligible, where its places in the
+// order of ranks (capRanks) disagree with a comparison of every pair of sources, or where its ties
+// break another way.
 func TestCapOrderKeepsTheOrderOfAScanOfEveryPair(t *testing.T) {
 	t.Parallel()
 	r := rand.New(rand.NewPCG(7, 19))
@@ -80,6 +82,12 @@ func TestCapOrderKeepsTheOrderOfAScanOfEveryPair(t *testing.T) {
 			own := deliveryrank.Base{Issue: fmt.Sprintf("%s-%d", project, place), Project: project, Board: fmt.Sprintf("%04d", place)}
 			prs[i] = PullRequest{Number: i + 1, Rank: DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue, Project: own.Project,
 				Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
+			switch r.IntN(8) {
+			case 0:
+				prs[i].Rank = DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", i+1)}
+			case 1:
+				prs[i].Rank = DeliveryRank{Known: true}
+			}
 		}
 		w := &window{prs: prs}
 		cands := make([]capCandidate, r.IntN(12))
@@ -89,7 +97,7 @@ func TestCapOrderKeepsTheOrderOfAScanOfEveryPair(t *testing.T) {
 			if r.IntN(4) > 0 {
 				c.since = time.Unix(int64(r.IntN(4)), 0)
 			}
-			if len(c.sources) == 0 {
+			if len(c.sources) == 0 && r.IntN(8) > 0 {
 				c.sources = []int{r.IntN(len(prs))}
 			}
 			cands[k] = c
