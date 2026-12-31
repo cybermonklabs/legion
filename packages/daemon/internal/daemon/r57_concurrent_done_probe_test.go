@@ -18,7 +18,7 @@ func TestR57DoneWinsBeforeAnInFlightReopenCommits(t *testing.T) {
 	answered := make(chan int, 1)
 	allow := sync.OnceFunc(func() { close(sent) })
 	r, worker := r57RunningRoot(t, func(r *ownerStepsRig) {
-		proxy := reportReverseProxy(t, r.cfg.DispatchURL)
+		proxy := r57ReverseProxy(t, r.cfg.DispatchURL)
 		isOpen := func(req *http.Request) bool {
 			return req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/release/open")
 		}

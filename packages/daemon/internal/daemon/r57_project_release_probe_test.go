@@ -24,19 +24,20 @@ func TestR57TodoDoesNotReopenProjectRelease(t *testing.T) {
 	t.Parallel()
 	const task = "a"
 	var opens atomic.Int32
+	var selectedTask atomic.Pointer[string]
 	var firstOpen atomic.Pointer[dispatch.TaskReleaseOpen]
 	var forwardedOpen atomic.Pointer[dispatch.TaskReleaseOpen]
 	natsURL := workflowNATS(t)
 	proof := newLiveProofOn(t, natsURL)
 	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
 	r := newOwnerStepsRig(t, proof, scratch, 1, config.Project{}, func(r *ownerStepsRig) {
-		openPath := "/api/v2/issues/" + r.key + "/tasks/" + task + "/release/open"
-		proxy := reportReverseProxy(t, scratch.base)
+		proxy := r57ReverseProxy(t, scratch.base)
 		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.Method == http.MethodPost && req.URL.Path == openPath {
+			if key := selectedTask.Load(); key != nil && req.Method == http.MethodPost &&
+				req.URL.Path == "/api/v2/issues/"+r.key+"/tasks/"+*key+"/release/open" {
 				number := opens.Add(1)
 				var opening dispatch.TaskReleaseOpen
-				if err := readReportProxyBody(req, &opening); err != nil {
+				if err := r57ReadProxyBody(req, &opening); err != nil {
 					t.Errorf("decode task release Open %d: %v", number, err)
 				} else if number == 1 {
 					firstOpen.Store(&opening)
@@ -86,6 +87,7 @@ func TestR57TodoDoesNotReopenProjectRelease(t *testing.T) {
 		return len(methods), stops, releases
 	}
 	before := readSlot("before project release")
+	selectedTask.Store(&before.Key)
 	launchesBefore, stopsBefore, releasesBefore := logCalls("before project release")
 	if before.Attempt == "" || before.TeamRun == "" || before.ClosedAt != nil || launchesBefore == 0 {
 		t.Fatalf("want a launched implementer holding an open Dispatch attempt, got task %+v and %d launches", before, launchesBefore)

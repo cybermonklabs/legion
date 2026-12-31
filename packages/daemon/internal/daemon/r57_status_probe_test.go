@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -88,6 +90,11 @@ func TestR57DoneWhileStoppedKeepsTaskClosed(t *testing.T) {
 func TestR57EachStopCycleReopensUnderOneNewAttempt(t *testing.T) {
 	t.Parallel()
 	r, worker := r57RunningRoot(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			r57LogUnsettledCycle(r)
+		}
+	})
 	original := r57Task(r, r.key, "initial launch")
 	attempts := map[string]bool{original.Attempt: true}
 	releases := make(map[string]bool)
@@ -173,7 +180,17 @@ func r57TakeImplementer(r *ownerStepsRig, issue string, from int) *stepClaimant 
 	} else {
 		worker.attach(lastLaunch(r.t, r.rt, token))
 	}
-	if got := taskPhaseOf(r.t, worker.take()); got != phase.Implementing {
+	prompt := worker.take()
+	if prompt.TaskLaunch == nil {
+		r.t.Logf("implementer %s took a notice before its task: %s", token, prompt.Message)
+		worker.endTurn()
+		prompt = worker.take()
+	}
+	slot := r.taskSlotOf(issue, "a")
+	if prompt.TaskLaunch == nil || prompt.TaskLaunch.Attempt != slot.Attempt || prompt.TaskLaunch.Task != slot.Key {
+		r.t.Fatalf("%s's prompt named launch %+v, want the current Dispatch task %s attempt %s", issue, prompt.TaskLaunch, slot.Key, slot.Attempt)
+	}
+	if got := taskPhaseOf(r.t, prompt); got != phase.Implementing {
 		r.t.Fatalf("%s took phase %s, want %s", issue, got, phase.Implementing)
 	}
 	return worker
@@ -254,6 +271,30 @@ func r57LogDaemon(t *testing.T, r *ownerStepsRig) {
 	for line := range strings.Lines(r.logs.String()) {
 		if strings.Contains(line, r.cfg.Project+"-") || strings.Contains(line, "ready to serve") {
 			t.Logf("daemon %s", line)
+		}
+	}
+}
+
+func r57LogUnsettledCycle(r *ownerStepsRig) {
+	r.t.Helper()
+	slot := r57Task(r, r.key, "at the failed cycle")
+	local := readIssue(r.t, r.st.Pool(), r.key)
+	if local != nil {
+		r.t.Logf("at the failed cycle daemon issue=%s status=%s DispatchStatus=%s stoppedBy=%s phase=%s lastSeq=%d readmittedSeq=%d",
+			local.Key, local.Status, local.DispatchStatus, local.StoppedBy, local.Phase, local.LastDispatchSeq, local.ReadmittedSeq)
+	}
+	if slot.Attempt != "" {
+		launch, found, err := r.st.LatestTaskLaunch(context.Background(), r.key, slot.Key, slot.Attempt)
+		r.t.Logf("at the failed cycle daemon attempt=%s launch=%d endedAt=%v found=%t err=%v", slot.Attempt, launch.Launch, launch.EndedAt, found, err)
+	}
+	var events []scratchEvent
+	if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=0", r.key), &events); err != nil {
+		r.t.Logf("read Dispatch events: %v", err)
+		return
+	}
+	for _, event := range events {
+		if status := event.status(); status != "" {
+			r.t.Logf("Dispatch event=%s sequence=%d type=%s status=%s", event.factID(), event.Seq, event.Type, status)
 		}
 	}
 }

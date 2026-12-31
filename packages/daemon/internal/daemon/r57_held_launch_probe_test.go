@@ -162,6 +162,11 @@ func TestR57HeldStopWaitsForLaunchEnd(t *testing.T) {
 		worker = r.launched(newClaim, root, claim.RoleImplementer, false)
 	}
 	replacementWork := worker.take()
+	if replacementWork.TaskLaunch == nil {
+		t.Logf("replacement implementer took a notice before its task: %s", replacementWork.Message)
+		worker.endTurn()
+		replacementWork = worker.take()
+	}
 	if got := taskPhaseOf(t, replacementWork); got != phase.Implementing {
 		t.Fatalf("new task phase = %s, want %s", got, phase.Implementing)
 	}
