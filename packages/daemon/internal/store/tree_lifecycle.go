@@ -390,6 +390,9 @@ func (s *Store) ReadIssueHome(ctx context.Context, project, issue string) (runti
 		if err := tx.QueryRow(ctx, issueSandboxHome, project, issue).Scan(&home.Tree); err != nil {
 			return err
 		}
+		if after := s.afterIssueHomeRead.Load(); after != nil {
+			(*after)()
+		}
 		if err := tx.QueryRow(ctx, treeLive, project, home.Tree).Scan(&home.TreeLive); err != nil {
 			return err
 		}
