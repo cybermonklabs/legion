@@ -693,12 +693,7 @@ function gitRepositories(runDir: string, heads: readonly FoundFile[]): FoundGitR
   return repos;
 }
 
-interface GitCopyLimits {
-  readonly bytes: number;
-  readonly entries: number;
-}
-
-export const GIT_COPY_LIMITS: GitCopyLimits = {
+const GIT_COPY_LIMITS = {
   bytes: 256 * 1024 * 1024,
   entries: 65_536,
 };
@@ -733,15 +728,13 @@ class GitCopyBudget {
   private bytes = 0;
   private entries = 0;
 
-  constructor(private readonly limits: GitCopyLimits) {}
-
   entry() {
-    if (++this.entries >= this.limits.entries)
+    if (++this.entries >= GIT_COPY_LIMITS.entries)
       throw new GitInspectionRefusal("copy entry limit reached");
   }
 
   names(fd: number): string[] {
-    const remaining = this.limits.entries - this.entries;
+    const remaining = GIT_COPY_LIMITS.entries - this.entries;
     try {
       const output = execFileSync(
         "python3",
@@ -767,7 +760,7 @@ class GitCopyBudget {
   }
 
   checkBytes(n: number) {
-    if (n >= this.limits.bytes - this.bytes)
+    if (n >= GIT_COPY_LIMITS.bytes - this.bytes)
       throw new GitInspectionRefusal("copy byte limit reached");
   }
 
@@ -865,7 +858,7 @@ function copyGitTree(base: FoundFile, destDir: string, budget: GitCopyBudget, ob
   }
 }
 
-function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: string) {
+function readGitRepository(head: FoundFile) {
   const root = head.root;
   const repoParts = head.parts.slice(0, -1);
   if (path.basename(head.file) === ".git")
@@ -881,8 +874,8 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
   for (const name of ["worktrees", "commondir", "gitdir"])
     if (optional(name) !== undefined)
       throw new GitInspectionRefusal("linked worktree metadata is unsupported");
-  const budget = new GitCopyBudget(limits);
-  const scratch = mkdtempSync(path.join(scratchRoot, "visible-world-git-"));
+  const budget = new GitCopyBudget();
+  const scratch = mkdtempSync(path.join(tmpdir(), "visible-world-git-"));
   try {
     const objects = fileBelow(root, [...repoParts, "objects"]);
     const refsDir = fileBelow(root, [...repoParts, "refs"]);
@@ -931,14 +924,9 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
   }
 }
 
-export function scanGitRepository(
-  { repo, head }: FoundGitRepository,
-  terms: readonly Term[],
-  limits: GitCopyLimits = GIT_COPY_LIMITS,
-  scratchRoot: string = tmpdir()
-) {
+function scanGitRepository({ repo, head }: FoundGitRepository, terms: readonly Term[]) {
   try {
-    const { log, refs } = readGitRepository(head, limits, scratchRoot);
+    const { log, refs } = readGitRepository(head);
     search("git", `${repo} (log)`, log, terms);
     search("git", `${repo} (refs)`, refs, terms);
     count("git");

@@ -338,22 +338,31 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // newLedgerRig swaps the default logger.
+func TestTheShareLineShowsACallerAsItsRequestLineDoes(t *testing.T) {
+	rig := newLedgerRig(t)
+	id := acrossTheCut(t)
+	carries(t, spend(t, rig.logged, rig.shares, KindSession, id, time.Second), `caller=`+ClipShown(id))
+	rig.reach(t, minutesAfter(1))
+	requireShareLines(t, rig.logged, `caller_kind=session caller="`+ClipShown(id)+`" db_ms=1000 share=1.000 process_db_ms=1000`)
+}
+
 // TestTheLedgerHoldsItsOwnCopyOfACallersKey: a caller's key that is part of a much longer string,
-// as the 256 bytes Clip keeps of a request's session parameter are, is held by the ledger as a
+// as the 256 bytes ClipID keeps of a request's session parameter are, is held by the ledger as a
 // copy of its own, so the ledger's two minutes do not keep the whole request string alive.
 func TestTheLedgerHoldsItsOwnCopyOfACallersKey(t *testing.T) {
 	t.Parallel()
 	shares := NewShares(metrics.New(), clocktest.New(testMinute))
 	request := strings.Repeat("s", 1<<20)
-	key := Clip(request)
-	shares.charge(chargeSession, key, 7*time.Millisecond)
-	shares.charge(chargeSession, key, 7*time.Millisecond)
+	key := ClipID(request)
+	shares.charge(chargeSession, request, 7*time.Millisecond)
+	shares.charge(chargeSession, request, 7*time.Millisecond)
 	if len(shares.minutes) != 1 || len(shares.minutes[0].callers) != 1 {
 		t.Fatalf("the ledger holds %d minutes, want one with one caller", len(shares.minutes))
 	}
 	for caller, charged := range shares.minutes[0].callers {
-		if caller.key != key || *charged != 14*time.Millisecond {
-			t.Fatalf("the ledger holds %s %d bytes for %v, want the key's %d bytes for 14ms", caller.kind, len(caller.key), *charged, len(key))
+		if caller.key != key || charged.spent != 14*time.Millisecond {
+			t.Fatalf("the ledger holds %s %d bytes for %v, want the key's %d bytes for 14ms", caller.kind, len(caller.key), charged.spent, len(key))
 		}
 		if start, end := uintptr(unsafe.Pointer(unsafe.StringData(request))), uintptr(unsafe.Pointer(unsafe.StringData(caller.key))); end >= start && end < start+uintptr(len(request)) {
 			t.Errorf("the ledger's key points into the %d-byte request string, which it then keeps alive for the minutes it holds", len(request))
@@ -386,7 +395,7 @@ func TestASessionABrokerTokenProvedIsStoredWithAKeyOnlyWhereTheRequestNamesIt(t 
 			t.Parallel()
 			var got string
 			handler := Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				NoteBrokerToken(r.Context(), "alice@d.example", proved)
+				NoteBrokerToken(r.Context(), "alice@d.example", proved, proved)
 				tc.note(r.Context())
 				got = ActingSession(r.Context())
 			}), nil)
@@ -395,5 +404,54 @@ func TestASessionABrokerTokenProvedIsStoredWithAKeyOnlyWhereTheRequestNamesIt(t 
 				t.Errorf("the session a key stores is %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestTheChargedSessionIsTheOneTheLineNames: the session that a search's record stores is the one
+// that the request's access line is charged to, whether or not the request itself names it, cut as
+// the line cuts it, and "" where the line is charged to no session.
+func TestTheChargedSessionIsTheOneTheLineNames(t *testing.T) {
+	t.Parallel()
+	const proved, named = "ses_broker_1", "ses_named_1"
+	long := strings.Repeat("s", 300)
+	for _, tc := range []struct {
+		name string
+		note func(ctx context.Context)
+		want string
+	}{
+		{"a broker token that names no session", func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", proved, proved) }, proved},
+		{"a broker token that names another session", func(ctx context.Context) {
+			NoteBrokerToken(ctx, "alice@d.example", proved, proved)
+			NoteActingSession(ctx, named)
+		}, proved},
+		{"a personal token that acts for a session", func(ctx context.Context) {
+			NoteToken(ctx, KindToken, "alice@d.example", "tok-1")
+			NoteActingSession(ctx, named)
+		}, named},
+		{"a personal token that acts for none", func(ctx context.Context) { NoteToken(ctx, KindToken, "alice@d.example", "tok-1") }, ""},
+		{"the shared token that acts for a session", func(ctx context.Context) {
+			Note(ctx, KindSharedToken, "")
+			NoteActingSession(ctx, named)
+		}, named},
+		{"a session", func(ctx context.Context) { Note(ctx, KindSession, named) }, named},
+		{"a session of a long id", func(ctx context.Context) { Note(ctx, KindSession, long) }, ClipID(long)},
+		{"a person", func(ctx context.Context) { Note(ctx, KindUser, "alice@d.example") }, ""},
+		{"no one", func(context.Context) {}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got string
+			handler := Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				tc.note(r.Context())
+				got = ChargedSession(r.Context())
+			}), nil)
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			if got != tc.want {
+				t.Errorf("the request is charged to the session %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := ChargedSession(context.Background()); got != "" {
+		t.Errorf("a context no request made is charged to the session %q, want none", got)
 	}
 }

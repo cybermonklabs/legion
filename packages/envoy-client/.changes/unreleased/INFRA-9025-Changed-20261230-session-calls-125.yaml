@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Session mail's step speaks version 125 of the session calls. It tells a list of topics by its log, its number and its `write`, so a list that took the number of a lost one is seen as another list. A whole list carries the `last_write` and `came_by` of the newest `no_list`, and lists of two stays of a moved session are not compared. A gap that the answer to a list names is saved in the same write as that list. A gap is known by its `gap_id` alone, and a receipt names only the session and that id. A page with `gaps_full` is not taken for a short one or for the last one. The agent hears the same refusal of a topic once. A host now saves `savedList.at` whole, with `write` and `cameBy`, saves `gap` in the write of its list, and ends `listWasAsked` with that write where the gap has `followsSlept`. Nothing uses session mail yet.
+time: 2026-12-30T23:10:00Z
+custom:
+  Issue: INFRA-9025

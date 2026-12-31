@@ -12,7 +12,7 @@
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
 // the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueueIn) and
 // the keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
-// no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
+// no rest between them, filltest.ToHorizonUnpaced, to the newest seeded event). A Dispatch
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
 // ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
@@ -37,16 +37,16 @@
 // consumer's admission page of the project at --scale 1 is at least production INFRA's
 // (sizes.admissionPage).
 //
-// Every connection the seed opens runs with no statement_timeout: the URL it gives store.Open
-// carries statement_timeout=0 as a startup parameter (openSeedStore), which overrides the role's
-// default, and every pool the store opens copies it. The role that migrates the database gets a
-// 30 s default (migration 20261224031500_role_statement_timeout), which bounds a server's
-// statements, while the seed is a one-off bulk load of a database it alone writes, whose
+// The seed opens every connection with statement_timeout=0: openSeedStore opens its store with
+// store.WithNoStatementTimeout, which sends that startup parameter in place of the role's
+// default, and every pool the store opens copies it. The role that migrates
+// the database gets a 30 s default (migration 20261224031500_role_statement_timeout), which bounds
+// a server's statements, while the seed is a one-off bulk load of a database it alone writes, whose
 // statements grow with --scale.
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [--application-name <name>] [--profile expert-press] [--scale <f>] [--no-migrate]
 //	go run ./cmd/dispatch-seed --database-url-file <file> --stored-questions < asks.jsonl
 //
 // --stored-questions reads asks from stdin and writes each one's question, with its event, the
@@ -61,7 +61,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -72,6 +71,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
@@ -90,6 +90,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
+	applicationName := flags.String("application-name", "", "root Postgres application name; omitted keeps the connection settings, explicitly empty clears it")
 	databaseURLFile := flags.String("database-url-file", "", "a file holding the --database-url value, so no password reaches the command line")
 	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version and its parts, as an ask written before the cap holds it; nothing else is written, and the Dispatch that serves the database writes the search windows of the parts")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
@@ -108,6 +109,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
+	var application *string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "application-name" {
+			application = applicationName
+		}
+	})
 	urlFlag := "--database-url"
 	if *databaseURLFile != "" {
 		if *databaseURL != "" {
@@ -133,7 +140,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Sizes: sizes, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, ApplicationName: application, Sizes: sizes, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -167,12 +174,15 @@ func runStoredQuestions(ctx context.Context, flags *flag.FlagSet, urlFlag, datab
 }
 
 // Options are one run of the seed: the database it fills, how much it writes (Sizes), whether it
-// brings the database to the current schema itself, and where it reports.
+// brings the database to the current schema itself, and where it reports. A nil ApplicationName
+// preserves the expanded connection settings; a nonnil value selects the root name, including an
+// explicitly empty name.
 type Options struct {
-	DatabaseURL string
-	Sizes       sizes
-	Migrate     bool
-	Out         io.Writer
+	DatabaseURL     string
+	ApplicationName *string
+	Sizes           sizes
+	Migrate         bool
+	Out             io.Writer
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -182,7 +192,9 @@ type Options struct {
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex). What this release's writers
+// need and such a schema lacks (laterObjects), the seed makes and drops again. Of a function's
+// migration it runs that function's own statements alone, since the rest can refuse an older schema.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -193,7 +205,11 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	database, err := openSeedStore(ctx, options.DatabaseURL)
+	var opts []store.OpenOption
+	if options.ApplicationName != nil {
+		opts = append(opts, store.WithApplicationName(*options.ApplicationName))
+	}
+	database, err := openSeedStore(ctx, options.DatabaseURL, opts...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -212,47 +228,79 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
-	return withBlockTextViews(ctx, database, func() error {
+	return withLaterObjects(ctx, database, func() error {
 		_, err := seed(ctx, database, options.Sizes, out)
 		return err
 	})
 }
 
-var blockTextViews = []struct {
-	name      string
-	migration int
-}{
-	{"public.document_block_history", 20261228084004},
-	{"public.document_block_text_store", 20261229010500},
+type laterObject struct {
+	kind, name, arguments string
+	migration             int
 }
 
-func withBlockTextViews(ctx context.Context, database *store.Store, fill func() error) (err error) {
-	var made []string
+var laterObjects = []laterObject{
+	{"view", "public.document_block_history", "", 20261228084004},
+	{"view", "public.document_block_text_store", "", 20261229010500},
+	{"function", "public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
+	{"function", "public.embedding_queue_windows", "(text, text)", 20261230225300},
+}
+
+func (o laterObject) held(ctx context.Context, database *store.Store) (bool, error) {
+	if o.kind == "view" {
+		return schemaCarriesTable(ctx, database, o.name)
+	}
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure($1) is not null`, o.name+o.arguments).Scan(&held); err != nil {
+		return false, fmt.Errorf("look for the function %s: %w", o.name, err)
+	}
+	return held, nil
+}
+
+func (o laterObject) statements() (string, error) {
+	text, err := store.MigrationText(o.migration)
+	if err != nil || o.kind == "view" {
+		return text, err
+	}
+	var own []string
+	for _, statement := range pgmigrate.Statements(text) {
+		if strings.HasPrefix(statement, "create function "+o.name+"(") || strings.HasPrefix(statement, "revoke execute on function "+o.name+"(") {
+			own = append(own, statement)
+		}
+	}
+	if len(own) != 2 {
+		return "", fmt.Errorf("migration %d makes %s and takes it from PUBLIC in %d statements, want 2", o.migration, o.name, len(own))
+	}
+	return strings.Join(own, ";\n"), nil
+}
+
+func withLaterObjects(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	var made []laterObject
 	defer func() {
 		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		for _, name := range made {
-			if _, dropErr := database.Pool.Exec(dropping, `drop view `+name); dropErr != nil {
-				err = errors.Join(err, fmt.Errorf("drop the seed's view %s: %w", name, dropErr))
+		for _, object := range made {
+			if _, dropErr := database.Pool.Exec(dropping, `drop `+object.kind+` `+object.name+object.arguments); dropErr != nil {
+				err = errors.Join(err, fmt.Errorf("drop the seed's %s %s: %w", object.kind, object.name, dropErr))
 			}
 		}
 	}()
-	for _, view := range blockTextViews {
-		held, err := schemaCarriesTable(ctx, database, view.name)
+	for _, object := range laterObjects {
+		held, err := object.held(ctx, database)
 		if err != nil {
 			return err
 		}
 		if held {
 			continue
 		}
-		statement, err := store.MigrationText(view.migration)
+		statements, err := object.statements()
 		if err != nil {
 			return err
 		}
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("make the view %s for the seed: %w", view.name, err)
+		if _, err := database.Pool.Exec(ctx, statements); err != nil {
+			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
 		}
-		made = append(made, view.name)
+		made = append(made, object)
 	}
 	return fill()
 }
@@ -295,26 +343,8 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 
 var seedTables = []string{"projects", "issues"}
 
-func openSeedStore(ctx context.Context, databaseURL string) (*store.Store, error) {
-	unbounded, err := withNoStatementTimeout(databaseURL)
-	if err != nil {
-		return nil, err
-	}
-	return store.Open(ctx, unbounded)
-}
-
-func withNoStatementTimeout(databaseURL string) (string, error) {
-	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
-		return databaseURL + " statement_timeout=0", nil
-	}
-	parsed, err := url.Parse(databaseURL)
-	if err != nil {
-		return "", errors.New("--database-url does not parse as a postgres:// URL")
-	}
-	query := parsed.Query()
-	query.Set("statement_timeout", "0")
-	parsed.RawQuery = query.Encode()
-	return parsed.String(), nil
+func openSeedStore(ctx context.Context, databaseURL string, opts ...store.OpenOption) (*store.Store, error) {
+	return store.Open(ctx, databaseURL, append(opts, store.WithNoStatementTimeout())...)
 }
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {

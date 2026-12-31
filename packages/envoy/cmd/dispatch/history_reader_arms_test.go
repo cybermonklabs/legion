@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -265,7 +266,7 @@ func costShapeName(shape string) string {
 	return shape
 }
 
-func costBlockIndexDrained(t *testing.T, arm *costArm, within time.Duration) {
+func costBlockIndexDrained(t *testing.T, arm *costArm) {
 	t.Helper()
 	owedRead := `select count(*) from document_block_versions where version is null`
 	if arm.head {
@@ -275,18 +276,10 @@ func costBlockIndexDrained(t *testing.T, arm *costArm, within time.Duration) {
 			                               where event_id < (select coalesce(max(id), 0) from events))
 			          then 0 else 1 end)`
 	}
-	deadline := time.Now().Add(within)
-	for {
+	testwait.UntilPolling(t, 200*time.Millisecond, arm.name+" to owe no document a block index", func() (withOutput[string], bool) {
 		owed := arm.count(t, owedRead)
-		if owed == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: %d document(s) were still owed a block index after %s:\n%s",
-				arm.name, owed, within, arm.server.Output.String())
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		return readWith(fmt.Sprintf("%d still owed", owed), arm.server.Output), owed == 0
+	})
 }
 
 const costLeaseWait = 5 * time.Minute

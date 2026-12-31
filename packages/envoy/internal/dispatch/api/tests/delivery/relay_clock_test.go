@@ -92,7 +92,7 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 							}
 							return nil
 						},
-						OnAnswered: func() { answered++ },
+						FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 					})
 					t.Logf("the relay answered %+v, %v", outcome, err)
 					if !closed {

@@ -18,7 +18,6 @@ import (
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
-	"github.com/pulumi/pulumi/sdk/v3/go/auto/optdestroy"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
@@ -34,21 +33,13 @@ import (
 
 func TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
+	plugins := pulumiPlugins(t)
 	for _, location := range []string{"nats.conf", "auth.conf"} {
 		t.Run(location, func(t *testing.T) {
+			t.Parallel()
 			fixture := &closedLimitAPI{objects: map[string]map[string]any{}}
 			api := httptest.NewServer(fixture)
 			defer api.Close()
-			home := t.TempDir()
-			plugin := os.Getenv("ENVOY_INFRA_KUBERNETES_PLUGIN")
-			require.NotEmpty(t, plugin, "the target must declare the pinned Kubernetes v4.35.0 provider")
-			if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(plugin) {
-				plugin = filepath.Join(runfiles, plugin)
-			}
-			install := exec.CommandContext(t.Context(), "pulumi", "plugin", "install", "resource", "kubernetes", "v4.35.0", "--file", plugin)
-			install.Env = append(os.Environ(), "PULUMI_HOME="+home, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true", "PULUMI_SKIP_UPDATE_CHECK=true")
-			output, err := install.CombinedOutput()
-			require.NoError(t, err, "%s", output)
 			unsafe := false
 			program := func(ctx *pulumi.Context) error {
 				provider, err := kubernetes.NewProvider(ctx, "fixture", &kubernetes.ProviderArgs{
@@ -93,22 +84,8 @@ func TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI(t *testing.T) {
 					}
 				}, pulumi.Providers(provider))
 			}
-			ws, err := auto.NewLocalWorkspace(t.Context(), auto.Program(program), auto.WorkDir(t.TempDir()),
-				auto.Project(workspace.Project{Name: tokens.PackageName("closed-limit"), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}),
-				auto.EnvVars(map[string]string{
-					"PULUMI_HOME": home, "PULUMI_BACKEND_URL": "file://" + t.TempDir(), "PULUMI_CONFIG_PASSPHRASE": "test",
-					"PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true", "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
-					"PULUMI_IGNORE_AMBIENT_PLUGINS": "true", "PULUMI_SKIP_UPDATE_CHECK": "true",
-				}))
-			require.NoError(t, err)
-			stack, err := auto.NewStack(t.Context(), "test", ws)
-			require.NoError(t, err)
-			t.Cleanup(func() {
-				ctx := context.WithoutCancel(t.Context())
-				_, _ = stack.Destroy(ctx, optdestroy.Parallel(1))
-				_ = ws.RemoveStack(ctx, stack.Name())
-			})
-			_, err = stack.Up(t.Context(), optup.Parallel(1))
+			stack := newPulumiStack(t, plugins, "closed-limit", program)
+			_, err := stack.Up(t.Context(), optup.Parallel(1))
 			require.NoError(t, err, "the safe real Chart must reach the API before refusal can prove a boundary")
 			fixture.mu.Lock()
 			safeWrites := fixture.configWrites
@@ -127,6 +104,54 @@ func TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI(t *testing.T) {
 			require.Zero(t, fixture.unsafeWrites)
 		})
 	}
+}
+
+func pulumiPlugins(t *testing.T) string {
+	t.Helper()
+	plugin := os.Getenv("ENVOY_INFRA_KUBERNETES_PLUGIN")
+	require.NotEmpty(t, plugin, "the target must declare the pinned Kubernetes v4.35.0 provider")
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(plugin) {
+		plugin = filepath.Join(runfiles, plugin)
+	}
+	home := t.TempDir()
+	install := exec.CommandContext(t.Context(), "pulumi", "plugin", "install", "resource", "kubernetes", "v4.35.0", "--file", plugin)
+	install.Env = append(os.Environ(), "PULUMI_HOME="+home, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true", "PULUMI_SKIP_UPDATE_CHECK=true")
+	output, err := install.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	return filepath.Join(home, "plugins")
+}
+
+func newPulumiStack(t *testing.T, plugins, project string, program pulumi.RunFunc) auto.Stack {
+	t.Helper()
+	home := t.TempDir()
+	require.NoError(t, os.Symlink(plugins, filepath.Join(home, "plugins")))
+	command, err := auto.NewPulumiCommand(nil)
+	require.NoError(t, err)
+	ws, err := auto.NewLocalWorkspace(t.Context(), auto.Pulumi(withoutOutputsAndHistory{command}), auto.Program(program), auto.WorkDir(t.TempDir()),
+		auto.Project(workspace.Project{Name: tokens.PackageName(project), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}),
+		auto.EnvVars(map[string]string{
+			"PULUMI_HOME": home, "PULUMI_BACKEND_URL": "file://" + t.TempDir(), "PULUMI_CONFIG_PASSPHRASE": "test",
+			"PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true", "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
+			"PULUMI_IGNORE_AMBIENT_PLUGINS": "true", "PULUMI_SKIP_UPDATE_CHECK": "true",
+		}))
+	require.NoError(t, err)
+	stack, err := auto.NewStack(t.Context(), "test", ws)
+	require.NoError(t, err)
+	return stack
+}
+
+type withoutOutputsAndHistory struct{ auto.PulumiCommand }
+
+func (c withoutOutputsAndHistory) Run(ctx context.Context, dir string, stdin io.Reader, stdout, stderr []io.Writer, env []string, args ...string) (string, string, int, error) {
+	if len(args) > 1 && args[0] == "stack" {
+		switch args[1] {
+		case "output":
+			return "{}", "", 0, nil
+		case "history":
+			return "[]", "", 0, nil
+		}
+	}
+	return c.PulumiCommand.Run(ctx, dir, stdin, stdout, stderr, env, args...)
 }
 
 type closedLimitAPI struct {

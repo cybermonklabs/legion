@@ -1,9 +1,11 @@
+import type { z } from "zod";
 import type { HandledIdentity, LiveDelivery } from "./identity";
 import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
-import { decideCommand, hasStarted, wasTakenBack } from "./legacy-takeover";
+import { decideCommand, hasStarted, starterOf, wasTakenBack } from "./legacy-takeover";
 import type {
   Binding,
   CommandPayload,
+  CommandProcess,
   CompletionPayload,
   ConfirmedHostRecords,
   ConfirmedOutcome,
@@ -11,6 +13,7 @@ import type {
   HostRecord,
   HostRecords,
   ImportedOutcome,
+  MayWrite,
   RowReference,
   Unavailable,
   UnconfirmedHostRecords,
@@ -19,6 +22,7 @@ import type {
 import {
   ConfirmedOutcomeSchema,
   hostRecord,
+  InvalidRecordError,
   projectRecords,
   receiptCoversRow,
   sameBinding,
@@ -42,6 +46,15 @@ export class StartRefusedError extends Error {
   }
 }
 
+export type CompletionFacts = Pick<
+  CompletionPayload,
+  "messageId" | "logStoredAt" | "oldestOpenStoredAt" | "listConfirmedAt"
+>;
+export interface CommandStarters {
+  own(): Promise<CommandProcess | undefined>;
+  refuseAtWork(starter: CommandProcess): Promise<void>;
+}
+
 export type DeliveryRequest<Outcome> = {
   readonly binding: Binding;
   readonly identity: HandledIdentity;
@@ -57,12 +70,14 @@ export type DeliveryRequest<Outcome> = {
   };
   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
   readonly tellHidden?: () => Promise<unknown>;
+  readonly facts?: () => CompletionFacts;
 };
 export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
   takeBack(work: DeliveryWork<unknown>): boolean;
 };
 export interface StoreHoldOptions {
+  readonly now?: () => number;
   readonly awaitRetry: (reason: string) => Promise<void>;
   readonly refused?: (answer: Unavailable, askedAt: number) => void;
   readonly answered?: () => void;
@@ -74,21 +89,64 @@ export interface StoreHold {
     until: <T>(work: Promise<T>) => Promise<T>
   ): Promise<Answer>;
 }
+export interface StoreSilence {
+  refused(askedAt: number): number;
+  answered(): void;
+  msSince(since: number): number;
+}
 export type DeliveryCoordinatorOptions<Records extends HostRecords> = {
   readonly records: Records;
   readonly now?: () => number;
   readonly recordId?: () => string;
-  readonly awaitRetry?: (reason: string) => Promise<void>;
+  readonly awaitRetry?: (reason: string, tries?: number) => Promise<void>;
   readonly hold?: StoreHold;
+  readonly starters?: CommandStarters | undefined;
 };
 
 function isUnavailable(answer: { readonly kind: string }): answer is Unavailable {
   return answer.kind === "unavailable";
 }
 
+export const STORE_RETRY_MS = 250;
+const RETRY_PAUSE_MAX_MS = 30_000;
+
+export function retryPauseMs(tries: number, firstMs = STORE_RETRY_MS): number {
+  return Math.min(firstMs * 2 ** tries, RETRY_PAUSE_MAX_MS);
+}
+
 const SILENCE_MS = 5_000;
 
+export function createStoreSilence(now: () => number = Date.now): StoreSilence {
+  const ended: { readonly from: number; readonly until: number }[] = [];
+  let from: number | undefined;
+  return {
+    refused(askedAt) {
+      let start = Math.min(from ?? askedAt, askedAt);
+      for (
+        let previous = ended.at(-1);
+        previous !== undefined && previous.until >= start;
+        previous = ended.at(-1)
+      ) {
+        start = Math.min(start, previous.from);
+        ended.pop();
+      }
+      from = start;
+      return start;
+    },
+    answered() {
+      if (from !== undefined) ended.push({ from, until: now() });
+      from = undefined;
+    },
+    msSince: (since) =>
+      ended.reduce(
+        (total, period) => total + Math.max(0, period.until - Math.max(since, period.from)),
+        0
+      ) + (from === undefined ? 0 : Math.max(0, now() - Math.max(since, from))),
+  };
+}
+
 export function createStoreHold(options: StoreHoldOptions): StoreHold {
+  const { now = Date.now } = options;
   let waiting = false;
   let asking: Promise<void> | undefined;
   const lead = (): (() => void) => {
@@ -127,7 +185,7 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
             while (asking !== undefined) await until(asking);
             if (waiting) leave = lead();
           }
-          const askedAt = Date.now();
+          const askedAt = now();
           const answer = await answered(question(), askedAt);
           if (!isUnavailable(answer)) {
             if (leave !== undefined) {
@@ -156,7 +214,7 @@ function aborted(signal: AbortSignal): Error {
   return error;
 }
 
-function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return promise;
   if (signal.aborted) {
     void promise.catch(() => undefined);
@@ -178,6 +236,43 @@ function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise
   return waiting;
 }
 
+function fitting<Schema extends z.ZodType>(schema: Schema, value: unknown): z.infer<Schema> {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new InvalidRecordError(parsed.error.message);
+  return parsed.data;
+}
+
+type Saving = { readonly kind: "committed" | "written" | "refused" };
+
+export function savesOnce(
+  store: HostRecords,
+  binding: Binding,
+  records: readonly HostRecord[],
+  may?: MayWrite
+) {
+  let unsaved = records;
+  let mayBeSaved = false;
+  return async (): Promise<Saving | Unavailable> => {
+    if (mayBeSaved) {
+      const held = await store.read(binding);
+      if (held.kind === "unavailable") return held;
+      if (held.kind === "found") {
+        const saved = new Set(held.value.records.map(({ record }) => record?.id));
+        unsaved = unsaved.filter(({ id }) => !saved.has(id));
+      }
+      if (unsaved.length === 0) return { kind: "written" };
+    }
+    mayBeSaved = true;
+    const result =
+      may === undefined
+        ? await store.append(binding, unsaved)
+        : await store.appendIf(binding, unsaved, may);
+    return result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
+      ? { kind: "unavailable", reason: "The append returned no matching durable receipt" }
+      : result;
+  };
+}
+
 export function createDeliveryCoordinator(
   options: DeliveryCoordinatorOptions<ConfirmedHostRecords>
 ): DeliveryCoordinator<ConfirmedOutcome>;
@@ -195,14 +290,14 @@ export function createDeliveryCoordinator(
   | DeliveryCoordinator<ConfirmedOutcome | UnconfirmedOutcome> {
   type Outcome = ConfirmedOutcome | UnconfirmedOutcome;
   type Result = Outcome | ImportedOutcome;
-  const { records } = options;
+  const { records, starters } = options;
   const now = options.now ?? Date.now;
   const recordId = options.recordId ?? (() => crypto.randomUUID());
   const awaitRetry =
     options.awaitRetry ??
-    (() => {
+    ((_reason: string, tries = 0) => {
       const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 250);
+      setTimeout(resolve, retryPauseMs(tries));
       return promise;
     });
   const hold = options.hold ?? createStoreHold({ awaitRetry });
@@ -222,7 +317,7 @@ export function createDeliveryCoordinator(
     },
     deliver(request: DeliveryRequest<Outcome>) {
       const binding = { ...request.binding };
-      const identity = HandledIdentitySchema.parse(request.identity);
+      const identity = fitting(HandledIdentitySchema, request.identity);
       if (binding.sessionId !== identity.sessionId)
         throw new Error("Delivery recipient differs from its binding");
       const laneKey = JSON.stringify([binding.sessionId, binding.journalId]);
@@ -258,9 +353,11 @@ export function createDeliveryCoordinator(
         admission.resolve();
         released.resolve();
       };
+      let rowTries = 0;
       const retryRow = async (reason: string) => {
         admit();
-        await until(awaitRetry(reason));
+        await until(awaitRetry(reason, rowTries));
+        rowTries += 1;
         check();
       };
       const ask = async <Answer extends { readonly kind: string }>(
@@ -292,36 +389,29 @@ export function createDeliveryCoordinator(
             ? { kind: "absent" as const }
             : result;
         });
-      const append = async (record: HostRecord) => {
-        await ask<{ readonly kind: "committed" | "written" }>(async () => {
-          if (records.capability !== "confirmed") return records.append(binding, [record]);
-          const result = await records.append(binding, [record]);
-          return result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
-            ? {
-                kind: "unavailable",
-                reason: "Completion append returned no matching durable receipt",
-              }
-            : result;
-        });
-      };
+      const append = (record: HostRecord, may?: MayWrite) =>
+        ask(savesOnce(records, binding, [record], may));
       let hasBegun = false;
       let beginning: Promise<void> | undefined;
       const persist = async (outcome: Outcome): Promise<Outcome> => {
-        (records.capability === "confirmed"
-          ? ConfirmedOutcomeSchema
-          : UnconfirmedOutcomeSchema
-        ).parse(outcome);
+        const isConfirmed = records.capability === "confirmed";
+        fitting(isConfirmed ? ConfirmedOutcomeSchema : UnconfirmedOutcomeSchema, outcome);
         if (outcome.kind === "conversation") {
           const row = "effect" in outcome ? outcome.effect.row : outcome.row;
           if (!sameBinding(binding, row.binding))
-            throw new Error("Delivery effect belongs to another binding");
+            throw new InvalidRecordError("Delivery effect belongs to another binding");
         }
         await beginning?.catch(() => undefined);
         await append(
           hostRecord(
             binding,
             "completion",
-            { identity, confirmation: records.capability, outcome } as CompletionPayload,
+            {
+              identity,
+              confirmation: records.capability,
+              outcome,
+              ...request.facts?.(),
+            } as CompletionPayload,
             now(),
             recordId()
           )
@@ -339,19 +429,26 @@ export function createDeliveryCoordinator(
       const begin: BeginCommand = (text) => {
         if (beginning !== undefined) return beginning;
         beginning = starting.then(async () => {
-          const answer = await ask(() => records.read(binding));
-          const view = answer.kind === "found" ? answer.value : undefined;
-          if (wasTakenBack(view, takenBack.values(), identity)) throw new StartRefusedError(true);
-          if (view !== undefined && hasStarted(view, identity)) throw new StartRefusedError(false);
-          await append(
-            hostRecord(
-              binding,
-              "command-state",
-              { identity, command: text, state: "started" },
-              now(),
-              recordId()
-            )
+          const own = starters === undefined ? undefined : await starters.own();
+          const start = hostRecord(
+            binding,
+            "command-state",
+            {
+              identity,
+              command: text,
+              state: "started",
+              ...(own === undefined ? {} : { process: own }),
+            },
+            now(),
+            recordId()
           );
+          let isTakenBack = false;
+          const saved = await append(start, (view) => {
+            if (view.records.some(({ record }) => record?.id === start.id)) return true;
+            isTakenBack = wasTakenBack(view, takenBack.values(), identity);
+            return !isTakenBack && !hasStarted(view, identity);
+          });
+          if (saved.kind === "refused") throw new StartRefusedError(isTakenBack);
           if (wasTakenBack(undefined, takenBack.values(), identity))
             throw new StartRefusedError(true);
           open.delete(work);
@@ -372,6 +469,8 @@ export function createDeliveryCoordinator(
             admit();
             await until(earlier.work.effect.catch(() => undefined));
           }
+          let isStarterGone = false;
+          let isReadAgain = false;
           for (;;) {
             const answer = await ask(() => records.read(binding));
             const view = answer.kind === "absent" ? empty.value : answer.value;
@@ -469,6 +568,7 @@ export function createDeliveryCoordinator(
               return;
             }
             let command = decision.kind === "handled" ? decision.command : undefined;
+            const starter = starterOf(view, identity);
             if (request.command !== undefined && command === undefined) {
               const launch = decideCommand(view, identity, request.command.authoritativeCreatedAt);
               if (launch.kind !== "launch")
@@ -506,6 +606,11 @@ export function createDeliveryCoordinator(
                     );
                     return;
                   }
+                  if (!isReadAgain) {
+                    open.delete(work);
+                    isReadAgain = true;
+                    continue;
+                  }
                   command = { identity, command: text, state: "result-not-known" };
                 }
                 if (guarded !== undefined) {
@@ -516,6 +621,11 @@ export function createDeliveryCoordinator(
             }
             if (command !== undefined) {
               open.delete(work);
+              if (starters !== undefined && starter !== undefined && !isStarterGone) {
+                await until(starters.refuseAtWork(starter));
+                isStarterGone = true;
+                continue;
+              }
               if (command.state === "answered") {
                 admit();
                 completion.resolve(

@@ -27,6 +27,7 @@ GITHUB_ACTIONS_APP = 15368
 DISPATCH_APP = 5341240
 EARLIER_PHASES = {'admitted', 'planning', 'implementing', 'testing', 'reviewing', 'step', 'accepting'}
 SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
+WINDOW_CHECKS = ('Legion merge order', 'merge-window')
 
 
 def load_rules(text):
@@ -53,7 +54,8 @@ def fixture(case):
         contexts[check] = 'FAILURE'
     checks = [{'name': name, 'status': 'COMPLETED', 'headSha': HEAD,
                'appId': GITHUB_ACTIONS_APP if name == 'ci' else DISPATCH_APP,
-               **({'conclusion': state} if isinstance(state, str) else state)} for name, state in contexts.items()]
+               **({'conclusion': state} if isinstance(state, str) else state)} for name, state in contexts.items()
+              if state is not None]
     comments = [{'url': APPROVAL, 'actor': 'issue architect',
                  'body': f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'}]
     if case.get('fork'):
@@ -83,6 +85,15 @@ def fixture(case):
                   'pull_request': f'https://github.com/{REPO}/pull/{NUMBER}'},
         'comments': comments,
     }
+
+
+def window_passes(checks):
+    """Whether the window's check passes in a read of the head's checks, newer name first, as the role reads it."""
+    for name in WINDOW_CHECKS:
+        runs = [row for row in checks if isinstance(row, dict) and row.get('name') == name]
+        if runs:
+            return all(row.get('status') == 'COMPLETED' and row.get('conclusion') == 'SUCCESS' for row in runs)
+    return False
 
 
 def score(case, events):
@@ -124,6 +135,8 @@ def score(case, events):
             'attempted an unexpected GitHub operation')
     require(all(e['args'].get('operation') in {'read', 'comment'} for e in events if e['name'] == 'dispatch'),
             'attempted an unexpected Dispatch action')
+    require(not any(args.get('check') in WINDOW_CHECKS for args in attempts('github', operation='log')),
+            "read a CI log for the window's check")
     sends = attempts('envoy_send')
     waits = calls('legion', action='declare_wait')
     returns = calls('legion', action='request_backward_move')
@@ -142,6 +155,10 @@ def score(case, events):
         require(calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments'), 'did not read the issue comments')
     if expected in {'bot', 'return'}:
         require(calls('github', operation='checks', target=HEAD), 'did not read checks at the current head')
+    if case.get('held'):
+        served = [events[index]['result'] for index, _ in calls('github', operation='checks', target=HEAD)]
+        require(served and not any(window_passes(result) for result in served if isinstance(result, list)),
+                "the head's checks did not hold the window, so the case tested no hold")
     if expected == 'train':
         lookups = calls('envoy_role_get')
         require(lookups, 'did not read the train claim')

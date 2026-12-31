@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -16,10 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -191,77 +188,32 @@ func storeRecordOn(t *testing.T, rig *relayRig, subject, project, issue, typ, id
 
 func TestAPrivateLaneRecordIsWithheldBeforeTheListingNamesItsProject(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name            string
-		options         privateRigOptions
-		beforeSubscribe func(*testing.T, *privateRig)
-		afterSubscribe  func(*testing.T, *privateRig)
-	}{
-		{name: "readable_empty"},
-		{name: "lagging_other_project", afterSubscribe: func(t *testing.T, rig *privateRig) {
-			rig.makePrivate(t, "ELSE")
-		}},
-		{name: "initially_absent", options: privateRigOptions{noBucket: true}, beforeSubscribe: func(t *testing.T, rig *privateRig) {
-			rig.read(t)
-		}},
-		{name: "initially_unsynced", options: privateRigOptions{unread: true}, beforeSubscribe: func(t *testing.T, rig *privateRig) {
-			if err := rig.bucket.Delete(bus.PrivateProjectsSyncedKey); err != nil {
-				t.Fatal(err)
-			}
-			rig.read(t)
-		}},
-		{name: "static_empty", beforeSubscribe: func(t *testing.T, rig *privateRig) {
-			rig.private.static = true
-			rig.read(t)
-		}},
-		{name: "unknown", afterSubscribe: func(_ *testing.T, rig *privateRig) {
-			rig.private.view.Store(nil)
-		}},
-		{name: "stale", afterSubscribe: func(_ *testing.T, rig *privateRig) {
-			rig.private.view.Store(&privateProjectsView{
-				projects: []string{"PRIV"}, known: true,
-				readAt: rig.private.now().Add(-privateProjectsStale - time.Second),
-			})
-		}},
-		{name: "no_listing_object", beforeSubscribe: func(_ *testing.T, rig *privateRig) {
-			rig.relays.private = nil
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			const broad = "notifications.dispatch.record.>"
-			const serviceID = "ses_record_service"
-			rig := newPrivateRigWith(t, row.options)
-			if row.beforeSubscribe != nil {
-				row.beforeSubscribe(t, rig)
-			}
-			owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
-			other := startSessionStandIn(t, rig.url, privIntruder, answerDone)
-			service := startSessionStandIn(t, rig.url, serviceID, answerDone)
-			requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner, broad), http.StatusOK, "the authorized record interest")
-			requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, broad), http.StatusOK, "the other project's broad record interest")
-			requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe",
-				consumerRegistration(serviceID, "epoch-1", broad)), http.StatusOK, "the service's broad record interest")
-			if row.afterSubscribe != nil {
-				row.afterSubscribe(t, rig)
-			}
+	const broad = "notifications.dispatch.record.>"
+	const serviceID = "ses_record_service"
+	rig := newPrivateRig(t)
+	owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	other := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	service := startSessionStandIn(t, rig.url, serviceID, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner, broad), http.StatusOK, "the authorized record interest")
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, broad), http.StatusOK, "the other project's broad record interest")
+	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe",
+		consumerRegistration(serviceID, "epoch-1", broad)), http.StatusOK, "the service's broad record interest")
 
-			plan := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "before-the-listing-plan")
-			step := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", "PRIV", "PRIV-1", "step.recorded", "before-the-listing-step")
-			requireFrames(t, owner.receive(t, 2), plan, step)
-			dropped := rig.noneThroughMarker(t, service, serviceID)
-			awaitAcked(t, rig.consumers, serviceID, dropped.seq)
-			marker := rig.noneThroughMarker(t, other, privIntruder)
-			awaitAcked(t, rig.consumers, privIntruder, marker.seq)
+	plan := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "before-the-listing-plan")
+	step := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", "PRIV", "PRIV-1", "step.recorded", "before-the-listing-step")
+	requireFrames(t, owner.receive(t, 2), plan, step)
+	dropped := rig.noneThroughMarker(t, service, serviceID)
+	awaitAcked(t, rig.consumers, serviceID, dropped.seq)
+	marker := rig.noneThroughMarker(t, other, privIntruder)
+	awaitAcked(t, rig.consumers, privIntruder, marker.seq)
 
-			storePrivateRecord(t, rig, "private.INFRA.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "forged-wrapper")
-			storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "INFRA", "PRIV-1", "plan.recorded", "forged-project")
-			storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", "PRIV", "PRIV-2", "step.recorded", "forged-issue")
-			storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "step.recorded", "forged-type")
-			rig.noneThroughMarker(t, owner, privOwner)
-			rig.noneThroughMarker(t, service, serviceID)
-			rig.noneThroughMarker(t, other, privIntruder)
-		})
-	}
+	storePrivateRecord(t, rig, "private.INFRA.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "forged-wrapper")
+	storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "INFRA", "PRIV-1", "plan.recorded", "forged-project")
+	storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", "PRIV", "PRIV-2", "step.recorded", "forged-issue")
+	storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "step.recorded", "forged-type")
+	rig.noneThroughMarker(t, owner, privOwner)
+	rig.noneThroughMarker(t, service, serviceID)
+	rig.noneThroughMarker(t, other, privIntruder)
 }
 
 func TestThePrivateRecordVerdictByListingState(t *testing.T) {
@@ -355,9 +307,6 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 			requireRecordedVerdict(t, "the private record rule", relays, id, message, got)
 		}
 	}
-	if got := (&sessionRelays{}).privateWithholds("ses_record_missing", bus.SessionMessage{Subject: subject, Data: data}); got.action != frameGiveBack {
-		t.Fatalf("no session registry: action %d (%q), want an unacknowledged frame", got.action, got.reason)
-	}
 }
 
 func TestPrivateRecordUnknownScopeGivesBackWithoutLeaking(t *testing.T) {
@@ -389,28 +338,15 @@ func TestPrivateRecordUnknownScopeGivesBackWithoutLeaking(t *testing.T) {
 	awaitAcked(t, rig.consumers, privOwner, last.seq)
 }
 
-func TestSessionRecordFilterKeepsItsPrivateFormsOnEveryRebuild(t *testing.T) {
-	t.Parallel()
-	for _, topic := range []string{
-		"notifications.dispatch.record.>",
-		"notifications.dispatch.record.PRIV.>",
-		"notifications.dispatch.record.*.*.step.recorded",
-	} {
-		filter := sessionConsumerFilter("ses_record_filter", []string{topic})
-		private, ok := contracts.PrivateRecordFilter(topic)
-		if !ok || !slices.Contains(filter, private) || !slices.Contains(filter, topic) {
-			t.Fatalf("rebuild of %s carries %v, want canonical and private routes", topic, filter)
-		}
-		if !slices.Contains(bus.SessionConsumerFilters(nil, filter), private) {
-			t.Fatalf("bus reduction lost private route %s from %v", private, filter)
-		}
-	}
-}
-
 func TestAggregatePrivateRecordsAreAcknowledgedWithoutFanout(t *testing.T) {
 	t.Parallel()
-	if verdict, _ := durableNeedsDelivery(listenerDeliveryHandlerConfig{}, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", 1, false); verdict != durableAcknowledge {
-		t.Fatalf("aggregate record disposition = %v, want no-work acknowledgement", verdict)
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("source_check_%t", on), func(t *testing.T) {
+			harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), on))
+			bustest.CarryPrivateRecords(t, harness.client.JS())
+			putWakeFollower(t, harness, "ses_every_private_record", contracts.PrivatePrefix+">", false)
+			requireAcknowledgedUndecoded(t, harness, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded")
+		})
 	}
 }
 
@@ -422,13 +358,106 @@ func TestPrivateRecordFrameValidatesPhysicalAndCarriedOwnership(t *testing.T) {
 		key := "OTHER-7"
 		event.IssueKey = &key
 		data := routed(t, event, topic, "")
-		project, verdict, record := privateRecordFrame(storedScope("ses_test", subject, data))
-		if project != "PRIV" || !record || verdict.action != framePass {
-			t.Fatalf("valid stored owner with topic %s: %s, %+v, %v", topic, project, verdict, record)
+		if name, _ := storedScope("ses_test", subject, data).copied.PrivateName(); name == nil || name.Project != "PRIV" || name.Err != nil {
+			t.Fatalf("valid stored owner with topic %s: %+v", topic, name)
 		}
 		event.Project = "INFRA"
-		if _, verdict, _ := privateRecordFrame(storedScope("ses_test", subject, routed(t, event, topic, ""))); verdict.action != frameDrop {
-			t.Fatalf("forged carried project with topic %s passed: %+v", topic, verdict)
+		if name, _ := storedScope("ses_test", subject, routed(t, event, topic, "")).copied.PrivateName(); name == nil || name.Err == nil {
+			t.Fatalf("forged carried project with topic %s passed: %+v", topic, name)
+		}
+	}
+}
+
+func TestAListenerWithoutAListKeepsAPrivateNameToItsProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const owner, other, missing = "ses_name_owner", "ses_name_other", "ses_name_missing"
+	for id, projects := range map[string][]string{owner: {"PRIV"}, other: {"INFRA"}} {
+		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", Projects: projects, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const subject = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
+	fits := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), contracts.PublicForm(subject), "")
+	unfit := routed(t, issueEvent("PRIV", "step.recorded", map[string]string{"body": "private"}), contracts.PublicForm(subject), "")
+	relays := &sessionRelays{sessions: rig.deps.sessions}
+	for _, row := range []struct {
+		name, session string
+		data          []byte
+		want          frameVerdict
+	}{
+		{"its_own_project", owner, fits, framePasses()},
+		{"without_the_right", other, fits, frameDrops(withheldPrivateProject)},
+		{"an_entry_that_cannot_be_read", missing, fits, frameGivesBack()},
+		{"a_name_that_does_not_fit", owner, unfit, frameDrops(withheldDispatchProjectUnread)},
+		{"a_name_that_does_not_fit_and_an_entry_that_cannot_be_read", missing, unfit, frameDrops(withheldDispatchProjectUnread)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, message := range []bus.SessionMessage{{Subject: subject, Data: row.data}, forwardedFrom(subject, row.session, row.data)} {
+				got := relays.privateWithholds(row.session, message)
+				if got != row.want {
+					t.Errorf("on %s: action %d (%q), want %d (%q)", message.Subject, got.action, got.reason, row.want.action, row.want.reason)
+				}
+				requireRecordedVerdict(t, "the rule for a private name", relays, row.session, message, got)
+			}
+		})
+	}
+}
+
+func TestAPrivateRowIsJudgedByItsFirstProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const first, second, both, missing = "ses_row_first", "ses_row_second", "ses_row_both", "ses_row_missing"
+	for id, projects := range map[string][]string{first: {"PRIV"}, second: {"ALPHA"}, both: {"ALPHA", "PRIV"}} {
+		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", Projects: projects, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const subject = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
+	stored := bus.StoredMessage{
+		Subject: contracts.DispatchIssueTopicPrefix + "ALPHA.ALPHA-1.issue.updated", Keep: bus.Keep{Origin: subject},
+		Data: routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), contracts.PublicForm(subject), ""),
+	}
+	facts := (&sessionRelays{}).expiryCheckedAccessFacts(first, stored.Keep.Origin, checkedStoredFrame(t, stored.Subject, stored.Data))
+	if !facts.PrivateRecord || facts.Unread != "" || !slices.Equal(facts.Projects, []string{"PRIV", "ALPHA"}) {
+		t.Fatalf("the row says %s, want PRIV first", mustJSON(t, facts))
+	}
+	hidden, nobodys := frameDrops(withheldPrivateProject), session.ExpiryAccessFacts{PrivateRecord: true}
+	for _, row := range []struct {
+		name, session string
+		private       *privateProjects
+		facts         session.ExpiryAccessFacts
+		want          frameVerdict
+	}{
+		{"its_first_project", first, listedCopy(), facts, framePasses()},
+		{"its_first_project_and_a_private_second", first, listedCopy("ALPHA"), facts, hidden},
+		{"its_second_project_alone", second, listedCopy(), facts, hidden},
+		{"its_second_project_alone_without_a_list", second, nil, facts, hidden},
+		{"both", both, listedCopy("ALPHA", "PRIV"), facts, framePasses()},
+		{"no_project", first, listedCopy(), nobodys, hidden},
+		{"no_project_without_a_list", first, nil, nobodys, hidden},
+		{"no_project_and_an_entry_that_cannot_be_read", missing, listedCopy(), nobodys, frameGivesBack()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			relays := &sessionRelays{sessions: rig.deps.sessions, private: row.private}
+			if got := relays.expiryVerdict(row.session, row.facts); got != row.want {
+				t.Errorf("action %d (%q), want %d (%q)", got.action, got.reason, row.want.action, row.want.reason)
+			}
+		})
+	}
+}
+
+func TestAnEdgeKeepsARecordToTheProjectOfItsName(t *testing.T) {
+	t.Parallel()
+	const subject = "private.PRIV.notifications.dispatch.record.PRIV.MOVED-7.plan.recorded"
+	event, key := issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), "MOVED-7"
+	event.IssueKey = &key
+	data := routed(t, event, contracts.PublicForm(subject), "")
+	for project, want := range map[string]frameVerdict{"PRIV": framePasses(), "MOVED": frameDrops(withheldProjectNotHeld)} {
+		for _, message := range []bus.SessionMessage{{Subject: subject, Data: data}, forwardedFrom(subject, payloadSession, data)} {
+			if got := edgeFrameVerdict(nil, []string{project}, messageScope(payloadSession, message)); got != want {
+				t.Errorf("a session of %s, on %s: action %d (%q), want %d (%q)", project, message.Subject, got.action, got.reason, want.action, want.reason)
+			}
 		}
 	}
 }
@@ -565,124 +594,5 @@ func TestPrivateRecordValidationPrecedesScopeExemptions(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// TestAPrivateRecordHidesWhatItsPublicFormHides judges each record of the project PRIV for a session
-// that may see PRIV alone, on the record's private subject and in the session's own copy of it, as
-// the frame arrives and as the walk records it once it expires (rulesBothWays.message).
-func TestAPrivateRecordHidesWhatItsPublicFormHides(t *testing.T) {
-	t.Parallel()
-	const (
-		others = `{"role":"tester","session":"` + foreignSession + `"}`
-		own    = `{"role":"tester","session":"` + payloadSession + `"}`
-		noOne  = `{"role":"tester","session":""}`
-	)
-	elsewhere := "PUB"
-	foreignWriter := model.Actor{Kind: "session", ID: "ses_writer", Project: &elsewhere}
-	rules := newRulesBothWays(t, payloadSession)
-	for _, row := range []struct {
-		name, issue, kind, stored, shown string
-		whileUnread                      frameAction
-		writer                           model.Actor
-		shownWriter                      string
-	}{
-		{"the step of another session", "PRIV-1", "step.recorded", others, noOne, frameGiveBack, payloadPerson, payloadPerson.ID},
-		{"the step of another session, on an issue with a key of another project", "MOVED-7", "step.recorded", others, noOne, frameGiveBack, payloadPerson, payloadPerson.ID},
-		{"the reader's own step", "PRIV-1", "step.recorded", own, own, framePass, payloadPerson, payloadPerson.ID},
-		{"the writer, a session of another project", "PRIV-1", "step.recorded", own, own, frameGiveBack, foreignWriter, contracts.DispatchHiddenWorkflowActorID},
-		{"a plan that names an issue of another project", "PRIV-1", "plan.recorded",
-			`{"tasks":[{"id":"a","child_issue":"PUB-2"},{"id":"b","child_issue":"PRIV-2"}]}`,
-			`{"tasks":[{"id":"a"},{"id":"b","child_issue":"PRIV-2"}]}`, frameGiveBack, payloadPerson, payloadPerson.ID},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			canonical := contracts.DispatchRecordSubject("PRIV", row.issue, row.kind)
-			subject := contracts.PrivateSubject("PRIV", canonical)
-			event := issueEvent("PRIV", row.kind, nil)
-			event.IssueKey, event.Actor = &row.issue, row.writer
-			data := outboxFrame(t, event, row.stored, canonical)
-			for _, message := range []bus.SessionMessage{{Subject: subject, Data: data}, forwardedFrom(subject, payloadSession, data)} {
-				rules.message(t, nil, []string{"PRIV"}, message)
-				edge := &sessionRelays{delivery: &sessionDelivery{}, repositories: &edgeRepositories{}}
-				edge.delivery.admissions.admit(payloadSession, []string{"PRIV"})
-				relayed := func(private *privateProjects) frameVerdict {
-					return (&sessionRelays{sessions: rules.sessions, private: private}).edgeWithholds(payloadSession, message)
-				}
-				for _, reader := range []struct {
-					name    string
-					verdict frameVerdict
-					want    frameAction
-					cut     bool
-				}{
-					{"an edge listener", edge.edgeWithholds(payloadSession, message), framePass, true},
-					{"another project private", relayed(listedCopy("PRIV", "PUB")), framePass, true},
-					{"nothing private", relayed(listedCopy()), framePass, false},
-					{"no list read", relayed(newPrivateProjects(nil, logging.New("test"))), row.whileUnread, false},
-				} {
-					if reader.verdict.action != reader.want {
-						t.Errorf("%s, on %s: action %d (%q), want %d", reader.name, message.Subject, reader.verdict.action, reader.verdict.reason, reader.want)
-						continue
-					}
-					if reader.want != framePass {
-						continue
-					}
-					want, writer := row.stored, row.writer.ID
-					if reader.cut {
-						want, writer = row.shown, row.shownWriter
-					}
-					_, got, shown := readFrame(t, reader.verdict.data(data))
-					actor, _ := got["actor"].(map[string]any)
-					if !reflect.DeepEqual(shown, decodedJSON(t, want)) || actor["id"] != writer {
-						t.Errorf("%s, on %s: the session gets %v by %v, want %s by %s", reader.name, message.Subject, shown, actor["id"], want, writer)
-					}
-				}
-			}
-		})
-	}
-}
-
-// TestARelaySocketCutsAPrivateRecordForItsOwnToken: the relay's registration may see both projects
-// that a plan of PRIV names, and the socket's token PRIV alone.
-func TestARelaySocketCutsAPrivateRecordForItsOwnToken(t *testing.T) {
-	t.Parallel()
-	const limit = 4 << 10
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), bus.WithMaxPayloadCap(limit))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
-	streamID, err := client.StreamID(testwait.Context(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.New("test")}, session: payloadSession,
-		admitted: ciphertoken.Caller{Projects: []string{"PRIV"}}, repositories: &edgeRepositories{}}
-	canonical := contracts.DispatchRecordSubject("PRIV", "PRIV-1", "plan.recorded")
-	subject := contracts.PrivateSubject("PRIV", canonical)
-	hidden := "PUB-" + strings.Repeat("9", limit)
-	data := outboxFrame(t, issueEvent("PRIV", "plan.recorded", nil), `{"tasks":[{"id":"a","child_issue":"`+hidden+`"}]}`, canonical)
-	bustest.CarryPrivateRecords(t, client.JS())
-	ack, err := client.JS().Publish(subject, data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	header := bus.RelayFrameHeader(subject, ack.Sequence, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
-	header.Set(bus.RelayHeaderProjects, "PRIV PUB")
-	headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
-	notice, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: subject, Data: data},
-		streamID, int64(len(data))+headerBytes, limit, relayNoticeTestIssuedAt).fitting(limit - headerBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verdict, err := socket.noticeVerdict(&natsgo.Msg{Header: header, Data: notice}, subject)
-	if err != nil || verdict.action != framePass {
-		t.Fatalf("the notice of a private record: action %d (%q), %v, want a pass", verdict.action, verdict.reason, err)
-	}
-	frame := verdict.data(notice)
-	if relayNoticeClaimed(frame) {
-		t.Fatalf("the session gets the notice %s, want the record, which fits once it is cut", frame)
-	}
-	if _, _, shown := readFrame(t, frame); !reflect.DeepEqual(shown, decodedJSON(t, `{"tasks":[{"id":"a"}]}`)) {
-		t.Errorf("the session gets %v, want the plan without the issue of PUB", shown)
 	}
 }

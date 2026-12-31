@@ -75,7 +75,7 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 					fake.Advance(row.wait)
 				}
 				outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), intent, nil, model.Fence{
-					Deadline: func() time.Time { return hold }, OnAnswered: func() { answered++ },
+					Deadline: func() time.Time { return hold }, FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 				})
 				if !outcome.Unsent && !errors.Is(err, model.ErrRelayUnsent) {
 					t.Errorf("the relay answered %+v (%v), want it to say that it made no send", outcome, err)
@@ -332,7 +332,7 @@ func TestALaterRoleTryWhoseProcessWindowPassedWaitsOnlyItsLane(t *testing.T) {
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent})
 			var answered int
 			outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), before, nil, model.Fence{
-				Deadline: func() time.Time { return hold }, OnAnswered: func() { answered++ },
+				Deadline: func() time.Time { return hold }, FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 			})
 			if err != nil || !outcome.Retry || !outcome.Unsent || !outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" {
 				t.Errorf("after the process window passed the relay answered %+v (%v), want only this lane to wait, with no send made", outcome, err)
@@ -386,7 +386,7 @@ func TestARoleTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: roleHolder})
 				var answered int
 				outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), intent, nil, model.Fence{
-					OnAnswered: func() { answered++ },
+					FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 				})
 				if !stamped {
 					t.Fatal("the relay did not reach the first-try write")
@@ -529,7 +529,7 @@ func TestAFirstTryClearedSinceTheIntentWasLoadedRestoresItsWindow(t *testing.T) 
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: roleHolder})
 				var answered int
 				outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), loaded, nil, model.Fence{
-					OnAnswered: func() { answered++ },
+					FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 				})
 				stored := testserver.IntentOfPost(t, rig.database, post.ID)
 				if pastBound {

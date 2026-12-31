@@ -3,7 +3,7 @@ import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
-import type { GraphEdge } from "../../api/types";
+import type { Actor, GraphEdge } from "../../api/types";
 import { routeItem } from "./block-reference";
 import { codeRanges, isInCode, leadingMarkLength, type TextExtent } from "./code-ranges";
 import {
@@ -34,11 +34,23 @@ export interface TextReferenceNeeds {
   readonly prefixes: readonly string[];
 }
 
-export interface TextSource {
-  readonly kind: "artifact" | "ask" | "comment" | "message";
+interface TextSourceIdentity {
   readonly id: string;
   readonly issue: string | undefined;
   readonly document: string | null | undefined;
+}
+
+export type TextSource = TextSourceIdentity &
+  (
+    | { readonly kind: "message"; readonly authorKind: Actor["kind"] | undefined }
+    | {
+        readonly kind: "artifact" | "ask" | "comment";
+        readonly authorKind?: Actor["kind"] | undefined;
+      }
+  );
+
+export function isSessionMessage(source: TextSource | undefined): boolean {
+  return source?.kind === "message" && source.authorKind === "session";
 }
 
 export function textSourceKind(kind: string): TextSource["kind"] | undefined {
@@ -54,14 +66,33 @@ export function textSourceKind(kind: string): TextSource["kind"] | undefined {
 }
 
 export function textSourceOf(
-  kind: TextSource["kind"] | undefined,
+  kind: Exclude<TextSource["kind"], "message"> | undefined,
   id: string | null | undefined,
   issue: string | null | undefined,
   document: string | null | undefined
+): TextSource | undefined;
+export function textSourceOf(
+  kind: TextSource["kind"] | undefined,
+  id: string | null | undefined,
+  issue: string | null | undefined,
+  document: string | null | undefined,
+  authorKind: Actor["kind"] | undefined
+): TextSource | undefined;
+export function textSourceOf(
+  kind: TextSource["kind"] | undefined,
+  id: string | null | undefined,
+  issue: string | null | undefined,
+  document: string | null | undefined,
+  authorKind?: Actor["kind"]
 ): TextSource | undefined {
-  return kind === undefined || id === null || id === undefined || id === ""
-    ? undefined
-    : { document, id, issue: issue ?? undefined, kind };
+  if (kind === undefined || id === null || id === undefined || id === "") {
+    return undefined;
+  }
+  const identity = { document, id, issue: issue ?? undefined };
+  if (kind === "message") {
+    return { ...identity, kind, authorKind };
+  }
+  return { ...identity, kind, ...(authorKind === undefined ? {} : { authorKind }) };
 }
 
 export function documentSourceOf(
@@ -79,7 +110,8 @@ export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
     kind,
     holder.id,
     node.issue_key,
-    kind === "artifact" ? holder.id : holder.question_document
+    kind === "artifact" ? holder.id : holder.question_document,
+    kind === "message" && node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
   );
 }
 

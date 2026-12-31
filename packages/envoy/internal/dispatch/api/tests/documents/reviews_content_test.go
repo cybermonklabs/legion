@@ -3,7 +3,6 @@
 package documents_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"testing"
@@ -37,7 +36,7 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 	}
 	checkRead := func(state string, version int, hash string) {
 		t.Helper()
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id, nil, "alice")
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+id, nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read: %d %s", read.Code, read.Body)
 		}
@@ -46,7 +45,7 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 		if approval == nil || approval.State != state || approval.ContentSHA256 == nil || *approval.ContentSHA256 != h1 || approval.ContentSHA256Source == nil || *approval.ContentSHA256Source != "insert" {
 			t.Fatalf("approval = %#v", approval)
 		}
-		read = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id+"/versions/"+strconv.Itoa(version), nil, "alice")
+		read = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+id+"/versions/"+strconv.Itoa(version), nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("version: %d %s", read.Code, read.Body)
 		}
@@ -57,14 +56,11 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 	}
 	checkRead("approved", 1, h1)
 	found := false
-	for _, event := range apitest.IssueEvents(t, handler, issue.Key) {
+	for _, event := range readIssueEvents(t, handler, issue.Key) {
 		if event.Type != "artifact.approved" {
 			continue
 		}
-		var payload model.ArtifactReviewEventPayload
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			t.Fatal(err)
-		}
+		payload := servedPayload[model.ArtifactReviewEventPayload](t, event)
 		if hash, source := payload.ContentSHA256.Value, payload.ContentSHA256Source.Value; hash == nil || *hash != h1 || source == nil || *source != "insert" {
 			t.Fatalf("event = %#v", payload)
 		}
@@ -83,14 +79,11 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 	if requested.ContentSHA256 == nil || *requested.ContentSHA256 != h2 {
 		t.Fatalf("changes request = %#v", requested)
 	}
-	for _, event := range apitest.IssueEvents(t, handler, issue.Key) {
+	for _, event := range readIssueEvents(t, handler, issue.Key) {
 		if event.Type != "artifact.changes_requested" {
 			continue
 		}
-		var payload model.ArtifactReviewEventPayload
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			t.Fatal(err)
-		}
+		payload := servedPayload[model.ArtifactReviewEventPayload](t, event)
 		if hash, source := payload.ContentSHA256.Value, payload.ContentSHA256Source.Value; hash == nil || *hash != h2 || source == nil || *source != "insert" {
 			t.Fatalf("changes event = %#v", payload)
 		}

@@ -111,7 +111,7 @@ func TestMemberKindKeepsTheLaterAnswer(t *testing.T) {
 		{"full", answerNotHeld, t1, "full", t1, "a full answer as of t1"},
 		{"restricted", nil, t2, "restricted", t2, "a restricted answer as of t2 whose held Dispatch left out"},
 		{"full", answerNotHeld, t1, "restricted", t2, "the full answer as of t1 again, older than the row's"},
-		{"", answerNotHeld, t3, "", t3, "an answer as of t3 naming no kind"},
+		{"", answerNotHeld, t3, "restricted", t3, "an answer as of t3 naming no kind"},
 		{"full", answerHeld, t4, "full", t4, "a full answer as of t4"},
 		{"guest-of-honour", answerNotHeld, t5, "guest-of-honour", t5, "an answer as of t5 naming a kind this broker does not know"},
 	} {

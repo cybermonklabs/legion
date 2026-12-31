@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -24,6 +24,8 @@ const (
 	dismissedNarrowingTieLast  = 205
 	dismissedNarrowingFewer    = 250
 	dismissedNarrowingQuery    = "?kind=reply,agent&state=dismissed"
+	dismissedNarrowingLimit    = 200
+	dismissedNarrowingPage     = dismissedNarrowingQuery + "&limit=200"
 )
 
 func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
@@ -34,39 +36,34 @@ func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
 		t.Fatalf("the seed dismissed %d threads, want %d", len(want), dismissedNarrowingReplies+dismissedNarrowingAgents)
 	}
 
-	for _, limit := range []string{"", "1", "200", "500"} {
+	for _, limit := range []string{"", "0", "201", "500"} {
 		query := dismissedNarrowingQuery + "&limit=" + url.QueryEscape(limit)
-		refused := apitest.DispatchRequest(t, shape.Handler, http.MethodGet, "/api/v1/me/replies"+query, nil, apitest.DismissedScaleLogin)
-		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"INVALID_QUERY"`) ||
+		refused := apitest.DispatchRequest(t, shape.Handler, http.MethodGet, "/api/v2/me/threads"+query, nil, apitest.DismissedScaleLogin)
+		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"INVALID_LIMIT"`) ||
 			!strings.Contains(refused.Body.String(), "limit") {
-			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_QUERY naming limit", query, refused.Code, refused.Body.String())
+			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_LIMIT naming limit", query, refused.Code, refused.Body.String())
 		}
 	}
 
-	query := dismissedNarrowingQuery
-	for start := 0; start <= len(want); start += api.MyRepliesDismissedPageForTest {
-		page := apitest.GetMyReplies(t, shape.Handler, apitest.DismissedScaleLogin, query)
-		number := start/api.MyRepliesDismissedPageForTest + 1
-		end := min(start+api.MyRepliesDismissedPageForTest, len(want))
-		if page.Limit != api.MyRepliesDismissedPageForTest || page.Total != end-start || len(page.Rows) != end-start {
-			t.Fatalf("page %d answers %d rows, total %d and limit %d; want %d rows and total with limit %d",
-				number, len(page.Rows), page.Total, page.Limit, end-start, api.MyRepliesDismissedPageForTest)
+	query := dismissedNarrowingPage
+	for start := 0; start <= len(want); start += dismissedNarrowingLimit {
+		page := apitest.GetMyThreadsV2(t, shape.Handler, apitest.DismissedScaleLogin, query)
+		number := start/dismissedNarrowingLimit + 1
+		end := min(start+dismissedNarrowingLimit, len(want))
+		if page.Limit != dismissedNarrowingLimit || page.Total != nil || len(page.Items) != end-start {
+			t.Fatalf("page %d answers %d rows and limit %d; want %d rows and limit %d, and no total",
+				number, len(page.Items), page.Limit, end-start, dismissedNarrowingLimit)
 		}
-		got := make([]string, len(page.Rows))
-		for i, row := range page.Rows {
+		got := make([]string, len(page.Items))
+		for i, row := range page.Items {
 			got[i] = row.Kind + ":" + row.ThreadID
 		}
 		if !slices.Equal(got, want[start:end]) {
 			t.Fatalf("page %d answers %v, want %v in dismissal order (ties by id)", number, got, want[start:end])
 		}
-		if start == len(want) {
-			if page.NextCursor != "" {
-				t.Fatalf("empty page %d names another cursor: %q", number, page.NextCursor)
-			}
-		} else if page.NextCursor == "" {
-			t.Fatalf("full page %d names no next cursor", number)
+		if len(page.Items) > 0 {
+			query = dismissedNarrowingPage + "&before=" + url.QueryEscape(inbox.MyRepliesCursorOfForTest(page.Items[len(page.Items)-1]))
 		}
-		query = dismissedNarrowingQuery + "&cursor=" + url.QueryEscape(page.NextCursor)
 	}
 
 	all := explainDismissedNarrowing(t, shape, "the first page with 1,000 dismissed")
@@ -166,8 +163,8 @@ func explainDismissedNarrowing(t *testing.T, shape *apitest.DismissedScaleShape,
 
 	var rows float64
 	for _, arm := range []struct{ name, sql string }{
-		{"Reply", api.MyRepliesDismissedPageQueryForTest},
-		{"Agent", api.MyAgentDismissedRowsQueryForTest},
+		{"Reply", inbox.MyRepliesDismissedPageQueryForTest},
+		{"Agent", inbox.HeldMyAgentPageQueryForTest("dismissed", nil, false, false, "$5")},
 	} {
 		index := slices.IndexFunc(sent, func(statement apitest.DismissedScaleSent) bool { return statement.Sql == arm.sql })
 		if index == -1 {

@@ -10,6 +10,7 @@ import {
   hookTakes,
   recordQueued,
   takenBy,
+  waitingItems,
 } from "../src/codex/codex-inbox"
 import {
   type CodexSessionRecord,
@@ -249,6 +250,68 @@ test("a session goes on with its own follows after its fork ended one and began 
   expect(run.queuedRuns()).toBe(1)
 })
 
+test("an empty topic in a subscribe is refused by name, and the session still gets its mail", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const topic = "notifications.dispatch.issue.CORE-2.message"
+  const answer = await run.callTool("envoy_subscribe", { topics: ["", topic] })
+  expect(JSON.stringify(answer)).toContain("Envoy refused the empty topic")
+  const last = run.registrations.findLast(({ topics }) => topics.includes(topic))
+  expect(last?.topics).not.toContain("")
+  const mail = { ...run.mail("evt-after", "after the empty topic", topic), subject: topic }
+  expect(await sentUntilTaken(run, mail)).toBe("queued")
+  expect(await shows(run, first)).toContain("after the empty topic")
+})
+
+test("a fork's own plugin server has its Envoy tools at once, while the older conversation is still loaded", async () => {
+  const topics = [ISSUE_MESSAGE_TOPIC, "notifications.dispatch.issue.CORE-2.message"] as const
+  const [own, forks] = topics
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  await run.callTool("envoy_subscribe", { topics: [own] })
+  const fork = run.rollout({ thread: NEXT, made: 2, base: first.here(), forkedFrom: FIRST })
+  const call = await run.startWaiting(fork)
+  await run.record(fork, true)
+  await run.until("the fork alone to be registered", servesOnly(run, NEXT, FIRST))
+
+  const answers = [
+    await call("envoy_unsubscribe", { topics: [own] }),
+    await call("envoy_subscribe", { topics: [forks] }),
+    await call("envoy_send", { session_id: "ses_peer", message: "from the fork" }),
+  ]
+  const subject = legacyAgentSubject(NEXT)
+  const last = run.registrations.findLast((each) => each.topics.includes(subject))
+  const follows = topics.filter((topic) => last?.topics.includes(topic))
+  const refusals = answers.flatMap(({ error }) => error ?? [])
+  expect({ refusals, follows, sent: run.sends }).toEqual({
+    refusals: [],
+    follows: [forks],
+    sent: [{ from: NEXT, to: "ses_peer", message: "from the fork" }],
+  })
+})
+
+test("the Envoy tools of a thread that Codex does not serve now send nothing, and work again after a person's prompt there", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  const call = await run.startWaiting(next)
+  const send = () => call("envoy_send", { session_id: "ses_peer", message: "from the next one" })
+  expect((await send()).error).toEqual(
+    expect.objectContaining({
+      message: expect.stringContaining("another of its threads is that session now"),
+    }),
+  )
+  expect(run.sends).toEqual([])
+
+  expect(await run.prompt(next, "user")).toBe(NEXT)
+  await run.until("the next session alone to be registered", servesOnly(run, NEXT, FIRST))
+  expect((await send()).error).toBeUndefined()
+  expect(run.sends).toEqual([{ from: NEXT, to: "ses_peer", message: "from the next one" }])
+})
+
 async function startWithRole(run: Conversation, journal: Rollout): Promise<void> {
   const file = roleStateFile(run.state, journal.thread)
   mkdirSync(dirname(file), { recursive: true })
@@ -298,6 +361,29 @@ async function shows(run: Conversation, { append, thread }: Rollout): Promise<st
   return queued.message
 }
 
+test("without a role, a notice that waits for the end of a turn stays with its own session at a /new, and is given there once the person is back", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  first.append(turnStarted, toolCallRow())
+  run.reportGapWithoutKey()
+  await run.start(first)
+  await run.until("the notice to wait", () => run.waiting() === 1)
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await run.record(next)
+  await run.until("the next session to register", run.subscribed)
+  run.send(run.mail("evt-next", "for the next session"))
+  expect(await shows(run, next)).toContain("for the next session")
+  const left = await waitingItems(codexInboxDirectory(run.state, FIRST))
+  expect(left.map(({ item }) => item.content)).toEqual([
+    expect.stringContaining("messages may be missing"),
+  ])
+
+  first.append(turnEnded)
+  await run.record(first)
+  expect(await shows(run, first)).toContain("messages may be missing")
+  expect(run.queuedRuns()).toBe(2)
+})
+
 test("with a role, a card that waits in the queue of an interrupted thread stays there after a /new, and its copy does not show in the next session", async () => {
   const run = openConversation(FIRST)
   const first = run.rollout({ made: 1 })
@@ -321,6 +407,54 @@ test("with a role, a card that waits in the queue of an interrupted thread stays
     waitsInFirst: true,
   })
 })
+
+const tooLargeNotice = (
+  { payload, subject, ...frame }: RelayedFrame,
+  streamSeq: number,
+): RelayedFrame => {
+  const item = JSON.parse(payload)
+  const noticeId = `evt-notice-${streamSeq}`
+  const said = { reason: "too_large", event_id: item.event_id, stream_seq: streamSeq, size: 900 }
+  return {
+    ...frame,
+    subject,
+    payload: JSON.stringify({
+      event_id: noticeId,
+      source: "envoy",
+      source_event_id: item.event_id,
+      topic: item.topic,
+      dedupe_key: `envoy.too_large.${noticeId}`,
+      issued_at: item.issued_at,
+      payload_summary: `a message too large to deliver: ${item.event_id}`,
+      payload: JSON.stringify(said),
+      trace_id: item.trace_id,
+    }),
+  }
+}
+
+test.each([
+  ["the session", undefined],
+  ["its role", `${ROLE_TOPIC_PREFIX}${ROLE}`],
+] as const)(
+  "after a /new, Envoy's notice of a message to %s that was too large shows once, although the listener makes another one for the next session's copy",
+  async (_, topic) => {
+    const run = openConversation(FIRST)
+    const first = run.rollout({ made: 1 })
+    await startWithRole(run, first)
+    await holdsRole(run, first)
+    const large = run.mail("evt-large", "too large to relay", topic)
+    run.send(tooLargeNotice(large, 7))
+    expect(await shows(run, first)).toContain("a message too large to deliver")
+
+    const next = run.rollout({ thread: NEXT, made: 2 })
+    await run.record(next)
+    await holdsRole(run, next)
+    expect(await sentUntilTaken(run, tooLargeNotice(listenerCopy(large, next), 9))).toBe("done")
+    run.send(run.mail("evt-after", "after it"))
+    expect(await shows(run, next)).toContain("after it")
+    expect(run.queuedRuns()).toBe(2)
+  },
+)
 
 async function backAfterAPost(hasRole: boolean) {
   const run = openConversation(FIRST, { follows: [ISSUE_MESSAGE_TOPIC] })
@@ -391,6 +525,24 @@ test("a role's copy that the left session showed does not hide the session's own
   shown.end()
   await run.until("the answer for the role's copy", () => toRole.answers().includes("done"))
   expect(run.queuedRuns()).toBe(2)
+})
+
+test("a role that the next session took on its own does not hide its mail for what the left session showed", async () => {
+  const run = openConversation(FIRST, { follows: [ISSUE_MESSAGE_TOPIC] })
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const post = run.topicPost("evt-post", "to each session that follows")
+  run.send(post)
+  await shows(run, first)
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await run.record(next)
+  await run.until("the next session alone to be registered", servesOnly(run, NEXT, FIRST))
+  await run.callTool("envoy_role_set", { role: ROLE })
+  await holdsRole(run, next)
+
+  const toRole = { ...roleCopyOf(post), subject: legacyAgentSubject(NEXT) }
+  expect(await sentUntilTaken(run, toRole)).toBe("queued")
+  expect(await shows(run, next)).toContain("to each session that follows")
 })
 
 const RELEASES = ["this release", "the release before it"] as const

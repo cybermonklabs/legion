@@ -114,7 +114,7 @@ async function waitForDefinition(
   let connection: AbortController | undefined;
   let lastDraft = Date.now();
   const signal = controller.signal;
-  const path = `/api/v1/definitions/${encodeURIComponent(pending.id)}/stream`;
+  const path = `/api/v2/definitions/${encodeURIComponent(pending.id)}/stream`;
   const wake = () => quiet.resolve();
   signal.addEventListener("abort", wake, { once: true });
   const followDrafts = async () => {
@@ -236,6 +236,7 @@ export function runningDefine(
         label: `Definition of “${words}”`,
         method: "POST",
         presentation: "quiet",
+        stored: false,
         subject,
         write: (bounds) => defineAttempt(place, words, bounds),
       })

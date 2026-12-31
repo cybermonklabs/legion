@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -11,13 +12,19 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts"
-import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import { messageFor } from "@legion/envoy-client/errors"
+import {
+  digestOfWords,
+  type HandledIdentity,
+  MAY_BE_A_REPEAT,
+} from "@legion/envoy-client/host/identity"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { type CodexHostRecords, createCodexHostRecords } from "../src/codex/codex-host-records"
 import {
   type CodexInboxItem,
   codexInboxDirectory,
+  discardWaiting,
   HOOK_CONTEXT_MAX_BYTES,
   hookFinishedAt,
   hookTakes,
@@ -29,7 +36,12 @@ import {
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { type ProcessIdentity, processIdentity, psNow } from "../src/codex/codex-process-reads"
-import { codexProcessId } from "../src/codex/codex-session-record"
+import {
+  codexProcessId,
+  markSharedCodexThreadEnded,
+  sharedCodexRecordFile,
+  writeSharedCodexRecord,
+} from "../src/codex/codex-session-record"
 import { hostFileSteps } from "../src/host-file-records"
 import {
   completeCodexHookNews,
@@ -452,7 +464,8 @@ Bun.write = async (...args) => {
       expect(await message.place()).toBe("given again")
 
       const context = contextOf((await runHook(f)).stdout)
-      expect(context).toBe(inboxContext([item]))
+      expect(context).toBe(inboxContext([{ ...item, mayBeRepeat: true }]))
+      expect(context.split(MAY_BE_A_REPEAT)).toHaveLength(2)
       expect(await message.place()).toBe("with its hook")
       f.rollout.append(hookContextRow(context))
       await message.settled
@@ -553,7 +566,7 @@ test("a file of the release before this one, whose hook can bring no row, goes t
       return queued.length > 0
     })
     await again
-    expect(queued).toEqual([item])
+    expect(queued).toEqual([{ ...item, mayBeRepeat: true }])
     expect(filesIn(f, "waiting")).toEqual([])
   } finally {
     await delivery.stop()
@@ -574,7 +587,9 @@ test("a new server gives a message again once the hook that has it can bring no 
     await after.behind()
     f.rollout.append(turnEnded)
     await until("the message given again", async () => (await after.place()) === "given again")
-    expect(contextOf((await runHook(f)).stdout)).toBe(inboxContext([person, STATUS]))
+    expect(contextOf((await runHook(f)).stdout)).toBe(
+      inboxContext([{ ...person, mayBeRepeat: true }, STATUS]),
+    )
   } finally {
     await after.close()
   }
@@ -624,7 +639,7 @@ test("a hook that cannot save its finished note exits with 1, and the next hook 
     const next = await runHook(f)
     expect({ code: next.code, context: contextOf(next.stdout) }).toEqual({
       code: 0,
-      context: inboxContext([person]),
+      context: inboxContext([{ ...person, mayBeRepeat: true }]),
     })
   } finally {
     await message.close()
@@ -665,7 +680,7 @@ test("a finished hook that names no turn keeps its message past a turn's end and
     await codex.exited
     expect(await message.place()).toBe("given again")
     const context = await take(crypto.randomUUID(), processes.running, processes.running)
-    expect(context).toBe(inboxContext([person]))
+    expect(context).toBe(inboxContext([{ ...person, mayBeRepeat: true }]))
     f.rollout.append(hookContextRow(context))
     await message.settled
     expect((await runHook(f)).stdout).toBe("")
@@ -842,6 +857,58 @@ test.each(lostIndexes)(
   },
 )
 
+async function takenInASharedLoad(f: Fixture) {
+  const { pid, started } = processIdentity(codexProcessId(undefined, undefined, process.pid))
+  const file = sharedCodexRecordFile(f.home, pid, THREAD)
+  const generation = "first-load"
+  await writeSharedCodexRecord(file, {
+    codex_executable: null,
+    codex_home: f.home,
+    codex_started: started,
+    cwd: f.home,
+    generation,
+    session_id: THREAD,
+    source: "startup",
+    transcript_path: f.rollout.path,
+  })
+  f.rollout.append(turnStarted)
+  const entry = await putInbox(f.inbox, person)
+  expect((await runHook(f)).code).toBe(0)
+  const held = { inbox: f.inbox, entry, thread: THREAD, item: person }
+  return { file, generation, answer: () => f.takes().entry(held, THREAD) }
+}
+
+test("the message of a finished hook comes again once the shared Codex has unloaded its thread", async () => {
+  const f = await fixture()
+  try {
+    const { file, generation, answer } = await takenInASharedLoad(f)
+    expect(await answer()).toBe("wait")
+
+    await markSharedCodexThreadEnded(file, generation)
+    expect(await answer()).toBe("again")
+  } finally {
+    await f.close()
+  }
+})
+
+test("the message of a finished hook does not come again while the record of its load is damaged", async () => {
+  const f = await fixture()
+  try {
+    const { file, answer } = await takenInASharedLoad(f)
+    const whole = readFileSync(file)
+    writeFileSync(file, whole.subarray(0, 20))
+    expect(await answer().catch(messageFor)).toContain(file)
+
+    writeFileSync(file, whole)
+    expect(await answer()).toBe("wait")
+
+    rmSync(file)
+    expect(await answer()).toBe("again")
+  } finally {
+    await f.close()
+  }
+})
+
 test("a hook that takes only a status line keeps no notes", async () => {
   const f = await fixture()
   try {
@@ -851,6 +918,64 @@ test("a hook that takes only a status line keeps no notes", async () => {
     expect(await hookTakes(f.inbox, name)).toEqual([])
     expect(filesIn(f, "takes")).toEqual([])
     expect(filesIn(f, "finished")).toEqual([])
+  } finally {
+    await f.close()
+  }
+})
+
+test.each([
+  ["nothing of it where the session has read no other line about it", false],
+  ["its end alone where the session has read another line about it", true],
+] as const)(
+  "after a hook is killed with a line about an outage that is then over, the next hook shows %s",
+  async (_, hasRead) => {
+    const f = await fixture()
+    try {
+      f.rollout.append(turnStarted, toolCallRow())
+      const lineOf = (isOver: boolean): CodexInboxItem => ({
+        content: isOver ? "the records answer" : "the file is damaged: remove it",
+        status: true,
+        line: { of: "records", session: THREAD, outage: 1, isOver },
+      })
+      const takeLine = async (): Promise<string> => {
+        const name = await putInbox(f.inbox, lineOf(false))
+        expect(await takeInbox(f.inbox, "hook")).toHaveLength(1)
+        return name
+      }
+      if (hasRead) await takeLine()
+      await noteHookTake(f.inbox, await takeLine(), {
+        id: crypto.randomUUID(),
+        hook: processes.ended,
+        codex: processes.running,
+        turnId: TURN,
+        toolUseId: TOOL_USE,
+      })
+      await putInbox(f.inbox, lineOf(true))
+      const { stdout } = await runHook(f)
+      expect(stdout === "" ? "" : contextOf(stdout)).toBe(
+        hasRead ? inboxContext([lineOf(true)]) : "",
+      )
+    } finally {
+      await f.close()
+    }
+  },
+)
+
+test("a new server drops a status line that a killed hook had taken for the one before it", async () => {
+  const f = await fixture()
+  try {
+    f.rollout.append(turnStarted, toolCallRow())
+    const name = await putInbox(f.inbox, STATUS)
+    expect(await takeInbox(f.inbox, "hook")).toHaveLength(1)
+    await noteHookTake(f.inbox, name, {
+      id: crypto.randomUUID(),
+      hook: processes.ended,
+      codex: processes.running,
+      turnId: TURN,
+      toolUseId: TOOL_USE,
+    })
+    await discardWaiting(f.inbox)
+    expect((await runHook(f)).stdout).toBe("")
   } finally {
     await f.close()
   }
@@ -989,7 +1114,7 @@ test.each([
       run.send(message)
     }
     const again = await run.nextNativeRun()
-    expect(again.message).toBe("Ship it.")
+    expect(again.message).toBe(`Ship it.\n${MAY_BE_A_REPEAT}`)
     journal.append(...inputRows(again.message, again.clientId))
     await run.kill()
 

@@ -295,11 +295,23 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			continue
 		}
 		file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]
-		if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !file.Complete || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
+		if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !file.Complete && !file.IncompleteOnlyForBuildService() || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
 			out.unread("landed commit %s evidence job %s has no complete failed-target file", land.Commit, j.Name)
 			continue
 		}
+		if !file.HasGraph() {
+			out.unread("landed commit %s evidence job %s has a failed-target file that names no packages or global files", land.Commit, j.Name)
+			continue
+		}
+		if file.Infrastructure != "" && !file.BuildServiceMark() {
+			out.unread("landed commit %s evidence job %s: %s", land.Commit, j.Name, file.Infrastructure)
+			continue
+		}
 		for _, target := range file.Targets {
+			if target.BuildServiceFailure() {
+				out.unread("landed commit %s evidence target %s failed to build for a fault of the build service (%s), and the landed record holds no member change to show that none reaches it", land.Commit, target.Label, target.Class)
+				continue
+			}
 			if why := target.UnknownBuildFailure(); why != "" {
 				out.unread("landed commit %s evidence target %s failed to build %s", land.Commit, target.Label, why)
 				continue
@@ -328,11 +340,16 @@ func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []
 			continue
 		}
 		leg, ok := legs[job.ID]
-		if !ok || leg.cause.Unknown != "" || !leg.cause.Complete && len(leg.cause.Targets) == 0 {
+		if !ok || leg.cause.Unknown != "" || len(leg.cause.NoResult) != 0 ||
+			!leg.cause.Complete && !slices.ContainsFunc(leg.cause.Targets, func(t mergebot.CauseTarget) bool { return !t.BuildService }) {
 			out.unread("landed commit %s evidence job %s has no complete failed-target file after comparison with the base", land.Commit, job.Name)
 			continue
 		}
 		for _, target := range leg.cause.Targets {
+			if target.BuildService {
+				out.unread("landed commit %s evidence job %s failed target %s failed to build for a fault of the build service, and the landed record holds no member change to show that none reaches it", land.Commit, job.Name, target.Label)
+				continue
+			}
 			switch {
 			case leg.mismatch[target.Label] && !leg.cause.Complete:
 				out.fail("%s added failed target %s: its failure records differ from the recorded base", who, target.Label)

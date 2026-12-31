@@ -88,6 +88,7 @@ export interface AgentStreamPlanChange {
 
 export interface AgentStreamToolChild {
   readonly id: string;
+  readonly seq: number;
   readonly title: string;
   readonly agent?: string;
   readonly state: AgentStreamSubagentState;
@@ -294,7 +295,7 @@ const planChange: Read = (value) => {
 };
 
 const child = record(
-  { id: line, state: member(AGENT_STREAM_SUBAGENT_STATES), title: line },
+  { id: line, seq: positive, state: member(AGENT_STREAM_SUBAGENT_STATES), title: line },
   { agent: line, transcriptCursor: cursor }
 );
 

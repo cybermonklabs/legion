@@ -115,25 +115,30 @@ type carryDecision struct {
 }
 
 func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, rendered renderedTree, overtaken bool, newest model.ArtifactReview, steps decisionStepCases) (carryDecision, error) {
-	// The parent's decision names the child's exact versions, even after an equivalent edit.
-	if newest.Kind == ReviewKindParentOwner {
-		return carryDecision{}, nil
+	// The parent's decision names the child's exact versions, even after an equivalent edit: it carries
+	// over an edit of how the child's work runs alone, never over a restore, an answer or a mark.
+	parent := newest.Kind == ReviewKindParentOwner
+	cases := carryCases[:]
+	if parent {
+		cases = executionCarryCases
 	}
 	tree := rendered.tree
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
 		return carryDecision{}, err
 	}
-	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, rendered.markdown)
-	if err != nil {
-		return carryDecision{}, err
-	}
-	if restored {
-		reason, origin := restoredReason(newest)
-		return carryDecision{reason: reason, origin: origin}, nil
+	if !parent {
+		restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, rendered.markdown)
+		if err != nil {
+			return carryDecision{}, err
+		}
+		if restored {
+			reason, origin := restoredReason(newest)
+			return carryDecision{reason: reason, origin: origin}, nil
+		}
 	}
 	served := pmdoc.ServedSchema()
-	if overtaken && !textSaysTree(rendered.markdown, tree) || len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
+	if overtaken && !textSaysTree(rendered.markdown, tree) || len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsBlockOf(tree, "check", "requirement") {
 		return carryDecision{}, nil
 	}
 	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
@@ -158,7 +163,7 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 	if origin != newest.Version {
 		input.carriedTo = newest.Version
 	}
-	change, carried, err := carryVerdict(input)
+	change, carried, err := carryVerdictOver(input, cases)
 	if overtaken && pmdoc.ServedSchema() != served {
 		return carryDecision{}, nil
 	}
@@ -403,7 +408,9 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 		return err
 	}
 	kind := cmp.Or(review.Kind, ReviewKindPerson)
-	if open != nil {
+	// A parent's approval answers no person's request: the request stays open for the person, as the
+	// parent approval route leaves it.
+	if open != nil && kind != ReviewKindParentOwner {
 		closes, err := namedDocumentsApproved(ctx, tx, open.Approval.Documents, artifactID,
 			kind == ReviewKindPerson && carriedAtNamedVersion(open, artifactID, number), queueFor(ctx, tx))
 		if err != nil {
@@ -426,7 +433,8 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 		askID = &open.ID
 	}
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, nil, func(_ model.ArtifactReview, event model.Event) {
+		// A parent's approval carried keeps the parent that gave it, which the standing approval read checks.
+		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, review.ParentIssueKey, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
 		})
 	}); err != nil {
@@ -441,6 +449,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 		Actor:          review.Actor,
 		Reason:         &reason,
 		AskID:          askID,
+		ParentIssueKey: review.ParentIssueKey,
 	})
 }
 

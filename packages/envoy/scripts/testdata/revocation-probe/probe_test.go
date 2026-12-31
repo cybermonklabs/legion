@@ -950,6 +950,25 @@ func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
 	}
 }
 
+func TestTheReportTakesAPhaseThatPlacesItsWholeScheduleAlone(t *testing.T) {
+	const shortSteady = 56 * time.Second
+	for cycle := range checkScheduled {
+		for _, tokens := range []int{checkPopulation, 200} {
+			for phase := range tenfoldPhases {
+				begins := cycle + time.Duration(phase)*checkSteady
+				whole := scheduledBefore(begins+checkSteady, cycle, tokens) - scheduledBefore(begins, cycle, tokens)
+				short := scheduledBefore(begins+shortSteady, cycle, tokens) - scheduledBefore(begins, cycle, tokens)
+				for scheduled, want := range map[int]bool{whole: true, whole - 2: false, whole + 2: false, short: false} {
+					if got := placesTheCheck(scheduled, cycle, tokens); got != want {
+						t.Errorf("%d tokens, each every %s: %d validations in the %s phase pass: %t, want %t (the check asks for %g)",
+							tokens, cycle, scheduled, tenfoldPhases[phase], got, want, checkValidations(cycle, tokens))
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestALossRowPassesOnlyWhenTheTokenEndsInTime(t *testing.T) {
 	t.Parallel()
 	at := time.Now()
