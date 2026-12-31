@@ -333,6 +333,7 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // projects table's trigger (record_project_made_private), so a switch made by an SQL statement
 // alone records them too; it does not withdraw what sessions read while the project was public. The
 // note of it for the secrets broker comes from writeVisibility, so an SQL statement alone writes none.
+// A project that has the visibility already gets the switch and no event, since nobody loses it.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -351,16 +352,21 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	return access, event, nil
 }
 
-// writeVisibility also writes a note for the secrets broker where the project turns private. Both parts
-// of its statement read the project as it was before the update.
+// writeVisibility also writes a note for the secrets broker where the project turns private.
 func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	if err := updateProject(ctx, tx, key, `
-		with noted as (
-			insert into access_losses (project)
-			select key from projects where key = $1 and visibility = 'public' and $2 = 'private'
-		)
-		update projects set visibility = $2 where key = $1
-	`, visibility); err != nil {
+	if err := lockProject(ctx, tx, key); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	access, err := readProjectWritten(ctx, tx, key)
+	if err != nil || access.Visibility == visibility {
+		return access, model.Event{}, err
+	}
+	if visibility == model.ProjectPrivate {
+		if err := noteTurnedPrivate(ctx, tx, key); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+	}
+	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)
