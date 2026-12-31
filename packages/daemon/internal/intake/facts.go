@@ -48,8 +48,18 @@ type DispatchIssue struct {
 	Status       string
 	Title        string
 	Parent       string
-	Rank         string
-	HandedOver   bool
+	// ParentKnown says Parent is Dispatch's own answer: a parent key, or a null on the event whose changed
+	// list names the parent. Dispatch writes a parent in a project the reader cannot see as null, so a null on
+	// any other event, or a payload without the parent key, says nothing about where the issue is.
+	ParentKnown bool
+	// Ancestors is the issue's parent chain as the event carries it, parent first up to the root, with
+	// each key in a project the reader cannot see left out. AncestorsKnown says the event carried the
+	// chain: Dispatch writes it on issue.created, issue.updated and issue.closed, and not on an event
+	// stored before it did. A hidden parent shows as a null parent, but its visible ancestors stay.
+	Ancestors      []string
+	AncestorsKnown bool
+	Rank           string
+	HandedOver     bool
 
 	Priority record.Priority
 
@@ -106,6 +116,11 @@ type DispatchIssue struct {
 	VerifiedCloseAt   *time.Time
 	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
 	TaskCloseRetros   []TaskCloseRetro     `json:"-"`
+	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
+	// the reported commit of each delivered attempt and the head of each merged pull request on a
+	// protected base. An agent's done of a verifying issue whose change carries an unmerged head ends
+	// the run only where this list holds that head.
+	DeliveredCommits []string `json:"-"`
 
 	FoldedCloseSeq int64
 
@@ -126,6 +141,8 @@ type DispatchIssue struct {
 	// (status_role "managing_parent"). Dispatch writes that role only on the park it permits the
 	// current managing architect's proven session: its active child's move to backlog (R35).
 	ManagingParentPark bool
+
+	ExplicitStop bool
 
 	OutdatedBy int64
 }
@@ -326,6 +343,21 @@ type AdoptedChild struct {
 func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
+
+// TreeLeave is the evidence of one Dispatch issue event, Issue, that a tree member's Dispatch parent
+// and ancestors are outside its tree. The native issue worker reads it from an issue.updated event it
+// applies no status from: an edit that leaves the parent as it was, or a parent move made together
+// with a status move. It also reads it from a parent-only move whose own apply left the member in its
+// tree, as it does where a listing recorded the event's sequence first. The mirror writes the parent
+// it carries to the Dispatch copy, where Dispatch sent one. Admission applies the evidence as it
+// applies the same evidence in a DispatchIssue, to an issue whose record has not taken the event's
+// sequence, or still holds the event's parent and the legion label. Of a record that took that
+// sequence, it keeps the sequence, title, rank and status. Nothing else of the event is applied.
+type TreeLeave struct {
+	Issue DispatchIssue
+}
+
+func (f TreeLeave) namedIssue() (string, bool) { return f.Issue.Key, true }
 
 type DispatchArtifactKind string
 
@@ -1535,8 +1567,18 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
+	var reread []record.LaunchKey
 	for {
 		result, err := applyFact(ctx, pool, source, eventID, fact, handlers, hooks)
+		var needed *ReadsNeeded
+		if errors.As(err, &needed) && !joins &&
+			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
+			slog.Info("intake: a step of a fact needs a read of an agent the fact skipped while it was starting; its attempt was refused with nothing written, and it runs again once the fact reads those launches",
+				"source", source, "event_id", eventID, "launches", needed.Keys)
+			ctx = needed.read(ctx, needed.Keys)
+			reread = append(reread, needed.Keys...)
+			continue
+		}
 		var pending interface{ SettleProcessStart(context.Context) error }
 		if joins || !errors.As(err, &pending) {
 			return result, err
@@ -1563,6 +1605,9 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var result Result
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
+		if err := checkDispatchIssueReplayHold(ctx, tx); err != nil {
+			return err
+		}
 
 		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
 			return err

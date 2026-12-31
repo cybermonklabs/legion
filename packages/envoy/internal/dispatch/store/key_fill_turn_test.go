@@ -60,7 +60,7 @@ func TestOneBatchAtATimeLeavesARestAndNoneRunsBesideAMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer runner.Release()
-	if err := database.lockMigrations(ctx, runner.Conn()); err != nil {
+	if err := database.pollSessionKey(ctx, runner.Conn(), migrationLockKey, migrationLockName); err != nil {
 		t.Fatal(err)
 	}
 	require("while a migration runs", "a worker", errMigrationRuns)
@@ -187,7 +187,7 @@ func TestTheMigrationsGetTheirKeyBesideAFillAtFullPace(t *testing.T) {
 	defer runner.Release()
 	for migration := range 3 {
 		tryCtx, giveUp := context.WithTimeout(ctx, 8*time.Second)
-		err := database.lockMigrations(tryCtx, runner.Conn())
+		err := database.pollSessionKey(tryCtx, runner.Conn(), migrationLockKey, migrationLockName)
 		giveUp()
 		if err != nil {
 			t.Fatalf("migration %d did not get its key beside the fill within 8 seconds: %v", migration, err)
@@ -229,7 +229,7 @@ func TestASessionTupleStepTakesItsTurnOnlyWhileEverythingIsPublic(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer runner.Release()
-	if err := database.lockMigrations(ctx, runner.Conn()); err != nil {
+	if err := database.pollSessionKey(ctx, runner.Conn(), migrationLockKey, migrationLockName); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.stepSessionTuples(ctx, "turned", database.sessionTuplesTurn()); !errors.Is(err, errMigrationRuns) {
