@@ -1680,7 +1680,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			}
 			observation := PullRequestReview{Repo: repo.full, Number: p.Number, Reviewer: review.Author.Login,
 				ReviewID: review.DatabaseID, State: review.State, CommitSHA: review.Commit.OID, SubmittedAt: review.SubmittedAt}
-			writes.Queue("", writeWindowReviewSQL, windowReviewWriteArgs(observation, true)...)
+			writes.Queue("record a pull request review", writeWindowReviewSQL, windowReviewWriteArgs(observation, true)...)
 		}
 	}
 	var number *int
