@@ -108,8 +108,7 @@ var (
 // The sight gate in front has refused a caller who doesn't see the row of the path, except where it only marks that row
 // as hidden and leaves the refusal to the handler, which a repeat doesn't reach.
 func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
-	refused := held.Status != nil && !held.Succeeded()
-	if missing := s.missingTargetAnswer(mounted); missing != nil && !refused &&
+	if missing := s.missingTargetAnswer(mounted); missing != nil &&
 		(access.HidesID(r.Context(), r.PathValue("id")) || access.HidesIssue(r.Context(), r.PathValue("key"))) {
 		missing(w, r)
 		return false
@@ -130,7 +129,7 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		s.WriteHandlerError(w, r, err)
 	case held.Status == nil:
 		s.writeKeyCommitted(w, r, route, r.Header.Get(contracts.IdempotencyKeyHeader), held)
-	case !refused && !held.Committed:
+	case held.Succeeded() && !held.Committed:
 		s.RefuseAnswerSaying(w, r, route, held, fmt.Sprintf("Dispatch ran this request and answered %d, but that answer is not replayed, since %s: "+
 			"the request stored nothing in Dispatch and may have acted elsewhere, as a stop of an agent's turn does, so check that before you send it again under a new %s",
 			*held.Status, err, contracts.IdempotencyKeyHeader))
@@ -222,13 +221,14 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 
 // Every agent of a person shares the person's keys, and nobody can tell from such an answer which project its words are
 // about. So it goes to the person at their own sign-in, and to an agent only if the agent itself wrote it. A service, a
-// CI run and a delegated session have keys of their own (requestKeyLogin).
+// CI run and a delegated session have keys of their own (requestKeyLogin). A personal token can name any session as the
+// charged one, so that one counts only where the answer holds no mark.
 func (s *server) refuseOtherWriter(r *http.Request, held core.HeldRequestKey) error {
 	caller, _, admitted := core.AdmittedCallerOf(r)
 	if !admitted || caller.Credential == nil || access.AtOwnSignIn(caller) || caller.Credential.Delegated || caller.Owner == nil {
 		return nil
 	}
-	if writer := access.WriterMark(caller); writer != "" && (writer == held.Writer || writer == "session "+held.ChargedSession) {
+	if writer := access.WriterMark(caller); writer != "" && (writer == held.Writer || held.Writer == "" && writer == "session "+held.ChargedSession) {
 		return nil
 	}
 	_, hides, err := s.viewerHidingRows(r, caller)
