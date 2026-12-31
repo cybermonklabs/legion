@@ -801,4 +801,70 @@ select pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || :'mv_kind' |
 \echo '# captured at 3925a28f (internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql:91)'
 select 'meaning-vectors-owner', 'exclusive', 'transaction', 'kind=' || :'mv_kind' || ';id=' || :'mv_id', * from fixture_advisory_locks;
 rollback;
+-- bcd5cc64 internal/dispatch/store/owed_indexes.go:33, the owed index build's key, which its one
+-- connection holds for its session
+select pg_try_advisory_lock(0x4F57454449445842::pg_catalog.int8) \g /dev/null
+\echo '# captured at bcd5cc64 (internal/dispatch/store/owed_indexes.go:33)'
+select 'owed-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+-- ac6d4737 internal/dispatch/store/key_fill_turn.go:15,34, the turn of a batch of the key fill
+begin;
+select pg_try_advisory_xact_lock(8150071::pg_catalog.int8) \g /dev/null
+\echo '# captured at ac6d4737 (internal/dispatch/store/key_fill_turn.go:15,34)'
+select 'key-fill-batch-turn', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- ac6d4737 internal/dispatch/store/key_fill_turn.go:46, the batch's shared try of the migration key
+begin;
+select pg_try_advisory_xact_lock_shared(8150001::pg_catalog.int8) \g /dev/null
+\echo '# captured at ac6d4737 (internal/dispatch/store/key_fill_turn.go:46)'
+select 'migration', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- a5f526c0 internal/dispatch/store/session_use.go:16-18,27, a session's first-use lock
+begin;
+select pg_advisory_xact_lock(0x53455353, hashtext(:'session'::text)) \g /dev/null
+\echo '# captured at a5f526c0 (internal/dispatch/store/session_use.go:16-18,27)'
+select 'session-first-use', 'exclusive', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
+-- ac6d4737 internal/dispatch/store/session_use.go:32-33, a key fill batch's try of the first-use
+-- keys of the sessions it fills
+begin;
+select coalesce(bool_and(pg_try_advisory_xact_lock(0x53455353, hashtext(named.session))), true)
+from (select distinct unnest(array[:'session']::text[]) as session) named \g /dev/null
+\echo '# captured at ac6d4737 (internal/dispatch/store/session_use.go:32-33)'
+select 'session-first-use', 'tried', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
+-- 6a8d472f internal/dispatch/store/migrations/20261230165500_node_changed_event_keys.up.sql:82,
+-- events_row_security_stamp's shared take of the first-use key of a session with no row
+begin;
+select pg_advisory_xact_lock_shared(1397052243, hashtext(:'session'::text)) \g /dev/null
+\echo '# captured at 6a8d472f (internal/dispatch/store/migrations/20261230165500_node_changed_event_keys.up.sql:82)'
+select 'session-first-use', 'shared', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
+-- 969fb0aa internal/dispatch/embedqueue/upkeep_recount.go:128, the search upkeep recount's try
+begin;
+select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount')) \g /dev/null
+\echo '# captured at 969fb0aa (internal/dispatch/embedqueue/upkeep_recount.go:128)'
+select 'search-upkeep-recount', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- 316a5f91 internal/dispatch/legion/fence.go:54-55,280,339, a raise's shared take of the fence's
+-- activation lock
+begin;
+select pg_advisory_xact_lock_shared(0x46454E41, 0) \g /dev/null
+\echo '# captured at 316a5f91 (internal/dispatch/legion/fence.go:54-55,280,339)'
+select 'legion-fence-activation', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- 316a5f91 internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126,
+-- legion_fence_activation's exclusive take of the activation lock
+begin;
+select pg_catalog.pg_advisory_xact_lock(1178947137, 0) \g /dev/null
+\echo '# captured at 316a5f91 (internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126)'
+select 'legion-fence-activation', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+-- 316a5f91 internal/dispatch/legion/fence.go:42,281,352, a raise's exclusive take of its project's
+-- gate
+begin;
+select pg_advisory_xact_lock(0x46454E43, hashtext(:'project'::text)) \g /dev/null
+\echo '# captured at 316a5f91 (internal/dispatch/legion/fence.go:42,281,352)'
+select 'legion-fence-gate', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
 \endif

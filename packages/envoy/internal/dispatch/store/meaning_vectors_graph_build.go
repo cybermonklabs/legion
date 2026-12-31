@@ -44,7 +44,10 @@ func readyMeaningGraphBuildSession(ctx context.Context, conn *pgx.Conn) error {
 		MaintenanceIndexBuildApplication); err != nil {
 		return err
 	}
-	return ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock_shared($1::pg_catalog.int8)`, MeaningGraphBuildsKey)
+	if _, err := advisorystore.LockMeaningGraphBuilds().Exec(ctx, conn); err != nil {
+		return duty.CloseSession(conn, err)
+	}
+	return nil
 }
 
 // ErrMeaningVectorIndexBuildHeld is what a graph pass answers, having built nothing, where another
@@ -316,12 +319,12 @@ func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudg
 	if err != nil {
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, conns, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, meaningVectorsIndexBuildKey, ErrMeaningVectorIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		err = s.finishIndexBuildSession(ctx, pooled, meaningVectorsIndexLockKey, "the meaning vector index build lock", err)
+		err = s.finishIndexBuildSession(ctx, pooled, meaningVectorsIndexBuildKey, "the meaning vector index build lock", err)
 	}()
 	conn := pooled.Conn()
 	held, err := advisoryKeyHeld(ctx, conn, MeaningGraphBuildsKey)
@@ -492,8 +495,7 @@ func (s *Store) endGraphBuildSession(ctx context.Context, pooled *pgxpool.Conn, 
 	var keyErr error
 	if !conn.IsClosed() {
 		unlock, cancel := duty.LeaseCall()
-		var freed bool
-		if unlockErr := conn.QueryRow(unlock, `select pg_advisory_unlock_shared($1)`, pgx.QueryExecModeExec, MeaningGraphBuildsKey).Scan(&freed); unlockErr != nil {
+		if _, unlockErr := advisorystore.LockMeaningGraphBuilds().Unlock().TryInExecMode(unlock, conn); unlockErr != nil {
 			keyErr = fmt.Errorf("the meaning graph builds' key was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", unlockErr)
 		}
 		cancel()

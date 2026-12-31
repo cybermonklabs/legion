@@ -239,6 +239,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return TryBuildAnnounce()
 	case &Migration:
+		if scope == Transaction {
+			return TryMigrationShared()
+		}
 		return LockMigration()
 	case &WorkflowTaskAttemptKeysFill:
 		return LockWorkflowTaskAttemptKeysFill()
@@ -346,6 +349,23 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		take := TryBacklinkCountsMarkedAsks()
 		try, _ := take.Fragment()
 		return take.Embed(`select m.target_id from (values ($1::text)) m (target_id) where `+try, in["ask"])
+	case &OwedIndexBuild:
+		return LockOwedIndexBuild()
+	case &KeyFillBatchTurn:
+		return TryKeyFillBatchTurn()
+	case &SessionFirstUse:
+		if mode == Tried {
+			take := TrySessionFirstUses()
+			try, _ := take.Fragment()
+			return take.Embed(`select named.session from (select distinct unnest($1::text[]) as session offset 0) named where `+try, []string{in["session"]})
+		}
+		return LockSessionFirstUse(in["session"])
+	case &SearchUpkeepRecount:
+		return TrySearchUpkeepRecount()
+	case &LegionFenceActivation:
+		return LockLegionFenceActivation()
+	case &LegionFenceGate:
+		return LockLegionFenceGate(in["project"])
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}
@@ -455,6 +475,21 @@ func meaningVectorsOwnerStatement(t *testing.T, mode Mode) string {
 	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(string(found[1]))
 }
 
+func triggerFunctionTake(t *testing.T, file, function, take, input string) string {
+	t.Helper()
+	migration, err := fs.ReadFile(Migrations, "migrations/"+file+".up.sql")
+	must(t, err)
+	body := regexp.MustCompile(`(?s)create (?:or replace )?function public\.` + function + `\(.*?\$\$;`).Find(migration)
+	found := regexp.MustCompile(take).FindSubmatch(body)
+	if found == nil {
+		t.Fatalf("migration %s's %s takes no advisory key", file, function)
+	}
+	if input == "" {
+		return "select " + string(found[1])
+	}
+	return "select " + strings.ReplaceAll(string(found[1]), input, "$1::text")
+}
+
 func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, function string, want fixture) {
 	t.Helper()
 	ctx := t.Context()
@@ -471,6 +506,13 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	}
 	var take Take
 	switch {
+	case function == "legion_fence_activation":
+		_, err = q.Exec(ctx, triggerFunctionTake(t, "20261202165325_legion_fences", function, `perform (pg_catalog\.pg_advisory_xact_lock\(.*\));`, ""))
+		must(t, err)
+	case function == "events_row_security_stamp":
+		statement := triggerFunctionTake(t, "20261230165500_node_changed_event_keys", function, `perform (pg_advisory_xact_lock_shared\(1397052243, .*\));`, "(t.payload ->> 'session_id')")
+		_, err = q.Exec(ctx, statement, want.input["session"])
+		must(t, err)
 	case function != "":
 		_, err = q.Exec(ctx, `select public.`+function+`()`)
 		must(t, err)
@@ -494,10 +536,14 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		case take.answersGrants:
 			rows, err := take.Query(ctx, q)
 			must(t, err)
-			asks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			answered, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			must(t, err)
-			if !slices.Equal(asks, []string{want.input["ask"]}) {
-				t.Fatalf("an uncontended try of an ask's key answered %q, want the ask %q", asks, want.input["ask"])
+			var granted string
+			for _, value := range want.input {
+				granted = value
+			}
+			if !slices.Equal(answered, []string{granted}) {
+				t.Fatalf("an uncontended try of %s's key answered %q, want %q", row.Name, answered, granted)
 			}
 		case take.firstRefused:
 			rows, err := take.Query(ctx, q)

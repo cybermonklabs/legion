@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Fence is one project's fence: Epoch is 0, and RaisedAt and RaisedBy nil, where no raise set it.
@@ -39,7 +40,7 @@ const (
 	// to one value share a gate: their writers hold it together, a raise of either waits for the
 	// writers of both, and a writer of either that asks for the gate while a raise waits for it
 	// queues behind that raise.
-	FenceGateNamespace int32 = 0x46454E43
+	FenceGateNamespace = advisorystore.FenceGateNamespace
 	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
 	// lock ("FENA", 0): a raise to a higher epoch takes it shared before it reads the registry for
 	// a process of a build that does not check the fence (processes.EarlierFenceBuilds), and the
@@ -51,8 +52,8 @@ const (
 	// a new shared request behind a waiting exclusive one, so a raise that comes later waits behind
 	// that registration, which waits for the raise that holds the lock, and the later raise waits
 	// up to RaiseLockTimeout.
-	FenceActivationNamespace int32 = 0x46454E41
-	FenceActivationKey       int32 = 0
+	FenceActivationNamespace = advisorystore.FenceActivationNamespace
+	FenceActivationKey       = advisorystore.FenceActivationKey
 )
 
 // The SQLSTATEs with which the trigger of migration 20261208055908 refuses the registration of a
@@ -277,8 +278,6 @@ func (h RaiseHooks) setupFailed(err error) {
 
 const (
 	raiseLockTimeout = `select set_config('lock_timeout', $1, true)`
-	raiseActivation  = `select pg_advisory_xact_lock_shared($1, $2)`
-	raiseGate        = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	raiseWrite       = `
 		insert into legion_fences (project_key, epoch, raised_at, raised_by) values ($1, $2, clock_timestamp(), $3)
 		on conflict (project_key) do update
@@ -334,10 +333,16 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 		return failed(fmt.Errorf("begin: %w", err))
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	batch := &store.LockBatch{}
-	batch.QueueExec("bound its lock waits", raiseLockTimeout, fmt.Sprintf("%dms", RaiseLockTimeout.Milliseconds()))
-	store.QueueLockWait(batch, "take the fence's activation lock", raiseActivation, FenceActivationNamespace, FenceActivationKey)
-	if err := store.SendBatch(ctx, tx, batch); err != nil {
+	batch := &pgx.Batch{}
+	bound := batch.Queue(raiseLockTimeout, fmt.Sprintf("%dms", RaiseLockTimeout.Milliseconds()))
+	bound.Fn = queuedFailure("bound its lock waits")
+	activation := advisorystore.LockLegionFenceActivation()
+	sql, args := activation.SQL()
+	taken := batch.Queue(sql, args...)
+	taken.Fn = queuedFailure("take the fence's activation lock")
+	var locks advisorystore.Batch
+	locks.Track(taken, activation)
+	if err := locks.Send(ctx, tx, batch).Close(); err != nil {
 		hooks.setupFailed(err)
 		return failed(err)
 	}
@@ -349,7 +354,7 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	if len(earlier) > 0 {
 		return RaiseResult{Fence: read}, &FenceNotCheckedError{Project: project, Epoch: epoch, Processes: earlier}
 	}
-	if err := store.ExecLockWait(ctx, tx, raiseGate, FenceGateNamespace, project); err != nil {
+	if _, err := advisorystore.LockLegionFenceGate(project).Exec(ctx, tx); err != nil {
 		return failed(fmt.Errorf("take the fence's gate: %w", err))
 	}
 	if hooks.AfterGate != nil {
@@ -372,4 +377,13 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 		return failed(fmt.Errorf("commit: %w", err))
 	}
 	return RaiseResult{Raised: raised, Fence: fence}, nil
+}
+
+func queuedFailure(what string) func(pgx.BatchResults) error {
+	return func(results pgx.BatchResults) error {
+		if _, err := results.Exec(); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		return nil
+	}
 }

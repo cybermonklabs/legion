@@ -175,3 +175,23 @@ delivery-change-log|tried|transaction||advisory|6900|0|2|ExclusiveLock
 meaning-graph-builds|shared|session||advisory|1296519745|1346912836|1|ShareLock
 # captured at 3925a28f (internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql:91)
 meaning-vectors-owner|exclusive|transaction|kind=issue;id=ACME-1|advisory|4068206847|459406126|1|ExclusiveLock
+# captured at bcd5cc64 (internal/dispatch/store/owed_indexes.go:33)
+owed-index-build|tried|session||advisory|1331119428|1229215810|1|ExclusiveLock
+# captured at ac6d4737 (internal/dispatch/store/key_fill_turn.go:15,34)
+key-fill-batch-turn|tried|transaction||advisory|0|8150071|1|ExclusiveLock
+# captured at ac6d4737 (internal/dispatch/store/key_fill_turn.go:46)
+migration|tried|transaction||advisory|0|8150001|1|ShareLock
+# captured at a5f526c0 (internal/dispatch/store/session_use.go:16-18,27)
+session-first-use|exclusive|transaction|session=fixture-session|advisory|1397052243|2927171115|2|ExclusiveLock
+# captured at ac6d4737 (internal/dispatch/store/session_use.go:32-33)
+session-first-use|tried|transaction|session=fixture-session|advisory|1397052243|2927171115|2|ExclusiveLock
+# captured at 6a8d472f (internal/dispatch/store/migrations/20261230165500_node_changed_event_keys.up.sql:82)
+session-first-use|shared|transaction|session=fixture-session|advisory|1397052243|2927171115|2|ShareLock
+# captured at 969fb0aa (internal/dispatch/embedqueue/upkeep_recount.go:128)
+search-upkeep-recount|tried|transaction||advisory|4294967295|3583073589|1|ExclusiveLock
+# captured at 316a5f91 (internal/dispatch/legion/fence.go:54-55,280,339)
+legion-fence-activation|shared|transaction||advisory|1178947137|0|2|ShareLock
+# captured at 316a5f91 (internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126)
+legion-fence-activation|exclusive|transaction||advisory|1178947137|0|2|ExclusiveLock
+# captured at 316a5f91 (internal/dispatch/legion/fence.go:42,281,352)
+legion-fence-gate|exclusive|transaction|project=ACME|advisory|1178947139|3154950384|2|ExclusiveLock

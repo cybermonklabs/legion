@@ -612,12 +612,58 @@ func TryBacklinkCountsExpansion() Take {
 // it was granted, and read the select through Query: it goes out alone, never in a batch. The
 // registry times, holds and records only the keys of the asks the select answers, and a select
 // that answers no row observes no wait.
-func TryBacklinkCountsMarkedAsks() Take { return answeringGrants(BacklinkCountsAsk.Statements[0]) }
+func TryBacklinkCountsMarkedAsks() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[0])
+}
 
-func TryBacklinkCountsAsksToFill() Take { return answeringGrants(BacklinkCountsAsk.Statements[1]) }
+func TryBacklinkCountsAsksToFill() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[1])
+}
 
-func answeringGrants(statement Statement) Take {
-	return Take{row: &BacklinkCountsAsk, statement: statement, keys: []string{}, answersGrants: true}
+func answeringGrants(row *Row, statement Statement) Take {
+	return Take{row: row, statement: statement, keys: []string{}, answersGrants: true}
+}
+
+// LockOwedIndexBuild tries the session key of the owed index build.
+func LockOwedIndexBuild() Take { return take(&OwedIndexBuild, Tried, Session, "", OwedIndexKey) }
+
+// TryKeyFillBatchTurn tries the turn of a batch of the key fill or of the session tuples fill, for
+// its transaction.
+func TryKeyFillBatchTurn() Take {
+	return take(&KeyFillBatchTurn, Tried, Transaction, "", KeyFillBatchTurnKey)
+}
+
+// TryMigrationShared tries the migration key shared for its transaction, as a batch of the key fill
+// does after its turn, so that a migration's hold refuses the batch.
+func TryMigrationShared() Take { return take(&Migration, Tried, Transaction, "", MigrationKey) }
+
+// LockSessionFirstUse takes the first-use lock of session, as the use that makes the session's row
+// does before it reads whether the session wrote before.
+func LockSessionFirstUse(session string) Take {
+	return take(&SessionFirstUse, Exclusive, Transaction, session, SessionFirstUseNamespace, session)
+}
+
+// TrySessionFirstUses is the try of each session's first-use key in the where of a select over
+// named(session), the distinct sessions of a batch of the key fill. Embed the fragment (Fragment) as
+// the only condition of that select, whose every row names in its first column a session whose key
+// it was granted, and read the select through Query: it goes out alone, never in a batch. The
+// registry times, holds and records only the keys of the sessions the select answers.
+func TrySessionFirstUses() Take {
+	return answeringGrants(&SessionFirstUse, SessionFirstUse.Statements[1])
+}
+
+// TrySearchUpkeepRecount tries the key of the search upkeep's recount, for its transaction.
+func TrySearchUpkeepRecount() Take { return take(&SearchUpkeepRecount, Tried, Transaction, "") }
+
+// LockLegionFenceActivation takes the Legion fence's activation lock shared, as a raise does before
+// it reads the registry for a process of a build that does not check the fence.
+func LockLegionFenceActivation() Take {
+	return take(&LegionFenceActivation, Shared, Transaction, "", FenceActivationNamespace, FenceActivationKey)
+}
+
+// LockLegionFenceGate takes project's Legion fence gate exclusive, as a raise of its fence does.
+func LockLegionFenceGate(project string) Take {
+	return take(&LegionFenceGate, Exclusive, Transaction, project, FenceGateNamespace, project)
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
@@ -731,12 +777,13 @@ type Unlock struct {
 }
 
 func (t Take) unlocks() bool {
-	return t.statement.Scope == Session && t.statement.Mode != Shared && t.row.unlockSQL != ""
+	return t.statement.Scope == Session && t.row.unlockSQL != "" &&
+		(t.statement.Mode == Shared) == strings.Contains(t.row.unlockSQL, "pg_advisory_unlock_shared")
 }
 
-// Unlock answers the unlock of a session take. A shared session take has none: a row's unlock
-// statement frees an exclusive hold, which a shared hold is not, so a shared hold ends at the close
-// of its connection.
+// Unlock answers the unlock of a session take: its row's unlock statement, where that statement
+// frees a hold of the take's kind. An exclusive unlock frees no shared hold, so a shared take whose
+// row unlocks exclusively has none, and its hold ends at the close of its connection.
 func (t Take) Unlock() Unlock {
 	if !t.unlocks() {
 		panic("advisorystore: no session unlock for " + t.row.Name)
