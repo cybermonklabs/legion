@@ -104,6 +104,7 @@ async function startChannelServer(
         CLAUDE_PLUGIN_DATA: home,
         XDG_RUNTIME_DIR: home,
         ENVOY_HEARTBEAT_MS: FREEZE_HEARTBEAT_MS,
+        ENVOY_TEST_STALL_PING_MS: "2000",
         TEST_STALL_NATS_URL: proxy.url,
         TEST_STALL_NATS_OPTIONS: join(home, "nats-options.json"),
         ...NO_TRANSPILER_CACHE,
@@ -267,11 +268,12 @@ describe.skipIf(!envoyStackEnabled)(
         const frozenAt = proxy.freeze()
         await waitFor(
           () =>
+            proxy.connections[firstRedial]?.closedAt !== undefined &&
             proxy.connections.some(
               (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
             ),
           undefined,
-          "the session to subscribe again after the hung redial",
+          "the hung redial to close and the session to subscribe again",
         )
         server.kill("SIGTERM")
         await settled("the channel server's exit on SIGTERM", server.exited)
