@@ -54,21 +54,6 @@ export function put<T>(
   return { ...row, entries };
 }
 
-export function putNext<T>(
-  row: Row<T>,
-  { key, item }: Named<T>,
-  isEarlier: (other: T) => boolean
-): Row<T> {
-  if (row.entries.some((entry) => entry.key === key)) return row;
-  const entries = [...row.entries];
-  const behind = entries.reduce((last, other, at) => (isEarlier(other.item) ? at + 1 : last), 0);
-  const next = entries.findIndex(
-    (other, at) => at >= behind && (isWaiting(other) || isGone(other))
-  );
-  entries.splice(next === -1 ? entries.length : next, 0, { key, item, place: WAITING });
-  return { ...row, entries };
-}
-
 export function giveNext<T>(
   row: Row<T>,
   now: number
