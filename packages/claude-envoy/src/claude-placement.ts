@@ -37,19 +37,45 @@ export interface ClaudePlacementOptions {
   readonly recordedPlace: (uuid: string) => number | undefined
 }
 
+function cut(text: string, limit: number): string {
+  const shown = capAgentStreamText(text, limit)
+  return shown === text ? text : copied(shown)
+}
+
+function heldMessage(message: StreamInput): StreamInput {
+  if (message.role === "event") {
+    const words = message.content
+    if (typeof words !== "string") return message
+    const shown = cut(words, AGENT_STREAM_LIMITS.partChars)
+    return shown === words ? message : { ...message, content: shown }
+  }
+  const { content } = message
+  if (typeof content === "string") {
+    const limit =
+      message.role === "toolResult" ? AGENT_STREAM_LIMITS.toolChars : AGENT_STREAM_LIMITS.partChars
+    const shown = cut(content, limit)
+    return shown === content ? message : { ...message, content: shown }
+  }
+  let changed = false
+  const parts = content.map((part) => {
+    const text = part.text === undefined ? undefined : cut(part.text, AGENT_STREAM_LIMITS.partChars)
+    const thinking =
+      part.thinking === undefined ? undefined : cut(part.thinking, AGENT_STREAM_LIMITS.partChars)
+    if (text === part.text && thinking === part.thinking) return part
+    changed = true
+    return {
+      ...part,
+      ...(text !== undefined && { text }),
+      ...(thinking !== undefined && { thinking }),
+    }
+  })
+  return changed ? { ...message, content: parts } : message
+}
+
 function heldRow(row: ProjectedRow): ProjectedRow {
   const [subject, message, streaming, dispatchId, anchor, waitsForLine] = row
-  if (message.role !== "toolResult" || typeof message.content !== "string") return row
-  const shown = capAgentStreamText(message.content, AGENT_STREAM_LIMITS.toolChars)
-  if (shown === message.content) return row
-  return [
-    subject,
-    { ...message, content: copied(shown) },
-    streaming,
-    dispatchId,
-    anchor,
-    waitsForLine,
-  ]
+  const held = heldMessage(message)
+  return held === message ? row : [subject, held, streaming, dispatchId, anchor, waitsForLine]
 }
 
 export class ClaudePlacement {
