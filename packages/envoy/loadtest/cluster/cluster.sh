@@ -436,7 +436,7 @@
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
 #                 [--fault-delay '<METHOD> <route>=<duration>'] [--fault-plant '<METHOD> <route>=<key>']
-#                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder]
+#                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder|listener]
 #                 [--rollout-at OFFSET --to-commit SHA [--to-image REF@sha256]]
 #                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
@@ -520,7 +520,10 @@
 #       --fault-plant set the server's two test hooks (DISPATCH_TEST_HOOKS=1) before the run;
 #       --kill-at deletes, with --grace-period=0, one Dispatch pod (--kill dispatch-pod) or the pod
 #       holding the outbox publisher's lease dispatch-outbox (--kill outbox-holder, the Dispatch
-#       process whose /healthz reports outbox_publisher true, read per pod); --rollout-at releases
+#       process whose /healthz reports outbox_publisher true, read per pod), or the listener pod that
+#       takes GitHub's deliveries (--kill listener, the one whose /healthz reports the role active,
+#       never dispatch-listener), and the webhook sender then gives each delivery 10 seconds and
+#       writes <step>/outage-seconds.json for loadgen outage-report; --rollout-at releases
 #       --to-commit's image onto the copy at its offset as cluster.sh rollout does (its migrate Job
 #       first, then each Deployment one pod at a time), into <step>/rollout.json, and a migrate Job
 #       that fails stops the run's loadgen jobs and the run, naming the step's error; --fleet runs
@@ -8950,8 +8953,9 @@ replay_mix_validate_arms() {
   if [ -n "${OPT[kill-at]:-}" ] || [ -n "${OPT[kill]:-}" ]; then
     if [ -z "${OPT[kill-at]:-}" ] || [ -z "${OPT[kill]:-}" ]; then die "replay-mix: --kill-at <offset> and --kill <target> go together"; fi
     valid offset "${OPT[kill-at]}" || die "replay-mix: --kill-at '${OPT[kill-at]}' is not an offset (0, or a whole number of s, m or h)"
-    [ "${OPT[kill]}" = dispatch-pod ] || [ "${OPT[kill]}" = outbox-holder ] ||
-      die "replay-mix: --kill '${OPT[kill]}' is not dispatch-pod (one Dispatch pod) or outbox-holder (the pod holding the outbox publisher's lease)"
+    [ "${OPT[kill]}" = dispatch-pod ] || [ "${OPT[kill]}" = outbox-holder ] || [ "${OPT[kill]}" = listener ] ||
+      die "replay-mix: --kill '${OPT[kill]}' is not dispatch-pod (one Dispatch pod), outbox-holder (the pod holding the outbox publisher's lease) or listener (the pod that takes GitHub's deliveries)"
+    [ "${OPT[kill]}" != listener ] || REPLAY_OUTAGE=1
   fi
   if [ -n "$fleet" ]; then
     replay_fleet_parse "$fleet"
@@ -9202,12 +9206,17 @@ replay_window_wait() {
   done
 }
 
+REPLAY_OUTAGE=""
 replay_arm_kill() {
   local name=$1 target=${OPT[kill]} pod
   copy_is_ours "the Dispatch pods" || die "replay-mix --kill-at: the lock does not give this run Dispatch, so no pod is deleted"
   if [ "$target" = outbox-holder ]; then
     pod=$(replay_outbox_holder_pod) ||
       die "replay-mix --kill-at: no Dispatch pod reports it holds the outbox publisher's lease (outbox_publisher), so none is deleted"
+  elif [ "$target" = listener ]; then
+    copy_is_ours "the listener" || die "replay-mix --kill-at: the lock does not give this run the listener, so no pod is deleted"
+    pod=$(replay_active_listener_pod) ||
+      die "replay-mix --kill-at: no listener pod reports the role active, so none is deleted"
   else
     pod=$(replay_dispatch_pods | head -n1)
     [ -n "$pod" ] || die "replay-mix --kill-at: no running Dispatch pod to delete"
@@ -9228,6 +9237,20 @@ replay_outbox_holder_pod() {
       return 0
     fi
   done < <(replay_dispatch_pods)
+  return 1
+}
+
+replay_active_listener_pod() {
+  local pod body
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    body=$(kube_read exec "$pod" -c envoy-listener -- curl -fsS --max-time 5 http://127.0.0.1:9020/healthz 2>/dev/null) || continue
+    if jq -e '.role == "active"' <<<"$body" >/dev/null 2>&1; then
+      printf '%s\n' "$pod"
+      return 0
+    fi
+  done < <(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=listener" -o json |
+    jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name')
   return 1
 }
 
@@ -9857,7 +9880,7 @@ replay_mix_run() {
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
   [ -z "${OPT[webhook-rates]:-}" ] ||
     replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "$((warmup_s + full_minute_s + $(duration_seconds "$duration")))s" -rate-multiple "$rate" \
-      ${OPT[share]:+-share "${OPT[share]}"}
+      ${OPT[share]:+-share "${OPT[share]}"} ${REPLAY_OUTAGE:+-outage-out "/work/steps/$name/outage-seconds.json"}
 
   replay_mix_arms_fire "$name"
   [ -z "$FAILOVER_INSTANCE" ] || failover_answer "$name" "$run_seconds"
