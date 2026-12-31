@@ -338,7 +338,7 @@ func TestABrokenInEdgeReportsASessionsUseAsItselfAlone(t *testing.T) {
 
 func TestSessionAccessSubjectsAreHeldByTheirOwnListenersAlone(t *testing.T) {
 	t.Parallel()
-	grants, err := natsgrant.Grants("access-session", []string{"edge-a", "edge-b.example"}, []string{"PRIV"}, storeWords, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("access-session", []string{"edge-a", "edge-b.example"}, []string{"PRIV"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	holds := func(entries []string, subject string) bool {
 		return slices.ContainsFunc(entries, func(entry string) bool { return bus.SubjectContains(strings.Fields(entry)[0], subject) })

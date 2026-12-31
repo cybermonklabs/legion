@@ -368,18 +368,18 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 	require.NoError(t, err)
 	request := serviceRequest("daemon-token")
 	const generation = "0123456789abcdefghijkl"
-	request.ClientName = "legion-go-ACME-github/" + generation
 	got, err := Decide(t.Context(), deps, services, request)
 	require.NoError(t, err)
-	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github~"+generation+".notifications.github.>")
-	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github")
-	request.ClientName = "legion-go-PEER-github/" + generation
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
-	request.ClientName = "legion-go-ACME-github/*"
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
-	request.ClientName = ""
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake")
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake.notifications.legion.wake")
+	for _, subject := range []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation,
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation,
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation + ".>",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation + ".>",
+	} {
+		require.True(t, natsgrant.PassesFamily(got.Grant, subject), "the grant permits %s", subject)
+	}
 	for _, test := range []struct {
 		name    string
 		resolve func(account, issuer string) ([]string, bool)
@@ -924,6 +924,21 @@ func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("drill-token"))
 	require.NoError(t, err)
 	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires, Drawn: true}, decision)
+}
+
+func TestASessionMoveServiceIsAnsweredWithTheMoveGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-ns:example-session-move"
+	services, err := config.ParseNATSServices("session-move/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"move-token": {account: account, issued: now, expiry: expires},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("move-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "session-move/" + account, Grant: natsgrant.SessionMove(), Expires: expires, Drawn: true}, decision)
 }
 
 func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonAccount, generation string) (map[string]Permissions, error) {
+func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonAccount string) (map[string]Permissions, error) {
 	session, err := Session(sessionID)
 	if err != nil {
 		return nil, err
@@ -42,6 +42,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"RoleService()":       RoleService(),
 		"RolePassListener()":  RolePassListener(),
 		"RoleStorage()":       RoleStorage(),
+		"SessionMove()":       SessionMove(),
 		"AuditRead()":         AuditRead(),
 		"AuditDrill()":        AuditDrill(),
 		"AuditDrillControl()": AuditDrillControl(),
@@ -67,23 +68,6 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		return nil, err
 	}
 	grants["WithinProjects(Daemon(), "+list+", "+daemonAccount+")"] = scoped
-	for _, project := range projects {
-		rows, err := DaemonConsumers(project)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if row.NoGenerations {
-				continue
-			}
-			connection := row.Name + "/" + generation
-			grant, err := DaemonGenerationGrant(projects, daemonAccount, connection)
-			if err != nil {
-				return nil, err
-			}
-			grants["DaemonGenerationGrant("+list+", "+daemonAccount+", "+connection+")"] = grant
-		}
-	}
 	for _, phase := range OperatorPhases() {
 		grants[operatorBuilder(phase)] = Operator(phase)
 	}
