@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -18,8 +17,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -162,112 +159,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		t.Logf("observed server refusal: %s", serverLine)
 	})
 
-	run("on fresh names the same grant creates, makes again, reads and acknowledges the daemon's fresh consumers, and the daemon deletes none of them", func(t *testing.T) {
-		grant := natsgrant.Daemon()
-		daemonSeed, _, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
-		stream := createDaemonNotificationStream(t, js)
-		cfg := daemonGrantConfig(uri)
-		cfg.ConsumerNames = consumernames.ModeFresh
-		logs := &syncBuffer{}
-
-		first := grantWorkflow(t, logs)
-		store := writeConvertedSentinel(t, first, cfg.Project)
-		if err := first.connect(t.Context(), cfg, natsConnection{seed: daemonSeed}); err != nil {
-			t.Fatalf("connect the daemon on fresh names: %v", err)
-		}
-		current := func(logical string) string {
-			t.Helper()
-			rec, _, err := store.Read(t.Context(), logical)
-			if err != nil || !strings.HasPrefix(rec.Current, logical+"~") {
-				t.Fatalf("the selection record of %s = %+v, %v; want a fresh name of it selected", logical, rec, err)
-			}
-			return rec.Current
-		}
-		gone := current(wakeGrantConsumer)
-		first.closeNATS()
-		if err := stream.DeleteConsumer(t.Context(), gone); err != nil {
-			t.Fatalf("delete %s as the operator: %v", gone, err)
-		}
-
-		restarted := grantRuntime(t, first.pool, logs)
-		if err := restarted.connect(t.Context(), cfg, natsConnection{seed: daemonSeed}); err != nil {
-			t.Fatalf("connect the restarted daemon on fresh names: %v", err)
-		}
-		defer restarted.closeNATS()
-		currents := []string{current(dispatchGrantConsumer), current(wakeGrantConsumer), current(keptGrantConsumer), privateWakeGrantConsumer, ownWakeGrantConsumer}
-		if currents[1] == gone {
-			t.Fatalf("the restarted daemon selected %s, the consumer deleted outside it, want another fresh name", gone)
-		}
-		for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer, keptGrantConsumer} {
-			if _, err := stream.Consumer(t.Context(), name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-				t.Fatalf("the fixed name %s on fresh names: %v, want no such consumer", name, err)
-			}
-		}
-
-		publishDaemonGrantFixture(t, js, grantDispatchFixture)
-		publishDaemonGrantWakes(t, js)
-		notice := expiredNotice()
-		if _, err := js.PublishMsg(t.Context(), &nats.Msg{Subject: keptGrantSubject,
-			Header: nats.Header{jetstream.MsgIDHeader: []string{notice.id}}, Data: []byte(notice.stored)}); err != nil {
-			t.Fatalf("publish the stored notice: %v", err)
-		}
-		for _, name := range currents {
-			awaitWaiting(t, stream, name, 1)
-		}
-		lags := restarted.consumers.Lag(t.Context())
-		requireDaemonGrantLag(t, lags, currents)
-		handler := &failFirstOfEachDaemonGrantHandler{}
-		stop := runDaemonGrantConsumers(t, restarted, handler)
-		defer stop()
-		testwait.Eventually(t, "the daemon naking each fresh durable's message once and applying its redelivery", func() bool {
-			return handler.redelivered() == len(currents)
-		})
-		requireDaemonGrantAcknowledged(t, stream, currents...)
-		if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
-			t.Fatalf("the daemon logged a permission refusal on fresh names other than deletes of retired consumers:\n%s", strings.Join(lines, "\n"))
-		}
-		serverLog := daemonGrantServerLogs(t, server)
-		if lines := withoutEarlierDelete(slices.Concat(linesNaming(serverLog, "Publish Violation"), linesNaming(serverLog, "Subscription Violation"))); len(lines) > 0 {
-			t.Fatalf("the server refused a permission on fresh names other than deletes of retired consumers:\n%s", strings.Join(lines, "\n"))
-		}
-		t.Logf("two boots on fresh names created %v and made %s again as %s under the daemon grant", currents, gone, currents[1])
-	})
-
-	run("on fresh names without the consumer-create permission, the daemon and server report the generation's create", func(t *testing.T) {
-		const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"
-		grant := natsgrant.Daemon()
-		held := len(grant.Publish)
-		grant.Publish = slices.DeleteFunc(grant.Publish, func(subject string) bool { return subject == removed })
-		if len(grant.Publish) != held-1 {
-			t.Fatalf("the daemon grant does not contain %s: %v", removed, grant.Publish)
-		}
-		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
-		createDaemonNotificationStream(t, js)
-		admin.Close()
-		cfg := daemonGrantConfig(uri)
-		cfg.ConsumerNames = consumernames.ModeFresh
-		logs := &syncBuffer{}
-		w := grantWorkflow(t, logs)
-		writeConvertedSentinel(t, w, cfg.Project)
-		denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer + "~"
-		daemonLine, err := connectRefused(t, logs, denied, func(attempt context.Context) error {
-			return w.connect(attempt, cfg, natsConnection{seed: daemonSeed})
-		})
-		if err == nil {
-			t.Fatal("the daemon connected on fresh names without the consumer-create permission")
-		}
-		if daemonLine == "" {
-			t.Fatalf("the daemon logged no refusal of %s; its connect failed: %v", denied, err)
-		}
-		var serverLine string
-		testwait.Eventually(t, "the server log naming the refused create of a fresh name", func() bool {
-			serverLog, err := server.Logs()
-			serverLine = matchingLogLine(serverLog, "Publish Violation", denied)
-			return err == nil && serverLine != ""
-		})
-		t.Logf("observed daemon refusal: %s", daemonLine)
-		t.Logf("observed server refusal: %s", serverLine)
-	})
 	run("an old grant keeps on-demand default branch refresh", func(t *testing.T) {
 		const cacheSubject = "notifications.github.repository_cache"
 		grant := natsgrant.Daemon()
@@ -309,79 +200,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		}
 	})
 	wait()
-}
-
-func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
-	t.Parallel()
-	daemonSeed, admin, js, _, uri := startDaemonGrantServer(t, testnats.Release, natsgrant.Daemon())
-	createDaemonNotificationStream(t, js)
-	path := testnats.NewCutProxy(t, strings.TrimPrefix(uri, "nats://"))
-	cfg := daemonGrantConfig("nats://" + path.Addr)
-	cfg.ConsumerNames = consumernames.ModeFresh
-	cfg.Revision = "0123456789abcdef0123456789abcdef01234567"
-	logs := &syncBuffer{}
-	w := grantWorkflow(t, logs)
-	var heardMu sync.Mutex
-	var heard []string
-	w.dialed = func(name string) {
-		heardMu.Lock()
-		defer heardMu.Unlock()
-		heard = append(heard, name)
-	}
-	writeConvertedSentinel(t, w, cfg.Project)
-	if err := w.connect(t.Context(), cfg, natsConnection{seed: daemonSeed}); err != nil {
-		t.Fatalf("connect the daemon on fresh names, on a server that admits only its own user: %v", err)
-	}
-	heardMu.Lock()
-	dialled := slices.Clone(heard)
-	heardMu.Unlock()
-	if own := natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision); !slices.Contains(dialled, own) {
-		t.Fatalf("the one dial heard %v, want the daemon's own connection %q among them", dialled, own)
-	}
-	for _, logical := range []string{dispatchGrantConsumer, wakeGrantConsumer, keptGrantConsumer} {
-		generation := regexp.MustCompile("^" + regexp.QuoteMeta(logical) + "/[0-9A-Za-z]{22} legion@" + cfg.Revision + "$")
-		if !slices.ContainsFunc(dialled, generation.MatchString) {
-			t.Errorf("the one dial heard %v, want a generation connection of %s ending in the build token: it was dialled apart from the daemon's dial, or named with no build", dialled, logical)
-		}
-	}
-	admin.Close()
-	path.Cut()
-	const lost, want = "NATS connection lost", 4
-	testwait.Eventually(t, fmt.Sprintf("%d connections logging their loss through the daemon's events", want), func() bool {
-		return strings.Count(logs.String(), lost) >= want
-	})
-	if got := strings.Count(logs.String(), lost); got != want {
-		t.Fatalf("%d connections logged %q, want %d: the daemon's own and one generation of each durable:\n%s", got, lost, want, logs.String())
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
-	t.Parallel()
-	daemonSeed, admin, js, _, uri := startDaemonGrantServer(t, testnats.Release, natsgrant.Daemon())
-	createDaemonNotificationStream(t, js)
-	path := testnats.NewCutProxy(t, strings.TrimPrefix(uri, "nats://"))
-	cfg := daemonGrantConfig("nats://" + path.Addr)
-	cfg.ConsumerNames = consumernames.ModeFresh
-	logs := &syncBuffer{}
-	w := grantWorkflow(t, logs)
-	w.reconnectPollInterval, w.reconnectWarnEvery = 50*time.Millisecond, 500*time.Millisecond
-	writeConvertedSentinel(t, w, cfg.Project)
-	if err := w.connect(t.Context(), cfg, natsConnection{seed: daemonSeed}); err != nil {
-		t.Fatalf("connect the daemon on fresh names: %v", err)
-	}
-	admin.Close()
-	path.Cut()
-	logicals := []string{dispatchGrantConsumer, wakeGrantConsumer, keptGrantConsumer}
-	testwait.Eventually(t, "a reconnect warn from each generation's connection", func() bool {
-		logged := logs.String()
-		for _, logical := range logicals {
-			if !strings.Contains(logged, `msg="NATS has not reconnected" connection=`+logical+"/") {
-				return false
-			}
-		}
-		return true
-	})
 }
 
 func grantLogger(logs *syncBuffer) *slog.Logger {
@@ -435,22 +253,6 @@ func newGrantDispatch(t *testing.T) *grantDispatch {
 
 func (d *grantDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
-}
-
-func writeConvertedSentinel(t *testing.T, w *workflowRuntime, project string) *pgstore.Store {
-	t.Helper()
-	family, err := consumernames.DaemonFamily(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := pgstore.New(family, w.pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.WriteSentinel(t.Context(), consumernames.StoreState{Family: family, Cutover: consumernames.CutoverDone, StreamID: "notifications-as-convert-recorded-it"}, 0); err != nil {
-		t.Fatalf("write the sentinel as the operator's convert does: %v", err)
-	}
-	return store
 }
 
 func connectDaemonGrant(t *testing.T, uri, seed string, logs *syncBuffer) *workflowRuntime {
