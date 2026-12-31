@@ -170,6 +170,19 @@ function isPosted(stored: StoredNode): boolean {
   return stored.kind === "comment" || stored.kind === "ask";
 }
 
+function savedElsewhere(line: Line): Line {
+  const { stored } = line;
+  return {
+    ...line,
+    clashed: undefined,
+    edit: undefined,
+    failed: undefined,
+    savedNegative: line.negative,
+    savedText: line.text,
+    stored: stored && { id: stored.id, kind: stored.kind },
+  };
+}
+
 function isOlder({ node }: TreeRow, revision: string | undefined): boolean {
   if (node.revision === undefined || revision === undefined) return false;
   return Number(node.revision) < Number(revision);
@@ -261,8 +274,17 @@ function createStore(login: string, issueKey: string): HeldStore {
       emptied();
       return;
     }
+    const isSavedByAnother = (line: Line) =>
+      line.stored !== undefined && unsaved(line) && !flying.has(line.key) && !retries.has(line.key);
+    const saved = own.filter(isSavedByAnother);
     written = raw;
-    show({ ...shown, lines: [...kept, ...own] });
+    show({
+      ...shown,
+      lines: [...kept, ...own.map((line) => (saved.includes(line) ? savedElsewhere(line) : line))],
+    });
+    const unread = saved.filter(({ stored }) => stored !== undefined && !isPosted(stored));
+    for (const { key } of unread) waits.set(key, { again: false, readAt: page()?.readAt ?? 0 });
+    if (unread.length > 0) page()?.readAgain();
   };
 
   const keep = (next: readonly Line[]) => {
