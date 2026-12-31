@@ -146,7 +146,7 @@ func windowHolds(e mergewindow.Evaluation, member Member) bool {
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string, now time.Time) (Readiness, []GroupTargetCheck, error) {
 	s := &seen.snapshot
 	if checksUnread(pr, *s, base) && !windowHolds(seen.evaluation, member) {
-		results, err := b.readIssueResults(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, base, staging.Tester)
+		results, err := b.readIssueResults(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, base, "")
 		if err != nil {
 			b.log().WarnContext(ctx, "dispatch: merge bot: read the issue of a member whose checks the merge window has not read",
 				"repo", staging.Repo, "number", member.Number, "head", member.Head, "error", err)
