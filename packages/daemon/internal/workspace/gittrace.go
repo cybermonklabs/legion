@@ -45,7 +45,7 @@ func (f *gitTraceFile) trace() *gitTrace {
 		return nil
 	}
 	_ = f.write.Close()
-	return readGitTrace(json.NewDecoder(f.read))
+	return nil
 }
 
 type gitTraceError struct{ format, message string }
