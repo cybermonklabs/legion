@@ -9,6 +9,7 @@ POOL_WSS_TESTS = [
 go_library(
     name = "launcher",
     srcs = [
+        "agentbeside.go",
         "agentlogin.go",
         "agentorders.go",
         "agentrun.go",
@@ -52,6 +53,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/claudecode",
+        "//packages/daemon/internal/agentrun/codex",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/claim",
@@ -76,6 +78,7 @@ go_library(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
         "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
         "//packages/envoy/tlstimeout",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@org_golang_x_oauth2//:oauth2",
@@ -137,6 +140,8 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "agentanswer_test.go",
+        "agentbeside_test.go",
+        "agentclients_namespace_test.go",
         "agentend_test.go",
         "agentended_test.go",
         "agentgone_test.go",
@@ -149,6 +154,7 @@ go_test(
         "agentorders_test.go",
         "agentprocess_test.go",
         "agentreports_test.go",
+        "agentroute_test.go",
         "agentrun_test.go",
         "agentstart_test.go",
         "agentstopped_test.go",
@@ -289,6 +295,7 @@ go_test(
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",

@@ -32,6 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -118,6 +119,19 @@ type TurnError struct {
 	Message   string    `json:"message,omitempty"`
 	Retryable *bool     `json:"retryable,omitempty"`
 	RetryAt   time.Time `json:"retry_at,omitzero"`
+}
+
+// Retryable says whether the same request can succeed later, when the model's API answered it with this
+// HTTP status. It is nil for a refused login, which a person can repair at any time.
+func Retryable(status int) *bool {
+	switch {
+	case status == http.StatusRequestTimeout, status == http.StatusConflict, status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
+		return new(true)
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return nil
+	default:
+		return new(false)
+	}
 }
 
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
@@ -218,9 +232,10 @@ type Message struct {
 }
 
 // Window is the part of a conversation that can hold the prompt of a turn: after Since, the end of the
-// turn before it, and before Until, the start of the turn after it. Since is zero for the first turn of
-// the conversation. When the journal has dropped the end of the turn before, Since is the start of the
-// turn itself. Until is zero while no later turn has started, and the prompt can still come.
+// turn before it, and before Until, the start of the turn after it. When the journal does not know the
+// end of the turn before, Since is a millisecond before the start of the turn itself, because a
+// conversation keeps no smaller time. Until is zero while no later turn has started, and the prompt can
+// still come.
 type Window struct {
 	Conversation string    `json:"conversation"`
 	Since        time.Time `json:"since,omitzero"`
