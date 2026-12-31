@@ -11,11 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-func v2Refusals(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+func v2Refusals(t *testing.T, inventory routeInventory) {
+	tour := inventory.routeTour(t)
 
 	t.Run("a missing issue's comments", func(t *testing.T) {
 		response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/NOPE-9/comments", nil, "alice")

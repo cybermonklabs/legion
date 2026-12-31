@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags testhooks
 
@@ -6,15 +6,19 @@ go_library(
     name = "apptest",
     srcs = [
         "apptest.go",
+        "call.go",
         "hooks_testhooks.go",
+        "modules.go",
         "modules_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apptest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -23,6 +27,20 @@ go_library(
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/testcleanup",
+    ],
+)
+
+go_test(
+    name = "apptest_test",
+    size = "small",
+    srcs = ["call_test.go"],
+    deps = [
+        ":apptest",
+        "//packages/envoy/internal/dispatch/app/scratch/scratchops",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/testcleanup",
     ],
 )
