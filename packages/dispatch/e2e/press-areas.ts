@@ -1,0 +1,142 @@
+import type { Locator } from "@playwright/test";
+
+export interface PressRead {
+  readonly face: { readonly height: number; readonly width: number };
+  readonly faults: readonly string[];
+  readonly name: string;
+  readonly press: { readonly height: number; readonly width: number };
+  readonly under: number;
+}
+
+export function readPresses(controls: Locator, knownCover?: string): Promise<PressRead[]> {
+  return controls.evaluateAll((all, knownCover) => {
+    interface Area {
+      readonly bottom: number;
+      readonly left: number;
+      readonly right: number;
+      readonly top: number;
+    }
+    const shown = (area: Area, from: Element | null): Area => {
+      let { bottom, left, right, top } = area;
+      for (let at = from; at !== null && at !== document.body; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        const box = at.getBoundingClientRect();
+        bottom = Math.min(bottom, box.bottom);
+        left = Math.max(left, box.left);
+        right = Math.min(right, box.right);
+        top = Math.max(top, box.top);
+      }
+      return { bottom, left, right, top };
+    };
+    const wholePress = (control: Element): Area => {
+      const face = control.getBoundingClientRect();
+      let { bottom, left, right, top } = face;
+      for (const side of ["::before", "::after"]) {
+        const drawn = getComputedStyle(control, side);
+        if (drawn.position !== "absolute" || drawn.content === "none") continue;
+        const across = Number.parseFloat(drawn.width);
+        const down = Number.parseFloat(drawn.height);
+        if (Number.isNaN(across) || Number.isNaN(down)) continue;
+        const x = face.left + face.width / 2;
+        const y = face.top + face.height / 2;
+        left = Math.min(left, x - across / 2);
+        right = Math.max(right, x + across / 2);
+        top = Math.min(top, y - down / 2);
+        bottom = Math.max(bottom, y + down / 2);
+      }
+      return { bottom, left, right, top };
+    };
+    const pressOf = (control: Element) => shown(wholePress(control), control);
+    const over = (one: Area, other: Area): Area | null => {
+      const onlyRead = other.right - other.left <= 1 || other.bottom - other.top <= 1;
+      const both = {
+        bottom: Math.min(one.bottom, other.bottom),
+        left: Math.max(one.left, other.left),
+        right: Math.min(one.right, other.right),
+        top: Math.max(one.top, other.top),
+      };
+      const lies = both.right - both.left > 0.5 && both.bottom - both.top > 0.5;
+      return lies && !onlyRead ? both : null;
+    };
+    const sizeOf = ({ bottom, left, right, top }: Area) =>
+      `${(right - left).toFixed(1)}x${(bottom - top).toFixed(1)} px`;
+    const known = (element: Element | null) =>
+      knownCover !== undefined && (element?.closest(knownCover) ?? null) !== null;
+    const paints = (element: Element) =>
+      !/^rgba\(|\//.test(getComputedStyle(element).backgroundColor);
+    const seenAt = (where: Area, control: Element, other: Element): boolean => {
+      const [x, y] = [(where.left + where.right) / 2, (where.top + where.bottom) / 2];
+      for (const at of document.elementsFromPoint(x, y)) {
+        if (control.contains(at)) continue;
+        if (other.contains(at)) return true;
+        if (!at.contains(other) && paints(at)) return false;
+      }
+      return true;
+    };
+    const drawn = (element: Element) =>
+      element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
+    const nameOf = (element: Element) =>
+      (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 40);
+
+    return all.filter(drawn).map((control) => {
+      const beside = control.getBoundingClientRect().left - wholePress(control).left;
+      control.style.scrollMarginInline = `${beside + 2}px`;
+      control.scrollIntoView({ behavior: "instant", block: "center", inline: "end" });
+      control.style.scrollMarginInline = "";
+      const area = pressOf(control);
+      const faults = new Set<string>();
+      let under = 0;
+      const [across, down] = [control.clientLeft + 1, control.clientTop + 1];
+      for (const x of [area.left + across, (area.left + area.right) / 2, area.right - across]) {
+        for (const y of [area.top + down, (area.top + area.bottom) / 2, area.bottom - down]) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit !== null && control.contains(hit)) continue;
+          if (known(hit)) under += 1;
+          else {
+            const at = `${Math.round(x - area.left)}, ${Math.round(y - area.top)}`;
+            const on = hit === null ? "nothing" : `"${nameOf(hit) || hit.tagName}"`;
+            faults.add(`a press at ${at} of ${sizeOf(area)} lands on ${on}`);
+          }
+        }
+      }
+      for (const other of document.querySelectorAll(
+        "button, a[href], input, textarea, select, label"
+      )) {
+        if (control.contains(other) || other.contains(control) || !drawn(other)) continue;
+        if (known(other)) continue;
+        const meets = over(area, pressOf(other));
+        if (meets !== null && seenAt(meets, control, other)) {
+          faults.add(`meets the press area of "${nameOf(other)}" by ${sizeOf(meets)}`);
+        }
+      }
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const parent = node.parentElement;
+        const text = (node.textContent ?? "").trim();
+        if (parent === null || text === "" || control.contains(parent)) continue;
+        if (parent.closest("script, style, svg") !== null || !drawn(parent)) continue;
+        if (known(parent)) continue;
+        range.selectNodeContents(node);
+        for (const box of range.getClientRects()) {
+          const covered = over(area, shown(box, parent));
+          if (covered !== null && seenAt(covered, control, parent)) {
+            faults.add(`covers the words "${text.slice(0, 24)}" by ${sizeOf(covered)}`);
+          }
+        }
+      }
+      const face = control.getBoundingClientRect();
+      return {
+        face: { height: Math.round(face.height), width: Math.round(face.width) },
+        faults: [...faults],
+        name: nameOf(control),
+        press: {
+          height: Math.round(area.bottom - area.top),
+          width: Math.round(area.right - area.left),
+        },
+        under,
+      };
+    });
+  }, knownCover);
+}

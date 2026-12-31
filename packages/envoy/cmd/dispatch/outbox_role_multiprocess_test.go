@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -22,12 +22,7 @@ func TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox(t *testing.T) {
 	const machine = "outbox-api-role"
 	server, seed, _ := outboxInboxServer(t, machine, false)
 	_, js := streamCheckBus(t, server.AdminURL)
-	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatal(err)
-	}
+	provisionStreamsBesideNotifications(t, js)
 	database := storetest.Open(t)
 	start := func(role string) *dispatchProcess {
 		return startTaggedRole(t, database, "outbox-inbox-"+role, role, dispatchOptions{
@@ -37,13 +32,15 @@ func TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox(t *testing.T) {
 	}
 	health := func(process *dispatchProcess, status int) map[string]any {
 		t.Helper()
-		answer := process.send(t, http.MethodGet, "/healthz", "", nil)
-		if answer.status != status {
-			t.Fatalf("/healthz = %d %s, want %d", answer.status, answer.body, status)
+		ctx, cancel := untilTheBinaryGivesUp(process.requestContext())
+		defer cancel()
+		answer, err := process.tryCallWithin(ctx, http.MethodGet, "/healthz", "", status)
+		if err != nil {
+			t.Fatal(err)
 		}
 		var body map[string]any
-		if err := json.Unmarshal(answer.body, &body); err != nil {
-			t.Fatalf("decode /healthz %s: %v", answer.body, err)
+		if err := json.Unmarshal(answer, &body); err != nil {
+			t.Fatalf("decode /healthz %s: %v", answer, err)
 		}
 		return body
 	}
@@ -77,9 +74,10 @@ func TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox(t *testing.T) {
 	}
 	worker := start("worker")
 	waitReadyz(t, worker, "outbox_inbox")
-	if body := health(worker, http.StatusServiceUnavailable); body["outbox_inbox"] != "refused" {
-		t.Fatalf("control: the worker process's /healthz reads %v, want outbox_inbox refused", body)
-	}
+	testwait.Until(t, "control: the worker process's /healthz to read outbox_inbox refused", func() (withOutput[map[string]any], bool) {
+		body := health(worker, http.StatusServiceUnavailable)
+		return readWith(body, worker.Output), body["outbox_inbox"] == "refused"
+	})
 	if outboxConnections() == 0 {
 		t.Fatal("control: the worker process never connected as dispatch-outbox")
 	}

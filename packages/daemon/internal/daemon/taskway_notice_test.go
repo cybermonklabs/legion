@@ -26,6 +26,7 @@ type taskNoticeRig struct {
 	at        time.Time
 	told      []string
 	early     int
+	workflow  *workflowRuntime
 }
 
 func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWorkHold, error),
