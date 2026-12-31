@@ -395,6 +395,7 @@ go_library(
         "session_moves.go",
         "session_use.go",
         "sight.go",
+        "socket_delivery_privacy.go",
         "socket_privacy.go",
         "source_maps.go",
         "spec_form.go",

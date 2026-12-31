@@ -64,28 +64,12 @@ func (s *server) liveSocketViewerOf(r *http.Request) (*http.Request, model.Viewe
 	return r, viewer, resolved, err
 }
 
-func (s *server) liveSocketReader(ctx context.Context, socket *core.LiveSocket) (model.Actor, <-chan struct{}, error) {
-	socket.ReadMu.Lock()
-	defer socket.ReadMu.Unlock()
-	epoch := s.SocketAccess.Epoch()
-	caller := socket.Caller
-	if socket.Read.Epoch != epoch {
-		viewer, err := s.ViewerOf(ctx, caller)
-		if err != nil {
-			return model.Actor{}, nil, err
-		}
-		socket.Read = core.LiveSocketRead{Epoch: epoch, Viewer: &viewer}
-	}
-	caller.Viewer = socket.Read.Viewer
-	return caller, epoch, nil
-}
-
 func (s *server) socketViewContext(ctx context.Context, stream core.LiveStreamer) (context.Context, <-chan struct{}, error) {
 	socketStream, ok := stream.(*core.LiveSubscriptionStream)
 	if !ok {
 		return ctx, nil, nil
 	}
-	reader, epoch, err := s.liveSocketReader(ctx, socketStream.Socket)
+	reader, epoch, err := s.LiveSocketReader(ctx, socketStream.Socket)
 	if err != nil {
 		return ctx, nil, err
 	}

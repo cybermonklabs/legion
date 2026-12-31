@@ -206,6 +206,8 @@ var ComparisonReaderLearnForTest = (*ComparisonReader).learn
 
 var ComparisonReaderMergeOnForTest = (*ComparisonReader).mergeOn
 
+func DeliveryViewSubscribersForTest(v *deliveryView) int { return len(v.subs) }
+
 var EqualCheckWordsForTest = EqualCheckWords
 
 var EventAbsenceVerifiedForTest = EventAbsenceVerified

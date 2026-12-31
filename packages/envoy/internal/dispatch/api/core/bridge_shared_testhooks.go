@@ -358,6 +358,12 @@ func DeliveryHubDialForTest(v *DeliveryHub) *func(ctx context.Context) (*pgx.Con
 	return &v.Dial
 }
 
+func DeliveryHubDirtyAllForTest(v *DeliveryHub, now time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.dirtyAllLocked(v.generation, now, deliveryMarkFeed)
+}
+
 type DeliveryHubForTest = DeliveryHub
 
 func DeliveryHubGenerationForTest(v *DeliveryHub) *hubGeneration { return v.generation }
@@ -367,6 +373,8 @@ func DeliveryHubLifetimeForTest(v *DeliveryHub) context.Context { return v.Lifet
 func DeliveryHubMuForTest(v *DeliveryHub) *sync.Mutex { return &v.mu }
 
 func DeliveryHubNoteCauseForTest(v *deliveryHubNote) string { return v.cause }
+
+func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel }
 
 func DeliveryHubNoteEventIDForTest(v *deliveryHubNote) int64 { return v.eventID }
 
@@ -433,6 +441,8 @@ var DeliveryLiveSpecSeenByForTest = (*deliveryLiveSpec).seenBy
 
 func DeliveryLiveSpecToForTest(v *deliveryLiveSpec) *time.Time { return &v.to }
 
+const DeliveryLiveRetryForTest = deliveryLiveRetry
+
 const DeliveryLiveTimelineForTest = deliveryLiveTimeline
 
 type DeliverySubscriptionForTest = DeliverySubscription
@@ -445,7 +455,23 @@ var DeliveryViewDueAtForTest = (*deliveryView).dueAt
 
 type DeliveryViewForTest = deliveryView
 
+func DeliveryViewOwesReaderForTest(v *deliveryView, now time.Time) bool {
+	if LegionLiveView(v.spec.kind) && v.dirty {
+		return false
+	}
+	for sub := range v.subs {
+		if epochEnded(sub.readerEpoch) && !sub.rereadAt.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
 type DeliveryViewReadForTest = deliveryViewRead
+
+var DeliveryViewReadableForTest = (*deliveryView).readable
+
+var DeliveryViewStaleEpochForTest = (*deliveryView).staleEpoch
 
 type DeliveryWriteForTest = DeliveryWrite
 

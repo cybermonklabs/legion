@@ -254,6 +254,16 @@ func (c *SocketClient) Delta(t *testing.T, sub string) core.DeliveryLiveDelta {
 	return delta
 }
 
+func (c *SocketClient) Freshness(t *testing.T, what string) core.DeliveryLiveFreshness {
+	t.Helper()
+	frame := c.Next(t, what)
+	fresh, ok := frame.(core.DeliveryLiveFreshness)
+	if !ok {
+		t.Fatalf("frame = %+v, want %s", frame, what)
+	}
+	return fresh
+}
+
 func (c *SocketClient) Refusal(t *testing.T, sub, code string) dispatchwire.LiveError {
 	t.Helper()
 	frame := c.Next(t, code+" for "+strconv.Quote(sub))

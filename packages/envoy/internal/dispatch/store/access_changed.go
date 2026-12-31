@@ -22,6 +22,7 @@ func AnnounceAccessChange(ctx context.Context, tx pgx.Tx) error {
 type AccessChanges struct {
 	mu    sync.Mutex
 	epoch chan struct{}
+	wake  chan struct{}
 }
 
 // Epoch returns a channel that closes when the current access snapshot expires.
@@ -34,10 +35,25 @@ func (changes *AccessChanges) Epoch() <-chan struct{} {
 	return changes.epoch
 }
 
+// Wake returns the channel that holds a value once Invalidate has run since its one reader last
+// received from it.
+func (changes *AccessChanges) Wake() <-chan struct{} {
+	changes.mu.Lock()
+	defer changes.mu.Unlock()
+	if changes.wake == nil {
+		changes.wake = make(chan struct{}, 1)
+	}
+	return changes.wake
+}
+
 // Invalidate wakes holders of the old epoch without waiting for them to read.
 func (changes *AccessChanges) Invalidate() {
 	changes.mu.Lock()
 	defer changes.mu.Unlock()
+	select {
+	case changes.wake <- struct{}{}:
+	default:
+	}
 	if changes.epoch != nil {
 		close(changes.epoch)
 		changes.epoch = nil

@@ -33,7 +33,7 @@ func (h *DeliveryHub) recheckLegionViews() {
 	if len(views) == 0 {
 		return
 	}
-	if err := h.holdLegionSubs(g, views...); err != nil {
+	if _, err := h.holdLegionSubs(g, views...); err != nil {
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live hub could not check the Legion views' subscribers; each view checks its own at its next read", "error", err)
 		}

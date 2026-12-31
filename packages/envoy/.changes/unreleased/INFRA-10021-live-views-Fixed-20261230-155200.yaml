@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An open Delivery page follows its reader's access. When a project turns private, or a reader leaves a group or becomes a limited member, the page reads the reader's access again, moves to the answer for that access and loses what that answer leaves out. A page that everyone shared while nothing was private is checked before each answer is kept. An open Legion page follows such a change also where its notice was lost, within the server's check every five seconds, and a change that the read of one Legion page finds reaches the other pages of that reader at once. Neither page is sent a frame that waited behind a slow connection for access that has ended. A limited member's open Delivery views end with RESTRICTED_MEMBER, a page whose view cannot be read is told so once and answered by the first read that works, and the other pages go on while one reader's access cannot be read. A Legion page of a reader who misses a project names no daemon failure text and no batch of events that is about that project or lists no project.
+time: 2026-12-30T15:52:00Z
+custom:
+  Issue: INFRA-10021

@@ -32,8 +32,6 @@ var CurrentTaskArchitectForTest = CurrentTaskArchitect
 
 const DelegationIssueCommentForTest = DelegationIssueCommentForAPI
 
-func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel }
-
 func DeliveryHubNotePayloadForTest(v *deliveryHubNote) string { return v.payload }
 
 var DeliveryHubReadLegionBoardViewForTest = (*DeliveryHub).readLegionBoardView

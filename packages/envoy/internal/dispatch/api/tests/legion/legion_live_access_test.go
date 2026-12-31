@@ -286,7 +286,7 @@ func (world *issueViewWorld) takeFrame(t *testing.T, login string) core.Delivery
 // VAULT-1 blocks LIVE-1. A live view of LIVE-1 on bob's socket names the blocker. He is then taken off
 // VAULT's access list by a statement that is not announced, as where the process's shared connection to
 // Postgres is lost, and the same socket opens LIVE-1 once more. The snapshot of that view names no
-// blocker. Control: have subscribeLive read an issue's caller with liveSocketReader, which keeps what the
+// blocker. Control: have subscribeLive read an issue's caller with LiveSocketReader, which keeps what the
 // socket read before the loss, and the new view joins the first and is sent VAULT-1.
 func TestAnIssuesViewOpenedAfterALossIsReadWithThePresentAccess(t *testing.T) {
 	t.Parallel()
