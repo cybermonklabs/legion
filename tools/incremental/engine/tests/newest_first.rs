@@ -7,7 +7,9 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, Now, drive, status};
-use incremental::message::{Asked, Complete, Ended, Given, Output, Question, Ran, Why};
+use incremental::message::{
+    Answer, Asked, Complete, Ended, Given, Output, Question, Ran, Seen, Unit, Used, Verdict, Why,
+};
 use incremental::store::Withdrawal;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -211,6 +213,56 @@ fn a_result_whose_run_set_what_is_known_before_it_is_found() {
         assert_eq!(scratch.drive(&mut plugin)["u"], RESTORED, "forced: {forced}");
         assert_eq!(scratch.read("out"), "made by run 0", "forced: {forced}");
     }
+}
+
+/// Where the newest result fails for what it saw in part, the older ones are compared by the looks that are there: a file is
+/// looked at as often as where that newest one is not there. One of the others that holds comes back, however many results came
+/// after it, and where none does the unit runs.
+#[test]
+fn where_the_newest_one_saw_another_list_nothing_is_looked_at_twice() {
+    let looks = [(20, 1), (20, 2), (20, 30)].map(|(files, results)| {
+        let scratch = Scratch::new();
+        (0..files).for_each(|one| scratch.write(&format!("in {one}"), "x"));
+        let runs = Cell::new(0);
+        let run = |name: &str| {
+            let run = runs.replace(runs.get() + 1);
+            scratch.write("out", &format!("made by run {run}"));
+            let asked = (0..files).map(|one| Asked::Alone(file(&format!("in {one}")))).collect();
+            let used = Some(Used { keys: vec![(vec![1], vec![1])], list: false });
+            Ran { used, ..with_path(done(name, asked), "text", "out") }
+        };
+        let sees = || {
+            let seen = Seen::Got(own("seen", ""), Answer::Found(scratch.read("seen")));
+            Unit { sees: Some(vec![seen]), ..unit("u") }
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Units(None) => value(json!([sees()])),
+            _ => yes(asked),
+        };
+        let mut plugin = Closures::new(Vec::new(), answer, run);
+        plugin.differs = Box::new(|_| Some(vec![(vec![1], vec![1])]));
+        for seen in 0..results {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            scratch.write("seen", &seen.to_string());
+            assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)), "{seen}");
+        }
+        let mut looks = Vec::new();
+        for (seen, holds) in [("0", true), ("never seen before", false)] {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            scratch.write("seen", seen);
+            let mut engine = scratch.engine(&mut plugin);
+            let verdicts = engine.hold(&[sees()]).unwrap();
+            assert_eq!(!matches!(verdicts[..], [Verdict::Run(_)]), holds, "{seen}, {results} results: {verdicts:?}");
+            looks.push(engine.paths_looked_at() + engine.looked_again());
+        }
+        looks
+    });
+    println!("LOOKS {looks:?}");
+    assert_eq!(
+        [&looks[0]; 2],
+        [&looks[1], &looks[2]],
+        "looks at paths with 1 result, 2 and 30, where one holds and where none does"
+    );
 }
 
 /// Among those that are many results back the order is the same: of two that hold the newer one counts, one that was withdrawn
