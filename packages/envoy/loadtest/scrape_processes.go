@@ -95,10 +95,14 @@ type addrTrack struct {
 	hasGood     bool
 	lastCounter float64
 	lastGoodIdx int
-	baseline    int
-	windowEnd   int
+	whole       []int
 	boundary    map[int]bool
 }
+
+// wholeUntilTheWindowIsKnown is how many of an address's newest scrapes stay whole while no window
+// is known. The run writes its window only once the warm-up has ended, so the scrape that the
+// window counts from can be older than the newest one by then.
+const wholeUntilTheWindowIsKnown = 3
 
 func newProcessScraper(resolve func() ([]string, error), now func() time.Time, window func() (reportWindow, bool)) *processScraper {
 	return &processScraper{
@@ -133,10 +137,6 @@ func metaWindowStart(path string) func() (time.Time, bool) {
 		w, known := window()
 		return w.From, known
 	}
-}
-
-func completedBy(scrape processScrape, at time.Time) bool {
-	return !scrape.CompletedAt.IsZero() && !scrape.CompletedAt.Before(scrape.At) && !scrape.CompletedAt.After(at)
 }
 
 func (s *processScraper) round() {
@@ -181,24 +181,36 @@ func (s *processScraper) record(addr string, scrape processScrape) {
 	}
 	t := s.track[addr]
 	if t == nil {
-		t = &addrTrack{lastGoodIdx: -1, baseline: -1, windowEnd: -1, boundary: map[int]bool{}}
+		t = &addrTrack{boundary: map[int]bool{}}
 		s.track[addr] = t
 	}
 	c := processCounter(scrape.Series)
 	if t.hasGood && c < t.lastCounter {
 		t.boundary[t.lastGoodIdx], t.boundary[idx] = true, true
 	}
-	window, known := s.window()
-	if !known || completedBy(scrape, window.From) {
-		t.baseline = idx
-	}
-	if !known || completedBy(scrape, window.To) {
-		t.windowEnd = idx
-	}
-	if prev := t.lastGoodIdx; t.hasGood && prev != t.baseline && prev != t.windowEnd && !t.boundary[prev] {
-		s.scrapes[addr][prev].Series = reducedScrapeSeries(s.scrapes[addr][prev].Series)
-	}
 	t.hasGood, t.lastCounter, t.lastGoodIdx = true, c, idx
+	t.whole = append(t.whole, idx)
+	keep := t.whole[max(0, len(t.whole)-wholeUntilTheWindowIsKnown):]
+	if window, known := s.window(); known {
+		keep = []int{idx}
+		for _, edge := range []time.Time{window.From, window.To} {
+			for _, i := range slices.Backward(t.whole) {
+				if s.scrapes[addr][i].endedBy(edge) {
+					keep = append(keep, i)
+					break
+				}
+			}
+		}
+	}
+	var whole []int
+	for _, i := range t.whole {
+		if t.boundary[i] || slices.Contains(keep, i) {
+			whole = append(whole, i)
+			continue
+		}
+		s.scrapes[addr][i].Series = reducedScrapeSeries(s.scrapes[addr][i].Series)
+	}
+	t.whole = whole
 }
 
 func runProcessScraper(ctx context.Context, s *processScraper, interval time.Duration) {
