@@ -1,0 +1,16 @@
+# nats-store-replies-long-publish-refused: a publish takes its answer under the store's word at any length, so the longest subjects do not fit.
+# package: ./internal/bus/
+# must fail: TestAPublishTakesItsAnswerUnderTheStoresWordUnlessItsSubjectLeavesNoRoom/on-a-hub-without-accounts
+# package: ./internal/webhook/
+# must fail: TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes/in-the-account-of-the-clients
+--- a/packages/envoy/internal/bus/line_fit.go
++++ b/packages/envoy/internal/bus/line_fit.go
+@@ -40,7 +40,7 @@
+ // prefix names an account for what a consumer delivers. An answer to a request crosses from another
+ // account at any address that the client hears.
+ func (c *Client) answeredAtRoot(msg *nats.Msg, reply replyShape) bool {
+-	return c.storeReplies.prefixOf != nil && c.lineFits(msg, reply) != nil
++	return c.storeReplies.prefixOf != nil && c.lineFits(msg, reply) != nil && reply == noReply
+ }
+ 
+ func (c *Client) publishFits(msg *nats.Msg, reply replyShape) error {
