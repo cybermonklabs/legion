@@ -2,12 +2,68 @@ package cipherclient
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
+
+func TestSignInFlowReadsTheClientSecretFileBounded(t *testing.T) {
+	t.Parallel()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = writer.Close()
+		_ = reader.Close()
+	})
+	pipe := fmt.Sprintf("/proc/self/fd/%d", reader.Fd())
+	if info, err := os.Stat(pipe); err != nil || info.Mode().Type() != os.ModeNamedPipe {
+		t.Skip("opening a pipe by name uses /proc/self/fd")
+	}
+	dir := t.TempDir()
+	large := filepath.Join(dir, "secret.large")
+	if err := os.WriteFile(large, []byte(strings.Repeat("s", 64<<10+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(dir, "secret")
+	if err := os.WriteFile(plain, []byte("fixture-client-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, path string
+		want       error
+	}{
+		{"a pipe", pipe, errDispatchFileNotRegular},
+		{"a file over 64 KiB", large, errDispatchFileTooLarge},
+		{"a secret file", plain, nil},
+	} {
+		type result struct {
+			flow *DeviceFlow
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() {
+			flow, err := SignInFlow(getenvOf(map[string]string{SignInClientIDVar: "example-person-client", SignInClientSecretFileVar: row.path}))
+			done <- result{flow, err}
+		}()
+		select {
+		case got := <-done:
+			if !errors.Is(got.err, row.want) {
+				t.Errorf("reading the client secret from %s returned error %t, want the bounded reader's answer", row.name, got.err != nil)
+			}
+			if row.want == nil && (got.flow == nil || got.flow.ClientSecret != "fixture-client-secret") {
+				t.Errorf("reading the client secret from %s did not return the secret", row.name)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("reading the client secret from %s did not return within 5s", row.name)
+		}
+	}
+}
 
 func TestSignInSettingsReportsCloseFailure(t *testing.T) {
 	t.Parallel()
