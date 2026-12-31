@@ -627,6 +627,7 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 		apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"}))
 	pass := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
 		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"}))
+	testserver.SettlePendingDocuments(t, rig.rig.Database, rig.rig.Served)
 
 	reachedGitHub := make(chan struct{})
 	ctx := testwait.Context(t)

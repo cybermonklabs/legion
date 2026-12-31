@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -410,10 +411,12 @@ func TestEveryPassPrunesTheChangeLog(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		configured bool
+		withoutApp bool
 		prepare    func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub)
 		wantError  string
 	}{
 		{name: "with no delivery settings"},
+		{name: "with no App key", withoutApp: true},
 		{name: "after steps that failed", configured: true, wantError: "replay owed deliveries",
 			prepare: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
 				if _, err := pool.Exec(ctx, `alter table delivery_owed_envelopes rename to delivery_owed_envelopes_away`); err != nil {
@@ -438,7 +441,11 @@ func TestEveryPassPrunesTheChangeLog(t *testing.T) {
 			}
 			logIssueFacts(t, ctx, pool, 72, 25, 23, 0)
 
-			NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).leasedPass(ctx, deliveryTestLeases(t, pool), time.Now())
+			app, reader := fake.newTestClient(), (*githubapp.Client)(nil)
+			if tc.withoutApp {
+				app, reader = nil, app
+			}
+			NewReconcile(pool, app, events.NewBroker(), NewAttributor()).ReadWithoutApp(reader).leasedPass(ctx, deliveryTestLeases(t, pool), time.Now())
 			requireIssueFacts(t, ctx, pool, "after one pass", 23, 0)
 			settings, err := GetSettings(ctx, pool)
 			if !tc.configured {
