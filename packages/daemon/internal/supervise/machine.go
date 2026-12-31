@@ -937,7 +937,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 				if startedSince(request, m.starts) {
 					return ErrStartedSince
 				}
-				if m.leftTree(request, m.startTree) {
+				if m.leftTree(RequestEnd{}, m.startTree) {
 					return errTreeLeft
 				}
 				return judgeStanding(ctx, claimOf(ev), false)
