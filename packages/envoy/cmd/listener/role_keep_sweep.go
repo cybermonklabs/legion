@@ -229,20 +229,26 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	head, err := readKeptLaneHead(headCtx, cfg.client, lane)
 	cancelHead()
-	if err != nil {
+	if err != nil && !head.newestUnread {
 		hold.at(lane.role, keptSweepHoldUnread, walked)
 		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep could not read a role's kept lane",
 			slog.String("role", lane.role),
 			slog.String("error", err.Error()))
-		return false
+		return head.cursorUnread && cfg.roleKeepDrains.walks.goesPastCursorBefore(walked[len(walked)-1].Sequence)
 	}
-	if head.cursorSeq != 0 && walked[0].Sequence <= head.cursor.Kept {
+	done := func(c walkedKeptCopy) bool { return head.cursor.Standing(c.Sequence) == bus.KeptDone }
+	if head.cursorSeq != 0 && done(walked[0]) {
 		hold.finished(bus.KeptPosition{Sequence: head.cursorSeq, Stored: head.written})
 	}
-	if first := slices.IndexFunc(walked, func(c walkedKeptCopy) bool { return c.Sequence > head.cursor.Kept }); first >= 0 {
-		hold.at(lane.role, keptSweepHoldLeft, walked[first:])
+	first := slices.IndexFunc(walked, func(c walkedKeptCopy) bool { return !done(c) })
+	if first >= 0 {
+		reason := keptSweepHoldLeft
+		if head.newestUnread {
+			reason = keptSweepHoldUnread
+		}
+		hold.at(lane.role, reason, walked[first:])
 	}
-	if !head.left {
+	if !head.left && len(head.cursor.Gaps) == 0 && (!head.newestUnread || first < 0) {
 		return false
 	}
 	cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep found copies left on a role's kept lane",
@@ -275,7 +281,11 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 		s.reset()
 		s.leader = leader
 		return nil
-	case s.from == 0:
+	}
+	if cfg.roleKeepDrains.walks.openedAgain(ctx, cfg.client, leader) {
+		s.reset()
+	}
+	if s.from == 0 {
 		return nil
 	}
 	_, stands, err := cfg.client.KeptMessageAt(ctx, s.mark)
@@ -446,6 +456,10 @@ func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		var stored bus.StoredMessage
 		var err error
 		stored, searched, err = nextKeptCopyOn(ctx, cfg, lane, after, searched)
+		if ahead, blocked := errors.AsType[*keptUnreadAhead](err); blocked {
+			after = ahead.stretch.Through
+			continue
+		}
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			return false, nil
 		}

@@ -110,11 +110,15 @@ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint
 
 func (c *Client) nextStoredMessage(ctx context.Context, subject string, seq uint64, try readTry) (StoredMessage, error) {
 	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "next", from: seq}, func() (StoredMessage, error) {
-		return c.storedMessage(ctx, struct {
-			Seq     uint64 `json:"seq"`
-			NextFor string `json:"next_by_subj"`
-		}{Seq: seq, NextFor: subject}, try)
+		return c.searchStored(ctx, subject, seq, try)
 	}, func(end storedEnd) bool { return end.seq != 0 && end.seq >= seq })
+}
+
+func (c *Client) searchStored(ctx context.Context, subject string, seq uint64, try readTry) (StoredMessage, error) {
+	return c.storedMessage(ctx, struct {
+		Seq     uint64 `json:"seq"`
+		NextFor string `json:"next_by_subj"`
+	}{Seq: seq, NextFor: subject}, try)
 }
 
 type lastStoredMessageRequest struct {
@@ -937,6 +941,23 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 
 const KeptRoleClaimWindow = 60 * time.Second
 
+// KeptGap is a stretch of the stream's sequences, From and Through in it, that a lane's cursor moved past
+// while the stream's leader could not read the kept messages in it.
+//
+// Where the leader could not read the lane's cursor record either, Cursor is the sequence of that record,
+// and From is 0. The gap then begins right past the Kept of that record, and the gaps that the record
+// names belong to the lane as well.
+type KeptGap struct {
+	From    uint64 `json:"from,omitempty"`
+	Through uint64 `json:"through"`
+	Cursor  uint64 `json:"cursor,omitempty"`
+}
+
+// Holds reports whether seq lies in the gap, or, where nobody knows its start, at or before its end.
+func (g KeptGap) Holds(seq uint64) bool { return g.From <= seq && seq <= g.Through }
+
+// KeptRoleCursor is how far the walks of one kept lane got: they are done with every message up to Kept,
+// except for those in Gaps, whose later ones lie further on. Standing reads both together.
 type KeptRoleCursor struct {
 	Kept               uint64         `json:"kept"`
 	Claiming           uint64         `json:"claiming"`
@@ -944,6 +965,46 @@ type KeptRoleCursor struct {
 	ForwardUnconfirmed uint64         `json:"forward_unconfirmed,omitempty"`
 	EndID              string         `json:"end_id,omitempty"`
 	Notice             NoticeIdentity `json:"notice,omitzero"`
+	Gaps               []KeptGap      `json:"gaps,omitempty"`
+}
+
+// KeptStanding is what a lane's cursor says of one message on the lane.
+type KeptStanding uint8
+
+const (
+	// KeptOwed is a message that no walk of the lane is done with. It is still to be handed over, or to
+	// end with a notice to its sender.
+	KeptOwed KeptStanding = iota
+	// KeptDone is a message that a walk handed over or ended. Nobody may hand it over again.
+	KeptDone
+	// KeptUnknown is a message that can be either: the record that says so could not be read. Whoever
+	// hands it over can give it out twice, and whoever passes over it can lose it, so it waits until the
+	// record named by the gap (KeptGap.Cursor) is read, or has left the stream.
+	KeptUnknown
+)
+
+// Standing says for the message of the cursor's lane at stream sequence seq whether it is still owed: one
+// past Kept is, and so is one in a gap. It is the one answer to that question: the listener's sweep and
+// drains go by it, and so must every other program that takes over a lane or copies it. The zero cursor, of
+// a lane that no walk has written one for, owes every message.
+//
+// The cursor knows only sequences. It does not know whether a message of the lane stands at seq, nor
+// whether the stream's leader can read it. While Claiming names a message, a walk can be about to hand
+// that one over (ClaimOutstanding).
+func (c KeptRoleCursor) Standing(seq uint64) KeptStanding {
+	if seq > c.Kept {
+		return KeptOwed
+	}
+	for _, gap := range c.Gaps {
+		switch {
+		case !gap.Holds(seq):
+		case gap.Cursor != 0:
+			return KeptUnknown
+		default:
+			return KeptOwed
+		}
+	}
+	return KeptDone
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {
@@ -973,6 +1034,28 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 		return StoredKeptRoleCursor{}, fmt.Errorf("read role %s's kept-lane cursor stored at %d: %w", role, stored.Sequence, err)
 	}
 	return read, nil
+}
+
+// UnreadCursorSequence asks the stream for the sequence of the newest cursor record on subject, for a
+// caller that cannot read that record: a write of the zero cursor that expects no record there is refused,
+// and the refusal names the sequence. Where there is none after all, the zero cursor is stored, and its
+// own sequence is the answer: a lane with the zero cursor stands as one with none.
+//
+// It needs a server that looks the sequence up in its index alone. One that opens the record's storage
+// block for it names no sequence (WrongLastSequenceAtZero), and the answer is ErrUnreadableSubject.
+func (c *Client) UnreadCursorSequence(ctx context.Context, subject string) (sequence uint64, stored bool, err error) {
+	zero, err := json.Marshal(KeptRoleCursor{})
+	if err != nil {
+		return 0, false, err
+	}
+	sequence, err = c.PublishCursorAt(ctx, subject, zero, 0)
+	if err == nil {
+		return sequence, true, nil
+	}
+	if named := wrongLastSequence(err); named != 0 && errors.Is(err, ErrCursorMoved) {
+		return named, false, nil
+	}
+	return 0, false, err
 }
 
 type storedAnswer struct {
