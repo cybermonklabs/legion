@@ -35,6 +35,7 @@ import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
+import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
@@ -1411,3 +1412,84 @@ test("while New message is open a screen reader reaches only it, and Escape or a
     await alice.close();
   }
 });
+
+const PANELS = /\/assets\/panel-parts-[\w-]+\.js$/;
+
+for (const end of ["comes", "is refused"] as const) {
+  // SLOW(>=2s): the Inbox is drawn with a held script, and a message is written and dropped.
+  test(`New message opened with n before the panels' script has come keeps its recipient, its text and the focus when the script ${end} @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const named = session("planner", "nibs jokes");
+    await setLiveSessions([named]);
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+    try {
+      const page = await context.newPage();
+      const asked = Promise.withResolvers<string>();
+      const ended = Promise.withResolvers<void>();
+      await page.route(PANELS, async (route) => {
+        asked.resolve(route.request().url());
+        await ended.promise;
+        await (end === "comes" ? route.continue() : route.fulfill({ status: 404 }));
+      });
+      await page.goto("/", { waitUntil: "commit" });
+      await expect(newMessage(page)).toBeVisible();
+      const panels = await asked.promise;
+
+      await blurFocus(page);
+      await page.keyboard.press("n");
+      await page.keyboard.type(named.title);
+      const search = page.getByRole("combobox", { name: "Search agents" });
+      await expect(search).toHaveValue(named.title);
+      await expect(
+        recipientsList(page).getByRole("option", { exact: true, name: named.title })
+      ).toBeVisible({ timeout: REGISTRY_MS });
+      await page.keyboard.press("Enter");
+      await closeRecipients(page);
+      await expect(stateOf(page, named.session_id)).toBeVisible();
+
+      const dialog = composeDialog(page);
+      const box = dialog.getByRole("textbox", { name: "Comment" });
+      await box.click();
+      await page.keyboard.type("Status, @nibs");
+      const references = refPicker(page);
+      await expect(references).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(references).toHaveCount(0);
+      const ask = dialog.getByRole("alert");
+      await expect(ask).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(ask).toContainText("Discard draft?");
+
+      const drawn = await dialog.elementHandle();
+      const before = { focus: await describeFocus(page), place: await dialog.boundingBox() };
+      ended.resolve();
+      await page.evaluate(
+        (url) =>
+          import(url).then(
+            () => undefined,
+            () => undefined
+          ),
+        panels
+      );
+      await frameAndTask(page);
+      expect(await drawn?.evaluate((node) => node.isConnected), "the dialog was drawn anew").toBe(
+        true
+      );
+      expect({ focus: await describeFocus(page), place: await dialog.boundingBox() }).toEqual(
+        before
+      );
+      await expect(stateOf(page, named.session_id)).toBeVisible();
+      await expect(ask).toContainText("Discard draft?");
+      await ask.getByRole("button", { name: "Keep" }).click();
+      await expect(box).toBeFocused();
+      await page.keyboard.type("!");
+      await expect(box).toHaveValue("Status, @nibs!");
+      await page.keyboard.press("Escape");
+      await ask.getByRole("button", { name: "Discard" }).click();
+      await expect(dialog).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+}

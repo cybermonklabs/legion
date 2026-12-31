@@ -1,5 +1,5 @@
-import { useLayoutEffect, useState } from "react";
-import { focused, NOTICE_CLASS, PANEL, POPUP_IN_MODAL } from "./layers";
+import { type Ref, type RefCallback, useCallback, useLayoutEffect, useState } from "react";
+import { focused, NOTICE_CLASS, openPanels, PANEL, POPUP_IN_MODAL } from "./layers";
 
 const ABOVE_MODAL = `[class~="${NOTICE_CLASS}"],${POPUP_IN_MODAL}`;
 const IN_TAB_ORDER = ':not([tabindex="-1"])';
@@ -19,12 +19,23 @@ const TAB_STOPS = [
 const openModals = new Set<HTMLElement>();
 const modalWatchers = new Set<() => void>();
 
-export function innermostModal(): HTMLElement | null {
+export function innermostOf(modals: Iterable<HTMLElement>): HTMLElement | null {
   let innermost: HTMLElement | null = null;
-  for (const modal of openModals) {
+  for (const modal of modals) {
     if (innermost === null || !modal.contains(innermost)) innermost = modal;
   }
   return innermost;
+}
+
+export function innermostModal(): HTMLElement | null {
+  return innermostOf(openModals);
+}
+
+export function partsOver(modal: HTMLElement): Element[] {
+  const opened = [...openModals];
+  const later = opened.slice(opened.indexOf(modal) + 1);
+  const popups = openPanels().filter((panel) => !opened.some((other) => other === panel));
+  return [...later, ...popups].filter((part) => !part.contains(modal));
 }
 
 export function watchModals(watcher: () => void): () => void {
@@ -140,8 +151,19 @@ export function holdModal(modal: HTMLElement): () => void {
   };
 }
 
-export function useModalElement(open: boolean): (node: HTMLElement | null) => void {
+export function useModalElement(
+  open: boolean,
+  ref: Ref<HTMLDivElement> | undefined,
+  hold: (modal: HTMLElement) => () => void = holdModal
+): RefCallback<HTMLDivElement> {
   const [modal, setModal] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => (open && modal !== null ? holdModal(modal) : undefined), [modal, open]);
-  return setModal;
+  useLayoutEffect(() => (open && modal !== null ? hold(modal) : undefined), [hold, modal, open]);
+  return useCallback(
+    (node) => {
+      setModal(node);
+      if (typeof ref === "function") return ref(node);
+      if (ref != null) ref.current = node;
+    },
+    [ref]
+  );
 }

@@ -1,6 +1,6 @@
 /** @stack real the panels' script is a file of the served build, and the pages under test are the
- *  Inbox drawer over a project's issues, whose rows and asks the server holds, and Settings, whose
- *  buttons open the dialogs of that script */
+ *  Inbox drawer over a project's issues, whose rows and asks the server holds, and the pages whose
+ *  buttons open a dialog */
 import type { Locator, Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
@@ -232,7 +232,7 @@ for (const { field, key, name } of [
       const box = dialog.getByLabel(field, { exact: true });
       await expect(box).toHaveValue("fix the");
       failed.resolve();
-      await expect(dialog.getByRole("alert")).toHaveText(`Could not open “${name}”.`);
+      await expect(dialog.getByRole("alert")).toHaveText(`Could not open ${name}.`);
       await expect(box).toBeFocused();
       await page.keyboard.type(" e2e row 2");
       await expect(box).toHaveValue("fix the e2e row 2");
@@ -743,91 +743,164 @@ test("Reload Dispatch at a refused panel brings the panels' script @webkit @fire
   }
 });
 
-async function settingsDrawn(page: Page): Promise<Locator> {
-  await expect(page.getByRole("button", { exact: true, name: "New project" })).toBeVisible();
-  const account = page.getByRole("region", { name: "GitHub account" });
-  await expect(account.getByRole("link", { name: "Sign in again" })).toBeVisible();
-  const list = page.getByText("No agent tokens yet.");
-  await expect(list).toBeVisible();
-  return list;
+interface PageDialog {
+  readonly field: string;
+  readonly go: (page: Page) => Promise<Locator>;
+  readonly name: string;
 }
 
-async function settingsWithoutDialogs(page: Page) {
-  const panels = await holdPanels(page);
-  await page.goto("/settings");
-  const list = await settingsDrawn(page);
-  await panels.asked;
-  const dialog = page.getByRole("dialog", { exact: true, name: "New token" });
-  return {
-    dialog,
-    label: dialog.getByLabel("Label", { exact: true }),
-    list,
-    opener: page.getByRole("button", { exact: true, name: "New token" }),
-    panels,
-    waiting: page.getByRole("status").filter({ hasText: "Loading “New token”…" }),
-  };
+const PAGE_DIALOGS: readonly PageDialog[] = [
+  {
+    field: "Label",
+    go: async (page) => {
+      await page.goto("/settings", { waitUntil: "commit" });
+      await expect(page.getByText("No agent tokens yet.")).toBeVisible();
+      return page.getByRole("button", { exact: true, name: "New token" });
+    },
+    name: "New token",
+  },
+  {
+    field: "What changed?",
+    go: async (page) => {
+      const { key } = await createIssue({ project: "CORE", spec: "## Plan", title: "A named one" });
+      await page.goto(`/issues/${key}/spec`, { waitUntil: "commit" });
+      return page.getByRole("button", { name: "Name version" });
+    },
+    name: "Name this version",
+  },
+  {
+    field: "Name",
+    go: async (page) => {
+      await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+      await page.getByRole("checkbox", { name: /^Select CORE-/ }).check();
+      return page.getByRole("button", { name: "New epic from these" });
+    },
+    name: "Name the new epic",
+  },
+];
+
+const lookOf = (dialog: Locator) =>
+  dialog.evaluate((node) => {
+    const dark = document.elementFromPoint(1, innerHeight - 1);
+    return [node, dark].map((part) => {
+      if (part === null) return null;
+      const { height, width, x, y } = part.getBoundingClientRect();
+      const style = getComputedStyle(part);
+      return {
+        box: [x, y, width, height],
+        style: Object.fromEntries(
+          [...style]
+            .filter((name) => !name.startsWith("--"))
+            .map((name) => [name, style.getPropertyValue(name)])
+        ),
+      };
+    });
+  });
+
+for (const { field, go, name } of PAGE_DIALOGS) {
+  for (const end of ["comes", "is refused"] as const) {
+    // SLOW(>=2s): a page is drawn with a held script, and its dialog opened, typed in and opened again.
+    test(`${name} opened before the panels' script has come takes each letter in ${field}, and stays as it is when the script ${end} @webkit @firefox`, async ({
+      browser,
+    }) => {
+      const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+      try {
+        const page = await context.newPage();
+        let loads = 0;
+        page.on("request", (request) => {
+          if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1;
+        });
+        const asked = Promise.withResolvers<string>();
+        const ended = Promise.withResolvers<void>();
+        await page.route(PANELS, async (route) => {
+          asked.resolve(route.request().url());
+          await ended.promise;
+          await (end === "comes" ? route.continue() : route.fulfill({ status: 404 }));
+        });
+        const opener = await go(page);
+        await asked.promise;
+        await opener.focus();
+        await page.keyboard.press("Enter");
+        await page.keyboard.type("2nd nme");
+        const dialog = page.getByRole("dialog", { exact: true, name });
+        const box = dialog.getByLabel(field, { exact: true });
+        await expect(box).toHaveValue("2nd nme");
+        await page.keyboard.press("ArrowLeft");
+        await page.keyboard.press("ArrowLeft");
+        const drawn = await dialog.elementHandle();
+        const before = await dialog.boundingBox();
+
+        ended.resolve();
+        await page.evaluate(
+          (url) =>
+            import(url).then(
+              () => undefined,
+              () => undefined
+            ),
+          await asked.promise
+        );
+        await nextFrames(page);
+        expect(await drawn?.evaluate((node) => node.isConnected), "the dialog was drawn anew").toBe(
+          true
+        );
+        expect(await dialog.boundingBox(), "the dialog moved").toEqual(before);
+        await expect(box).toBeFocused();
+        await page.keyboard.type("a");
+        await expect(box).toHaveValue("2nd name");
+        for (let stop = 0; stop < 12; stop += 1) {
+          await page.keyboard.press("Tab");
+          expect(await focusWithin(dialog), `Tab ${stop + 1} left the dialog`).toBe(true);
+        }
+        await box.fill("");
+        const first = await lookOf(dialog);
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveCount(0);
+        await expect(opener).toBeFocused();
+
+        await page.keyboard.press("Enter");
+        await expect(box).toBeFocused();
+        expect(await lookOf(dialog), "a later dialog looks otherwise").toEqual(first);
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveCount(0);
+        expect(loads, "the page loaded itself again").toBe(1);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 }
 
 for (const { by, hasTouch, press } of presses) {
-  // SLOW(>=2s): the script is held until the wait has said so, then the dialog is opened and closed.
-  test(`a press by ${by} of a button that opens a dialog, before the panels' script has come, opens the dialog as it comes @webkit @firefox`, async ({
+  // SLOW(>=2s): the script is held until the dialog has been opened and closed.
+  test(`a press by ${by} of New token before the panels' script has come opens it at once, and a press beside it closes it @webkit @firefox`, async ({
     browser,
   }) => {
     const context = await asUser(browser, "alice", { hasTouch });
     try {
       const page = await context.newPage();
-      const { dialog, label, list, opener, panels, waiting } = await settingsWithoutDialogs(page);
-      const before = [await place(opener), await place(list)];
+      const panels = await holdPanels(page);
+      await page.goto("/settings", { waitUntil: "commit" });
+      const list = page.getByText("No agent tokens yet.");
+      await expect(list).toBeVisible();
+      await panels.asked;
+      const opener = page.getByRole("button", { exact: true, name: "New token" });
+      const dialog = page.getByRole("dialog", { exact: true, name: "New token" });
       await press(page, opener);
-      await expect(waiting).toHaveCount(1);
-      await expect(dialog).toHaveCount(0);
-      expect([await place(opener), await place(list)], "the wait moved the page").toEqual(before);
-
-      panels.release();
-      await expect(dialog).toBeVisible();
-      await expect(waiting).toHaveCount(0);
-      await expect(label).toBeFocused();
-      await page.keyboard.press("Escape");
+      await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
+      await expect(opener, "a screen reader still reads the page behind").toHaveCount(0);
+      const { height } = page.viewportSize() ?? { height: 0 };
+      await (hasTouch ? page.touchscreen.tap(4, height - 4) : page.mouse.click(4, height - 4));
       await expect(dialog).toHaveCount(0);
       await expect(opener).toBeFocused();
+      panels.release();
     } finally {
       await context.close();
     }
   });
 }
 
-// SLOW(>=2s): the script is held while the reader goes on in a field, and then comes.
-test("a dialog whose script comes after the reader has gone on to type opens nothing and leaves the focus in the field @webkit @firefox", async ({
-  browser,
-}) => {
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    const { dialog, opener, panels, waiting } = await settingsWithoutDialogs(page);
-    await opener.click();
-    await expect(waiting).toHaveCount(1);
-    const field = page
-      .locator("form")
-      .filter({ has: page.getByRole("button", { name: "New project" }) })
-      .getByLabel("Name", { exact: true });
-    await field.focus();
-    await expect(waiting).toHaveCount(0);
-    await page.keyboard.type("Ab");
-    await bringPanels(page, panels);
-    await page.keyboard.type("cd");
-    await expect(field).toHaveValue("Abcd");
-    await expect(field).toBeFocused();
-    await expect(dialog).toHaveCount(0);
-
-    await opener.click();
-    await expect(dialog, "UNKNOWN: the script never came").toBeVisible();
-  } finally {
-    await context.close();
-  }
-});
-
 // SLOW(>=2s): a document is read, and words are typed while the dialog's script is held.
-test("words typed while Name this version waits for its script change nothing on the issue, and its keys answer again once the dialog is closed @webkit @firefox", async ({
+test("words typed in Name this version before the panels' script has come change nothing on the issue, whose keys answer again once the dialog is closed @webkit @firefox", async ({
   browser,
 }) => {
   const issue = await createIssue({ project: "CORE", spec: "## Plan", title: "A typed name" });
@@ -840,18 +913,16 @@ test("words typed while Name this version waits for its script change nothing on
     });
     const panels = await holdPanels(page);
     await page.goto(`/issues/${issue.key}/spec`, { waitUntil: "commit" });
+    await panels.asked;
     const opener = page.getByRole("button", { name: "Name version" });
     await opener.focus();
     await page.keyboard.press("Enter");
-    const waiting = page.getByRole("status").filter({ hasText: "Loading “Name this version”…" });
-    await expect(waiting).toHaveCount(1);
     await page.keyboard.type("2nd draft, every note i");
-    await expect(waiting).toHaveCount(1);
-    await expect(opener).toBeFocused();
-
-    await bringPanels(page, panels);
     const dialog = page.getByRole("dialog", { name: "Name this version" });
-    await expect(dialog.getByLabel("What changed?")).toBeFocused();
+    await expect(dialog.getByLabel("What changed?")).toHaveValue("2nd draft, every note i");
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("2ei");
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
@@ -860,13 +931,14 @@ test("words typed while Name this version waits for its script change nothing on
 
     await page.keyboard.press("2");
     await expect.poll(() => writes).toEqual([JSON.stringify({ priority: 2 })]);
+    panels.release();
   } finally {
     await context.close();
   }
 });
 
 // SLOW(>=2s): an issue is read, and its tabs are gone through with a held script.
-test("Name this version whose script comes after Back opens with its tab, and its close gives the focus beside the button that was pressed @webkit @firefox", async ({
+test("Name this version opened before the panels' script has come leaves with its tab on Back, and Forward brings it back with its words, its caret and the focus @webkit @firefox", async ({
   browser,
 }) => {
   const issue = await createIssue({ project: "CORE", spec: "## Plan", title: "A held name" });
@@ -875,61 +947,30 @@ test("Name this version whose script comes after Back opens with its tab, and it
     const page = await context.newPage();
     const panels = await holdPanels(page);
     await page.goto(`/issues/${issue.key}/activity`, { waitUntil: "commit" });
+    await panels.asked;
     await page.getByRole("tab", { name: "Spec" }).click();
     await page.getByRole("button", { name: "Name version" }).focus();
     await page.keyboard.press("Enter");
-    const waiting = page.getByRole("status").filter({ hasText: "Loading “Name this version”…" });
-    await expect(waiting).toHaveCount(1);
+    const dialog = page.getByRole("dialog", { name: "Name this version" });
+    const box = dialog.getByLabel("What changed?");
+    await page.keyboard.type("Half tped");
+    for (let left = 0; left < 3; left += 1) await page.keyboard.press("ArrowLeft");
 
     await page.goBack();
-    await expect(waiting).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
     const activity = page.getByRole("tab", { name: "Activity" });
     await activity.focus();
     await bringPanels(page, panels);
-    const dialog = page.getByRole("dialog", { name: "Name this version" });
     await expect(dialog).toHaveCount(0);
     await expect(activity).toBeFocused();
 
     await page.goForward();
-    await expect(dialog.getByLabel("What changed?")).toBeFocused();
+    await expect(box).toBeFocused();
+    await page.keyboard.type("y");
+    await expect(box).toHaveValue("Half typed");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
-    await expect(page.locator(":focus")).toHaveText("Current version");
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): the page is loaded, refused its script, and loaded again.
-test("a dialog whose script is refused says so in a dialog of the same place and width, whose Close gives the focus back and whose Reload brings it @webkit @firefox", async ({
-  browser,
-}) => {
-  const context = await asUser(browser, "alice", { viewport: { height: 800, width: 1000 } });
-  try {
-    const page = await context.newPage();
-    await page.route(PANELS, (route) => route.fulfill({ status: 404 }));
-    await page.goto("/settings");
-    await settingsDrawn(page);
-    const opener = page.getByRole("button", { exact: true, name: "New token" });
-    const dialog = page.getByRole("dialog", { exact: true, name: "New token" });
-    await opener.click();
-    await expect(dialog.getByRole("alert")).toHaveText("Could not open “New token”.");
-    expect(await focusWithin(dialog), "the words came without the focus").toBe(true);
-    await dialog.getByRole("button", { exact: true, name: "Close" }).click();
-    await expect(dialog).toHaveCount(0);
-    await expect(opener).toBeFocused();
-
-    await page.keyboard.press("Enter");
-    const reload = dialog.getByRole("button", { exact: true, name: "Reload" });
-    await expect(reload).toBeVisible();
-    const refused = await dialog.boundingBox();
-    await page.unroute(PANELS);
-    await Promise.all([page.waitForEvent("load"), reload.click()]);
-    await settingsDrawn(page);
-    await opener.click();
-    await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
-    const { width, x } = (await dialog.boundingBox()) ?? {};
-    expect(refused, "the refused dialog's place and width").toMatchObject({ width, x });
+    await expect(page.getByRole("button", { name: "Current version" })).toBeFocused();
   } finally {
     await context.close();
   }

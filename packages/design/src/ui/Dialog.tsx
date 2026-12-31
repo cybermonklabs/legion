@@ -1,6 +1,6 @@
 import { AlertDialog as BaseAlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
-import { createContext, type RefObject, useCallback, useContext, useState } from "react";
+import { createContext, type RefObject, useContext, useState } from "react";
 import { buttonLook } from "./Button";
 import {
   type DialogBackdrop,
@@ -156,15 +156,7 @@ export function DialogPopup({
   ...props
 }: DialogPopupProps) {
   const { modal, open, finalFocus } = useContext(DialogContext);
-  const modalElement = useModalElement(modal && open);
-  const popupRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      modalElement(node);
-      if (typeof ref === "function") return ref(node);
-      if (ref != null) ref.current = node;
-    },
-    [modalElement, ref]
-  );
+  const popupRef = useModalElement(modal && open, ref);
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
       {modal && <BaseDialog.Backdrop className={dialogBackdropLook(backdrop)} />}

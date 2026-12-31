@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { Link, MemoryRouter, useNavigate } from "react-router-dom";
 
+import { heldSession } from "../../__tests__/held-session";
 import { api } from "../../api/client";
 import type { Issue, Project } from "../../api/types";
 import * as loader from "./dialog-parts-loader";
@@ -12,6 +13,7 @@ import { loadDialogParts, resetDialogParts } from "./dialog-parts-store";
 import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, type KeyBindingDescription, useKeymap } from "./keymap";
 import { ShellDialogs } from "./ShellDialogs";
+import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
 import { useDialog } from "./useDialog";
 
 let code: ReturnType<typeof Promise.withResolvers<loader.DialogParts>>;
@@ -246,7 +248,7 @@ for (const { field, kept, key, name, role } of dialogs) {
     await user.keyboard("ab");
     const typedIn = box();
     await fails();
-    expect(screen.getByRole("alert")).toHaveTextContent(`Could not open “${name}”.`);
+    expect(screen.getByRole("alert")).toHaveTextContent(`Could not open ${name}.`);
     expect(screen.getByRole("button", { name: "Reload" })).toHaveAccessibleDescription(LOST);
     expect(screen.queryByText("Loading…")).toBeNull();
     expect(box(), "another field took the place of the one in use").toBe(typedIn);
@@ -439,6 +441,29 @@ test("Reload in a dialog whose code failed loads the page again", async () => {
     await user.click(screen.getByRole("button", { name: "Reload" }));
     await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
   } finally {
+    reload.mockRestore();
+  }
+});
+
+test("Reload in a dialog whose code failed holds while the page shows unsaved input, and a second press reloads", async () => {
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-dialog-not-opened");
+  const refused = { unsaved: [{ from: 1, text: "refused by the store", to: 1 }] };
+  try {
+    const { user } = openPage("Create issue");
+    await user.keyboard("cA title");
+    await fails();
+    const press = () => user.click(screen.getByRole("button", { name: "Reload" }));
+    await press();
+    await act(async () => save.answer(refused));
+    expect(await screen.findByText(UNSAVED_HOLD_WORDS)).toHaveAttribute("role", "status");
+    expect(reload.mock.calls.length, "the first press reloads nothing").toBe(0);
+
+    await press();
+    await act(async () => save.answer(refused));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    save.close();
     reload.mockRestore();
   }
 });
