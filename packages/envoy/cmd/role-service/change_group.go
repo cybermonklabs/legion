@@ -59,8 +59,8 @@ func readGroupChange(args []string, stdout io.Writer) (groupChange, error) {
 	group := flags.String("group", "both", "the group whose record changes: `small`, rest or both")
 	leasesLost := flags.Bool("leases-lost", false, "note that the leases were lost: the time is now")
 	storeLost := flags.Bool("store-lost", false, "note that another store was lost or has to be restored: the time is now")
-	side := flags.String("side", "", "who serves the group from now on, `listener` or service; stop both first, and name the group")
-	list := flags.String("roles", "", "the roles of the small group from now on, as `project.role` with a comma between two, or \"\" for none; name the group")
+	side := flags.String("side", "", "the side of the group, `listener` or service, for a record that has to be written again since none counts; it moves no group; name the group")
+	list := flags.String("roles", "", "the roles of the small group, as `project.role` with a comma between two, or \"\" for none; refused while the two groups are on different sides; name the group")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stdout, "usage: %s %s [flags]\n\nChange the record that says who serves a group of roles, and keep what no flag names.\nIt takes the settings of the service. After it has noted a loss it waits %s, and then says that the store can be made.\n\n", name, changeGroup, roleservice.ActLimit)

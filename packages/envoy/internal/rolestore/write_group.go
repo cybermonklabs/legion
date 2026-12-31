@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 // ErrGroupExists is the error of CreateGroup where one of the two stores has something under the key.
@@ -64,9 +66,13 @@ func CreateGroup(ctx context.Context, conn *nats.Conn, key string, record roles.
 	return groupWriter{conn, time.Now}.create(ctx, key, record)
 }
 
-// ChangeGroup changes the record of a group on a stack that runs. It refuses if the two stores give no record that
-// counts (roles.JoinGroup), and a change of the side or of the roles while a move is not finished. A new side ends
-// nothing at the former one: whoever names one has stopped both before.
+// ChangeGroup changes the record of a group on a stack that runs. It moves no role, since it carries no unread mail
+// and holds back no late write: it refuses another side than the record has, and another list of roles unless the
+// records of both groups name one side and no move is unfinished.
+//
+// Where no record counts (roles.JoinGroup), it writes a whole one if change names the side, and for the small group
+// the roles too. It refuses that where the second store gives no answer, and where one of two records comes from a
+// move: the next start of the program that moves the group repairs that one.
 func ChangeGroup(ctx context.Context, conn *nats.Conn, key string, change GroupChange) (GroupWrite, error) {
 	return groupWriter{conn, time.Now}.change(ctx, key, change)
 }
@@ -88,6 +94,7 @@ type groupState struct {
 	stores [len(groupBuckets)]*groupStore
 	read   [len(groupBuckets)]storedGroup
 	counts roles.Group
+	other  roles.Group
 }
 
 var errOtherWriter = errors.New("another writer was first")
@@ -100,8 +107,8 @@ func (w groupWriter) create(ctx context.Context, key string, record roles.Group)
 	if err != nil {
 		return GroupWrite{}, err
 	}
-	if second := state.read[1]; second.Said == roles.GroupUnread && !bus.BucketMissing(second.why) {
-		return GroupWrite{}, fmt.Errorf("nobody can say whether bucket %s has a record of %s: %w", groupBuckets[1], key, second.why)
+	if err := state.secondIsSilent(); err != nil {
+		return GroupWrite{}, err
 	}
 	for i, stored := range state.read {
 		if stored.Said != roles.GroupAbsent && stored.Said != roles.GroupUnread {
@@ -120,21 +127,62 @@ func (w groupWriter) change(ctx context.Context, key string, change GroupChange)
 	if err != nil {
 		return GroupWrite{}, err
 	}
-	record := state.counts
-	switch {
-	case record.Side == "":
-		return GroupWrite{}, fmt.Errorf("no record of %s counts: in bucket %s, %s; in bucket %s, %s",
-			key, groupBuckets[0], state.read[0].differs(record), groupBuckets[1], state.read[1].differs(record))
-	case !record.StartedAt.IsZero() && (change.Side != "" || change.Roles != nil):
-		return GroupWrite{}, fmt.Errorf("the move of %s that began at %s is not finished", key, record.StartedAt)
-	}
-	record.Side = cmp.Or(change.Side, record.Side)
-	record.LeasesLostAt = cmp.Or(change.LeasesLostAt, record.LeasesLostAt)
-	record.RestoredAt = cmp.Or(change.RestoredAt, record.RestoredAt)
-	if change.Roles != nil {
-		record.Roles = change.Roles
+	record, err := state.changed(change)
+	if err != nil {
+		return GroupWrite{}, err
 	}
 	return w.write(ctx, state, record)
+}
+
+func (s groupState) changed(change GroupChange) (roles.Group, error) {
+	record := s.counts
+	if record.Side == "" {
+		return s.anew(change)
+	}
+	if change.Side != "" && change.Side != record.Side {
+		return roles.Group{}, fmt.Errorf("%s is on side %s, and only the program that moves a group gives it another one", s.key, record.Side)
+	}
+	if change.Roles != nil && !slices.Equal(change.Roles, record.Roles) {
+		if s.other.Side != record.Side || !record.StartedAt.IsZero() || !s.other.StartedAt.IsZero() {
+			return roles.Group{}, fmt.Errorf("another list for %s would move a role: that needs both groups on one side, and no move that is not finished", s.key)
+		}
+		record.Roles = change.Roles
+	}
+	record.LeasesLostAt = cmp.Or(change.LeasesLostAt, record.LeasesLostAt)
+	record.RestoredAt = cmp.Or(change.RestoredAt, record.RestoredAt)
+	return record, nil
+}
+
+func (s groupState) anew(change GroupChange) (roles.Group, error) {
+	if err := s.secondIsSilent(); err != nil {
+		return roles.Group{}, err
+	}
+	record := roles.Group{Side: change.Side, Roles: change.Roles, LeasesLostAt: change.LeasesLostAt, RestoredAt: change.RestoredAt}
+	for _, stored := range s.read {
+		if !stored.Group.StartedAt.IsZero() {
+			return roles.Group{}, fmt.Errorf("one of the two records of %s comes from a move, and the next start of the program that moves the group repairs it", s.key)
+		}
+		record.LeasesLostAt = rolelease.Latest(record.LeasesLostAt, stored.Group.LeasesLostAt)
+		record.RestoredAt = rolelease.Latest(record.RestoredAt, stored.Group.RestoredAt)
+	}
+	missing := ""
+	switch {
+	case change.Side == "":
+		missing = "its side"
+	case s.key == bus.RoleGroupSmall && change.Roles == nil:
+		missing = "its roles, also if it has none"
+	default:
+		return record, outsideAMove(s.key, record)
+	}
+	return roles.Group{}, fmt.Errorf("no record of %s counts: in bucket %s, %s; in bucket %s, %s. To write it again, name %s",
+		s.key, groupBuckets[0], s.read[0].differs(s.counts), groupBuckets[1], s.read[1].differs(s.counts), missing)
+}
+
+func (s groupState) secondIsSilent() error {
+	if second := s.read[1]; second.Said == roles.GroupUnread && !bus.BucketMissing(second.why) {
+		return fmt.Errorf("nobody can say whether bucket %s has a record of %s: %w", groupBuckets[1], s.key, second.why)
+	}
+	return nil
 }
 
 func (w groupWriter) replace(ctx context.Context, key string, record roles.Group) (GroupWrite, error) {
@@ -170,6 +218,11 @@ func (w groupWriter) look(ctx context.Context, key string) (groupState, error) {
 	read, joined := g.both(ctx)
 	after := w.now()
 	state := groupState{key: key, stores: g.stores, read: [len(groupBuckets)]storedGroup{read[0].records[key], read[1].records[key]}, counts: joined[key].Group}
+	for _, other := range groupKeys {
+		if other != key {
+			state.other = joined[other].Group
+		}
+	}
 	for i, stored := range state.read {
 		away := stored.Said == roles.GroupUnread && (i == 0 || errors.Is(stored.why, errUnfit) || errors.Is(stored.why, bus.ErrUnreadableSubject))
 		if away || stored.Said == roles.GroupNewer {

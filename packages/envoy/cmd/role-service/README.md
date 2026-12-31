@@ -107,7 +107,7 @@ Move in this order, so that each program finds what it uses:
 3. The role service.
    Make its stores first, and with them the record of each group, which names the listener ("Which side serves a role").
    The service is not ready before it has opened each store.
-   A program writes the records with `rolestore.CreateGroup`; by hand, write them into the bucket `envoy_role_groups` alone, and the first minute pass copies them.
+   A program writes the records with `rolestore.CreateGroup`, and a person with `envoy-role-service change-group --side`.
    The service is ready without a group's record, but then each send to a role of that group hears `unavailable`.
    Wait until `/readyz` answers 200.
 
@@ -148,17 +148,27 @@ It needs no listener to start, and the two can start in either order.
 
 The service creates no store.
 A new process takes no request before it has opened every store, so each request goes to a replica that stands beside it.
-While a bucket or a stream is missing or has a form that could lose a message, `/readyz` answers 503 and names it, and so does an error in the log.
+While a bucket or a stream is missing or has a form that could lose a message or a record, `/readyz` answers 503 and names it, and so does an error in the log.
 A connection that the hub never ends, or ends later than that, counts as a missing store.
 The process looks again every 2 seconds, and starts once the store is right.
 Only the groups' records lie in two buckets, and the service starts with one of them ("The two buckets of the groups' records").
+
+This is the form that the service asks for.
+Who makes a store by hand gives it these settings, and as many copies (`num_replicas`) as the other stores of the hub have:
+
+| Stream | Subjects | Settings |
+| --- | --- | --- |
+| `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_groups` and `KV_envoy_role_groups_copy` | `$KV.<bucket>.>` | `max_msgs_per_subject` 3 or more, `max_age` 0, `discard` `new`. Not `allow_rollup_hdrs`, `allow_msg_ttl` or `deny_purge` |
+| `KV_envoy_role_outcomes` | `$KV.envoy_role_outcomes.>` | `max_msgs_per_subject` 1 or more, `max_age` 72 hours, `discard` `new`. Not `allow_rollup_hdrs` or `allow_msg_ttl` |
+| `ENVOY_ROLE_MAILBOXES_<n>`, with `<n>` from 0 to 3 | `notifications.envoy.mailbox.role.<n>.>` alone | `max_msgs_per_subject` 1, `max_age` 0, `discard` `new` with `discard_new_per_subject`, `retention` `limits`, and in the metadata `envoy_role_mail_number` `<n>`, `envoy_role_mail_count` `4` and an `envoy_stream_id` that no stream had before. Not `allow_rollup_hdrs`, `allow_msg_ttl`, `deny_purge` or `subject_transform` |
+
+`nats kv add` makes a bucket with `allow_rollup_hdrs`, which the service refuses, so make each bucket as a stream.
 
 A process that has started and then cannot reach a store answers each call and each send `unavailable`.
 It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
 
 Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
 Stream `<n>` takes `notifications.envoy.mailbox.role.<n>.>` and no other subject, and its metadata says which one it is and that they are four (`topology.RoleMailStream`).
-A new process does not start while one of them has other subjects, lacks that metadata, names another count, has no `envoy_stream_id`, or has `allow_msg_ttl` or a `subject_transform`: it could lose a message.
 While one of them has no leader, a send, a page and a receipt hear `unavailable` for the roles whose mail lies there.
 A claim and the question who holds the role need no mail, and every other role is served.
 A minute pass does its work for the others and is not whole.
@@ -189,12 +199,13 @@ Two calls are about no single role.
 Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service writes such a record only to put back a spoiled value and to bring one of its two buckets up to the other.
 So the step that makes the stores, and whoever moves a group or deletes a key, needs a login that has these rights.
 
-An operator changes a group's record with `envoy-role-service change-group`, which keeps every field that no flag names and sets the `number`:
+An operator changes a group's record with `envoy-role-service change-group`, which keeps every field that no flag names, sets the `number` and writes both buckets:
 
 ```sh
 envoy-role-service change-group --leases-lost
 envoy-role-service change-group --store-lost
-envoy-role-service change-group --group small --side listener --roles ACME.reviewer,ACME.tester
+envoy-role-service change-group --group small --roles ACME.reviewer,ACME.tester
+envoy-role-service change-group --group rest --side listener
 ```
 
 - It takes the settings of the service and signs in as the service does, so run it where the service runs.
@@ -204,8 +215,14 @@ envoy-role-service change-group --group small --side listener --roles ACME.revie
 
 - `--leases-lost` and `--store-lost` note the present time as `leases_lost_at` and `restored_at` ("When one store is lost").
 
-- A new `--side` ends nothing at the former one, so stop the service and the listeners before.
-  While `started_at` is set, the command changes the two times alone.
+- It moves no role, since it carries no unread mail to the other side.
+  So it refuses a `--side` that is not the one in the record, and a new list in `--roles` unless both groups are on one side and no `started_at` is set.
+  Only the program that moves a group gives it another side.
+
+- `--side` writes a record again where none counts: it is missing or spoiled in both buckets, or the two contradict each other.
+  Name the side that served the group last, since with the wrong one the roles get two holders.
+  The small group needs its `--roles` too, and `--roles ""` if it has none.
+  The command refuses this where one of the two records comes from a move: the program that moves the group repairs that one when it starts again.
 
 - It ends with exit code 0 once everything is written and any wait is over, and with 1 where a record may not be written or the wait was cut short.
 
@@ -213,17 +230,13 @@ A program that writes a group's record uses one of three functions, which set th
 
 - `rolestore.CreateGroup` writes the first record, and refuses if either bucket has anything under the key.
 
-- `rolestore.ChangeGroup` changes the fields that it is given and keeps the others, on a stack that runs.
+- `rolestore.ChangeGroup` does what `change-group` does, on a stack that runs.
 
 - `rolestore.ReplaceGroup` writes a whole record over whatever is there.
   Use it only while no role service and no listener runs, since it holds back no late write of the other side.
 
-Where a record is missing, or nobody can know which one counts, the command refuses, and a person without such a program writes the record by hand.
-Write it into the bucket `envoy_role_groups` alone, and never into `envoy_role_groups_copy`: the next minute pass carries it there.
-Give it its next `number`: the present time in seconds since 1970 (`date +%s`), or one more than the higher `number` that the key has in the two buckets, if that is more.
-A process does not follow a record with a lower number than one that it has read, and after a loss of the records nobody can look up what that was, but the time is above it.
-Write it with `nats kv create` or `nats kv update`, which name the revision that they replace.
-The service takes a record that `nats kv put` wrote for one that the hub was made to store, and puts the last good one back.
+Write no record in another way.
+The service takes one that `nats kv put` wrote for one that the hub was made to store, and puts the last good one back.
 If the key had no good record before, the service deletes that one, and every send to a role of the group hears `unavailable`.
 
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
@@ -244,7 +257,7 @@ Those have steps of their own ("The two buckets of the groups' records").
    With a new bucket of the leases such a process could give a role an epoch below the last one, and what the new holder does would count as an old holder's.
    With a new stream of role mail it would show no gap, and a holder could get a new message before an older one, since the numbers begin again.
 
-3. Make the store again once the command says `The store can be made now.`
+3. Make the store again once the command says `The store can be made now.`, with the form that "Connections and stores" lists.
    If the command ends with an error, do what it says first.
    The mail and the links can also be restored from a copy.
 
@@ -263,13 +276,14 @@ The service reads both, and `roles.JoinGroup` says what counts:
 
 - Nobody serves the group where nobody can know which record is the later one.
   That is so where both have one number and name different sides or `started_at` in one of them, and where only the copy has a number and the two differ.
-  Write the right record into the first bucket with its next `number`.
+  Write the record again with `change-group --side`.
 
 - Nobody serves the group while one bucket has a record of a later version than this release knows.
   Run the release that wrote it.
 
 - Nobody serves the group at a process that has read a higher `number` than is left, as after the loss of a bucket that alone had the last record.
-  Write the right record into the first bucket with its next `number`.
+  Run `change-group` for the group with the side that served it last: the record gets a higher `number`, and each process follows it.
+  If the command refuses that side, the lost record came from a move, and the program that moves the group repairs it when it starts again.
 
 While the two buckets differ, `envoy_role_service_group_stores_differ` is 1, and the log names the bucket, the key and why.
 The next minute pass writes the record that counts into the other bucket, also into one that was made again, and needs no restart.
@@ -283,10 +297,11 @@ When both buckets are gone, or a key in both of them, no program writes the reco
 
 1. Find out which side served each group last.
    With the wrong side, the roles get two holders.
+   If a move was under way, start the program that moves the group again after step 2, and leave out step 3.
 
 2. Make the buckets that are missing.
 
-3. Write each missing record into `envoy_role_groups`, with its next `number`.
+3. Write each missing record, with `change-group --group small --side <side> --roles <list>` and `change-group --group rest --side <side>`.
 
 Whoever installs the stores can say in the metadata of the stream `KV_envoy_role_groups` that the records are not written yet, with `envoy_group_keys` set to `unwritten`.
 While it says so, the service does not start and names the entry, since it cannot tell such a bucket from one that has lost its records.
@@ -510,7 +525,8 @@ Where both name an older one, it counts as a missing one, so every act on a role
 1. Let each of the other servers lead the streams `KV_envoy_role_groups` and `KV_envoy_role_groups_copy` in turn.
    The errors end once a server leads that holds the newest record.
 
-2. If they go on under each server, write both records again as they were last into `envoy_role_groups`, each with its next `number`.
+2. If they go on under each server, the newest record is lost.
+   Delete the key in both buckets, and write the record again as it was last, with `change-group --side`.
    A process follows a lower number only with a later `leases_lost_at` or `restored_at`.
    A record without a number goes by its revision, which starts anew when a bucket is made again.
 

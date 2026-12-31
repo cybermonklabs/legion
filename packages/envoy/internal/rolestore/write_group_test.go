@@ -52,7 +52,7 @@ func (s *writerScene) replaces(record roles.Group) groupForm {
 func (s *writerScene) each() map[string]groupForm {
 	return map[string]groupForm{
 		"create":  s.creates(onListener(0)),
-		"change":  s.changes(rolestore.GroupChange{RestoredAt: time.Now()}),
+		"change":  s.changes(rolestore.GroupChange{Side: roles.GroupListener, Roles: []string{}, RestoredAt: time.Now()}),
 		"replace": s.replaces(onListener(0)),
 	}
 }
@@ -93,6 +93,7 @@ func TestAGroupsRecordIsWrittenOutsideAMove(t *testing.T) {
 	t.Run("the first setup", func(t *testing.T) { firstSetup(t, r) })
 	t.Run("a create where something is there", func(t *testing.T) { createOverSomething(t, r) })
 	t.Run("a change", func(t *testing.T) { changeKeepsTheRest(t, r) })
+	t.Run("a change that would move a role", func(t *testing.T) { changeMovesNoRole(t, r) })
 	t.Run("a change while a move is not finished", func(t *testing.T) { changeDuringAMove(t, r) })
 	t.Run("a change where no record counts", func(t *testing.T) { changeOfNothing(t, r) })
 	t.Run("a replace", func(t *testing.T) { replaceKeepsNothing(t, r) })
@@ -160,43 +161,97 @@ func changeKeepsTheRest(t *testing.T, r *rig) {
 	}
 	record.Roles = []string{}
 	s.wrote("a change that empties the list", s.changes(rolestore.GroupChange{Roles: []string{}}), record, rolestore.CopyWritten)
-	record.Side, record.LeasesLostAt = roles.GroupService, restored
-	s.wrote("a change of the side and of the other time", s.changes(rolestore.GroupChange{Side: roles.GroupService, LeasesLostAt: restored}), record, rolestore.CopyWritten)
-	s.reads("under a service that runs", roleservice.SideService, roleservice.SideListener, false)
+	record.Roles, record.LeasesLostAt = []string{"ACME.tester"}, restored
+	s.wrote("a change of the list and of the other time that names the same side", s.changes(rolestore.GroupChange{Side: roles.GroupListener, Roles: record.Roles, LeasesLostAt: restored}), record, rolestore.CopyWritten)
+	s.reads("under a service that runs", roleservice.SideListener, roleservice.SideListener, false)
 
 	s.deletes(firstBucket, small)
 	s.wrote("a change where the first store has lost the record", s.changes(rolestore.GroupChange{RestoredAt: restored}), record, rolestore.CopyWritten)
+}
+
+func changeMovesNoRole(t *testing.T, r *rig) {
+	at := time.UnixMilli(1_798_000_000_000).UTC()
+	list := rolestore.GroupChange{Roles: []string{"ACME.tester"}}
+	for what, row := range map[string]struct {
+		small, rest roles.Group
+		change      rolestore.GroupChange
+	}{
+		"another side": {onListener(1), onListener(1), rolestore.GroupChange{Side: roles.GroupService}},
+		"another list beside a group on the other side":      {onListener(1), onService(1), list},
+		"another list beside a group that moves":             {onListener(1), roles.Group{Side: roles.GroupMoving, From: roles.GroupListener, StartedAt: at, Number: 1}, list},
+		"another list beside a group in the end of its move": {onService(1), roles.Group{Side: roles.GroupService, StartedAt: at, Number: 1}, list},
+		"another list beside a group without a record":       {onListener(1), roles.Group{}, list},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newWriterScene(t, r)
+			for _, bucket := range bothBuckets {
+				s.writes(bucket, small, row.small)
+				if row.rest.Side != "" {
+					s.writes(bucket, bus.RoleGroupRest, row.rest)
+				}
+			}
+			s.refuses("the change", s.changes(row.change), r.cluster.URL(), nil)
+			again := rolestore.GroupChange{Side: row.small.Side, Roles: []string{}, RestoredAt: at}
+			row.small.RestoredAt = at
+			s.wrote("a change with the side and the list that the record has", s.changes(again), row.small, rolestore.CopyWritten)
+		})
+	}
 }
 
 func changeDuringAMove(t *testing.T, r *rig) {
 	s := newWriterScene(t, r)
 	at := time.UnixMilli(1_798_000_000_000).UTC()
 	move := roles.Group{Side: roles.GroupMoving, From: roles.GroupListener, StartedAt: at, Number: 3}
-	s.writes(firstBucket, small, move)
-	s.writes(copyBucket, small, move)
-	s.refuses("a change of the side", s.changes(rolestore.GroupChange{Side: roles.GroupService}), r.cluster.URL(), nil)
-	s.refuses("a change of the list", s.changes(rolestore.GroupChange{Roles: []string{}}), r.cluster.URL(), nil)
 	last := roles.Group{Side: roles.GroupService, StartedAt: at, Number: 4}
-	s.writes(firstBucket, small, last)
-	s.writes(copyBucket, small, last)
-	s.refuses("a change of the side before the last step of a move", s.changes(rolestore.GroupChange{Side: roles.GroupListener}), r.cluster.URL(), nil)
-	move = last
-	move.LeasesLostAt = at
-	s.wrote("a loss of the leases", s.changes(rolestore.GroupChange{LeasesLostAt: at}), move, rolestore.CopyWritten)
+	for _, record := range []roles.Group{move, last} {
+		s.writesBoth(onService(1))
+		s.writes(firstBucket, small, record)
+		s.writes(copyBucket, small, record)
+		s.refuses("a change of the side", s.changes(rolestore.GroupChange{Side: roles.GroupListener}), r.cluster.URL(), nil)
+		s.refuses("a change of the list", s.changes(rolestore.GroupChange{Roles: []string{"ACME.tester"}}), r.cluster.URL(), nil)
+	}
+	last.LeasesLostAt = at
+	s.wrote("a loss of the leases", s.changes(rolestore.GroupChange{LeasesLostAt: at}), last, rolestore.CopyWritten)
 }
 
 func changeOfNothing(t *testing.T, r *rig) {
-	for what, puts := range map[string]func(s *writerScene){
-		"no record":             func(*writerScene) {},
-		"a spoiled one":         func(s *writerScene) { s.put(s.T, firstBucket, small, []byte(`{"v":1}`)) },
-		"two that do not agree": disagree,
+	lost, restored := time.UnixMilli(1_798_000_000_123).UTC(), time.UnixMilli(1_798_000_500_456).UTC()
+	for what, row := range map[string]struct {
+		puts func(s *writerScene)
+		kept time.Time
+	}{
+		"no record":     {puts: func(*writerScene) {}},
+		"a spoiled one": {puts: func(s *writerScene) { s.put(s.T, firstBucket, small, []byte(`{"v":1}`)) }},
+		"two that do not agree": {kept: lost, puts: func(s *writerScene) {
+			record := onService(4)
+			record.LeasesLostAt = lost
+			s.writes(firstBucket, small, record)
+			s.writes(copyBucket, small, onListener(4))
+		}},
 	} {
-		t.Run(what, func(t *testing.T) {
-			s := newWriterScene(t, r)
-			puts(s)
-			s.refuses("a change", s.changes(rolestore.GroupChange{Side: roles.GroupListener}), r.cluster.URL(), nil)
-		})
+		for list, named := range map[string][]string{"a list": {"ACME.reviewer"}, "an empty list": {}} {
+			t.Run(what+", and "+list, func(t *testing.T) {
+				s := newWriterScene(t, r)
+				row.puts(s)
+				s.refuses("the note of a loss", s.changes(rolestore.GroupChange{LeasesLostAt: restored}), r.cluster.URL(), nil)
+				s.refuses("a list without a side", s.changes(rolestore.GroupChange{Roles: named}), r.cluster.URL(), nil)
+				s.refuses("a side without a list", s.changes(rolestore.GroupChange{Side: roles.GroupListener}), r.cluster.URL(), nil)
+				s.refuses("a side that moves", s.changes(rolestore.GroupChange{Side: roles.GroupMoving, Roles: named}), r.cluster.URL(), nil)
+				whole := roles.Group{Side: roles.GroupListener, Roles: named, LeasesLostAt: row.kept, RestoredAt: restored}
+				s.wrote("a side, a list and a restore", s.changes(rolestore.GroupChange{Side: roles.GroupListener, Roles: named, RestoredAt: restored}), whole, rolestore.CopyWritten)
+			})
+		}
 	}
+	s := newWriterScene(t, r)
+	written, err := rolestore.ChangeGroup(testwait.Context(t), r.asWriter(t, r.cluster.URL()), bus.RoleGroupRest, rolestore.GroupChange{Side: roles.GroupService})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.holdBoth("a side for the group without a list", bus.RoleGroupRest, text(t, bus.RoleGroupRest, written.Record))
+	s.writes(firstBucket, small, roles.Group{Side: roles.GroupService, StartedAt: lost, Number: 4})
+	s.writes(copyBucket, small, onListener(4))
+	s.refuses("a side and a list where one of two that do not agree comes from a move",
+		s.changes(rolestore.GroupChange{Side: roles.GroupService, Roles: []string{}}), r.cluster.URL(), nil)
 }
 
 func disagree(s *writerScene) {
@@ -236,9 +291,15 @@ func replaceKeepsNothing(t *testing.T, r *rig) {
 
 func twoWriters(t *testing.T, r *rig) {
 	for what, row := range map[string]struct {
+		form  string
 		first roles.Group
 		want  error
-	}{"create": {want: rolestore.ErrGroupExists}, "change": {first: onListener(1)}, "replace": {first: onListener(1)}} {
+	}{
+		"create":                            {form: "create", want: rolestore.ErrGroupExists},
+		"change":                            {form: "change", first: onListener(1)},
+		"change that writes a whole record": {form: "change"},
+		"replace":                           {form: "replace", first: onListener(1)},
+	} {
 		t.Run(what, func(t *testing.T) {
 			s := newWriterScene(t, r)
 			if row.first.Side != "" {
@@ -247,7 +308,7 @@ func twoWriters(t *testing.T, r *rig) {
 			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+firstBucket+"."+small)
 			held, late := make(chan struct{}), make(chan error, 1)
 			relay.HoldNext(held)
-			form := s.each()[what]
+			form := s.each()[row.form]
 			ctx := testwait.Context(t)
 			go func() {
 				_, err := form(ctx, relay.URL())
@@ -287,18 +348,21 @@ func secondStoreIsBehind(t *testing.T, r *rig) {
 	failing := testnats.AnswerStoreFailure(t, r.conn)
 	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+copyBucket+"."+small)
 	relay.Misdirect(0, 1, failing)
-	form := s.changes(rolestore.GroupChange{Side: roles.GroupService})
-	written := s.wrote("a change", func(ctx context.Context, _ string) (rolestore.GroupWrite, error) { return form(ctx, relay.URL()) }, onService(0), rolestore.CopyBehind)
-	s.reads("before the pass", roleservice.SideService, roleservice.SideListener, true)
+	restored := onListener(0)
+	restored.RestoredAt = time.UnixMilli(1_798_000_000_000).UTC()
+	form := s.changes(rolestore.GroupChange{RestoredAt: restored.RestoredAt})
+	written := s.wrote("a change", func(ctx context.Context, _ string) (rolestore.GroupWrite, error) { return form(ctx, relay.URL()) }, restored, rolestore.CopyBehind)
+	s.reads("before the pass", roleservice.SideListener, roleservice.SideListener, true)
 	s.passes("then", false)
 	s.holdBoth("after the pass", small, text(t, small, written))
 
 	unopened := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+copyStream)
 	unopened.Misdirect(0, 1000, failing)
-	form = s.changes(rolestore.GroupChange{Side: roles.GroupListener})
-	s.wrote("a change while the copy cannot be opened", func(ctx context.Context, _ string) (rolestore.GroupWrite, error) { return form(ctx, unopened.URL()) }, onListener(0), rolestore.CopyBehind)
+	s.wrote("a change while the copy cannot be opened", func(ctx context.Context, _ string) (rolestore.GroupWrite, error) { return form(ctx, unopened.URL()) }, restored, rolestore.CopyBehind)
 	s.deletes(firstBucket, small)
-	s.refuses("a create while the copy cannot be opened", s.creates(onListener(0)), unopened.URL(), nil)
+	for _, form := range []string{"create", "change"} {
+		s.refuses("a "+form+" while the copy cannot be opened", s.each()[form], unopened.URL(), nil)
+	}
 }
 
 func storeCannotBeRead(t *testing.T, r *rig) {

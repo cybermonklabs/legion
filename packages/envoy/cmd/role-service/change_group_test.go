@@ -42,8 +42,8 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 			out: []string{"group.small: written: ", "group.rest: written: "}, err: []string{"The loss is noted. Do not make the store before 2000-01-01T00:00:30Z."}},
 		{name: "a group that is refused", args: []string{"--leases-lost"}, refused: bus.RoleGroupSmall, stop: never, code: 1,
 			out: []string{"group.rest: written: "}, err: []string{"group.small: ", "a spoiled record", "Do not make the store yet"}},
-		{name: "a new side", args: []string{"--group", "rest", "--side", "service"}, stop: never, out: []string{"group.rest: written: "}},
-		{name: "a new side that is refused", args: []string{"--group", "rest", "--side", "service"}, refused: bus.RoleGroupRest, stop: never, code: 1, err: []string{"group.rest: "}},
+		{name: "a side", args: []string{"--group", "rest", "--side", "service"}, stop: never, out: []string{"group.rest: written: "}},
+		{name: "a side that is refused", args: []string{"--group", "rest", "--side", "service"}, refused: bus.RoleGroupRest, stop: never, code: 1, err: []string{"group.rest: "}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -136,13 +136,26 @@ func TestTheCommandChangesTheRecordsOnThreeServers(t *testing.T) {
 	}
 
 	out, errs = &stopsAt{text: "Waiting until", stop: stop}, &bytes.Buffer{}
-	require.Zero(t, run(testwait.Context(t), []string{changeGroup, "--group", "small", "--side", "service", "--roles", "ACME.tester,ACME.planner"}, environ, out, errs), errs.String())
-	small.Side, small.Roles = roles.GroupService, []string{"ACME.tester", "ACME.planner"}
+	require.Zero(t, run(testwait.Context(t), []string{changeGroup, "--group", "small", "--roles", "ACME.tester,ACME.planner"}, environ, out, errs), errs.String())
+	small.Roles = []string{"ACME.tester", "ACME.planner"}
 	small.Number++
 	changed := storedGroup(t, conn, bus.RoleGroupSmall)
 	small.Number = max(small.Number, changed.Number)
 	require.Equal(t, small, changed)
 	require.Equal(t, rest, storedGroup(t, conn, bus.RoleGroupRest))
+
+	errs.Reset()
+	require.Equal(t, 1, run(testwait.Context(t), []string{changeGroup, "--group", "small", "--side", "service"}, environ, out, errs))
+	require.Contains(t, errs.String(), "only the program that moves a group")
+	require.Equal(t, changed, storedGroup(t, conn, bus.RoleGroupSmall))
+
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+		require.NoError(t, js.PurgeStream("KV_"+bucket, &nats.StreamPurgeRequest{Subject: "$KV." + bucket + "." + bus.RoleGroupRest}))
+	}
+	require.Zero(t, run(testwait.Context(t), []string{changeGroup, "--group", "rest", "--side", "service"}, environ, out, errs), errs.String())
+	require.Equal(t, roles.GroupService, storedGroup(t, conn, bus.RoleGroupRest).Side)
 }
 
 func storedGroup(t *testing.T, conn *nats.Conn, key string) roles.Group {
