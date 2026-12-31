@@ -1726,12 +1726,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Whether a list, a send or a role check shows a session goes by the projects that session's token named, refused ones included, and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
   An unbound caller cannot refresh a hidden role claimant; a successful claim's answer omits private topics the caller cannot name and topics it cannot judge.
   Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
-  While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`; other registrations keep the store warning.
+  While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`, and so is one with a broker token that the session's own entry does not name.
+  Other registrations keep the store warning.
   That refusal writes nothing to the session's entry, so it ends when the store opens or, where the store never does, two hours after the entry's `updated_at`, which a repair of the session's consumer does not move either; the session is then admitted with the warning, as a new one is.
   A registration with a broker token that is refused for a topic is answered 403 there too, and changes nothing.
+  Where the session's entry does not name its caller, the answer is that 503, whatever the topic.
   Unsubscribe and session or interest deletion treat a hidden session as unknown and leave it unchanged.
   A broker caller's own-session mutations require registration continuity; the shared bearer keeps administration of visible sessions.
-  An unavailable optional known-session bucket permits own-session claims, unsubscribe and deletion as registration does, with the existing warning and no handover.
+  An unavailable optional known-session bucket permits own-session claims as registration does, with the existing warning and no handover.
   A claim that would remove stored private scope, or whose scope loss cannot be judged, still answers 503, claims no role and keeps the stored projects; a late refusal retains the refresh's registration time and machine.
   A present unreadable record answers 503 and a mismatched key or person answers 403.
   A public send or publish names a hidden source with its session id alone, including a stored duplicate, and returns no older text on that source's authority alone.
@@ -1753,9 +1755,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the record cannot be read, a broker token that the entry names still has the session's entry and roles renewed.
   Where the entry cannot be read either, the listener records the missed renewals for a caller with a broker token, and any other caller whose request needs the list changes nothing (`subscribeHandler`).
   An answer to that outage renews nothing for a caller without the session's own broker token, the shared key included, whose request itself needs the list, for a topic or a holder epoch that it states, while the session's known-session record cannot be read either.
-  That caller is refused 403 where the session's entry names a key; else the listener cannot tell whether it may register the session, so it writes nothing and records no missed renewal.
   That check reads the session's record and then its entry, and each read takes at most a quarter of the time that the request has left when it starts (`outageReadShare`), so the session's own token still gets its renewals after a read that nobody answers.
-  Where only a topic of the session's stored row needs the list and the store of known sessions is not open, such a caller has the entry renewed and the missed renewals recorded, as long as the entry names no project that the caller's credential does not.
 
 - The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session.
   It reads the listing of private projects to judge what a Legion daemon may get and what a message says of its sender; as a static NATS user it reads none, and then a sender is its session id alone.

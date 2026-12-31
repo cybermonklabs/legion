@@ -88,14 +88,17 @@ import (
 // withholds by those.
 //
 // topic_not_in_project (edgeTopicHold.refusal): an edge listener gets a topic of no project the
-// token lists, answered 403; so does any caller except Dispatch on a listener that is not an edge
+// token lists, answered 403. So does any caller except Dispatch on a listener that is not an edge
 // for an explicit topic of a private project its own broker token does not name
-// (privateHold.refusedTopics). Registration continuity is checked before dropRefusedStored holds the
-// session's stored interests and role claims to that rule; where the listener found a newer
-// registration, or has no known-session store open, a registration with a broker token is refused
-// without that; with no store open, one without a broker token is answered known_record_unreadable,
-// or 403 where the session's entry names a key. Wildcard interests stay accepted and their messages
-// are judged at delivery.
+// (privateHold.refusedTopics). Where no known-session record holds a session's key and entryRule
+// refuses a caller with a broker token, the answer is 503 known_record_unreadable with
+// Retry-After: 1, whatever the topic.
+// Registration continuity is checked before dropRefusedStored holds the session's stored
+// interests and role claims to that rule. Where the listener found a newer registration, or has
+// no known-session store open, a registration with a broker token is refused without that.
+// With no store open, one without a broker token is answered known_record_unreadable, or 403
+// where the session's entry names a key. Wildcard interests stay accepted and their messages are
+// judged at delivery.
 //
 // registration_repair_failed (narrowRecorded, dropRefusedStored): a listener could not narrow the
 // session's recorded projects to those the token of its registration names
