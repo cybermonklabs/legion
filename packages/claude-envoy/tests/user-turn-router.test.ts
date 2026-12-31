@@ -1497,8 +1497,8 @@ test("an accept that landed with no answer back keeps the card, saying the accep
   const landed = new DispatchWriteLandedError(
     IDEMPOTENCY_KEY_COMMITTED,
     409,
-    "POST",
-    `https://dispatch.test/api/v1/messages/${MESSAGE}/deliveries/1/accept`,
+    "PUT",
+    `https://dispatch.test/api/v2/messages/${MESSAGE}/deliveries/1/state`,
   )
   const session = await harness({
     link: mod.link,

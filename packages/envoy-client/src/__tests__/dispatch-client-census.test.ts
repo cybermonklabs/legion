@@ -17,6 +17,7 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
 const ASK_STATE_PUTS: readonly string[] = ["answerAsk", "resolveAsk"] satisfies ClientMethod[];
 const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
+  "acceptMessageDelivery",
   "answerAsk",
   "deleteArtifact",
   "followAsk",

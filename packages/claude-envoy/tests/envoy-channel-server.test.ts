@@ -471,12 +471,13 @@ async function paneSendHarness(
           const delivery = { attempt: 1, session_id: "ses_claude", state: "sent", accepted_at }
           return Response.json({ message: { id: readId, body: "", deliveries: [delivery] } })
         }
-        const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
-        if (request.method !== "POST" || messageId === undefined) {
+        const messageId = /^\/api\/v2\/messages\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
+        if (request.method !== "PUT" || messageId === undefined) {
           return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
         }
+        const accepted: unknown = await request.json()
         const { handled } = await savedBy(optionsOn, stateDirectory, identity.id)
-        accepts.push({ messageId, request: read, handled })
+        accepts.push({ messageId, request: accepted, handled })
         if (options.acceptGate?.messageId === messageId) await options.acceptGate.waiting
         return Response.json({
           message_id: messageId,
@@ -669,6 +670,7 @@ for (const first of ["Send", "card"] as const) {
         messageIds.map((messageId, i) => ({
           messageId,
           request: {
+            state: "accepted",
             actor: { id: recipient, kind: "session" },
             ...expectedRelayTiming(
               accepts[i]?.request,
@@ -1310,6 +1312,7 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       {
         messageId: FIRST_SEND,
         request: {
+          state: "accepted",
           actor: { kind: "session", id: oldId },
           ...expectedRelayTiming(accepts[0]?.request, preparedStoredAt),
         },
@@ -1318,6 +1321,7 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       {
         messageId: SECOND_SEND,
         request: {
+          state: "accepted",
           actor: { kind: "session", id: oldId },
           ...expectedRelayTiming(accepts[1]?.request, acceptingStoredAt),
         },
@@ -1326,6 +1330,7 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       {
         messageId: newSend,
         request: {
+          state: "accepted",
           actor: { kind: "session", id: nextId },
           ...expectedRelayTiming(accepts[2]?.request, newStoredAt),
         },
@@ -1819,6 +1824,7 @@ it("a closed Claude Code relay refuses an accepted slash command before settling
     )
     expect(accepts.map(({ request }) => request)).toEqual([
       {
+        state: "accepted",
         actor: { kind: "session", id: recipient },
         ...expectedRelayTiming(accepts[0]?.request, storedAt),
       },

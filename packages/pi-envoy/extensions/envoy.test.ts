@@ -442,6 +442,7 @@ function storedAttempt(
 type AcceptAnswer =
   | {
       readonly accepted: true;
+      readonly isRepeat?: true;
       readonly delivery?: "aside" | "steer";
       readonly body?: string | null;
     }
@@ -453,7 +454,7 @@ const acceptOnce =
   (count: number): AcceptAnswer =>
     count === 1
       ? { accepted: true, ...(body !== undefined && { body }) }
-      : { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 };
+      : { accepted: true, isRepeat: true, ...(body !== undefined && { body }) };
 
 function acceptResponse(
   attempt: number,
@@ -473,6 +474,7 @@ function acceptResponse(
     ...storedAttempt(attempt, answer.delivery ?? "steer", messageID),
     accepted_as: "user_turn",
     session_id: sessionID,
+    ...(answer.isRepeat && { already_accepted: true }),
   };
   const body = answer.body === undefined ? DIRECT_MESSAGE_BODY : answer.body;
   return new Response(JSON.stringify(body === null ? accepted : { ...accepted, body }), {
@@ -601,9 +603,9 @@ async function bootDirectSession(
   const replyWaiters: { readonly count: number; readonly resolve: () => void }[] = [];
   globalThis.fetch = standInFetch(async (input, init) => {
     const url = new URL(input.toString());
-    if (url.pathname.startsWith("/api/v1/messages/")) {
+    if (/^\/api\/v[12]\/messages\//.test(url.pathname)) {
       const authorization = new Headers(init?.headers).get("Authorization");
-      if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/accept")) {
+      if (init?.method === "PUT" && url.pathname.endsWith("/state")) {
         const messageID = url.pathname.split("/").at(-4) ?? "";
         await options.beforeAccept?.(messageID);
         accepts.push({
@@ -3542,8 +3544,8 @@ describe("envoy OMP extension", () => {
         )
       ).toBe("accepts");
       expect(accepts.map((accept) => accept.path)).toEqual([
-        `/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`,
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v2/messages/${NEXT_MESSAGE_ID}/deliveries/1/state`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
       ]);
       expect(sends).toEqual([]);
       expect(repliesFor("received")).toEqual(["card", "first", "second"]);
@@ -3651,7 +3653,7 @@ describe("envoy OMP extension", () => {
       expect(unhandled).toEqual([]);
       expect(sends.map((send) => send.content)).toEqual([...bodies.values()]);
       expect(accepts.map((accept) => accept.path)).toEqual(
-        [...bodies.keys()].map((id) => `/api/v1/messages/${id}/deliveries/1/accept`)
+        [...bodies.keys()].map((id) => `/api/v2/messages/${id}/deliveries/1/state`)
       );
       expect(repliesFor("nak")).toEqual([]);
     } finally {
@@ -4184,7 +4186,7 @@ describe("envoy OMP extension", () => {
           },
         ]);
         expect(original.accepts.map(({ path }) => path)).toEqual([
-          `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+          `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
         ]);
         if (resumed !== original) expect(resumed.accepts).toEqual([]);
         expect(resumed.inputs).toEqual([]);
@@ -4709,8 +4711,8 @@ describe("envoy OMP extension", () => {
       expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("once\n");
       expect(existsSync(join(other, "runs"))).toBe(false);
       expect(accepts.map(({ path }) => path)).toEqual([
-        `/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`,
-        `/api/v1/messages/${following}/deliveries/1/accept`,
+        `/api/v2/messages/${NEXT_MESSAGE_ID}/deliveries/1/state`,
+        `/api/v2/messages/${following}/deliveries/1/state`,
       ]);
       const replyPath = `/api/v2/messages/${DIRECT_MESSAGE_ID}/replies`;
       expect(replies.filter(({ path }) => path === replyPath)).toEqual([
@@ -4901,8 +4903,8 @@ describe("envoy OMP extension", () => {
       expect(answers(returned)).toEqual(["received"]);
       expect(requests).toEqual([expect.any(String)]);
       expect(accepts.map(({ path }) => path)).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
-        `/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+        `/api/v2/messages/${NEXT_MESSAGE_ID}/deliveries/1/state`,
       ]);
 
       releaseReply.resolve();
@@ -17188,10 +17190,11 @@ describe("envoy OMP extension", () => {
           authorization: `Bearer ${DISPATCH_TOKEN}`,
           key: expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/),
           body: {
+            state: "accepted",
             actor: { id: "ses_delivery", kind: "session" },
             ...expectedDirectSendTiming(accepts[0]?.body),
           },
-          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+          path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
         },
       ]);
       expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
@@ -17439,14 +17442,15 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    for (const [name, code, isTaken] of [
-      ["another frame already took it", "ACCEPT_ALREADY_ACCEPTED", true],
-      ["a later attempt superseded it", "ACCEPT_SUPERSEDED", false],
+    for (const [name, accept, isTaken] of [
+      ["another frame already took it", { accepted: true, isRepeat: true }, true],
+      ["another attempt was taken", { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 }, true],
+      ["a later attempt superseded it", { code: "ACCEPT_SUPERSEDED", status: 409 }, false],
     ] as const) {
       test(`stays a card when ${name}`, async () => {
         const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
           await bootDirectSession(`direct-accept-refused-${name}`, {
-            accept: () => ({ code, status: 409 }),
+            accept: () => accept,
             storedBefore: { body: DIRECT_MESSAGE_BODY, isTaken },
           });
 
@@ -17505,9 +17509,9 @@ describe("envoy OMP extension", () => {
           () => answers(`${slug}-replay`).includes("done") || sends.length > 0
         );
         expect(sends).toEqual([]);
-        expect([...accepts.map((accept) => `POST ${accept.path}`), ...takes]).toEqual([
+        expect([...accepts.map((accept) => `PUT ${accept.path}`), ...takes]).toEqual([
           kind === "message"
-            ? `POST /api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`
+            ? `PUT /api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`
             : `PUT /api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
         ]);
         expect(posts).toEqual([]);
@@ -17563,8 +17567,8 @@ describe("envoy OMP extension", () => {
       );
 
       expect(accepts.map((accept) => accept.path)).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
       ]);
       expect(accepts[1]?.key).toBe(accepts[0]?.key as string);
       expect(fixture.deliveries).toEqual([]);
@@ -17583,7 +17587,7 @@ describe("envoy OMP extension", () => {
       await delivered(1);
 
       expect(accepts.map((accept) => accept.path)).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/2/accept`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/2/state`,
       ]);
       expect(fixture.userMessages).toEqual([]);
       expect(fixture.deliveries).toHaveLength(1);
@@ -17675,8 +17679,8 @@ describe("envoy OMP extension", () => {
       await delivered(2);
 
       expect(accepts.map((accept) => accept.path)).toEqual([
-        ...Array<string>(4).fill(`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`),
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/2/accept`,
+        ...Array<string>(4).fill(`/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`),
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/2/state`,
       ]);
       expect(accepts[4]?.key).not.toBe(accepts[0]?.key as string);
       expect(fixture.deliveries).toHaveLength(1);
@@ -18606,6 +18610,7 @@ describe("envoy OMP extension", () => {
 
         expect(accepts.map((accept) => accept.body)).toEqual([
           {
+            state: "accepted",
             actor: { id: "ses_delivery", kind: "session" },
             ...expectedDirectSendTiming(accepts[0]?.body),
           },
@@ -18663,6 +18668,7 @@ describe("envoy OMP extension", () => {
 
           expect(accepts.map((accept) => accept.body)).toEqual([
             {
+              state: "accepted",
               actor: { id: "ses_delivery", kind: "session" },
               ...expectedDirectSendTiming(accepts[0]?.body),
             },
@@ -19099,7 +19105,7 @@ describe("envoy OMP extension", () => {
           }
 
           expect(accepts.map((accept) => accept.path)).toEqual(
-            acceptOrder.map((messageID) => `/api/v1/messages/${messageID}/deliveries/1/accept`)
+            acceptOrder.map((messageID) => `/api/v2/messages/${messageID}/deliveries/1/state`)
           );
           expect(replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID))?.body).toMatchObject(
             {
@@ -19541,6 +19547,7 @@ describe("envoy OMP extension", () => {
 
           expect(accepts.map((accept) => accept.body)).toEqual([
             {
+              state: "accepted",
               actor: { id: "ses_delivery", kind: "session" },
               ...expectedDirectSendTiming(accepts[0]?.body),
             },
@@ -19790,8 +19797,8 @@ describe("envoy OMP extension", () => {
           expect(heldInAccept).toEqual(["ses_delivery"]);
 
           expect(accepts.map((accept) => accept.path)).toEqual([
-            `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
-            `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+            `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+            `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
           ]);
           expect(accepts[1]?.key).toBe(accepts[0]?.key as string);
           expect(accepts.map((accept) => broker.signedAs(accept.authorization))).toEqual([
@@ -20011,7 +20018,7 @@ describe("envoy OMP extension", () => {
         await until("the person's line to reach the host", () => inputs.length === 1);
 
         expect(accepts.map((accept) => accept.body)).toEqual([
-          { actor, ...expectedDirectSendTiming(accepts[0]?.body) },
+          { state: "accepted", actor, ...expectedDirectSendTiming(accepts[0]?.body) },
         ]);
         expect(inputs).toEqual([
           { options: { tag: DIRECT_MESSAGE_ID }, text: DIRECT_MESSAGE_BODY },
@@ -20181,7 +20188,7 @@ describe("envoy OMP extension", () => {
         await settled("the original session's reply", replied(1));
 
         expect(accepts.map((accept) => accept.body)).toEqual([
-          { actor, ...expectedDirectSendTiming(accepts[0]?.body) },
+          { state: "accepted", actor, ...expectedDirectSendTiming(accepts[0]?.body) },
         ]);
         expect(replies).toEqual([
           { path: replyPath, body: { actor, attempt: 1, body: MOVED_ACCEPTED_SEND_REPLY } },

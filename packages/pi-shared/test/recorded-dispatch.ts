@@ -1,5 +1,7 @@
 const REPLIES = /^\/api\/v2\/(?:messages|comments)\/[^/]+\/(?:direct-)?replies$/;
 
+type LostTake = "KEY_COMMITTED" | "KEY_REUSED";
+
 interface StoredAttempt {
   readonly resource: "message" | "comment";
   readonly id: string;
@@ -8,6 +10,7 @@ interface StoredAttempt {
   readonly mode: string;
   readonly target: string;
   acceptKey: string | null | undefined;
+  lostTake: LostTake | undefined;
   state: "sent" | "failed";
   error: string | null;
   replied: boolean;
@@ -22,6 +25,7 @@ interface Reply extends Record<string, unknown> {
 export class RecordedDispatch {
   readonly replies: { readonly path: string; readonly body: Reply }[] = [];
   readonly accepts: string[] = [];
+  readonly takeKeys: (string | null)[] = [];
   readonly reads: string[] = [];
   silent = false;
   refusesReads: { readonly status: 401 | 403 | 404; readonly code: string } | undefined;
@@ -69,6 +73,7 @@ export class RecordedDispatch {
     const kept = this.#attempts.get(key);
     const stored: StoredAttempt = {
       acceptKey: undefined,
+      lostTake: undefined,
       state: "sent",
       error: null,
       replied: false,
@@ -95,6 +100,12 @@ export class RecordedDispatch {
     if (stored !== undefined) Object.assign(stored, { state: "failed", error });
   }
 
+  losesTakes(code: LostTake): void {
+    for (const attempt of this.#attempts.values()) {
+      if (attempt.acceptKey !== undefined) attempt.lostTake = code;
+    }
+  }
+
   takesStop(withdrawn: readonly string[]): void {
     for (const id of withdrawn) {
       const latest = this.#of(id).at(-1);
@@ -112,7 +123,9 @@ export class RecordedDispatch {
     const sent = this.oncePerMessage ? this.#of(stored.id) : [stored];
     const taken = sent.find(({ acceptKey }) => acceptKey !== undefined);
     if (taken !== undefined) {
-      return taken === stored && taken.acceptKey === key ? undefined : "ACCEPT_ALREADY_ACCEPTED";
+      if (taken !== stored) return "ACCEPT_ALREADY_ACCEPTED";
+      if (taken.acceptKey === key) return taken.lostTake;
+      return stored.resource === "message" ? undefined : "ACCEPT_ALREADY_ACCEPTED";
     }
     if (sent.at(-1) !== stored) return "ACCEPT_SUPERSEDED";
     if (stored.state === "failed") return "ACCEPT_FAILED";
@@ -128,6 +141,7 @@ export class RecordedDispatch {
     headers: Record<string, string>
   ): Response {
     this.accepts.push(`${id}#${attempt}`);
+    this.takeKeys.push(key);
     if (this.refusesTakes !== undefined) {
       const { status, code } = this.refusesTakes;
       return Response.json({ code, error: "the take is refused" }, { status, headers });
@@ -138,10 +152,15 @@ export class RecordedDispatch {
     }
     const code = this.#refusal(stored, key);
     if (code !== undefined) {
-      return Response.json({ code, error: "not accepted" }, { status: 409, headers });
+      const status = code === "KEY_REUSED" ? 422 : 409;
+      return Response.json({ code, error: "not accepted" }, { status, headers });
     }
-    stored.acceptKey = key;
-    return Response.json({ ...this.#row(stored), body: stored.body }, { headers });
+    const isRepeat = stored.acceptKey !== undefined && stored.acceptKey !== key;
+    if (!isRepeat) stored.acceptKey = key;
+    return Response.json(
+      { ...this.#row(stored), body: stored.body, ...(isRepeat && { already_accepted: true }) },
+      { headers }
+    );
   }
 
   #row(stored: StoredAttempt) {
@@ -232,7 +251,7 @@ export class RecordedDispatch {
     if (path === null || id === undefined) return undefined;
     const key = new Headers(init?.headers).get("Idempotency-Key");
     const headers: Record<string, string> = key === null ? {} : { "Idempotency-Key": key };
-    const accept = /^deliveries\/(\d+)\/(?:accept|state)$/.exec(path[2] ?? "");
+    const accept = /^deliveries\/(\d+)\/state$/.exec(path[2] ?? "");
     if (accept !== null) return this.#accept(id, Number(accept[1]), key, headers);
     if (init?.method === "POST" && REPLIES.test(url.pathname)) {
       const body = JSON.parse(init.body?.toString() ?? "{}") as Reply;
