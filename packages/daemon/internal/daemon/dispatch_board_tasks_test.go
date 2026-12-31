@@ -187,7 +187,10 @@ func (b *liveDispatch) needsMetLocked(work *liveTaskWork, slot *liveTaskSlot) bo
 }
 
 // refreshTaskReadinessLocked raises the readiness revision of each slot whose needs came to stand or fell, as
-// Dispatch's TaskReadinessChanged does for the dependents of a changed input.
+// Dispatch's TaskReadinessChanged does for the dependents of a changed input. TaskReadinessChanged only updates the
+// slots' rows and appends no event (envoy dispatch/workflowstore/task_plan.go:472-529), so the board publishes
+// nothing for it: a parent hears of its child's close through the task dependency wake of the child's own close event
+// (outbox/publisher.go:1500), which place does not store.
 func (b *liveDispatch) refreshTaskReadinessLocked(key string) {
 	work := b.taskWork[key]
 	if work == nil {
@@ -202,8 +205,8 @@ func (b *liveDispatch) refreshTaskReadinessLocked(key string) {
 }
 
 // custodyChangedLocked raises the readiness revision of a slot whose custody changed and of each slot that needs it
-// (workflowstore custodyChanged, task_plan.go TaskReadinessChanged), and appends the task's workflow.task.changed
-// event, as mutateTeamTask does (envoy api/workflow_tasks.go).
+// (workflowstore custodyChanged, task_plan.go TaskReadinessChanged), appends the task's workflow.task.changed event,
+// as mutateTeamTask does (envoy api/workflow_tasks.go:289-293), and publishes it as Dispatch's outbox does.
 func (b *liveDispatch) custodyChangedLocked(key string, work *liveTaskWork, changed *liveTaskSlot) {
 	changed.readiness++
 	for _, slot := range work.slots {
@@ -211,9 +214,53 @@ func (b *liveDispatch) custodyChangedLocked(key string, work *liveTaskWork, chan
 			slot.readiness++
 		}
 	}
-	b.appendEvent(key, report.TaskChangedEvent, map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}, func() map[string]any {
-		return map[string]any{"task": changed.task.ID}
-	})
+	_, raw, id := b.writeEventLocked(key, b.lastSeq(key)+1, report.TaskChangedEvent,
+		map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}, func() map[string]any {
+			return map[string]any{"task": changed.task.ID}
+		})
+	b.publishLocked(b.t, key, report.TaskChangedEvent, raw, id)
+}
+
+// publishLocked sends the event id of key, raw, through the board's publish hook as Dispatch's outbox sends a stored
+// event: on the issue's own subject (envoy dispatch/outbox/publisher.go:2499, LegacyDispatchIssueSubject), whose
+// workflow.task.changed makes the daemon reload the issue (daemon intake/task_issue.go:1004-1006). An event that
+// changes task dependencies, as workflow.task.changed and workflow.report.accepted do (publisher.go:1499-1501), also
+// goes to each ancestor of the issue as a task dependency wake (publisher.go:1393-1404, 1436-1451; ancestry in
+// readTaskDependentIssues, :1604-1617; the envelope in taskDependentDestination, :1655-1672), which makes the daemon
+// reload the ancestor (intake/task_issue.go:987-999). The board holds no blocked_by link and no plan that depends on
+// another issue, so it wakes no other issue. It publishes no event its history does not hold (raw is nil).
+func (b *liveDispatch) publishLocked(t testing.TB, key, kind string, raw json.RawMessage, id int64) {
+	if b.publish == nil || raw == nil {
+		return
+	}
+	eventID := fmt.Sprintf("dispatch-%d", id)
+	if err := b.publish("notifications.dispatch.issue."+key+"."+kind, eventID, eventID, string(raw)); err != nil {
+		t.Errorf("publish the %s event %d of %s: %v", kind, id, key, err)
+	}
+	if kind != report.TaskChangedEvent && kind != report.Event {
+		return
+	}
+	walked := map[string]bool{key: true}
+	for ancestor := b.issues[key].parent; ancestor != "" && !walked[ancestor]; ancestor = b.issues[ancestor].parent {
+		walked[ancestor] = true
+		if _, held := b.issues[ancestor]; !held {
+			return
+		}
+		wake, err := json.Marshal(report.NewTaskDependencyWake(id, ancestor, b.project))
+		if err != nil {
+			t.Errorf("encode the task dependency wake of %s for event %d of %s: %v", ancestor, id, key, err)
+			return
+		}
+		subject := "notifications.dispatch.issue." + b.project + "." + ancestor + "." + report.TaskDependencyChangedEvent
+		if err := b.publish(subject, eventID, eventID+":dependency:"+ancestor, string(wake)); err != nil {
+			t.Errorf("publish the task dependency wake of %s for event %d of %s: %v", ancestor, id, key, err)
+		}
+	}
+}
+
+// liveBoardPublication is one envelope the board sent through its publish hook.
+type liveBoardPublication struct {
+	subject, eventID, dedupeKey, payload string
 }
 
 func (b *liveDispatch) taskSlotReadyLocked(key string, work *liveTaskWork, slot *liveTaskSlot) bool {
@@ -923,6 +970,19 @@ func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
 		{ID: "child-1", Role: "implementer", Type: "implementation", Needs: []string{}, ChildIssue: child, Merges: new(false)},
 		implementer("child-1"),
 	})
+	// The board calls its publish hook while it holds its lock, so the test reads what it published under that lock.
+	var published []liveBoardPublication
+	board.publish = func(subject, eventID, dedupeKey, payload string) error {
+		published = append(published, liveBoardPublication{subject: subject, eventID: eventID, dedupeKey: dedupeKey, payload: payload})
+		return nil
+	}
+	newlyPublished := func() []liveBoardPublication {
+		board.mu.Lock()
+		defer board.mu.Unlock()
+		fresh := published
+		published = nil
+		return fresh
+	}
 	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
 	ctx := t.Context()
 	read := func(issue, what string) dispatch.WorkflowSnapshot {
@@ -966,6 +1026,32 @@ func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
 			t.Fatalf("%s: got %v, want %d %s", what, err, status, code)
 		}
 	}
+	// changePublished checks that a custody change of issue's implementer task published its workflow.task.changed
+	// event, as Dispatch's outbox does, and answers the event's id and revision.
+	changePublished := func(what, issue string, sent liveBoardPublication) (int64, int64) {
+		t.Helper()
+		var event struct {
+			ID       int64  `json:"id"`
+			IssueKey string `json:"issue_key"`
+			Seq      int64  `json:"seq"`
+			Type     string `json:"type"`
+			Payload  struct {
+				Task string `json:"task"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(sent.payload), &event); err != nil {
+			t.Fatalf("%s: decode the published event %s: %v", what, sent.payload, err)
+		}
+		board.mu.Lock()
+		held := board.events[issue][event.ID] != nil
+		board.mu.Unlock()
+		if sent.subject != "notifications.dispatch.issue."+issue+"."+report.TaskChangedEvent || sent.eventID != fmt.Sprintf("dispatch-%d", event.ID) ||
+			sent.dedupeKey != sent.eventID || event.IssueKey != issue || event.Type != report.TaskChangedEvent || event.Payload.Task != "implementer" || !held {
+			t.Fatalf("%s published %+v (held in the history: %t), want the workflow.task.changed event of %s's implementer task on its own subject, stored in its history",
+				what, sent, held, issue)
+		}
+		return event.ID, event.Seq
+	}
 
 	ready := slotOf(read(key, "the selected plan"), "implementer")
 	if !ready.Ready || ready.LaunchReady || ready.ReadinessRevision != 1 || ready.Attempt != "" || ready.Role != "implementer" {
@@ -981,6 +1067,11 @@ func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
 	before := read(key, "before the take").Revision
 	answers("TaskGrant", http.MethodPost, "/api/v2/issues/"+key+"/tasks/implementer/take",
 		report.TaskTake{TeamRun: team, RequestID: request, ReadinessRevision: 1})
+	sent := newlyPublished()
+	if len(sent) != 1 {
+		t.Fatalf("the take published %+v, want its workflow.task.changed event alone: %s has no ancestor to wake", sent, key)
+	}
+	_, changedAt := changePublished("the take", key, sent[0])
 	grant, err := client.TakeTask(ctx, key, "implementer", dispatch.TaskTake{TeamRun: team, RequestID: request, ReadinessRevision: 1})
 	if err != nil {
 		t.Fatalf("the take's replay: %v", err)
@@ -992,6 +1083,10 @@ func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
 	if held.Ready || !held.LaunchReady || held.Attempt != grant.Attempt || held.TeamRun != team || held.ReadinessRevision != 2 || taken.Revision <= before {
 		t.Fatalf("the taken slot is %+v at revision %d (before %d), want launch-ready, held by attempt %s of team %s at readiness revision 2 at a later revision",
 			held, taken.Revision, before, grant.Attempt, team)
+	}
+	if again := newlyPublished(); taken.Revision != changedAt || len(again) != 0 {
+		t.Fatalf("the workflow after the take is at revision %d and the replay and refusals published %+v, want revision %d of the published change and nothing more",
+			taken.Revision, again, changedAt)
 	}
 	attempt, found := taskAttemptOf(taken, grant.Attempt)
 	if !found || !attempt.Current || attempt.TaskKey != "implementer" || attempt.TeamRun != team || attempt.Definition.Agent != "implementer" {
@@ -1069,6 +1164,23 @@ func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
 	}
 	if bound := read(child, "the parent's child").Parent; bound == nil || *bound != (dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "child-1"}) {
 		t.Fatalf("the child's parent is %+v, want %s's task child-1", bound, parent)
+	}
+	newlyPublished()
+	childTake := report.TaskTake{TeamRun: uuid.NewString(), RequestID: uuid.NewString(),
+		ReadinessRevision: slotOf(read(child, "the child's own task"), "implementer").ReadinessRevision}
+	answers("TaskGrant", http.MethodPost, "/api/v2/issues/"+child+"/tasks/implementer/take", childTake)
+	sent = newlyPublished()
+	if len(sent) != 2 {
+		t.Fatalf("the child's take published %+v, want its workflow.task.changed event and the task dependency wake of its parent %s", sent, parent)
+	}
+	changed, _ := changePublished("the child's take", child, sent[0])
+	wake, err := json.Marshal(report.NewTaskDependencyWake(changed, parent, "ACME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (liveBoardPublication{subject: "notifications.dispatch.issue.ACME." + parent + "." + report.TaskDependencyChangedEvent,
+		eventID: sent[0].eventID, dedupeKey: sent[0].eventID + ":dependency:" + parent, payload: string(wake)}); sent[1] != want {
+		t.Fatalf("the child's take sent %+v after its change, want the task dependency wake of its parent %+v", sent[1], want)
 	}
 	board.place(child, record.DoneStatus, parent, false)
 	if slot := slotOf(read(parent, "a parent whose child closed"), "implementer"); !slot.Ready || slot.ReadinessRevision != 2 {

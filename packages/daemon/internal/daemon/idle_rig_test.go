@@ -217,6 +217,10 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
 		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
 		streamSocket: streamSocket, apiSocket: apiSocket}
+	board.publish = func(subject, eventID, dedupeKey, payload string) error {
+		_, err := rig.publishEnvelope(subject, "dispatch", eventID, dedupeKey, payload)
+		return err
+	}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -1167,19 +1171,30 @@ func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 
 func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
 	r.t.Helper()
-	data, err := json.Marshal(map[string]any{
-		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
-		"dedupe_key": eventID, "issued_at": time.Now().UnixMilli(), "payload_summary": "idle rig event",
-		"payload": payload, "trace_id": eventID + "-trace",
-	})
-	if err != nil {
-		r.t.Fatalf("encode the %s envelope: %v", subject, err)
-	}
-	ack, err := r.js.Publish(context.Background(), subject, data)
+	sequence, err := r.publishEnvelope(subject, source, eventID, eventID, payload)
 	if err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
-	return ack.Sequence
+	return sequence
+}
+
+// publishEnvelope sends payload on subject in the envelope a broker publisher sends, keyed for deduplication by
+// dedupeKey, and answers the stream sequence the broker stored it at. Dispatch gives each task dependency wake it
+// derives from one event that event's id and a dedupe key of its own (envoy dispatch/outbox/publisher.go:1655-1672).
+func (r *idleWakeRig) publishEnvelope(subject, source, eventID, dedupeKey, payload string) (uint64, error) {
+	data, err := json.Marshal(map[string]any{
+		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
+		"dedupe_key": dedupeKey, "issued_at": time.Now().UnixMilli(), "payload_summary": "idle rig event",
+		"payload": payload, "trace_id": eventID + "-trace",
+	})
+	if err != nil {
+		return 0, fmt.Errorf("encode the %s envelope: %w", subject, err)
+	}
+	ack, err := r.js.Publish(context.Background(), subject, data)
+	if err != nil {
+		return 0, err
+	}
+	return ack.Sequence, nil
 }
 
 func (r *idleWakeRig) logged(msg string, attributes map[string]string) int {

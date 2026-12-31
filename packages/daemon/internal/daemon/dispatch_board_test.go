@@ -85,6 +85,9 @@ type liveDispatch struct {
 	storedPlansOnly   bool
 	selectedPlans     map[string]dispatch.WorkflowPlan
 	taskWork          map[string]*liveTaskWork
+	// publish sends an event the board stored to the broker, as Dispatch's outbox does (publishLocked). It is nil for
+	// a board that no daemon hears.
+	publish func(subject, eventID, dedupeKey, payload string) error
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
