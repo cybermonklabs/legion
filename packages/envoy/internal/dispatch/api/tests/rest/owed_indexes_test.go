@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -466,12 +467,12 @@ func awaitJobLockWait(t *testing.T, database *store.Store) jobLockWait {
 
 // A retryable failure is written at WARN and tried again after retry, its index built after the
 // others until a round builds it. H holds a and b in share mode, so each build waits for its table
-// lock with no bound, and the test cancels the job's session at each wait (SQLSTATE 57014, no
-// permanent class; the build's lock bound is a store field this package cannot reach). The first
-// round meets a_k, in version order; the second, with a_k last, meets b_k; the third, with
-// [a_k, b_k] last, meets a_k; so the fourth is given [b_k, a_k] last and, H committed, builds b_k
-// first and then a_k; the fifth is given no last. Each cancelled round wrote one WARN line with the
-// retry's error, and no round wrote a failed line.
+// lock with no bound, and at each wait the test cancels the job's session (SQLSTATE 57014) or ends
+// it (57P01), neither a permanent class; the build's lock bound is a store field this package
+// cannot reach. The first round meets a_k, in version order; the second, with a_k last, meets b_k;
+// the third, with [a_k, b_k] last, meets a_k; so the fourth is given [b_k, a_k] last and, H
+// committed, builds b_k first and then a_k; the fifth is given no last. Each ended round wrote one
+// WARN line with the retry's error, and no round wrote a failed line.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
@@ -499,12 +500,13 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 	startOwedIndexBuild(t, fake, build, retry, serving)
 	aK, bK := store.IndexName{Schema: "public", Index: "a_k"}, store.IndexName{Schema: "public", Index: "b_k"}
 	for round, want := range []struct {
-		last  []store.IndexName
-		table string
+		last       []store.IndexName
+		table      string
+		end, state string
 	}{
-		{nil, "a"},
-		{[]store.IndexName{aK}, "b"},
-		{[]store.IndexName{aK, bK}, "a"},
+		{nil, "a", "pg_cancel_backend", pgerrcode.QueryCanceled},
+		{[]store.IndexName{aK}, "b", "pg_terminate_backend", pgerrcode.AdminShutdown},
+		{[]store.IndexName{aK, bK}, "a", "pg_cancel_backend", pgerrcode.QueryCanceled},
 	} {
 		if round > 0 {
 			fake.Advance(retry)
@@ -516,8 +518,8 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 		if wait.relation != want.table {
 			t.Fatalf("round %d's build waits to lock %s; want %s", round+1, wait.relation, want.table)
 		}
-		if _, err := later.Pool.Exec(ctx, "select pg_cancel_backend($1)", wait.pid); err != nil {
-			t.Fatalf("cancel the job's session %d: %v", wait.pid, err)
+		if _, err := later.Pool.Exec(ctx, "select "+want.end+"($1)", wait.pid); err != nil {
+			t.Fatalf("%s of the job's session %d: %v", want.end, wait.pid, err)
 		}
 		fake.AwaitArmed(t, fmt.Sprintf("the loop's wait after round %d", round+1), 1)
 		warned := apitest.LinesOf(records, slog.LevelWarn, platform.OwedIndexBuildRetryLineForTest)
@@ -526,8 +528,8 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 		}
 		value, _ := attrOf(warned[round], "error")
 		var retried *store.OwedIndexRetry
-		if !errors.As(errorOf(value), &retried) || retried.Index != (store.IndexName{Schema: "public", Index: want.table + "_k"}) || !store.ReadSQLState(retried).Is(pgerrcode.QueryCanceled) {
-			t.Fatalf("round %d's WARN line has the error %v; want the *store.OwedIndexRetry of public.%s_k with SQLSTATE 57014", round+1, value, want.table)
+		if !errors.As(errorOf(value), &retried) || retried.Index != (store.IndexName{Schema: "public", Index: want.table + "_k"}) || !store.ReadSQLState(retried).Is(want.state) {
+			t.Fatalf("round %d's WARN line has the error %v; want the *store.OwedIndexRetry of public.%s_k with SQLSTATE %s", round+1, value, want.table, want.state)
 		}
 	}
 	if err := h.Commit(ctx); err != nil {
@@ -556,6 +558,68 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 			t.Errorf("%s found %t, valid %t after round 4; want it valid", index, found, valid)
 		}
 	}
+	if failed := apitest.LinesOf(records, slog.LevelError, indexBuildFailedLine); len(failed) != 0 {
+		t.Errorf("the loop wrote %d failed lines; want none", len(failed))
+	}
+}
+
+// A cut of the network between the job and Postgres while a build runs is no failure of the index:
+// the round writes one WARN line and no failed line. Postgres goes on with the statement, whose
+// session keeps the job's key, so the job's next rounds find the key held or the index built, and
+// a_k is valid once H, whose lock the build waits for, has committed.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
+func TestAnOwedBuildWhoseConnectionIsCutIsLoggedAtWarnAndBuilt(t *testing.T) {
+	later, proxy := proxiedOwingStore(t, map[string]string{
+		"29991231000001_a.up.sql":   "create table a (k integer); insert into a select generate_series(1, 10)",
+		"29991231000002_a_k.up.sql": markedIndexBuild("a_k", "a (k)"),
+	})
+	ctx := testwait.Context(t)
+	config := later.Pool.Config().ConnConfig.Copy()
+	config.DialFunc = proxy.dialPostgres
+	holder, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect H beside the proxy: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	h, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Exec(ctx, "lock table a in share mode"); err != nil {
+		t.Fatalf("H's lock of a: %v", err)
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(time.Now())
+	serving := make(chan struct{})
+	close(serving)
+	build, lasts := recordedBuild(later)
+	startOwedIndexBuild(t, fake, build, time.Minute, serving)
+	testwait.Receive(t, "round 1's call", lasts)
+	awaitJobLockWait(t, later)
+	proxy.cut()
+	fake.AwaitArmed(t, "the loop's wait after the round whose connection was cut", 1)
+	warned := apitest.LinesOf(records, slog.LevelWarn, platform.OwedIndexBuildRetryLineForTest)
+	if len(warned) != 1 {
+		t.Fatalf("the round whose connection was cut wrote %d WARN lines; want 1", len(warned))
+	}
+	value, _ := attrOf(warned[0], "error")
+	var retried *store.OwedIndexRetry
+	if !errors.As(errorOf(value), &retried) || retried.Index.String() != "public.a_k" {
+		t.Errorf("the WARN line has the error %v; want the *store.OwedIndexRetry of public.a_k", value)
+	}
+	if err := h.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "a_k to be valid once H has committed", func() (struct{}, bool) {
+		var valid bool
+		err := holder.QueryRow(ctx, "select indisvalid from pg_index where indexrelid = to_regclass('a_k')").Scan(&valid)
+		return struct{}{}, err == nil && valid
+	})
+	fake.Advance(time.Minute)
+	testwait.Receive(t, "the round after the retry", lasts)
+	fake.AwaitArmed(t, "the loop's wait after that round", 1)
 	if failed := apitest.LinesOf(records, slog.LevelError, indexBuildFailedLine); len(failed) != 0 {
 		t.Errorf("the loop wrote %d failed lines; want none", len(failed))
 	}
