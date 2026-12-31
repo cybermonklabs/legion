@@ -104,7 +104,12 @@ func (r *EventReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEnd
 func (r *EventReads) ReadAtTheCut(t *testing.T, handler http.Handler, database *store.Store, target string, cut asof.Cut, tables ...string) apitest.RowsRead {
 	t.Helper()
 	r.Take()
-	response := apitest.CountedGet(t, handler, WithAsOf(t, target, cut))
+	response := apitest.CountedGet(t, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if _, err := database.Pool.Exec(request.Context(), `select count(*) from public.issue_last_event where (select false)`); err != nil {
+			t.Fatalf("execute planted historical query: %v", err)
+		}
+		handler.ServeHTTP(w, request)
+	}), WithAsOf(t, target, cut))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as of the cut: status=%d body=%s", target, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()))
 	}
