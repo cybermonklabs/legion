@@ -46,9 +46,12 @@ rules:
 
   - name: envoy_session_move_went_back
     summary: A session went back from the new path to the old one within the last hour.
-    expr: time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m])) < ${seconds}
+    expr: time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > ${none}) < ${seconds}
     for: 0s
     params:
+      none:
+        value: 0
+        reason: The gauge is 0 while no record names a way back.
       seconds:
         value: 3600
         reason: Somebody took a session off the new path, so a person looks at why. The hour counts from the time in the record, so the alert clears by itself and does not fire again when a listener starts.

@@ -235,6 +235,20 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 1830
+      - expr: last_over_time(envoy_session_moves_oldest_unfinished_timestamp_seconds[5m])
+        eval_time: 0s
+        exp_samples:
+          - labels: 'envoy_session_moves_oldest_unfinished_timestamp_seconds{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+            value: 0
+          - labels: 'envoy_session_moves_oldest_unfinished_timestamp_seconds{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+            value: 0
+      - expr: last_over_time(envoy_session_moves_oldest_unfinished_timestamp_seconds[5m])
+        eval_time: 31m30s
+        exp_samples:
+          - labels: 'envoy_session_moves_oldest_unfinished_timestamp_seconds{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+            value: 60
+          - labels: 'envoy_session_moves_oldest_unfinished_timestamp_seconds{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+            value: 0
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_session_move_unfinished, exp_alerts: []}
       - {eval_time: 30s, alertname: envoy_session_move_unfinished, exp_alerts: []}
@@ -399,16 +413,30 @@ tests:
       - series: 'envoy_session_moves_last_way_back_timestamp_seconds{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
         values: '0 60x62'
     promql_expr_test:
-      - expr: time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]))
+      - expr: time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > 0)
         eval_time: 1h30s
         exp_samples:
           - labels: '{}'
             value: 3570
-      - expr: time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]))
+      - expr: time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > 0)
         eval_time: 1h1m
         exp_samples:
           - labels: '{}'
             value: 3600
+      - expr: last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m])
+        eval_time: 0s
+        exp_samples:
+          - labels: 'envoy_session_moves_last_way_back_timestamp_seconds{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+            value: 0
+          - labels: 'envoy_session_moves_last_way_back_timestamp_seconds{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+            value: 0
+      - expr: last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m])
+        eval_time: 1h30s
+        exp_samples:
+          - labels: 'envoy_session_moves_last_way_back_timestamp_seconds{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+            value: 60
+          - labels: 'envoy_session_moves_last_way_back_timestamp_seconds{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+            value: 60
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_session_move_went_back, exp_alerts: []}
       - {eval_time: 30s, alertname: envoy_session_move_went_back, exp_alerts: []}
@@ -1164,6 +1192,20 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 630
+      - expr: envoy_session_moves_bucket_missing
+        eval_time: 11m
+        exp_samples:
+          - labels: 'envoy_session_moves_bucket_missing{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+            value: 0
+          - labels: 'envoy_session_moves_bucket_missing{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+            value: 0
+      - expr: envoy_session_moves_last_complete_scan_timestamp_seconds
+        eval_time: 11m30s
+        exp_samples:
+          - labels: 'envoy_session_moves_last_complete_scan_timestamp_seconds{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+            value: 60
+          - labels: 'envoy_session_moves_last_complete_scan_timestamp_seconds{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+            value: 660
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_session_move_scan_stopped, exp_alerts: []}
       - {eval_time: 30s, alertname: envoy_session_move_scan_stopped, exp_alerts: []}
@@ -1259,6 +1301,16 @@ tests:
       - expr: time() - min((envoy_session_moves_last_complete_scan_timestamp_seconds > 0 or envoy_session_moves_listener_start_timestamp_seconds) unless (envoy_session_moves_bucket_missing > 0 unless on() max(max_over_time(envoy_session_moves_last_complete_scan_timestamp_seconds[7d])) > 0))
         eval_time: 14m
         exp_samples: []
+      - expr: envoy_session_moves_last_complete_scan_timestamp_seconds
+        eval_time: 14m
+        exp_samples:
+          - labels: 'envoy_session_moves_last_complete_scan_timestamp_seconds{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+            value: 0
+      - expr: max(max_over_time(envoy_session_moves_last_complete_scan_timestamp_seconds[7d]))
+        eval_time: 14m
+        exp_samples:
+          - labels: '{}'
+            value: 0
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_session_move_scan_stopped, exp_alerts: []}
       - {eval_time: 30s, alertname: envoy_session_move_scan_stopped, exp_alerts: []}
@@ -1311,6 +1363,16 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 630
+      - expr: envoy_session_moves_bucket_missing
+        eval_time: 12m30s
+        exp_samples:
+          - labels: 'envoy_session_moves_bucket_missing{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+            value: 1
+      - expr: max(max_over_time(envoy_session_moves_last_complete_scan_timestamp_seconds[7d]))
+        eval_time: 12m30s
+        exp_samples:
+          - labels: '{}'
+            value: 120
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_session_move_scan_stopped, exp_alerts: []}
       - {eval_time: 30s, alertname: envoy_session_move_scan_stopped, exp_alerts: []}
