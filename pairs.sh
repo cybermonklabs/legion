@@ -15,4 +15,4 @@ trypair() { local f=$1 w=/work/tmp/trials/now/$1.pair d=packages/envoy/internal/
     echo "NAMED TRY $f | $n is $c, $(git diff --shortstat $b $c -- packages/envoy ':!*_test.go' | sed 's/^ *//') against the base"; k=$((k + 1)); who="$who $n=$((18201 + 2 * k))"; done
   [ -n "$who" ] || { echo "NAMED TRY $f | is over $(date -u +%T)"; return 0; }
   for x in $who; do serve pair${x%=*} pair${x%=*} ${x#*=} $R Z_OWN_BOUND=1 || { down; echo "NAMED TRY $f | REFUSED: ${x%=*} does not serve"; return 0; }; done
-  python3 $L/one.py $RP $O/try-$f.jsonl $w $who 2>&1 | say "TRY $f |"; down; emit $O/try-$f.jsonl; echo "NAMED TRY $f | is over $(date -u +%T)"; }
+  python3 $L/one.py $RP $O/try-$f.jsonl $w $who 2>&1 | say "TRY $f |"; c=$(awk '$1 == "step" {print $2}' $w); [ -z "$c" ] || { records $O/try-$f-records.tsv; python3 $L/pairsteps.py $O/try-$f.jsonl $O/try-$f-records.tsv $c 2>&1 | say "TRY $f |"; }; down; emit $O/try-$f.jsonl; echo "NAMED TRY $f | is over $(date -u +%T)"; }
