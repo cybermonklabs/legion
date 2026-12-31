@@ -507,8 +507,22 @@ func collapsedSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// withinSeenDocument states, and an ask the caller does not see by the access package's rule of an
-// the answer of an ask_id no ask has, by the rule withinSeenTarget states, before its record is
+var (
+	definedDocumentQuery = `
+		select a.kind, a.session_id is not null,
+			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
+			v.number, coalesce(v.text, ''), a.slug, a.name, ad.deleted_at, ad.deleted_by
+		from artifacts a
+		left join lateral (
+			select av.number, ` + versions.TextOf("av") + ` as text from artifact_versions av
+			where av.artifact_id = a.id and ($2::int is null or av.number = $2)
+			order by av.number desc limit 1
+		) v on true
+		left join artifact_deletions ad on ad.artifact_id = a.id
+		where a.id = $1::uuid`
+	seenDefinedDocumentQuery = definedDocumentQuery + ` and ` + access.DocumentClause("a", "$3")
+)
+
 func (s *server) defineSubject(ctx context.Context, input defineInput, person string, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -579,26 +593,12 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		deletedAt               *time.Time
 		deletedBy               []byte
 	)
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select a.kind, a.session_id is not null,
-			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
-			v.number, coalesce(v.text, ''), a.slug, a.name, ad.deleted_at, ad.deleted_by
-		from artifacts a
-		left join lateral (
-			select av.number, `+versions.TextOf("av")+` as text from artifact_versions av
-			where av.artifact_id = a.id and ($2::int is null or av.number = $2)
-			order by av.number desc limit 1
-		) v on true
-		left join artifact_deletions ad on ad.artifact_id = a.id
-		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown,
-		&held.Slug, &held.Name, &deletedAt, &deletedBy)
-	if err == nil && project != "" {
-		var viewer model.Viewer
-		viewer, err = s.RequestViewer(ctx)
-		if err == nil && !viewer.Reads(project) {
-			err = pgx.ErrNoRows
-		}
+	if _, err := s.RequestViewer(ctx); err != nil {
+		return defineSubject{}, err
 	}
+	statement, args := core.HeldStatement(ctx, definedDocumentQuery, seenDefinedDocumentQuery, document, input.Version)
+	err := s.Deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&kind, &agentOwned, &project, &version, &markdown,
+		&held.Slug, &held.Name, &deletedAt, &deletedBy)
 	if err == nil {
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)

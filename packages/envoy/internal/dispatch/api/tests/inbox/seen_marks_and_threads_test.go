@@ -30,8 +30,6 @@ import (
 
 const seenReader = "bob@example.com"
 
-// seenSessions names the session that works for each project. Each is tied to a person who reads that
-// project whatever becomes of the reader's access, so its conversations are read by the project alone.
 var seenSessions = map[string]string{countsPublicProject: "s1", countsPrivateProject: "s2"}
 
 var seenWords = map[string]string{countsPublicProject: "paperlantern", countsPrivateProject: "cobaltlantern"}
@@ -84,8 +82,6 @@ func (rig seenRig) send(t *testing.T, method, path string, body any) *httptest.R
 	return apitest.DispatchRequest(t, rig.handler, method, path, body, seenReader)
 }
 
-// agent is the rig whose requests an agent of the reader sends, with a token that names the public
-// project alone: it reads nothing of the private one, whatever its person reads or made there.
 func (rig seenRig) agent(t *testing.T) seenRig {
 	t.Helper()
 	rig.asAgent = rig.agentOf(t, seenReader, countsPublicProject)
@@ -157,8 +153,6 @@ func (rig seenRig) direct(t *testing.T, project string) string {
 	return root
 }
 
-// threads is one of each kind of thread the lists hold, on the project's items and with its session,
-// each answered after the reader wrote in it.
 func (rig seenRig) threads(t *testing.T, project string) map[string]string {
 	t.Helper()
 	word, issue, document := seenWords[project], rig.issue(t, project), rig.document(t, project)
