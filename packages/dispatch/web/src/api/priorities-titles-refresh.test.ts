@@ -26,7 +26,7 @@ function refreshesPriorities(event: DispatchEvent, cited: readonly string[]): bo
   const client = new QueryClient({ queryCache: new QueryCache() });
   const key = ["priorities", "full"];
   client.setQueryData(key, {
-    priorities: [
+    items: [
       {
         description: "cites",
         description_references: cited.map((ref) => ({

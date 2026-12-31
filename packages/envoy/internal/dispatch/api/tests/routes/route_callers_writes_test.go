@@ -323,10 +323,15 @@ func callerWrites() map[string]callerRequest {
 		}
 		return callerSend{target: "/api/v1/projects/" + key + "/spec-sources/" + repo}
 	})
-	add("POST /api/v1/projects/{key}/results", project("/results", func(t *testing.T, tour *testserver.RouteTour, key string) any {
+	passingResult := func(t *testing.T, tour *testserver.RouteTour, key string) any {
 		testserver.SetDefaultRepository(t, tour.Handler, key, callerResultsRepo)
 		return apitest.PassOf(apitest.ProbeCheck)
-	}))
+	}
+	add("POST /api/v1/projects/{key}/results", project("/results", passingResult))
+	add("POST /api/v2/projects/{key}/spec-check-results", func(t *testing.T, tour *testserver.RouteTour) callerSend {
+		key := tour.ProjectOf(t, tour.Issue(t))
+		return callerSend{target: "/api/v2/projects/" + key + "/spec-check-results", body: passingResult(t, tour, key)}
+	})
 
 	broker := func(path, action string, body any, answer func(record string) any) callerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) callerSend {
@@ -454,6 +459,7 @@ func callerWrites() map[string]callerRequest {
 	onDocument("POST /api/v1/artifacts/{id}/_test/stored-version", map[string]any{"markdown": "- [x] one\n"})
 	plain("POST /api/v1/artifacts/_test/quiesce", nil)
 	plain("PUT /api/v1/artifacts/_test/version-pass", nil)
+	plain("POST /api/v1/database/_test/forget", nil)
 	hook("POST /api/v1/github/_test/age", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		if _, err := tour.Database.Pool.Exec(t.Context(), `
 			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
