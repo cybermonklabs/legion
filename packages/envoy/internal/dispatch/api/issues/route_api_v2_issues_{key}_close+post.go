@@ -36,8 +36,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and judges again. Where GitHub refused the repository's last read (404 or 403), or no read succeeded within 2 hours of the merge, " +
 			"Dispatch counts the merge on its stored record of the branch, and the closed record's reason says that it could not confirm the branch. " +
 			"Otherwise the close gives 503 CLOSE_BRANCH_UNREAD, which names the failed or pending read and when to ask again, and Dispatch " +
-			"stores no answer to the request_id. A close with a reason, or one that another rule refuses, counts such a merge as undelivered: " +
-			"CLOSE_DELIVERY_MISSING names it. " +
+			"stores no answer to the request_id. A close with a reason, or one that another rule refuses, counts a merge that still waits as " +
+			"undelivered: CLOSE_DELIVERY_MISSING names it. " +
 			"Without a qualifying merge, document-only work needs at least one eligible check. " +
 			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
 			"CLOSE_CHECK_PENDING. Where the workflow holds a generated production check for a delivered merge (task key " +

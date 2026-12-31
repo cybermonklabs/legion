@@ -43,10 +43,16 @@ func closeWaitNames(waits []delivery.BranchWait) []string {
 	return names
 }
 
+type closeBranchWaitRead struct {
+	waits, holding []delivery.BranchWait
+	states         map[string]delivery.BranchReadState
+	notes          []string
+}
+
 func closeBranchWaits(ctx context.Context, q pgx.Tx, key string, workflow *workflowstore.TaskWorkflow, delivered []closeDeliveredPull,
-) ([]delivery.BranchWait, error) {
+) (closeBranchWaitRead, error) {
 	if len(delivered) == 0 {
-		return nil, nil
+		return closeBranchWaitRead{}, nil
 	}
 	pulls, repos := make([]delivery.PullRequestKey, len(delivered)), make([]string, len(delivered))
 	for i, pull := range delivered {
@@ -54,18 +60,43 @@ func closeBranchWaits(ctx context.Context, q pgx.Tx, key string, workflow *workf
 	}
 	waits, err := delivery.MergesAwaitingBranchRead(ctx, q, pulls)
 	if err != nil {
-		return nil, fmt.Errorf("read the default branch reads of the merges of %s: %w", key, err)
+		return closeBranchWaitRead{}, fmt.Errorf("read the default branch reads of the merges of %s: %w", key, err)
 	}
 	branches, err := delivery.DefaultBranches(ctx, q, repos)
 	if err != nil {
-		return nil, err
+		return closeBranchWaitRead{}, err
 	}
 	for _, pull := range delivered {
 		if branches[strings.ToLower(pull.key.Repo)] != pull.base {
-			return nil, ErrStaleCloseChecks
+			return closeBranchWaitRead{}, ErrStaleCloseChecks
 		}
 	}
-	return neededBranchWaits(workflow, delivered, waits), nil
+	read := closeBranchWaitRead{waits: neededBranchWaits(workflow, delivered, waits)}
+	if len(read.waits) == 0 {
+		return read, nil
+	}
+	repos = repos[:0]
+	for _, wait := range read.waits {
+		repos = append(repos, wait.Pull.Repo)
+	}
+	if read.states, err = delivery.BranchReadStates(ctx, q, repos); err != nil {
+		return closeBranchWaitRead{}, err
+	}
+	for _, wait := range read.waits {
+		state, known := read.states[strings.ToLower(wait.Pull.Repo)]
+		name := fmt.Sprintf("%s#%d", wait.Pull.Repo, wait.Pull.Number)
+		switch {
+		case wait.Ended:
+			read.notes = append(read.notes, fmt.Sprintf("Dispatch could not confirm the default branch that %s merged into: no read of %s succeeded by %s. "+
+				"It counted the merge on its stored record of the branch.", name, wait.Pull.Repo, wait.EndsAt.UTC().Format(time.RFC3339)))
+		case known && state.Refused:
+			read.notes = append(read.notes, fmt.Sprintf("Dispatch could not confirm the default branch that %s merged into: GitHub refused the read of %s (404 or 403). "+
+				"It counted the merge on its stored record of the branch.", name, wait.Pull.Repo))
+		default:
+			read.holding = append(read.holding, wait)
+		}
+	}
+	return read, nil
 }
 
 func neededBranchWaits(workflow *workflowstore.TaskWorkflow, delivered []closeDeliveredPull, waits []delivery.BranchWait) []delivery.BranchWait {
@@ -116,65 +147,41 @@ func requiredDeliveryMerges(workflow *workflowstore.TaskWorkflow) map[string]boo
 	return required
 }
 
-func judgeCloseBranchWaits(ctx context.Context, q pgx.Tx, key string, waits []delivery.BranchWait, branches *closeBranchReads) error {
-	var open []delivery.BranchWait
-	repos := make([]string, len(waits))
-	for i, wait := range waits {
-		repos[i] = wait.Pull.Repo
-		if !wait.Ended {
-			open = append(open, wait)
-		}
+func (read closeBranchWaitRead) judge(key string, branches *closeBranchReads) error {
+	if len(read.holding) == 0 {
+		branches.note = strings.Join(read.notes, " ")
+		return nil
 	}
-	if !branches.read && len(open) > 0 {
-		return &closeBranchesUnread{waits: open}
+	if !branches.read {
+		return &closeBranchesUnread{waits: read.holding}
 	}
-	states, err := delivery.BranchReadStates(ctx, q, repos)
-	if err != nil {
-		return err
-	}
-	var notes, reads []string
-	var unread []delivery.BranchWait
+	var reads []string
 	var askAfter, countedAt time.Time
-	for _, wait := range waits {
+	for _, wait := range read.holding {
 		repo := strings.ToLower(wait.Pull.Repo)
-		state, known := states[repo]
-		name := fmt.Sprintf("%s#%d", wait.Pull.Repo, wait.Pull.Number)
-		switch {
-		case wait.Ended:
-			notes = append(notes, fmt.Sprintf("Dispatch could not confirm the default branch that %s merged into: no read of %s succeeded by %s. "+
-				"It counted the merge on its stored record of the branch.", name, wait.Pull.Repo, wait.EndsAt.UTC().Format(time.RFC3339)))
-		case known && state.Refused:
-			notes = append(notes, fmt.Sprintf("Dispatch could not confirm the default branch that %s merged into: GitHub refused the read of %s (404 or 403). "+
-				"It counted the merge on its stored record of the branch.", name, wait.Pull.Repo))
-		default:
-			unread = append(unread, wait)
-			next := wait.EndsAt
-			if known && state.NextReadAt.Before(next) {
-				next = state.NextReadAt
-			}
-			if askAfter.IsZero() || next.Before(askAfter) {
-				askAfter = next
-			}
-			if wait.EndsAt.After(countedAt) {
-				countedAt = wait.EndsAt
-			}
-			if branches.failures[repo] != nil {
-				reads = append(reads, fmt.Sprintf("Dispatch's read of the default branch of %s failed.", wait.Pull.Repo))
-			} else if known {
-				reads = append(reads, fmt.Sprintf("The next read of the default branch of %s is due at %s.", wait.Pull.Repo,
-					state.NextReadAt.UTC().Format(time.RFC3339)))
-			}
+		state, known := read.states[repo]
+		next := wait.EndsAt
+		if known && state.NextReadAt.Before(next) {
+			next = state.NextReadAt
+		}
+		if askAfter.IsZero() || next.Before(askAfter) {
+			askAfter = next
+		}
+		if wait.EndsAt.After(countedAt) {
+			countedAt = wait.EndsAt
+		}
+		if branches.failures[repo] != nil {
+			reads = append(reads, fmt.Sprintf("Dispatch's read of the default branch of %s failed.", wait.Pull.Repo))
+		} else if known {
+			reads = append(reads, fmt.Sprintf("The next read of the default branch of %s is due at %s.", wait.Pull.Repo,
+				state.NextReadAt.UTC().Format(time.RFC3339)))
 		}
 	}
-	if len(unread) > 0 {
-		slices.Sort(reads)
-		return Errorf(apicode.CloseBranchUnread, "%s cannot close yet: %s merged more than an hour after Dispatch's last read of their repositories' default branches. "+
-			"%s Ask again after %s; Dispatch stores no answer to this request_id. From %s Dispatch counts these merges on its stored record of the branch.",
-			key, strings.Join(closeWaitNames(unread), ", "), strings.Join(slices.Compact(reads), " "),
-			askAfter.UTC().Format(time.RFC3339), countedAt.UTC().Format(time.RFC3339))
-	}
-	branches.note = strings.Join(notes, " ")
-	return nil
+	slices.Sort(reads)
+	return Errorf(apicode.CloseBranchUnread, "%s cannot close yet: %s merged more than an hour after Dispatch's last read of their repositories' default branches. "+
+		"%s Ask again after %s; Dispatch stores no answer to this request_id. From %s Dispatch counts these merges on its stored record of the branch.",
+		key, strings.Join(closeWaitNames(read.holding), ", "), strings.Join(slices.Compact(reads), " "),
+		askAfter.UTC().Format(time.RFC3339), countedAt.UTC().Format(time.RFC3339))
 }
 
 func (s *Server) readCloseBranches(ctx context.Context, c *issueCloseRequest, waits []delivery.BranchWait) {

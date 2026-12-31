@@ -912,7 +912,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Where nothing else refuses the close, it reads the branch itself (`delivery.ReadBranchForClose`) under the owed read's rule, before its transaction, and judges again.
   The refresh and the close each claim a read first, by setting the retry time to the read's end, so a repository gets at most one read an hour from both.
   A read that a pass's deadline cuts short puts back the retry time that its claim replaced.
-  Where GitHub refused the last read (404 or 403, `repository_default_branch_read_retries.github_refused`), or no read succeeded within two hours of the merge, the close counts the merge on the stored branch, and its record's reason says that it could not confirm the branch.
+  Where GitHub refused the last read (404 or 403, `repository_default_branch_read_retries.github_refused`), or no read succeeded within two hours of the merge, the merge waits no longer: the close counts it on the stored branch, and its record's reason says that it could not confirm the branch.
   Otherwise it answers 503 `CLOSE_BRANCH_UNREAD` and stores no answer, so the daemon's request ID, made from the issue and its revision, is judged again.
   The close compares each delivered pull request's base with the repository's default branch after it reads the waits, so a branch write between its reads makes it judge again.
   The refresh records a retry time when GitHub refuses a read, an hour later, or when the write of its answer fails.

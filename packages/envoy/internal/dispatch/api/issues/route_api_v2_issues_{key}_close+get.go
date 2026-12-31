@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"as {rule, keys, count}, where keys names only what the reader may read and count counts all it found. A delivery blocker " +
 			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
 			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
-			"work. After those it lists each merged pull request (owner/repo#N) whose merge the close needs and that waits for a read of its " +
+			"work. After those it lists each merged pull request (owner/repo#N) whose merge the close needs and that still waits for a read of its " +
 			"repository's default branch, as POST describes; this read reads no branch. A check blocker lists check block IDs, and the generated production check's task key where that check holds " +
 			"the close. " + closeVerificationDescription +
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
