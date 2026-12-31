@@ -65,7 +65,7 @@ func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 		return nil
 	}
 	counter := registry.NewCounter("envoy_unreadable_subject_total",
-		"Reads of a value that the stream's leader lists and does not return, or that the reader cannot decode, by stream and writer")
+		"Reads of a value that the stream's leader lists and does not return, by stream and writer")
 	registry.NewGaugeSetFunc("envoy_unreadable_subjects",
 		"Each series of envoy_unreadable_subject_total at its count, read at each scrape",
 		counter.Samples)
