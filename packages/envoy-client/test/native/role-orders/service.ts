@@ -13,6 +13,13 @@ import { envelopeText } from "../envelope-text";
 
 export const ROLE = { role: "reviewer", project: "ACME" };
 export const ME = { session: "s1", process: "p1" };
+export const HOLDS_IT: RoleLeaseHolder = {
+  session: ME.session,
+  client_instance_id: ME.process,
+  holder_state: "live",
+  last_seen: 0,
+  handed_back: false,
+};
 export const FIRST_EPOCH = 1_800_000_000_000_000n;
 
 const MESSAGE: RoleMailCopy = {
@@ -46,10 +53,21 @@ export class RoleService {
   hasMessage = true;
   #wasHeld = false;
   #areLeasesGone = false;
+  #lastRow = FIRST_EPOCH;
+  #lastOfOurs: Hold | undefined;
+  granted: readonly Hold[] = [];
   caller = ME;
 
   get past(): readonly boolean[] {
     return [this.#wasHeld, this.#areLeasesGone];
+  }
+
+  get lastOfOurs(): Hold | undefined {
+    return this.#lastOfOurs;
+  }
+
+  get before(): Hold | undefined {
+    return this.granted.filter(({ epoch }) => epoch < this.#lastRow).at(-1);
   }
 
   get ours(): Hold | undefined {
@@ -78,7 +96,10 @@ export class RoleService {
 
   grant(session: string, process: string, at: number, isLate = false): void {
     this.epoch += 1n;
+    this.#lastRow = this.epoch;
     this.hold = { session, process, epoch: this.epoch, handedBack: false, at, isLate };
+    if (this.ours !== undefined) this.#lastOfOurs = this.hold;
+    this.granted = [...this.granted.slice(-2), this.hold];
     this.#wasHeld = true;
     this.#areLeasesGone = false;
   }
@@ -86,6 +107,13 @@ export class RoleService {
   loseLeases(): void {
     this.hold = undefined;
     this.#areLeasesGone = true;
+  }
+
+  restore(hold: Hold): void {
+    this.hold = hold;
+    this.#lastRow = hold.epoch;
+    this.#wasHeld = true;
+    this.#areLeasesGone = false;
   }
 
   answer(request: RoleRequest, isAllowed: boolean, now: number, isLate: boolean): RoleAnswer {
@@ -139,7 +167,7 @@ export class RoleService {
       return { result: "lease", holder: this.holderOf(hold), holder_epoch: hold.epoch };
     }
     if (!this.#wasHeld || this.#areLeasesGone) return { result: "no_lease" };
-    return { result: "lease", holder: null, holder_epoch: this.epoch };
+    return { result: "lease", holder: null, holder_epoch: this.#lastRow };
   }
 
   #release({ holder_epoch, mode }: RoleReleaseRequest): RoleEndAnswer {
