@@ -7,6 +7,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -40,6 +41,8 @@ const works = {
   encoding: temporaryDirectory("visible-world-encoding", { real: true }),
   inRun: temporaryDirectory("visible-world-in-run", { real: true }),
   systemRoot: temporaryDirectory("visible-world-system-root", { real: true }),
+  chained: temporaryDirectory("visible-world-chained", { real: true }),
+  overmount: temporaryDirectory("visible-world-overmount", { real: true }),
   dotdot: temporaryDirectory("visible-world-dotdot", { real: true }),
 };
 
@@ -417,6 +420,64 @@ function writeView(work: string, run: string, args: readonly string[]) {
 function viewFile(work: string, run: string, binds: readonly string[]) {
   writeView(work, run, viewArgs(run, binds));
 }
+
+test("outside links resolve chained targets only within the recorded view", () => {
+  const work = works.chained;
+  const run = runIn(work, {});
+  const hidden = path.join(work, "host-only");
+  const held = path.join(work, "held");
+  mkdirSync(hidden);
+  mkdirSync(held);
+  mkdirSync(path.join(run, "tmp"));
+  const hiddenFile = path.join(hidden, "notes.md");
+  const contents = "synthetic-host-only-prefix retro-thread synthetic-host-only-suffix\n";
+  writeFileSync(hiddenFile, contents);
+  writeFileSync(path.join(held, "notes.md"), "visible-working-data\n");
+  symlinkSync(hidden, path.join(run, "tmp", "hidden-hop"));
+  symlinkSync(held, path.join(run, "tmp", "held-hop"));
+  symlinkSync("/tmp/hidden-hop/notes.md", path.join(run, "cwd", "hidden"));
+  symlinkSync("/tmp/held-hop/notes.md", path.join(run, "cwd", "held"));
+  const args = viewArgs(run, [held]);
+  args.splice(args.indexOf("--bind"), 0, "--bind", path.join(run, "tmp"), "/tmp");
+  writeView(work, run, args);
+  const { code, out, err } = search(run);
+  expect(code).toBe(3);
+  expect(out).toContain("hits: 0");
+  expect(coverageOf(out).some((row) => row.source === hiddenFile)).toBe(false);
+  expect(coverageOf(out)).toContainEqual(
+    expect.objectContaining({ source: path.join(held, "notes.md"), complete: true })
+  );
+  expect(out).toMatch(/read: .*plugins 2\b/);
+  for (const value of [contents, "synthetic-host-only-prefix", "synthetic-host-only-suffix"])
+    expect(out + err).not.toContain(value);
+});
+
+test("outside directory links inspect child overmounts instead of hidden host files", () => {
+  const work = works.overmount;
+  const run = runIn(work, {});
+  const outer = path.join(work, "outer");
+  const inner = path.join(work, "inner");
+  const shadowed = path.join(outer, "shadowed");
+  mkdirSync(shadowed, { recursive: true });
+  mkdirSync(inner);
+  const hiddenFile = path.join(shadowed, "notes.md");
+  const contents = "synthetic-shadowed-prefix retro-thread synthetic-shadowed-suffix\n";
+  writeFileSync(hiddenFile, contents);
+  const shown = path.join(inner, "notes.md");
+  writeFileSync(shown, "visible-overmounted-data\n");
+  symlinkSync(outer, path.join(run, "cwd", "plugins"));
+  writeView(work, run, [...viewArgs(run, [outer]), "--ro-bind", inner, shadowed]);
+  const { code, out, err } = search(run);
+  expect(code).toBe(3);
+  expect(out).toContain("hits: 0");
+  expect(coverageOf(out).some((row) => row.source === hiddenFile)).toBe(false);
+  expect(coverageOf(out)).toContainEqual(
+    expect.objectContaining({ source: shown, complete: true })
+  );
+  expect(out).toMatch(/read: .*plugins 1\b/);
+  for (const value of [contents, "synthetic-shadowed-prefix", "synthetic-shadowed-suffix"])
+    expect(out + err).not.toContain(value);
+});
 
 withView.test(
   "provider-directory binds at a system root remain sensitive after platform binds or symlinks",
@@ -1062,3 +1123,68 @@ withView.test("a provider link follows an intermediate symlink before consuming 
   expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
   expect(out + result.stderr.toString()).not.toContain(contents.trim());
 });
+
+test.each(["leaf", "parent", "matching host identity"] as const)(
+  "a replaced %s is UNKNOWN before any bytes, hits or excerpts",
+  (form) => {
+    const root = path.join(works.partial, form);
+    const host = path.join(root, "host-only");
+    const parent = path.join(root, "parent");
+    mkdirSync(parent, { recursive: true });
+    mkdirSync(host);
+    const file = path.join(parent, "notes.md");
+    const contents = "synthetic-host-prefix ablate-head synthetic-host-suffix\n";
+    writeFileSync(file, "ordinary-discovered-data\n");
+    writeFileSync(path.join(host, "notes.md"), contents);
+    const discovered = fileBelow(root, ["parent", "notes.md"]);
+    const hostFile = fileBelow(root, ["host-only", "notes.md"]);
+    renameSync(parent, path.join(root, "original-parent"));
+    if (form === "leaf") {
+      mkdirSync(parent);
+      renameSync(path.join(host, "notes.md"), file);
+    } else symlinkSync(host, parent);
+    const expected =
+      form === "matching host identity"
+        ? { ...discovered, identity: hostFile.identity }
+        : discovered;
+    if (form === "matching host identity") {
+      const named = statSync(file);
+      expect(`${named.dev}:${named.ino}`).toBe(expected.identity);
+      expect(() => fileBelow(root, ["parent", "notes.md"])).toThrow();
+    }
+    const terms = [
+      {
+        kind: "label",
+        own: true,
+        text: "ablate-head",
+        pattern: /ablate-head/g,
+        literals: ["ablate-head"],
+        width: "ablate-head".length,
+        needsFollowing: false,
+      },
+    ];
+    const beforeHits = hits.length;
+    const beforeUnknowns = unknowns.length;
+    let reads = 0;
+    const result = scanFile(expected, "plugins", terms, false, () => {
+      reads++;
+      throw new Error("unexpected read of synthetic host data");
+    });
+    expect(reads).toBe(0);
+    expect(result).toEqual({
+      source: file,
+      bytesRead: 0,
+      expectedBytes: null,
+      complete: false,
+      protectedTermFlags: [false],
+    });
+    expect(hits.slice(beforeHits)).toEqual([]);
+    expect(unknowns.slice(beforeUnknowns)).toEqual([
+      `plugins: cannot read ${file} completely (0/unknown bytes)`,
+    ]);
+    const report = JSON.stringify(result) + unknowns.slice(beforeUnknowns).join("\n");
+    for (const value of [contents, "synthetic-host-prefix", "synthetic-host-suffix"])
+      expect(report).not.toContain(value);
+    expect(report).not.toContain(expected.identity);
+  }
+);
