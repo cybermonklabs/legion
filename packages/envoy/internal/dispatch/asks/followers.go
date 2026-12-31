@@ -54,7 +54,7 @@ func Follow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session st
 	if err != nil {
 		return Following{}, err
 	}
-	plan := plannedFollow{askID: id, sessionID: session, who: who, at: at}
+	plan := plannedFollow{askID: row.ask.ID, sessionID: session, who: who, at: at}
 	if row.named && graphstore.AddressFits(session) {
 		switch {
 		case !row.held:
@@ -90,10 +90,10 @@ func Unfollow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session 
 	}
 	following := row.following(u, session, who, false)
 	if row.marked {
-		following.facts.Tuples = []graphstore.UncausedTuple{{Tuple: followChange(id, session, false, who, at, graphstore.NoEvent)}}
+		following.facts.Tuples = []graphstore.UncausedTuple{{Tuple: followChange(row.ask.ID, session, false, who, at, graphstore.NoEvent)}}
 	}
 	return following, u.queue(ctx, func(b *store.WriteBatch) error {
-		b.Queue(fmt.Sprintf("unfollow ask %q", id), `delete from ask_followers where ask_id = $1 and session_id = $2`, id, session)
+		b.Queue(fmt.Sprintf("unfollow ask %q", id), `delete from ask_followers where ask_id = $1 and session_id = $2`, row.ask.ID, session)
 		return nil
 	})
 }
