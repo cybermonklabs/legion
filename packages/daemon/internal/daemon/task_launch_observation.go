@@ -24,7 +24,9 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 		return true
 	}
 	endedTaskProcess := state == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
-	if state == supervise.StateFailed || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess {
+	// A queued claim the task path holds, as after an operator's retry, starts only from its slot.
+	queuedTaskClaim := exact && state == supervise.StateQueued
+	if state == supervise.StateFailed || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess || queuedTaskClaim {
 		if exact {
 			go w.wakeTaskClaimSlot(ctx, c)
 		} else if w.taskIssues != nil {

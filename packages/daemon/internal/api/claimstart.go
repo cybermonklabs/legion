@@ -25,6 +25,18 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 	c := m.Claim()
 	forgot := ""
 	if supervise.RunsNothingState(c.State) {
+		taskHeld := false
+		if isPhaseWorker(c.Role) && s.pool != nil {
+			// The task path starts a claim it holds only through its Dispatch launch. A phase restart of
+			// the release before would start a step the task workflow does not stand at, so the
+			// machine's retry queues the claim, and the task roster starts it.
+			held, err := store.TaskClaimHeld(r.Context(), s.pool, token)
+			if err != nil {
+				s.operationFailure(w, r, by, "retry", token, err)
+				return 0, "", false, false
+			}
+			taskHeld = held
+		}
 		if isPhaseWorker(c.Role) || fresh {
 			ctx, decided := s.decision(r, token)
 			left, err := m.PrepareAskedRetry(ctx, by, fresh)
@@ -36,6 +48,9 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 			if forgot = left; forgot != "" {
 				s.log.Info("api: a fresh session left the claim's recorded session behind", "claim", token, "session", forgot)
 			}
+		}
+		if taskHeld {
+			return s.machineRetry(w, r, m, token, fresh, forgot, by)
 		}
 		if status, refusal, waits, restarted := s.restartWorkedPhase(r, token, c, fresh); restarted {
 			switch {

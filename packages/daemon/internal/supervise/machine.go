@@ -2329,6 +2329,15 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		}
 		if exact {
 			c := m.claim
+			if requested && c.State == StateFailed && c.Role != claim.RoleArchitect {
+				// A retry asked of a failed claim the task path holds starts no process here: the claim
+				// waits queued, and the durable write's observation asks the task roster to start it
+				// through its Dispatch launch.
+				m.log.Info("supervise: a retry queues the failed claim the task path holds; its task roster starts it",
+					"cause", cause, "budgets", m.claim.Budgets)
+				m.claim.State = StateQueued
+				return m.durableWrite(ctx, StateQueued, m.persist)
+			}
 			if !requested || c.Role != claim.RoleArchitect || c.Start.Generation == 0 ||
 				c.ProcessEndedAt().IsZero() || c.Pending != nil && c.Pending.TaskLaunch != nil {
 				return nil

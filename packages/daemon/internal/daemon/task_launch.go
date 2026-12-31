@@ -336,14 +336,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	var queued store.LegacyTaskDelivery
+	var failedWorker claim.Token
 	if issue == snapshot.Issue {
-		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
+		queued, failedWorker, err = w.importedTaskStart(ctx, snapshot.Issue, attempt.ID, !found)
 		if err != nil {
 			return err
 		}
 	}
 	if found {
 		worker = launch.Claim
+	} else if failedWorker != "" {
+		worker = failedWorker
 	} else if queued.ID != "" {
 		worker = claim.Token(queued.Claim)
 	}
@@ -351,9 +354,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	if failedWorker != "" && !exists {
+		return nil
+	}
 	if exists {
 		defer unpin()
 		c := m.View().Claim
+		if worker == failedWorker && c.State == supervise.StateFailed {
+			return nil
+		}
 		if !found && podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
 			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
 			exact, err := w.bootStore.HasTaskClaim(ctx, worker)
@@ -527,12 +536,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if role == claim.RoleMerger && issue == snapshot.Issue {
 		if exists && m.View().State == supervise.StateWorking {
 			return nil
-		}
-		if !found {
-			failed, err := w.importedMergerFailed(ctx, snapshot.Issue, attempt.ID)
-			if err != nil || failed {
-				return err
-			}
 		}
 		if err := w.taskMergerGate(ctx, snapshot.Issue); err != nil {
 			return err
@@ -732,6 +735,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
 		}
 	}
+	resumeImported := false
+	if !outside && c.State == supervise.StateQueued && !running && launch.Session != "" &&
+		launch.Session == c.Session && launch.ProcessLocator == nil {
+		resumeImported, err = w.bootStore.HasInterruptedImportedTaskProcess(ctx, launch)
+		if err != nil {
+			return err
+		}
+		if resumeImported {
+			binding.Session = c.Session
+		}
+	}
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 		return nil
 	}
@@ -741,8 +755,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if recoverNotice != nil && replaceSession != "" {
 		return nil
 	}
-	awaitingProcessSession := launch.ProcessGeneration != 0 ||
-		replaceSession == "" && !restartReview && c.Locator != nil && c.ProcessEndedAt().IsZero()
+	awaitingProcessSession := !resumeImported && (launch.ProcessGeneration != 0 ||
+		replaceSession == "" && !restartReview && c.Locator != nil && c.ProcessEndedAt().IsZero())
 	if binding.Session == "" && awaitingProcessSession && confirmedReportRoute {
 		return nil
 	}
@@ -806,7 +820,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		adopted = ""
 		c = m.View().Claim
 	}
-	if binding.Session != "" {
+	if binding.Session != "" && !resumeImported {
 		if issue != snapshot.Issue {
 			if tracker, ok := sup.deps.Runtime.(runtime.TaskScopeTracker); ok {
 				if err := tracker.TrackTaskScope(ctx, *c.Locator, c.Generation); err != nil {
@@ -1053,25 +1067,6 @@ func (w *workflowRuntime) taskMergerGate(ctx context.Context, issue string) erro
 	return w.outbox.mergerWaitsForTheDesignGate(ctx, recorded, claim.RoleMerger)
 }
 
-// importedMergerFailed reads the import through the launch path's store, as importedQueuedTaskDelivery does.
-func (w *workflowRuntime) importedMergerFailed(ctx context.Context, issue, attempt string) (bool, error) {
-	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
-	if err != nil || !stage.Imported {
-		return false, err
-	}
-	var source store.LegacyTaskSource
-	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
-		return false, err
-	}
-	for _, run := range source.Runs {
-		if run.Kind == "merge" && run.State == "open" && run.ID(issue) == attempt {
-			c, found, err := w.bootStore.ReadClaim(ctx, claim.Token(run.Claim))
-			return found && c.Issue == issue && c.State == supervise.StateFailed, err
-		}
-	}
-	return false, nil
-}
-
 func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
 	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue, WorkerIssue: issue}
 	if launch.Outside && w.defaultBranches != nil {
@@ -1200,29 +1195,47 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	return b
 }
 
-// importedQueuedTaskDelivery reads the import through w.bootStore, the store the launch path reads its
-// takes and launches from. In the daemon w.pool is that store's pool (workflow.go: w.pool = st.Pool();
-// workflow_boot.go: w.bootStore = st), so the read is the same; a runtime built without w.pool no
-// longer dereferences nil here.
-func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
+// importedTaskStart reads, for an imported attempt that has no launch yet, the predecessor's queued
+// delivery and, on the first launch, the worker the release before left failed on the attempt's open
+// run. That worker starts again only after an operator's retry, and then it takes the task itself.
+func (w *workflowRuntime) importedTaskStart(ctx context.Context, issue, attempt string, firstLaunch bool) (store.LegacyTaskDelivery, claim.Token, error) {
 	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
 	if err != nil || !stage.Imported {
-		return store.LegacyTaskDelivery{}, err
+		return store.LegacyTaskDelivery{}, "", err
 	}
 	var input dispatch.TaskWorkflowImport
 	if err := json.Unmarshal(stage.Payload, &input); err != nil {
-		return store.LegacyTaskDelivery{}, err
+		return store.LegacyTaskDelivery{}, "", err
 	}
 	imported := findImportAttempt(input.Attempts, attempt)
 	if imported == nil || !imported.Current || len(imported.Launches) != 0 {
-		return store.LegacyTaskDelivery{}, nil
+		return store.LegacyTaskDelivery{}, "", nil
 	}
-	var source store.LegacyTaskSource
-	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
-		return store.LegacyTaskDelivery{}, err
+	source, err := decodeTaskImportSource(issue, stage)
+	if err != nil {
+		return store.LegacyTaskDelivery{}, "", err
+	}
+	var failedWorker claim.Token
+	if firstLaunch {
+		for _, run := range source.Runs {
+			if run.State != "open" || run.ID(issue) != attempt || run.Claim == "" {
+				continue
+			}
+			c, found, err := w.bootStore.ReadClaim(ctx, claim.Token(run.Claim))
+			if err != nil {
+				return store.LegacyTaskDelivery{}, "", err
+			}
+			if found && c.Issue == issue && (c.State == supervise.StateFailed ||
+				slices.ContainsFunc(source.Claims, func(prior store.LegacyTaskClaim) bool {
+					return prior.Token == run.Claim && prior.State == string(supervise.StateFailed)
+				})) {
+				failedWorker = c.Token
+			}
+			break
+		}
 	}
 	queued, err := source.QueuedTaskRuns(issue)
-	return queued[attempt], err
+	return queued[attempt], failedWorker, err
 }
 
 func outsideTaskSessionOwnsLaunch(c supervise.Claim, launch store.SavedTaskLaunch, team string) bool {

@@ -9,7 +9,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -52,6 +54,32 @@ func TestTaskLaunchReadsTheImportThroughTheBootStore(t *testing.T) {
 			t.Fatalf("without an import the launch admitted claim %s: found %t, %v", queued, found, err)
 		}
 	})
+}
+
+func TestAnImportedUncountedStartKeepsItsQueuedDelivery(t *testing.T) {
+	t.Parallel()
+	st := taskCustodyTestStore(t)
+	ctx := t.Context()
+	worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	attempt := workflow.StepID(custodyTestIssue, 1, record.StepPlace{Task: "build", Kind: record.PlaceStep, Place: 1}, 0)
+	queuedAt := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	const steps = `[{"generation":1,"legacy_task":"build","legacy_place":1,"role":"implementer"}]`
+	legacy := fmt.Sprintf(`{
+		"tasks":[{"generation":1,"task":"build","state":"running","running_kind":"step","position":1}],
+		"phases":[{"step_task":"build","step_place":1,"entry":7,"role":"implementer","claim":%q}],
+		"deliveries":[{"claim_token":%q,"delivery_id":%q,"generation":1,"entry":7,"role":"implementer","plan_task":"build","queued_at":%q}]
+	}`, worker, worker, bootStoreQueuedDelivery, queuedAt)
+	payload := fmt.Sprintf(`{"import_id":%q,"attempts":[{"id":%q,"task":"build","current":true}]}`, bootStoreImportID, attempt)
+	if _, err := st.Pool().Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, imported_at)
+		values ($1, 'LEGION', $2, 1, $3::jsonb, $4::jsonb, $5::jsonb, now())`, custodyTestIssue, bootStoreImportID, steps, legacy, payload); err != nil {
+		t.Fatalf("record the predecessor's uncounted queued start: %v", err)
+	}
+	w := &workflowRuntime{bootStore: st}
+	delivery, _, err := w.importedTaskStart(ctx, custodyTestIssue, attempt, true)
+	if err != nil || delivery.ID != bootStoreQueuedDelivery || delivery.Claim != string(worker) {
+		t.Fatalf("the reconstructed attempt %s has queued delivery %+v (%v), want delivery %s of %s",
+			attempt, delivery, err, bootStoreQueuedDelivery, worker)
+	}
 }
 
 func launchOnTheBootStoreAlone(t *testing.T, queued claim.Token, imported bool) (*store.Store, store.SavedTaskLaunch) {

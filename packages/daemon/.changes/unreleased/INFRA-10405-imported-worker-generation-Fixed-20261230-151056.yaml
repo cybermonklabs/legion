@@ -1,0 +1,5 @@
+kind: Fixed
+body: After a daemon upgrade, a worker the earlier release left launching resumes its saved session through its imported Dispatch launch and can read and finish its original task. A worker the earlier release left failed stays failed until a retry, which then starts the same worker through its Dispatch launch. A review the earlier release left launching without a counted start now attests the implementation at its open pull request's head, so its Dispatch launch is ready and the reviewer resumes.
+time: 2026-12-30T15:10:56Z
+custom:
+  Issue: INFRA-10405

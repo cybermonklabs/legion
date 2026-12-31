@@ -214,14 +214,37 @@ func (p LegacyTaskPhaseReport) Replay(facts report.Facts) error {
 }
 
 type LegacyTaskSource struct {
-	Runs       []LegacyTaskRun         `json:"runs"`
-	Claims     []LegacyTaskClaim       `json:"claims"`
-	Tasks      []LegacyTaskState       `json:"tasks"`
-	Deliveries []LegacyTaskDelivery    `json:"deliveries"`
-	Phases     []LegacyTaskPhaseReport `json:"phases,omitempty"`
-	Outbox     json.RawMessage         `json:"outbox"`
+	Runs         []LegacyTaskRun         `json:"runs"`
+	Claims       []LegacyTaskClaim       `json:"claims"`
+	Tasks        []LegacyTaskState       `json:"tasks"`
+	Deliveries   []LegacyTaskDelivery    `json:"deliveries"`
+	Phases       []LegacyTaskPhaseReport `json:"phases,omitempty"`
+	PullRequests []LegacyTaskPull        `json:"pull_requests,omitempty"`
+	Outbox       json.RawMessage         `json:"outbox"`
 
 	endedReportsNormalized bool
+}
+
+// LegacyTaskPull is a pull request row of the issue as the release before left it.
+type LegacyTaskPull struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Branch string `json:"branch"`
+	State  string `json:"state"`
+	Head   string `json:"head_sha"`
+}
+
+// openPullOn is the one open pull request the release before left on branch. Where it left none, or
+// more than one, it names none.
+func (s LegacyTaskSource) openPullOn(branch string) (LegacyTaskPull, bool) {
+	var found LegacyTaskPull
+	open := 0
+	for _, pull := range s.PullRequests {
+		if pull.Branch == branch && pull.State == "open" {
+			found, open = pull, open+1
+		}
+	}
+	return found, open == 1 && commitid.Valid(found.Head)
 }
 
 // ArchivedPhaseReport matches a receipt to a run and its already-resolved launch.
@@ -827,6 +850,12 @@ func (s LegacyTaskSource) uncountedRuns(issue string, generation int64, tasks js
 			State: "open", StartedAt: row.EntryRaisedAt, Uncounted: true}
 		run.Record.Type = steps[i].Type
 		run.Record.ID = run.ID(issue)
+		// A counted start records the head of its branch's open pull request as the commit its step
+		// works at (workflow's startStep). The uncounted run takes the head the release before left,
+		// so a review it opens attests the implementation that ended there.
+		if pull, ok := s.openPullOn(cmp.Or(task.Branch, claim.IssueBranch(issue))); ok {
+			run.PRRepo, run.PRNumber, run.StartCommit = pull.Repo, pull.Number, pull.Head
+		}
 		opened = append(opened, run)
 	}
 	return opened, gaps, nil
@@ -856,25 +885,31 @@ func (s LegacyTaskSource) uncountedPhase(task string, place int, role string) (L
 
 // openImportedUncountedRun writes the step_starts row of a run that WithUncountedRuns opened, as the
 // boot of an earlier release wrote it (record.Store.OpenUncountedStep): open at its count, with its
-// record's identity, after it ends the place's latest row when that row is uncounted. A place whose
-// latest row is counted keeps it.
+// record's identity, its start commit and its pull request, after it ends the place's latest row when
+// that row is uncounted. A place whose latest row is counted keeps it.
 func openImportedUncountedRun(ctx context.Context, tx pgx.Tx, issue string, run LegacyTaskRun) error {
 	if !run.Uncounted || run.Kind != "step" || run.Record.ID == "" {
 		return fmt.Errorf("open the uncounted run of %s %s/%d: the import did not open this run", issue, run.Task, run.Place)
 	}
 	kept, err := json.Marshal(struct {
-		ID         string     `json:"id"`
-		Task       string     `json:"task"`
-		Step       int        `json:"step"`
-		Kind       string     `json:"kind"`
-		Role       string     `json:"role"`
-		Type       string     `json:"type"`
-		Agent      string     `json:"agent"`
-		Generation int64      `json:"generation"`
-		StartedAt  *time.Time `json:"started_at,omitempty"`
-	}{run.Record.ID, run.Task, run.Place, run.Kind, run.Role, run.Record.Type, run.Claim, run.Generation, run.StartedAt})
+		ID          string     `json:"id"`
+		Task        string     `json:"task"`
+		Step        int        `json:"step"`
+		Kind        string     `json:"kind"`
+		Role        string     `json:"role"`
+		Type        string     `json:"type"`
+		Agent       string     `json:"agent"`
+		Generation  int64      `json:"generation"`
+		StartedAt   *time.Time `json:"started_at,omitempty"`
+		StartCommit string     `json:"startCommit,omitempty"`
+	}{run.Record.ID, run.Task, run.Place, run.Kind, run.Role, run.Record.Type, run.Claim, run.Generation, run.StartedAt, run.StartCommit})
 	if err != nil {
 		return err
+	}
+	var prRepo *string
+	var prNumber *int
+	if run.PRNumber > 0 {
+		prRepo, prNumber = &run.PRRepo, &run.PRNumber
 	}
 	if _, err := tx.Exec(ctx, `with latest as (
 		select r.generation, r.attempt, r.run from step_starts r where r.issue = $1 and r.task = $3 and r.kind = 'step'
@@ -887,13 +922,13 @@ func openImportedUncountedRun(ctx context.Context, tx pgx.Tx, issue string, run 
 			and r.attempt = latest.attempt
 	)
 	insert into step_starts (issue, generation, task, kind, attempt, claim, started_at, run, record, entry, entry_task, given_task,
-		entry_from, entry_moved_back, plan_artifact, plan_version, branch, end_commit, given_pull_known, given_pull_repo,
-		given_pull_number, role, block_id)
+		entry_from, entry_moved_back, plan_artifact, plan_version, branch, start_commit, end_commit, pr_repo, pr_number,
+		given_pull_known, given_pull_repo, given_pull_number, role, block_id)
 	select $1::text, $2::bigint, $3::text, 'step', row($4::integer, $5::bigint)::retained_attempt, $6::text, $7::timestamptz, 'open',
 		$8::jsonb, $9::bigint, coalesce(phase.entry_task, ''), coalesce(phase.given, ''), coalesce(phase.moved_from, ''),
 		coalesce(phase.entry_moved_back, false), coalesce(given.artifact_id, ''), coalesce(given.version, 0),
 		coalesce(nullif((select task.branch from plan_tasks task where task.issue = $1 and task.generation = $2 and task.task = $3), ''), $10::text),
-		'', false, '', 0, step_run_role($1, $2, $3, 'step', $4),
+		$11::text, '', $12::text, $13::integer, false, '', 0, step_run_role($1, $2, $3, 'step', $4),
 		coalesce((select task.block_id from plan_tasks task where task.issue = $1 and task.generation = $2 and task.task = $3), '')
 	from counted
 	left join lateral (select plan.artifact_id, plan.version from issue_plans plan
@@ -904,7 +939,8 @@ func openImportedUncountedRun(ctx context.Context, tx pgx.Tx, issue string, run 
 		order by p.step_task = '' limit 1) phase on true
 	where not counted.stands
 	on conflict do nothing`,
-		issue, run.Generation, run.Task, run.Place, run.Starts, run.Claim, run.StartedAt, kept, run.Entry, claim.IssueBranch(issue)); err != nil {
+		issue, run.Generation, run.Task, run.Place, run.Starts, run.Claim, run.StartedAt, kept, run.Entry, claim.IssueBranch(issue),
+		run.StartCommit, prRepo, prNumber); err != nil {
 		return fmt.Errorf("open the uncounted run %s of %s %s/%d: %w", run.Record.ID, issue, run.Task, run.Place, err)
 	}
 	return nil
