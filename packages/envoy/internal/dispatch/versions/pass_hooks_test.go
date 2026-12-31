@@ -202,7 +202,7 @@ func TestAVersionWrittenWhileThePassHoldsItsDocumentKeepsItsMark(t *testing.T) {
 		}
 		firstDone := make(chan result, 1)
 		go func() {
-			report, err := versions.Pass(ctx, db.Pool, noProcessLacks, store.ExecLockWait, versions.DefaultPassLimits, passLogger(t))
+			report, err := versions.Pass(ctx, db.Pool, noProcessLacks, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, passLogger(t))
 			firstDone <- result{report, err}
 		}()
 		select {
