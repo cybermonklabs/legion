@@ -2,6 +2,7 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/postgres:snapshot.bzl", "postgres_test_fixture")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
@@ -1578,6 +1579,30 @@ _TWOBUILD_LONG_CASES = [
 ]
 
 # keep
+_CORPUS_FIXTURE = dict(
+    testonly = True,
+    commit = _CURRENT_COMMIT,
+    inner = ":dispatch_twobuild_inner",
+    plain = ":dispatch_twobuild_plain",
+    runner = "build-corpus-fixture.sh",
+    stamped = ":dispatch_test_current",
+)
+
+# keep
+postgres_test_fixture(
+    name = "dispatch_previous_corpus",
+    previous = "//packages/envoy/scripts:dispatch_previous_release",
+    **_CORPUS_FIXTURE
+)
+
+# keep
+postgres_test_fixture(
+    name = "dispatch_same_corpus",
+    previous = ":dispatch_current_build",
+    **_CORPUS_FIXTURE
+)
+
+# keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     size = "medium",
@@ -1588,7 +1613,11 @@ dispatch_build_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
-    declare = _CURRENT_DECLARE,
+    declare = dict(
+        _CURRENT_DECLARE,
+        DISPATCH_TEST_CORPUS_FIXTURE = ":dispatch_previous_corpus",
+        DISPATCH_TEST_CORPUS_RESTORE = "@postgresql//:pg_restore",
+    ),
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
@@ -1688,7 +1717,11 @@ dispatch_build_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
-    declare = _CURRENT_DECLARE,
+    declare = dict(
+        _CURRENT_DECLARE,
+        DISPATCH_TEST_CORPUS_FIXTURE = ":dispatch_same_corpus",
+        DISPATCH_TEST_CORPUS_RESTORE = "@postgresql//:pg_restore",
+    ),
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -513,9 +514,18 @@ func corpusFiles(t *testing.T, dir string) []string {
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
-	previousRecordsRoomState := hasTable(t, soloDatabase(t, build.executable()), "doc_room_state")
+	fixture := openCorpusFixture(t, build)
+	var previousRecordsRoomState bool
+	var builds *twoBuilds
+	if fixture == nil {
+		previousRecordsRoomState = hasTable(t, soloDatabase(t, build.executable()), "doc_room_state")
+		builds = newTwoBuildsOf(t, build)
+	} else {
+		previousRecordsRoomState = fixture.PreviousRecordsRoomState
+		builds = twoBuildsOn(t, build, twoBuildCurrentBeside(t, build), restoreCorpusFixture(t, fixture))
+		requireEarlierBuildFirst(t, builds.database, build.commit)
+	}
 	t.Logf("previous build %s records document room state: %t", build.commit, previousRecordsRoomState)
-	builds := newTwoBuildsOf(t, build)
 	dispatchSlots.reserve(t, 2)
 	env := referenceIndexWakeEnv()
 	builds.startPrevious(t, env)
@@ -531,14 +541,28 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	for index, writer := range sides {
 		reader := sides[1-index]
 		directions[index] = writer.name + " writes, " + reader.name + " reads"
-		projects[index] = uniqueProjectKey(t, "DOC")
-		writer.process.createProject(t, projects[index], "Two builds")
+		if fixture != nil {
+			projects[index] = fixture.Projects[index]
+		} else {
+			projects[index] = uniqueProjectKey(t, "DOC")
+			writer.process.createProject(t, projects[index], "Two builds")
+		}
+	}
+	if output := os.Getenv(corpusFixtureOutput); output != "" {
+		buildCorpusFixture(t, output, build, builds, sides, directions, projects, previousRecordsRoomState)
+		return
 	}
 	for index, writer := range sides {
 		reader := sides[1-index]
 		running.Go(func() {
 			t.Run(directions[index]+" corpus", func(t *testing.T) {
-				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
+				var documents []corpusDocument
+				if fixture != nil {
+					documents = requireCorpusInventory(t, builds, writer, reader, projects[index], fixture.Documents[index])
+				} else {
+					documents = writeCorpus(t, builds, writer, reader, projects[index])
+				}
+				requireCorpusCrossesBuilds(t, builds, writer, reader, documents)
 			})
 		})
 		running.Go(func() {
@@ -775,15 +799,39 @@ func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, rea
 	}
 }
 
-func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
-	fleet := builds.fleet(t)
-	type corpusDocument struct{ file, artifactID string }
+func readCorpusFile(t *testing.T, builds *twoBuilds, writer, reader documentSide, file string) ([]byte, bool) {
+	t.Helper()
+	var markdown []byte
+	var err error
+	testwait.Returns(t, "the read of "+file, func() { markdown, err = os.ReadFile(filepath.Join(writer.corpus, file)) })
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	if corpusSkips(file, markdown) || (file == linkedImagesCorpus && !reader.manifest.readsLinkedImages()) {
+		return nil, false
+	}
+	if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {
+		t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
+		return nil, false
+	}
+	return markdown, true
+}
+
+type corpusDocument struct {
+	File       string
+	ArtifactID string
+	Source     [sha256.Size]byte
+}
+
+const corpusWorkers = 3
+
+func writeCorpus(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) []corpusDocument {
+	t.Helper()
 	files := corpusFiles(t, writer.corpus)
 	phase := time.Now()
 	created := make([]corpusDocument, len(files))
-	const workers = 3
 	t.Run("write corpus", func(t *testing.T) {
-		for worker := range workers {
+		for worker := range corpusWorkers {
 			t.Run(strconv.Itoa(worker), func(t *testing.T) {
 				t.Parallel()
 				step := "creating its issue"
@@ -794,20 +842,11 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 				}()
 				holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
 				artifacts := "/api/v1/issues/" + holder + "/artifacts"
-				for index := worker; index < len(files); index += workers {
+				for index := worker; index < len(files); index += corpusWorkers {
 					file := files[index]
 					step = "reading " + file
-					var markdown []byte
-					var err error
-					testwait.Returns(t, "the read of "+file, func() { markdown, err = os.ReadFile(filepath.Join(writer.corpus, file)) })
-					if err != nil {
-						t.Fatalf("read %s: %v", file, err)
-					}
-					if corpusSkips(file, markdown) || (file == linkedImagesCorpus && !reader.manifest.readsLinkedImages()) {
-						continue
-					}
-					if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {
-						t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
+					markdown, wanted := readCorpusFile(t, builds, writer, reader, file)
+					if !wanted {
 						continue
 					}
 					name := fmt.Sprintf("corpus-%d.md", index)
@@ -816,17 +855,17 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 					if version != 1 {
 						t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
 					}
-					created[index] = corpusDocument{file: file, artifactID: artifactID}
+					created[index] = corpusDocument{File: file, ArtifactID: artifactID, Source: sha256.Sum256(markdown)}
 				}
 			})
 		}
 	})
-	created = slices.DeleteFunc(created, func(document corpusDocument) bool { return document.artifactID == "" })
+	created = slices.DeleteFunc(created, func(document corpusDocument) bool { return document.ArtifactID == "" })
 	t.Logf("created the corpus documents in %s", time.Since(phase))
 	phase = time.Now()
 	ids := make([]string, len(created))
 	for i := range created {
-		ids[i] = created[i].artifactID
+		ids[i] = created[i].ArtifactID
 	}
 	if len(ids) == 0 {
 		t.Fatalf("no corpus documents were created from %s", writer.corpus)
@@ -844,11 +883,17 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		return got, got.Err == nil && got.Pending == 0
 	})
 	t.Logf("settled the corpus documents in %s", time.Since(phase))
-	phase = time.Now()
+	return created
+}
+
+func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, created []corpusDocument) {
+	t.Helper()
+	fleet := builds.fleet(t)
+	phase := time.Now()
 	sockets := make([]*documentSocket, len(created))
 	scope := admittedScope(writer, reader, fleet)
 	if !t.Run("read and edit corpus", func(group *testing.T) {
-		for worker := range workers {
+		for worker := range corpusWorkers {
 			group.Run(strconv.Itoa(worker), func(row *testing.T) {
 				row.Parallel()
 				step := "starting"
@@ -857,9 +902,9 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 						row.Logf("worker %d ended while %s", worker, step)
 					}
 				}()
-				for index := worker; index < len(created); index += workers {
+				for index := worker; index < len(created); index += corpusWorkers {
 					document := created[index]
-					file, artifactID := document.file, document.artifactID
+					file, artifactID := document.File, document.ArtifactID
 					step = "reading and editing " + file
 					first := writer.process.documentText(row, artifactID)
 					reader.process.documentText(row, artifactID)

@@ -53,3 +53,52 @@ postgres_snapshot = rule(
     },
     toolchains = [_TAR],
 )
+
+def _runfile_path(ctx, file):
+    path = file.short_path
+    return path[3:] if path.startswith("../") else ctx.workspace_name + "/" + path
+
+def _postgres_test_fixture_impl(ctx):
+    output = ctx.actions.declare_directory(ctx.label.name)
+    args = ctx.actions.args()
+    args.add("--fixture")
+    args.add(ctx.file.runner)
+    args.add(ctx.executable.inner)
+    args.add(ctx.file.previous.path)
+    args.add(ctx.executable.plain)
+    args.add(ctx.executable.stamped)
+    args.add(ctx.attr.commit)
+    args.add(output.path)
+    ctx.actions.run(
+        executable = ctx.attr._pg_schema[DefaultInfo].files_to_run,
+        arguments = [args],
+        tools = [ctx.attr.inner[DefaultInfo].files_to_run],
+        inputs = [ctx.file.runner, ctx.file.previous, ctx.executable.plain, ctx.executable.stamped],
+        outputs = [output],
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "PG_SERVER": _runfile_path(ctx, ctx.file._launcher),
+            "POSTGRES": _runfile_path(ctx, ctx.file._postgres),
+            "LOCALE_CTYPE": _runfile_path(ctx, ctx.file._locale_ctype),
+        },
+        execution_requirements = {"block-network": "1"},
+        mnemonic = "PostgresTestFixture",
+        progress_message = "Building the uploaded two-build document corpus %{label}",
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+postgres_test_fixture = rule(
+    implementation = _postgres_test_fixture_impl,
+    attrs = {
+        "runner": attr.label(allow_single_file = [".sh"], mandatory = True),
+        "inner": attr.label(cfg = "target", executable = True, mandatory = True),
+        "previous": attr.label(allow_single_file = True, mandatory = True),
+        "plain": attr.label(cfg = "target", executable = True, mandatory = True),
+        "stamped": attr.label(cfg = "target", executable = True, mandatory = True),
+        "commit": attr.string(mandatory = True),
+        "_launcher": attr.label(default = Label(":pg_server.sh"), allow_single_file = True),
+        "_postgres": attr.label(default = Label(":bin_postgres"), allow_single_file = True),
+        "_locale_ctype": attr.label(default = Label(":locale_ctype"), allow_single_file = True),
+        "_pg_schema": attr.label(cfg = "target", default = Label(":pg_schema"), executable = True),
+    },
+)
