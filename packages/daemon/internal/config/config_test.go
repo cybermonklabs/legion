@@ -2358,11 +2358,11 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "blocker_merge_ends_wait", line: "blocker_merge_ends_wait: true", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
-			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
+			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker anything; remove pod_update_retask_hours from legion.yaml",
 		},
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,
-			want: "setting pod_update_notice_hours changes nothing: the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+			want: "setting pod_update_notice_hours changes nothing: no update round tells the controller that it is held; remove pod_update_notice_hours from legion.yaml",
 		},
 		{
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,

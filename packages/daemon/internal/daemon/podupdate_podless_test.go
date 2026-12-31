@@ -72,18 +72,8 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, l
 		t.Fatalf("the replacement was logged %d times, want once: %+v", len(lines), lines)
 	}
 	line := lines[0]
-	if line[by] != true || line["round"] != podUpdateRound || line["pod"] != podUpdatePod || line["atTheBound"] != bounded {
-		t.Errorf("the replacement's line is %+v, want round %s of pod %s replaced with %s, atTheBound=%t", line, podUpdateRound, podUpdatePod, by, bounded)
-	}
-	wantField(t, line, "unansweredMembers", lost...)
-	members, _ := line["unansweredMembers"].([]any)
-	for _, role := range answered {
-		if slices.Contains(members, any(holdName(t, role))) {
-			t.Errorf("the replacement's line names the %s, which answered the round, as a member that had not: %+v", role, line)
-		}
-	}
-	if bound := loggedLines(t, rig.logs.String(), podUpdateBoundLine); bounded != (len(bound) == 1) || len(bound) > 1 {
-		t.Errorf("the replacement was logged at the bound %d times, want the bound's line %t: %+v", len(bound), bounded, bound)
+	if line[by] != true || line["round"] != podUpdateRound || line["pod"] != podUpdatePod {
+		t.Errorf("the replacement's line is %+v, want round %s of pod %s replaced with %s", line, podUpdateRound, podUpdatePod, by)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue received an unexpected message after replacement: %q", messages)
@@ -108,15 +98,10 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 			lost: []claim.Role{claim.RoleReviewer}, answered: []claim.Role{claim.RoleTester},
 		},
 		{
-			name:  "past the bound",
+			name:  "with a launching member and no time limit",
 			roles: []podUpdateRole{heldAsk, answeredThenSuspended(claim.RoleTester)},
 			at:    podUpdateBound, replaced: true, bounded: true,
 			lost: []claim.Role{claim.RoleImplementer}, answered: []claim.Role{claim.RoleTester},
-		},
-		{
-			name:  "not before the bound while a member the round waits for holds an unanswered ask",
-			roles: []podUpdateRole{heldAsk, answeredThenSuspended(claim.RoleTester)},
-			at:    podUpdateBound.Add(-time.Minute),
 		},
 		{
 			name: "a member suspended after its ask holds nothing",
@@ -618,7 +603,7 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 		rig.handle(launching, rig.lookStart(launching))
 		rig.launchedIntoRoundPod(launching)
 		rig.registerInto(launching, podUpdatePod)
-		rig.awaitAsked(launching, podUpdateRound)
+		rig.awaitInRound(launching, podUpdateRound)
 		rig.wantPodKept("the answers")
 
 		if m, ok := rig.sup.Machine(rig.tokens[holder]); !ok {

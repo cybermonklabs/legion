@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,7 +54,7 @@ func (h *harness) unsentAsk(round string) Delivery {
 func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery)) Delivery {
 	h.t.Helper()
 	h.markAsked(round)
-	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(round, testReasons, epoch.Add(time.Hour)),
+	ask := Delivery{ID: updateTaskID(round), Task: "An older daemon's ask of round " + round + ".",
 		QueuedAt: h.clock.Now()}
 	if sent {
 		if err := h.conn.Prompt(h.ctx, runtime.NewSend(ask.ID), ask.Task); err != nil {
@@ -642,34 +643,6 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 	sent := h.prompts()
 	if len(sent) != 1 || sent[0].Message != task {
 		t.Fatalf("prompts = %+v, want the held task, once", sent)
-	}
-}
-
-func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
-	t.Parallel()
-	const round = "round-marker"
-	const reason = `reason-marker "quoted"`
-	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
-	breakingReason := runtime.BreakingDrift + reason
-	ordinary := UpdateTask(round, reason, endsAt)
-	breaking := UpdateTask(round, breakingReason, endsAt)
-	for _, tc := range []struct {
-		name, reasons, text string
-	}{
-		{name: "ordinary", reasons: reason, text: ordinary},
-		{name: "breaking", reasons: breakingReason, text: breaking},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			for _, marker := range []string{round, tc.reasons, endsAt.UTC().Format(time.RFC3339)} {
-				if !strings.Contains(tc.text, marker) {
-					t.Errorf("the composed %s task lacks input %q:\n%s", tc.name, marker, tc.text)
-				}
-			}
-			if strings.Contains(tc.text, "%!") {
-				t.Errorf("the composed %s task contains a formatting error:\n%s", tc.name, tc.text)
-			}
-		})
 	}
 }
 
@@ -1647,6 +1620,96 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 			}
 			if p := claim.Pending; p == nil || p.Task != task {
 				t.Fatalf("pending = %+v, want the task %q, which no case here consumes", p, task)
+			}
+		})
+	}
+}
+
+func TestPodUpdateAnOpenRoundKeepsANewTaskForTheNewPod(t *testing.T) {
+	t.Parallel()
+	const delivery, task = "binding-1", "build it"
+	launch := claim.TaskLaunch{Issue: "LEGION-1", Task: "build", Attempt: "attempt-1", Launch: 1}
+
+	t.Run("a task its agent has not begun waits for the round to end", func(t *testing.T) {
+		h := updateHarness(t, podUpdateContract)
+		h.inPod(testRoundPod)
+		h.openUpdate(testRound, testReasons)
+		sent := len(h.prompts())
+
+		h.must(RequestDeliver{Claim: h.token, ID: delivery, Task: task, TaskLaunch: &launch})
+		if c := h.claim(); c.Pending == nil || c.Pending.ID != delivery || c.Pending.Begun() || !c.openRoundHoldsTask() {
+			t.Fatalf("the claim holds %+v, held=%t; want the new task queued, not begun, and held by the open round", c.Pending, c.openRoundHoldsTask())
+		}
+		if run := h.claim().ServingRun(); run != 0 {
+			t.Errorf("the claim serves run %d, want none: the held task has not reached its agent", run)
+		}
+		h.wantPrompts(sent)
+
+		h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
+		if got := h.wantPrompts(sent + 1)[sent]; got.Message != task {
+			t.Errorf("the prompt after the round's end carried %q, want the held task %q", got.Message, task)
+		}
+	})
+
+	t.Run("a task its agent has begun goes on", func(t *testing.T) {
+		h := updateHarness(t, podUpdateContract)
+		h.inPod(testRoundPod)
+		h.must(RequestDeliver{Claim: h.token, ID: delivery, Task: task, TaskLaunch: &launch})
+		h.must(StreamTurnStart{Claim: h.token, DeliveryID: delivery})
+		sent := len(h.prompts())
+
+		h.openUpdate(testRound, testReasons)
+		c := h.claim()
+		if c.Pending == nil || c.Pending.ID != delivery || !c.Pending.Begun() || c.openRoundHoldsTask() {
+			t.Fatalf("the claim holds %+v, held=%t; want the begun task kept and not held", c.Pending, c.openRoundHoldsTask())
+		}
+		if c.State != StateWorking {
+			t.Errorf("the claim is %s, want its turn going on", c.State)
+		}
+		h.wantPrompts(sent)
+	})
+}
+
+func TestPodUpdateARoundThatEndsWithNoReplacementWakesTheTaskLaunchItHeld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		endFirst bool
+		wantWake bool
+	}{
+		{name: "a live process out of its round is reported free", wantWake: true},
+		{name: "a process that ended wakes its launch by its own end", endFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := updateHarness(t, podUpdateContract)
+			h.inPod(testRoundPod)
+			h.openUpdate(testRound, testReasons)
+			if tc.endFirst {
+				h.observe(runtime.Gone)
+			}
+			var mu sync.Mutex
+			var woken []Claim
+			h.m.OnDurableState(func(c Claim, state ClaimState) {
+				if state != StateIdle {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				woken = append(woken, c)
+			})
+
+			h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
+
+			mu.Lock()
+			defer mu.Unlock()
+			if !tc.wantWake {
+				if len(woken) != 0 {
+					t.Fatalf("the round's end reported %+v, want nothing: no live process waits for a task", woken)
+				}
+				return
+			}
+			if len(woken) != 1 || woken[0].UpdateRound != "" || woken[0].InOpenPodRound() {
+				t.Fatalf("the round's end reported %+v, want one report of the claim out of its round, which wakes the task launch the round held", woken)
 			}
 		})
 	}

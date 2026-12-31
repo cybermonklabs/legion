@@ -624,6 +624,20 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
 
+- An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
+  The round asks no agent anything and reads no workspace.
+  An agent of a role that uses the plugin holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report or the task leaves the plan.
+  A turn, a machine of the issue in a decision, and background work that an agent's last report names hold the pod as well; a report that has not come holds nothing.
+  An agent that the launcher runs holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved.
+  The daemon keeps that owed end in its process.
+  After a restart, such an agent holds the pod as a turn does until its launcher says its state, and a report the launcher sends again with no final answer holds it until the end of its turn comes.
+  While the round is open, a task that its agent has not begun waits for the new pod, and the daemon binds no new task to a session in the round's pod.
+  A round that ends with no replacement wakes that task at once.
+
+- A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
+  A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
+  An admission policy keeps the daemon's evictions in its own project ([An eviction stays in its project](../../docs/kubernetes/rbac-the-go-daemon-needs.md#an-eviction-stays-in-its-project)).
+
 - Before an update round replaces a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID.
   Shutdown can report a turn's end before the runtime sees the pod displaced.
   That report leaves the current task for the session that resumes.
@@ -655,9 +669,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
-  A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
-  A replacement check that finds the project paused holds the round.
-  The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
+  A round its `replace_pod` opens waits for the same holds as any other round.
+  A replacement check that finds the project paused holds the round, and a launch checks the pause again before it replaces the pod.
   An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
 
 - A failed role-lane delivery starts no worker recovery task.

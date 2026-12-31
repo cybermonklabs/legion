@@ -1387,8 +1387,7 @@ starts registers on this daemon's contract and reports ready, so the issue's pha
 whole of the refusal.
 
 Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
-refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of
-a pod update round, never of a refresh.
+refresh that is not finishing, and no notice to the project's controller names one.
 What is left is the count and three log lines.
 `claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
 it has nothing left, and names no claim.
@@ -2307,10 +2306,10 @@ there is no repository to move to until the issue, an ancestor or the project na
 Under `runtime: kubernetes`, once the daemon has moved the record it replaces the issue's pod,
 because that pod holds the clone, the gh directories and the token of the repository the issue has
 left.
-Every role in the pod is asked to push its work and to answer the update round, as for any other
-pod replacement.
+The update round asks no role anything; it replaces the pod once nothing holds it, as for any
+other pod replacement.
 The issue's branch and its pull request are on the repository the issue left, and the
-replacement makes no rescue: work a role has not pushed by the round's bound goes with the pod,
+replacement makes no rescue: work a role has not pushed when the pod goes is lost with the pod,
 except on a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`, or the volume of an issue
 admitted under `codex_issues`), where it stays in the old repository's workspace on the volume,
 beside the workspace the next pod makes of the new repository.

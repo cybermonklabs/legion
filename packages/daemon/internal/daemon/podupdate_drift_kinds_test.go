@@ -244,6 +244,8 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 		rig := newPodUpdateRig(t, inRound(readyWorker(claim.RoleImplementer)))
 		image, account := driftOf(runtime.DriftImage), driftOf(runtime.DriftAccount)
 		rig.driftsBy(image, account)
+		// A running subagent holds the pod, so the round stays open through the sweeps.
+		rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 		rig.sweepsSettled(2)
 		want := runtime.BreakingDrift + account.Text + ", " + image.Text
 		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want {
@@ -612,26 +614,6 @@ func TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod(t *testing.T) {
 		t.Fatalf("the launch replaced the round's pod %+v after the sweep ended the round", replaced)
 	}
 	rig.awaitClaim(claim.RoleImplementer, "its machine to take the end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-}
-
-func TestAPodlessBootRoundWhoseReadKeepsFailingIsToldPastItsBound(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
-		podlessMember(claim.RoleReviewer, supervise.StateQueued, false))
-	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.rt.FailPodDrift(errors.New("the api server did not answer"))
-	rig.clockAt(podUpdateBound.Add(time.Minute))
-	for range 3 {
-		rig.tick()
-	}
-	rig.settleAll()
-	if asked := rig.byIssueAsks(); len(asked) != 0 {
-		t.Fatalf("the runtime was asked to replace the pod by issue %+v while nobody could read its drift, want nothing", asked)
-	}
-	notices := rig.notices()
-	if len(notices) != 1 || notices[0].Update == nil || notices[0].Update.Round != podUpdateRound {
-		t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice of round %s", notices, podUpdateRound)
-	}
 }
 
 func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.T) {

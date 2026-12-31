@@ -103,3 +103,90 @@ func TestTheLastStateSaysWhetherAnAgentWaitsForATask(t *testing.T) {
 	agents.Forget(agentToken)
 	want("after the end of the agent", false)
 }
+
+func TestATurnWhoseEndTheLauncherHoldsBackIsOwedUntilTheEndComes(t *testing.T) {
+	t.Parallel()
+	idle := AgentState{Connection: 3, Generation: 7}
+	in := func(turn string) AgentState { s := idle; s.Turn = turn; return s }
+	for _, tc := range []struct {
+		name  string
+		steps func(a *Agents)
+		owes  bool
+	}{
+		{name: "a turn that runs owes no end", steps: func(a *Agents) { a.Took(agentToken, in("turn-1")) }},
+		{name: "the state says the turn is over and its end has not come", owes: true, steps: func(a *Agents) {
+			a.Took(agentToken, in("turn-1"))
+			a.Took(agentToken, idle)
+		}},
+		{name: "the end comes after the state", steps: func(a *Agents) {
+			a.Took(agentToken, in("turn-1"))
+			a.Took(agentToken, idle)
+			a.Ended(agentToken, 7, "turn-1")
+		}},
+		{name: "the end comes before the state", steps: func(a *Agents) {
+			a.Took(agentToken, in("turn-1"))
+			a.Ended(agentToken, 7, "turn-1")
+			a.Took(agentToken, idle)
+		}},
+		{name: "the end of an earlier turn leaves a later one owed", owes: true, steps: func(a *Agents) {
+			a.Took(agentToken, in("turn-1"))
+			a.Took(agentToken, in("turn-2"))
+			a.Took(agentToken, idle)
+			a.Ended(agentToken, 7, "turn-1")
+		}},
+		{name: "an end of an earlier run pays nothing", owes: true, steps: func(a *Agents) {
+			a.Took(agentToken, in("turn-1"))
+			a.Took(agentToken, idle)
+			a.Ended(agentToken, 6, "turn-1")
+		}},
+		{name: "a new run owes nothing of the run before it", steps: func(a *Agents) {
+			a.Took(agentToken, in("turn-1"))
+			a.Took(agentToken, idle)
+			a.Took(agentToken, AgentState{Connection: 4, Generation: 8})
+		}},
+		{name: "a forgotten claim owes nothing", steps: func(a *Agents) {
+			a.Took(agentToken, in("turn-1"))
+			a.Took(agentToken, idle)
+			a.Forget(agentToken)
+		}},
+		{name: "a report with no final answer, after a restart that lost the turn's end, is owed", owes: true, steps: func(a *Agents) {
+			a.Took(agentToken, idle)
+			a.Undelivered(agentToken, 7)
+		}},
+		{name: "the end of the turn of a report with no final answer pays it", steps: func(a *Agents) {
+			a.Took(agentToken, idle)
+			a.Undelivered(agentToken, 7)
+			a.Ended(agentToken, 7, "turn-1")
+		}},
+		{name: "a report of an earlier run with no final answer owes nothing", steps: func(a *Agents) {
+			a.Took(agentToken, idle)
+			a.Undelivered(agentToken, 6)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			agents := NewAgents()
+			tc.steps(agents)
+			if got := agents.OwesTurnEnd(agentToken, 7); got != tc.owes {
+				t.Fatalf("the run of generation 7 owes a turn end: %t, want %t", got, tc.owes)
+			}
+		})
+	}
+}
+
+func TestTheStateOfARunIsToldOnlyOnceItsLauncherSaidIt(t *testing.T) {
+	t.Parallel()
+	agents := NewAgents()
+	if agents.StateTold(agentToken, 7) {
+		t.Fatal("a daemon that took no state, as after its restart, reads the run's state as told")
+	}
+	agents.Took(agentToken, AgentState{Connection: 1, Generation: 7})
+	if !agents.StateTold(agentToken, 7) || agents.StateTold(agentToken, 8) {
+		t.Fatalf("after the state of run 7, told(7) = %t and told(8) = %t, want true and false",
+			agents.StateTold(agentToken, 7), agents.StateTold(agentToken, 8))
+	}
+	agents.Forget(agentToken)
+	if agents.StateTold(agentToken, 7) {
+		t.Fatal("a forgotten claim's run reads as told")
+	}
+}

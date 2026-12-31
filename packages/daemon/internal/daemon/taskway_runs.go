@@ -465,6 +465,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	if err != nil {
 		return err
 	}
+	if agents, _, _ := t.held(); agents != nil {
+		agents.Ended(token, ended.Generation, ended.End.Turn)
+	}
 	if shorten != nil {
 		shorten(token)
 	}
@@ -477,15 +480,25 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 }
 
 // SendReport sends a report that the agent of a claim saved. Until the daemon can send one it says so,
-// and the launcher keeps the report.
+// and the launcher keeps the report. A report with no final answer holds the run's pod until the
+// launcher sends the end of its turn (Agents.Undelivered), also where the daemon restarted since that
+// turn ended.
 func (t *taskwayRuns) SendReport(ctx context.Context, token claim.Token, file json.RawMessage) (int, string, error) {
 	t.mu.RLock()
 	reports := t.reports
 	t.mu.RUnlock()
-	if reports == nil {
-		return 0, "", errReportsUnwired
+	status, body, err := 0, "", errReportsUnwired
+	if reports != nil {
+		status, body, err = reports.send(ctx, token, file)
 	}
-	return reports.send(ctx, token, file)
+	if err != nil {
+		if agents, registry, _ := t.held(); agents != nil && registry != nil {
+			if run, ordered := registry.AgentRun(token); ordered {
+				agents.Undelivered(token, run.Generation)
+			}
+		}
+	}
+	return status, body, err
 }
 
 // Ordered writes the run the daemon is about to order, first to the store, which a later daemon
@@ -560,6 +573,26 @@ func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
 	}
 	run, ordered := registry.AgentRun(token)
 	return ordered && run.Generation == generation
+}
+
+// stateTold says whether the launcher of the living run of a claim has said its state to this daemon
+// since its start, which says whether a turn of the run is open.
+func (t *taskwayRuns) stateTold(token claim.Token, generation uint64) bool {
+	if t == nil {
+		return false
+	}
+	agents, _, _ := t.held()
+	return agents != nil && agents.StateTold(token, generation)
+}
+
+// owesTurnEnd says whether the living run of a claim ended a turn whose end its launcher still holds
+// back for a report that Dispatch has not answered.
+func (t *taskwayRuns) owesTurnEnd(token claim.Token, generation uint64) bool {
+	if t == nil {
+		return false
+	}
+	agents, _, _ := t.held()
+	return agents != nil && agents.OwesTurnEnd(token, generation)
 }
 
 func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {

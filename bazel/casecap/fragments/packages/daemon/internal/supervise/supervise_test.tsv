@@ -958,7 +958,6 @@
 ["TestUnavailableFailureRecordDoesNotBlockNextLaunch"]	300
 ["TestUncertainIsNeitherAliveNorGone"]	300
 ["TestUnpromptedRefusalsAfterACleanTurnCountWhateverOrderTheyArriveIn"]	300
-["TestUpdateTaskComposesRoundReasonsAndUTCDeadline"]	300
 ["TestViewAnswersWhileARelaunchWaitsInTheRuntime"]	300
 ["TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain"]	300
 ["TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer"]	300

@@ -472,6 +472,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		switch {
 		case live:
+			if kind == roundReplacement {
+				if err := r.evictRoundPod(bounded, s.Name, pod.UID); err != nil {
+					return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+						Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+						Reason: "the eviction of the update round's pod did not land: " + err.Error(),
+					})
+				}
+			}
 			suspended, err := r.suspendDisplacing(bounded, s, pod, kind)
 			if err != nil {
 				return fail("suspend its sandbox", err)

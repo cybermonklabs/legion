@@ -58,7 +58,7 @@ func TestARoundAnEarlierReleaseLeftOpenRunsToItsEndWhileNoRoleWaits(t *testing.T
 				rig.drifts(podUpdateDrift)
 				rig.tick()
 				for _, role := range roles {
-					rig.awaitAsked(role, podUpdateRound)
+					rig.awaitInRound(role, podUpdateRound)
 				}
 				next = rig.restart()
 			} else {
@@ -73,7 +73,7 @@ func TestARoundAnEarlierReleaseLeftOpenRunsToItsEndWhileNoRoleWaits(t *testing.T
 			next.podAwaited = false
 			next.tick()
 			for _, role := range roles {
-				if c := next.awaitAsked(role, podUpdateRound); c.UpdateRound != podUpdateRound {
+				if c := next.awaitInRound(role, podUpdateRound); c.UpdateRound != podUpdateRound {
 					t.Fatalf("the %s after the upgrade is in round %q, want the open round %s", role, c.UpdateRound, podUpdateRound)
 				}
 			}

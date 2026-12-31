@@ -352,24 +352,23 @@ func (r *podUpdateRig) awaitRound(role claim.Role, round string) supervise.Claim
 	})
 }
 
-func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim {
+func (r *podUpdateRig) awaitInRound(role claim.Role, round string) supervise.Claim {
 	r.t.Helper()
 	token, ok := r.tokens[role]
 	if !ok {
 		r.t.Fatalf("the rig has no %s", role)
 	}
-	return r.awaitAskedOf(token, round)
+	return r.awaitInRoundOf(token, round)
 }
 
-func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
+// awaitInRoundOf waits, sweeping, until the claim records the update round. The round asks the
+// claim nothing.
+func (r *podUpdateRig) awaitInRoundOf(token claim.Token, round string) supervise.Claim {
 	r.t.Helper()
-	marked := func() bool {
-		c := r.machineClaim(token)
-		return c.UpdateRound == round && c.UpdateTaskedAt != nil
-	}
+	recorded := func() bool { return r.machineClaim(token).UpdateRound == round }
 	landing := true
-	testwait.Eventually(r.t, fmt.Sprintf("%s: the ask of the update round %s to reach its session", token, round), func() bool {
-		if marked() {
+	testwait.Eventually(r.t, fmt.Sprintf("%s: the update round %s on its claim", token, round), func() bool {
+		if recorded() {
 			return true
 		}
 		if landing {
@@ -377,8 +376,7 @@ func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.C
 			return false
 		}
 		r.tick()
-		r.runLane()
-		return marked()
+		return recorded()
 	})
 	return r.machineClaim(token)
 }
@@ -806,7 +804,7 @@ func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *test
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	for _, role := range roles {
-		rig.awaitAsked(role, podUpdateRound)
+		rig.awaitInRound(role, podUpdateRound)
 	}
 
 	before := len(rig.rt.Calls())
@@ -963,6 +961,18 @@ const podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volum
 
 const podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
 
+// lineNames reads a logged list of claim names, such as a round line's inPod.
+func lineNames(line map[string]any, field string) []string {
+	values, _ := line[field].([]any)
+	names := make([]string, 0, len(values))
+	for _, value := range values {
+		if name, ok := value.(string); ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func assertNoticeFacts(t *testing.T, notice string, facts ...string) {
 	t.Helper()
 	remaining := notice
@@ -975,9 +985,11 @@ func assertNoticeFacts(t *testing.T, notice string, facts ...string) {
 	}
 }
 
-func (r *podUpdateRig) wantReportedPodDeparture(line, round, pod string, unanswered ...claim.Role) (map[string]any, string) {
+// wantReportedPodDeparture checks the issue's one departure notice. The round asks no role to push,
+// so the notice names every worker that the round's line counts in the pod, and no other claim.
+func (r *podUpdateRig) wantReportedPodDeparture(line, round, pod string, _ ...claim.Role) (map[string]any, string) {
 	r.t.Helper()
-	ended := r.wantGoneRoundLog(line, round, pod, unanswered...)
+	ended := r.wantGoneRoundLog(line, round, pod)
 	rows := r.rows(record.OutboxKindDispatchMessage)
 	if len(rows) != 1 || rows[0].Issue != podUpdateIssue {
 		r.t.Fatalf("Dispatch messages = %+v, want one on %s", rows, podUpdateIssue)
@@ -988,8 +1000,12 @@ func (r *podUpdateRig) wantReportedPodDeparture(line, round, pod string, unanswe
 	}
 	notice := payload.(record.MessagePost).Body
 	assertNoticeFacts(r.t, notice, round)
+	inPod := lineNames(ended, "inPod")
+	if len(inPod) == 0 {
+		r.t.Errorf("the round's line %+v names no worker in the pod, want the workers the notice names", ended)
+	}
 	for role, token := range r.tokens {
-		want := slices.Contains(unanswered, role)
+		want := slices.ContainsFunc(inPod, func(name string) bool { return strings.Contains(name, string(token)) })
 		if named := strings.Contains(notice, string(token)); named != want {
 			r.t.Errorf("the departure notice names %s = %t, want %t: %s", role, named, want, notice)
 		}
@@ -1006,9 +1022,6 @@ func assertImplementerLost(t *testing.T, rig *podUpdateRig, reasons string, kept
 	wantRetainedVolume(t, ended, kept)
 	implementer := string(rig.tokens[claim.RoleImplementer])
 	assertNoticeFacts(t, notice, podUpdateRound, reasons, implementer)
-	if strings.Contains(notice, string(rig.tokens[claim.RoleTester])) {
-		t.Errorf("the notice includes the tester that answered: %s", notice)
-	}
 
 	_, recovery, _ := strings.Cut(notice, implementer)
 	if !kept {
@@ -1047,7 +1060,9 @@ func assertImplementerLost(t *testing.T, rig *podUpdateRig, reasons string, kept
 	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["pod"] != podUpdatePod {
 		t.Fatalf("departure log = %+v, want round %s of original pod %s and retained disk %t", lines, podUpdateRound, podUpdatePod, kept)
 	}
-	wantField(t, lines[0], "lost", claim.RoleImplementer)
+	if lost, inPod := lineNames(lines[0], "lost"), lineNames(ended, "inPod"); !slices.Equal(lost, inPod) || len(lost) == 0 {
+		t.Errorf("the departure log names %v as lost, want each worker of the round in the pod, %v: the round asks no role to push", lost, inPod)
+	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Errorf("ReplacePod called for an already departed pod: %+v", calls)
 	}
@@ -1293,8 +1308,8 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 	rig.drifts(podUpdateDrift)
 
 	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
+	rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
+	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 
 	next := rig.restart()
@@ -1476,7 +1491,7 @@ func TestPodUpdateRevivesNoSuspendedClaimForTheRound(t *testing.T) {
 	rig.drifts(podUpdateDrift)
 
 	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	for range 3 {
 		rig.tick()
@@ -1873,7 +1888,7 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	asked := rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	asked := rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 	if asked.Pending != nil {
 		t.Fatalf("the Claude Code worker holds %+v, want no task: the round's ask is a message on its topic", asked.Pending)
 	}
@@ -1929,23 +1944,20 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 	}
 }
 
-func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *testing.T) {
+func TestPodUpdateHoldsThePodWhileAMachineOfTheIssueDecides(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 
 	released := make(chan struct{})
-	read := make(chan []supervise.Claim, 1)
+	read := make(chan roundHolds, 1)
 	rig.rt.HoldResume(func() {
 		rig.rt.HoldResume(nil)
-		_, live := rig.s.liveGroup(rig.snapshot())
-		read <- live
+		read <- rig.s.readRoundHolds(rig.snapshot(), podUpdateRound, rig.s.roundClockNow())
 		<-released
 	})
 	relaunching := rig.tokens[claim.RoleTester]
@@ -1958,17 +1970,15 @@ func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *t
 
 	release := sync.OnceFunc(func() { close(released) })
 	defer release()
-	live := testwait.Receive(t, "the live read while a claim's machine is inside a Resume; a read that waits on the decision gives none", read)
+	holds := testwait.Receive(t, "the read of the round's holds while a claim's machine is inside a Resume; a read that waits on the decision gives none", read)
 	release()
 
-	var answered []claim.Role
-	for _, c := range live {
-		if c.UpdateSignalledAt != nil {
-			answered = append(answered, c.Role)
-		}
+	if want := []string{holdName(t, claim.RoleTester)}; !slices.Equal(holds.deciding, want) || !holds.hold() {
+		t.Fatalf("the round's holds name %v deciding, hold=%t; want %v: a machine in a decision keeps the pod", holds.deciding, holds.hold(), want)
 	}
-	if len(answered) != 1 || answered[0] != claim.RoleImplementer {
-		t.Fatalf("the live read counts %v as answered, want the implementer alone: a claim whose machine is deciding has not answered", answered)
+	rig.settleAll()
+	if holds := rig.s.readRoundHolds(rig.snapshot(), podUpdateRound, rig.s.roundClockNow()); len(holds.deciding) != 0 {
+		t.Fatalf("the round's holds name %v deciding once every machine has decided, want none", holds.deciding)
 	}
 }
 

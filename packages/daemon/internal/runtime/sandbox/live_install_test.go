@@ -119,6 +119,7 @@ func (r *liveRig) checkIdentity() error {
 	questions := []question{
 		{true, authzv1.ResourceAttributes{Namespace: r.env.namespace, Verb: "create", Group: "agents.x-k8s.io", Resource: "sandboxes"}},
 		{true, authzv1.ResourceAttributes{Namespace: r.env.namespace, Verb: "watch", Resource: "services"}},
+		{true, authzv1.ResourceAttributes{Namespace: r.env.namespace, Verb: "create", Resource: "pods", Subresource: "eviction"}},
 		{true, authzv1.ResourceAttributes{Namespace: "agent-sandbox-system", Verb: "get", Group: "apps", Resource: "deployments", Name: "agent-sandbox-controller"}},
 	}
 	for _, resource := range []string{"users", "groups", "serviceaccounts", "uids"} {
@@ -208,7 +209,7 @@ func planGrants(ns, grant string) bool {
 		for _, verb := range []string{"create", "get", "update", "delete"} {
 			legion = append(legion, verb+" /secrets")
 		}
-		legion = append(legion, "get agents.x-k8s.io/sandboxes/status", "get /pods/log", "list /events")
+		legion = append(legion, "get agents.x-k8s.io/sandboxes/status", "get /pods/log", "create /pods/eviction", "list /events")
 		return slices.Contains(legion, grant)
 	case "agent-sandbox-system":
 		return grant == "get apps/deployments agent-sandbox-controller"

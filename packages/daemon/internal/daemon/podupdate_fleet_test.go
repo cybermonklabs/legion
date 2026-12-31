@@ -83,6 +83,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	dsn := pool.Config().ConnString()
 	tokens := map[fleetClaim]claim.Token{}
 	pods := map[string]string{}
+	var busy []claim.Token
 	for _, issue := range issues {
 		pods[issue.key] = issue.pod
 		claims := make([]supervise.Claim, 0, len(issue.roles))
@@ -102,6 +103,8 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 				seeded.PluginContract, seeded.CapabilityHash, seeded.ServingGeneration = 0, nil, 0
 			case slices.Contains(issue.failed, role):
 				seeded.State, seeded.Locator = supervise.StateFailed, nil
+			default:
+				busy = append(busy, token)
 			}
 			claims = append(claims, seeded)
 		}
@@ -142,6 +145,16 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	for _, token := range tokens {
 		workers[token] = fake.NewConn()
 		conns.Register(token, workers[token])
+	}
+	// The round asks no worker anything, so what holds a fleet's pods is each registered worker's
+	// report of a running subagent, until signal reports that nothing of it runs.
+	for _, token := range busy {
+		known, err := st.PutClaimActivity(ctx, token, 1, claim.SessionActivity{
+			At: fleetStart.UTC(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}},
+		})
+		if err != nil || !known {
+			t.Fatalf("report the running subagent of %s: known %v, %v", token, known, err)
+		}
 	}
 	records := record.NewStore()
 	rig := &fleetRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
