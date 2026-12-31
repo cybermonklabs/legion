@@ -13,12 +13,14 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -897,7 +899,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if noDelivery {
 			return nil
 		}
-		return m.Handle(ctx, delivery)
+		if err := m.Handle(ctx, delivery); err != nil || issue != snapshot.Issue {
+			return err
+		}
+		return w.giveEntryOfTaskLaunch(ctx, m)
 	}
 	if awaitingProcessSession {
 		return nil
@@ -1036,6 +1041,29 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		go w.wakeTaskObservation(w.life, snapshot.Issue)
 	}
 	return err
+}
+
+// giveEntryOfTaskLaunch records, once a task launch's delivery reaches a live worker, the latest entry of the
+// worker's step on its issue as given to it, as the outbox's start of that entry records it. The launch's
+// delivery names no entry. Where a re-admission took back the untaken task of the entry, the claim keeps the
+// entry it served last, and the design news is never told to a claim whose given entry is behind its step's
+// (record.ReadOwedHolders takes the same latest entry, record.NewsClaimTakes compares them), so a worker
+// whose step runs on through its tree's re-admission would hear no news while its step runs.
+func (w *workflowRuntime) giveEntryOfTaskLaunch(ctx context.Context, m *supervise.Machine) error {
+	c := m.View().Claim
+	var latest record.Run
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := w.records.EntryRuns(ctx, tx, []string{c.Issue})
+		for _, run := range runs {
+			if run.Claim == c.Token && run.Entry.Entry > latest.Entry.Entry {
+				latest = run
+			}
+		}
+		return err
+	}); err != nil || latest.Entry.Entry == 0 {
+		return err
+	}
+	return m.EntryGiven(ctx, latest.Role, latest.Entry.Entry)
 }
 
 // takeTaskReadmission has a task launch that reaches the worker take its issue's re-admission, a person's move
