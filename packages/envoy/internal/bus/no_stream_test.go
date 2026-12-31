@@ -840,3 +840,30 @@ func TestStoredNotificationRejectsWrongStreamOrZeroSequence(t *testing.T) {
 		})
 	}
 }
+
+func TestAnUncertainRefusalOfTheStreamListLogsNoRefusal(t *testing.T) {
+	t.Parallel()
+	listing := jsAPI("STREAM.NAMES")
+	for _, row := range []struct {
+		name    string
+		refusal error
+		logged  bool
+	}{
+		{"control: a refusal only the list could have drawn", grantRefusalOf(listing), true},
+		{"a refusal another send could have drawn as well", uncertainRefusalOf(listing), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := captureLogs()
+			owner := &Client{logger: logs.logger}
+			ctx := rowWait(t)
+			if streamAssigned(ctx, readLimitOf(ctx), owner, func(context.Context) (bool, error) { return true, row.refusal }) {
+				t.Fatalf("a stream list refused with %v reads the stream assigned; want it unassigned", row.refusal)
+			}
+			warned := streamNamesRefusalWarnings(t, logs)
+			if owner.streamNamesRefusalLogged.Load() != row.logged || (warned == 1) != row.logged {
+				t.Fatalf("a stream list refused with %v logged its refusal %d times; want the refusal logged only when no other send could have drawn it:\n%s", row.refusal, warned, logs.String())
+			}
+		})
+	}
+}

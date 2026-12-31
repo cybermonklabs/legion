@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -466,5 +467,66 @@ func awaitClientConnected(t *testing.T, client *Client, cut *natsgo.Conn, reconn
 			return fmt.Sprintf("%s, account info: %v", reading, err), false
 		}
 		return reading, true
+	})
+}
+
+func refusingServerClient(t *testing.T, subject string) *Client {
+	t.Helper()
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, subject)
+	client, err := Connect([]string{uri}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
+	if err != nil {
+		t.Fatalf("connect a user the server refuses %s: %v", subject, err)
+	}
+	t.Cleanup(client.Close)
+	return client
+}
+
+func refusedBesideAnotherSend(t *testing.T, client *Client, subject string, call func(context.Context) error) error {
+	t.Helper()
+	beside := client.openSend(client.Connection(), false, []string{subject}, nil)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	ids := make(chan uint64, 1)
+	answer := runCall(func() (struct{}, error) {
+		ids <- goroutinetest.ID()
+		return struct{}{}, call(ctx)
+	})
+	id := testwait.Receive(t, "the id of the call's goroutine", ids)
+	testwait.Until(t, "the call to wait for its reply after a refusal the other send of "+subject+" could have drawn", func() (string, bool) {
+		if answer.ended() {
+			return "the call ended", true
+		}
+		trace, waits := goroutinetest.WaitsIn(id, "select", "nextReply")
+		return trace, waits && errors.Is(beside.result(), ErrPublishUncertain)
+	})
+	cancel()
+	_, err := answer.await(t, "the call's answer once its caller ended")
+	return err
+}
+
+func TestAnUncertainRefusalOfTheMarkersReadKeepsTheGateShut(t *testing.T) {
+	t.Parallel()
+	read := "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
+	t.Run("control: a refusal only the marker's read could have drawn", func(t *testing.T) {
+		t.Parallel()
+		client := refusingServerClient(t, read)
+		client.GateOnMarker(nil)
+		err := client.ReadMarker(testwait.Context(t))
+		if !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) || client.MarkerUnread() != nil {
+			t.Fatalf("control: the marker's read refused alone = %v, gate %v; want ErrConsumerNotGranted and the gate open", err, client.MarkerUnread())
+		}
+	})
+	t.Run("a refusal another send could have drawn as well", func(t *testing.T) {
+		t.Parallel()
+		client := refusingServerClient(t, read)
+		client.GateOnMarker(nil)
+		err := refusedBesideAnotherSend(t, client, read, client.ReadMarker)
+		if !errors.Is(err, ErrMarkerRead) || !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("the marker's read refused beside another send of its subject = %v; want ErrMarkerRead with ErrPublishUncertain, and no ErrConsumerNotGranted", err)
+		}
+		if !errors.Is(client.MarkerUnread(), ErrMarkerUnread) {
+			t.Fatalf("the gate after an uncertain refusal of the marker's read = %v; want ErrMarkerUnread", client.MarkerUnread())
+		}
 	})
 }

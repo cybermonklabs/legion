@@ -3,6 +3,7 @@ package topology_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
@@ -163,16 +165,22 @@ func TestApplyReportsInterruptedWrites(t *testing.T) {
 	t.Parallel()
 	row := eventsRow(t)
 	create := "$JS.API.STREAM.CREATE." + row.Name()
+	denied := fmt.Errorf("bus: request to %q: %w", create, bus.ErrPublishDenied)
+	uncertain := fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, create, bus.ErrPublishUnconfirmed, create), context.DeadlineExceeded)
 	var cases []hubRow
 	for _, tc := range []struct {
 		name      string
 		interrupt string
 		want      error
 		creates   int
+		applied   bool
 	}{
-		{"cancel before create", "$JS.API.STREAM.INFO." + row.Name(), context.Canceled, 0},
-		{"cancel after create", create, context.Canceled, 1},
-		{"connection lost after create", create, nats.ErrConnectionClosed, 1},
+		{"cancel before create", "$JS.API.STREAM.INFO." + row.Name(), context.Canceled, 0, false},
+		{"cancel after create", create, context.Canceled, 1, true},
+		{"connection lost after create", create, nats.ErrConnectionClosed, 1, true},
+		{"a denial of the create", create, denied, 1, false},
+		{"a refusal of the create another send could have drawn", create, uncertain, 1, true},
 	} {
 		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
 			ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -195,8 +203,8 @@ func TestApplyReportsInterruptedWrites(t *testing.T) {
 			})
 			changes, err := reconcile.Apply(ctx, conn, []topology.Store{row})
 			if !errors.Is(err, tc.want) || reconcile.IsMomentary(err) || len(changes) != 0 || creates != tc.creates ||
-				strings.Contains(err.Error(), "may have been applied") != (tc.creates == 1) {
-				t.Fatalf("Apply: changes %v, error %v, creates %d; want %v and %d creates", changes, err, creates, tc.want, tc.creates)
+				strings.Contains(err.Error(), "may have been applied") != tc.applied {
+				t.Fatalf("Apply: changes %v, error %v, creates %d; want %v, %d creates and a write that may have been applied: %t", changes, err, creates, tc.want, tc.creates, tc.applied)
 			}
 			if tc.creates == 1 {
 				if !strings.Contains(err.Error(), create) {

@@ -7,12 +7,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -222,6 +226,66 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 		t.Fatalf("the intake logged %d refusal lines and %d update ERRORs, want one each: %v", len(warns), len(updateErrors), logs())
 	}
 	grants.requireRefusalNamed(t, warns[0])
+}
+
+func TestOnlyACreateTheGrantDeniesFallsBackAndOneWhoseRefusalAnotherSendCouldHaveDrawnIsTriedAgainWithItsOwnConfig(t *testing.T) {
+	t.Parallel()
+	const createStep = "create NATS consumer"
+	subject := "$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable
+	denied := fmt.Errorf("bus: %w to %q: nats: permissions violation: Permissions Violation for Publish to %q", bus.ErrPublishDenied, subject, subject)
+	uncertain := fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject), context.DeadlineExceeded)
+	for _, row := range []struct {
+		name       string
+		refusal    error
+		generation int
+		fallbacks  int
+		retries    int
+	}{
+		{"a denial", denied, deliveryFallbackGeneration, 1, 0},
+		{"a refusal another send could have drawn", uncertain, consumerConfigGeneration, 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := captureIntakeLogs(t)
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			var creates atomic.Int32
+			tuning := tuningFor(t)
+			own := tuning.createDurable
+			tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+				if creates.Add(1) == 1 {
+					return nil, row.refusal
+				}
+				return own(js, config, opts...)
+			}
+			publisher := intakeTestClient(t)
+			startIntakeProcess(t, pool, testnats.URL(t), nil)
+
+			bound := awaitPushBound(t, publisher, "", "the intake never bound its durable after its first create was refused")
+			if got := bound.Config.Metadata[generationKey]; got != strconv.Itoa(row.generation) {
+				t.Fatalf("the intake bound its durable at generation %q, want %d", got, row.generation)
+			}
+			records := logs()
+			fallbacks := durableLines(records, grantRefusesConfig)
+			var retries []map[string]any
+			for _, record := range durableLines(records, takeOverStepRetried) {
+				if record["step"] == createStep {
+					retries = append(retries, record)
+				}
+			}
+			gaveUp := durableLines(records, "dispatch delivery: "+createStep)
+			if len(fallbacks) != row.fallbacks || len(retries) != row.retries || len(gaveUp) != 0 || creates.Load() != 2 {
+				t.Fatalf("the intake logged %d fallbacks, %d retries of its create and %d create ERRORs after %d creates, want %d, %d, 0 and 2: %v",
+					len(fallbacks), len(retries), len(gaveUp), creates.Load(), row.fallbacks, row.retries, records)
+			}
+			for _, retry := range retries {
+				if !strings.Contains(fmt.Sprint(retry["error"]), bus.ErrPublishUncertain.Error()) {
+					t.Fatalf("the create's retry names %v, want the uncertain refusal", retry["error"])
+				}
+			}
+		})
+	}
 }
 
 type dispatchGrantServer struct {

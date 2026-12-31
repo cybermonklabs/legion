@@ -305,6 +305,10 @@ func (f *createOnlyFixture) namesUnansweredCreate(t *testing.T) {
 		{name: "a denied publish", answer: func(subject string) (*nats.Msg, error) {
 			return nil, fmt.Errorf("bus: request to %q: %w", subject, bus.ErrPublishDenied)
 		}, holds: bus.ErrPublishDenied},
+		{name: "a refusal another send could have drawn", answer: func(subject string) (*nats.Msg, error) {
+			return nil, fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+				bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject), context.DeadlineExceeded)
+		}, unanswered: true, holds: bus.ErrPublishUncertain},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

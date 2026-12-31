@@ -40,6 +40,9 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 	readRefused := func(stream string) error {
 		return fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, "$JS.API.STREAM.INFO."+stream, natsgo.ErrPermissionViolation)
 	}
+	uncertain := func(subject string) error {
+		return fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q", bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject)
+	}
 	ciAnswer := func(status int, code uint16, description string) error {
 		return fmt.Errorf("read stream %s: %w", ciLaneStreamName, &reconcile.APIError{Code: status, ErrCode: code, Description: description})
 	}
@@ -63,14 +66,19 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 		{name: "the main connect's stream refused by the grant", step: connect, err: fmt.Errorf("ensure stream: %w", bus.ErrPublishDenied), want: classGrantRefused},
 		{name: "the main connect's stream answered from the cluster's state", step: connect, err: noPeers, want: classClusterState},
 		{name: "the main connect refused at its last try", step: connect, err: natsgo.ErrAuthorization, want: classCredentialRefused},
+		{name: "the main connect's stream refusal another send could have drawn", step: connect, err: fmt.Errorf("ensure stream: %w", uncertain("$JS.API.STREAM.CREATE."+bus.Stream)), want: classUnreachable},
+		{name: "the main connect's stream read that ran out of time on a refusal another send could have drawn", step: connect, err: fmt.Errorf("ensure stream: %w: %w", uncertain("$JS.API.STREAM.INFO."+bus.Stream), natsgo.ErrTimeout), want: classUnreachable},
 		{name: "the spent-proof bucket answered from the cluster's state", step: spentProof, err: noPeers, want: classClusterState},
 		{name: "the spent-proof bucket refused by the grant", step: spentProof, err: fmt.Errorf("ensure bucket: %w", bus.ErrPublishDenied), want: classGrantRefused},
 		{name: "the spent-proof bucket the account's limit refused", step: spentProof, err: maxStreams, want: classAccountState},
 		{name: "the spent-proof bucket nothing answered", step: spentProof, err: natsgo.ErrTimeout, want: classUnreachable},
+		{name: "the spent-proof bucket's refusal another send could have drawn", step: spentProof, err: fmt.Errorf("ensure bucket: %w", uncertain("$JS.API.STREAM.CREATE.KV_"+bus.DPoPProofBucket)), want: classUnreachable},
+		{name: "the spent-proof bucket's read that ran out of time on a refusal another send could have drawn", step: spentProof, err: fmt.Errorf("ensure bucket: %w: %w", uncertain("$JS.API.STREAM.INFO.KV_"+bus.DPoPProofBucket), natsgo.ErrTimeout), want: classUnreachable},
 		{name: "the listener state bucket answered from the cluster's state", step: deliveryLease, err: noPeers, want: classClusterState},
 		{name: "the listener state bucket's connection a connection limit refused", step: deliveryLease, err: natsgo.ErrMaxAccountConnectionsExceeded, want: classConnectionLimit},
 		{name: "the listener state bucket the account's limit refused", step: deliveryLease, err: maxStreams, want: classAccountState},
 		{name: "the listener state bucket nothing answered", step: deliveryLease, err: natsgo.ErrTimeout, want: classUnreachable},
+		{name: "the listener state bucket's refusal another send could have drawn", step: deliveryLease, err: uncertain("$JS.API.STREAM.INFO.KV_" + bus.ListenerStateBucket), want: classUnreachable},
 		{name: "the CI events stream's read refused by the grant", step: ciLane, err: fmt.Errorf("read stream %s: bus: %w to %q", ciLaneStreamName, bus.ErrPublishDenied, "$JS.API.STREAM.INFO."+ciLaneStreamName), want: classGrantRefused},
 		{name: "the CI events stream answered with no leader", step: ciLane, err: ciAnswer(http.StatusServiceUnavailable, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable"), want: classClusterState},
 		{name: "the CI events stream answered with no suitable peers", step: ciLane, err: ciAnswer(http.StatusBadRequest, reconcile.ErrCodeNoSuitablePeers, "no suitable peers for placement"), want: classClusterState},
@@ -82,6 +90,8 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 		{name: "the read of the server's time refused by the grant", step: serverTime, err: readRefused(bus.Stream), want: classGrantRefused},
 		{name: "the read of the server's time the server failed", step: serverTime, err: serverFailed, want: classAccountState},
 		{name: "the read of the server's time that found no stream", step: serverTime, err: natsgo.ErrStreamNotFound, want: classOther},
+		{name: "the read of the server's time whose refusal another send could have drawn", step: serverTime, err: uncertain("$JS.API.STREAM.INFO." + bus.Stream), want: classUnreachable},
+		{name: "the read of the server's time that ran out of time on a refusal another send could have drawn", step: serverTime, err: fmt.Errorf("%w: %w", uncertain("$JS.API.STREAM.INFO."+bus.Stream), natsgo.ErrTimeout), want: classUnreachable},
 		{name: "the CI copies stream's identity nothing answered", step: ciCopies, err: fmt.Errorf("read ENVOY_CI_COPIES stream identity: %w", context.DeadlineExceeded), want: classUnreachable},
 		{name: "the CI copies stream's identity answered from the cluster's state", step: ciCopies, err: noPeers, want: classClusterState},
 		{name: "the CI copies stream's identity refused by the grant", step: ciCopies, err: readRefused("ENVOY_CI_COPIES"), want: classGrantRefused},
