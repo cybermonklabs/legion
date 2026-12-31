@@ -495,6 +495,116 @@ test(
   WINDOW_ROW_MS,
 )
 
+class ClosedAfterItsNextFlush extends FakeNats {
+  closesAfterNextFlush = false
+
+  override async flush(): Promise<void> {
+    await super.flush()
+    if (!this.closesAfterNextFlush) return
+    this.closesAfterNextFlush = false
+    await this.closeForGood(serverRefusal("Authorization Violation"))
+  }
+}
+
+test(
+  "a /clear read as the replacement connects is not taken before that connection's set-up, so a replacement closed for good before its set-up leaves the /clear to the next connection, which completes and reports it once",
+  async () => {
+    useRowGuard(WINDOW_ROW_MS)
+    jest.useFakeTimers()
+    const SESSION = "ses_clear_reclosed"
+    const NEXT = "ses_clear_reclosed_next"
+    const directory = scratchState()
+    const handoff = sessionHandoffFile(directory, 783)
+    await writeSessionHandoff(handoff, SESSION)
+    const first = new FakeNats()
+    const second = new ClosedAfterItsNextFlush()
+    const third = new FakeNats()
+    const reopened = Promise.withResolvers<void>()
+    const reopenAsked = Promise.withResolvers<void>()
+    const thirdGiven = Promise.withResolvers<void>()
+    let isThirdAsked = false
+    const registered: string[] = []
+    const triedWhileSecondClosed: string[] = []
+    const state = (): string => JSON.stringify({ registered, triedWhileSecondClosed, isThirdAsked })
+    const row = windowRow(SESSION, NEXT, third, registered)
+    let armed = false
+    let spanned = 0
+    let readsAfterNext = 0
+    const readHandoff = sessionIdentity.readSessionHandoff
+    const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
+      const read = await readHandoff(file)
+      if (registered.includes(NEXT)) readsAfterNext += 1
+      if (armed && read === NEXT) {
+        armed = false
+        await first.closeForGood(serverRefusal("Authorization Violation"))
+        await reopenAsked.promise
+        reopened.resolve()
+        await turnsUntil(
+          "the replacement connection taken during the handoff read",
+          () => second.subscriptions.has(deliverSubject(SESSION)),
+          { state },
+        )
+        second.closesAfterNextFlush = true
+        spanned += 1
+      }
+      return read
+    })
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: first,
+        notifier: new FakeNotifier(),
+        heartbeatMs: 25,
+        handoffPid: 783,
+        title: (sessionId) => {
+          if (second.isClosed()) triedWhileSecondClosed.push(sessionId)
+          return ""
+        },
+        reopen: async () => {
+          if (!second.isClosed()) {
+            reopenAsked.resolve()
+            await reopened.promise
+            return { connection: second }
+          }
+          isThirdAsked = true
+          await thirdGiven.promise
+          return { connection: third }
+        },
+        client: recordingClient([], {
+          subscribe: async (input) => {
+            registered.push(input.sessionID)
+            return noInterest(input.sessionID)
+          },
+        }),
+      }),
+    )
+    try {
+      armed = true
+      await writeSessionHandoff(handoff, NEXT)
+      await turnsUntil(
+        "a registration tried after the replacement closed for good before its set-up, and a third connection asked for",
+        () => isThirdAsked && triedWhileSecondClosed.length > 0,
+        { state },
+      )
+      thirdGiven.resolve()
+      await turnsUntil("a heartbeat after the new id's registration", () => readsAfterNext > 0, {
+        each: () => jest.advanceTimersByTime(1),
+        state,
+      })
+      if (spanned !== 1) {
+        throw new Error(
+          `the close and the replacement's connect spanned ${spanned} handoff reads, not 1`,
+        )
+      }
+      expect(row.atReport).toEqual([{ registered: true, relay: true }])
+    } finally {
+      reads.mockRestore()
+      row.stderr.mockRestore()
+      await session.shutdown()
+    }
+  },
+  WINDOW_ROW_MS,
+)
+
 test("a registration queued behind a held listener call as the session shuts down tells no outage and registers nothing after the DELETE", async () => {
   useRowGuard(30_000)
   const SESSION = "ses_relay_shutdown"
