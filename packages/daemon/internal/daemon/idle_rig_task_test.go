@@ -298,7 +298,7 @@ func (w *idleRigTaskWork) custodyChanged(key, task string) func() {
 			w.held[key][i].revision++
 		}
 	}
-	return w.taskChangedLocked(key, task, map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)})
+	return func() {}
 }
 
 func (w *idleRigTaskWork) taskChangedLocked(issue, task string, actor map[string]string) func() {
