@@ -2667,6 +2667,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					break
 				}
 				current := read.facts
+				if len(read.visibleBlockers) != 0 {
+					current.Eligible = true
+				}
 				if read.err == nil || dispatch.Missing(read.err) {
 					a.answeredReadServed(issue.Key)
 				}
