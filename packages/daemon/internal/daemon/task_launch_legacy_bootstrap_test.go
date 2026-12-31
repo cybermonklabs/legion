@@ -557,6 +557,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					got.Locator != nil && got.Locator.Incarnation != current.Locator.Incarnation {
 					t.Fatalf("the import changed the live replacement: %+v", got)
 				}
+				boots, unknown := forecastStarts(t)
 				for pass := range 2 {
 					if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 						t.Fatalf("roster pass %d after the import: %v", pass, err)
@@ -575,6 +576,10 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					t.Fatalf("the live claim must take the imported task once the import ends the captured launch it left: "+
 						"captured %+v (%v), next %+v (found %t, %v), claim pending %+v, starts %d, retired %t, confirmations %d, imports %d",
 						old, oldErr, next, found, err, got.Pending, starts(), client.retired, client.confirmations, imports.Load())
+				}
+				if rosterStarts := found && next.Claim == owner.Token; boots != rosterStarts || unknown != "" {
+					t.Fatalf("the release's forecast of the next boot (%t, %q) must match the roster, which gave the claim the task: %t",
+						boots, unknown, rosterStarts)
 				}
 				return
 			}
@@ -631,6 +636,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					t.Fatalf("the same restart must resume the retained architect after the stage settled without custody: starts %d, claim %+v", starts(), got)
 				}
 				return
+			}
+			if boots, unknown := forecastStarts(t); boots || unknown == "" {
+				t.Fatalf("the release must report the start of an architect whose task import is pending as not known: %t, %q", boots, unknown)
 			}
 			if tc.unproved != "" {
 				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
