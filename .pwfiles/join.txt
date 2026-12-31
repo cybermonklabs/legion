@@ -1,0 +1,4 @@
+./internal/daemon
+TestAMovedChildsStoppedTaskOpensAgainAndStartsInItsOwnTreeAfterItsTodo
+join/task_backlog_reopen_moved_test.go
+internal/daemon/task_backlog_reopen_moved_test.go
