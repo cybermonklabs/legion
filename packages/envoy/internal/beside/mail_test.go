@@ -476,8 +476,19 @@ func TestASlowPictureHoldsUpOnlyTheLaterWordsOfPersons(t *testing.T) {
 		i.Receive(frame(t, 3, fromPerson(t, "d3", "bo@example.com", "Third.")))
 		i.Receive(frame(t, 4, toMany))
 		i.Receive(frame(t, 5, agentSent("m5", "Last.")))
-		synctest.Wait() // Each message is handed over or waits.
-		i.waitPut("m2", "m5")
+		// No other wait may stand inside the bubble. After this one each message is handed over or waits.
+		wantPut := func(ids ...string) {
+			t.Helper()
+			synctest.Wait()
+			i.read(func() {
+				var put []string
+				for _, m := range i.put {
+					put = append(put, m.ID)
+				}
+				require.Equal(t, ids, put)
+			})
+		}
+		wantPut("m2", "m5")
 		i.isSaved("m2")
 		i.isSaved("m5")
 		i.read(func() {
@@ -488,11 +499,12 @@ func TestASlowPictureHoldsUpOnlyTheLaterWordsOfPersons(t *testing.T) {
 		require.Equal(t, uint64(0), *i.Registration().Resume.Seq, "a person's message that waits is passed over")
 
 		close(read)
-		i.waitPut("m2", "m5", "d1", "d3", "d4")
+		wantPut("m2", "m5", "d1", "d3", "d4")
 		for _, id := range []string{"d1", "d3", "d4"} {
 			i.isSaved(id)
 		}
-		testwait.Eventually(t, "all to be confirmed after Dispatch heard of them", func() bool { return *i.Registration().Resume.Seq == 5 })
+		synctest.Wait()
+		require.Equal(t, uint64(5), *i.Registration().Resume.Seq)
 	})
 }
 
