@@ -80,10 +80,8 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 }
 
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
-	again := rendered.overtaken
-	decision, err := underDocumentSchema(ctx, artifactID, func() (carryDecision, error) {
-		judged, overtaken := rendered, again
-		again = true
+	decision, err := repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (carryDecision, error) {
+		judged := rendered
 		if judged.tree == nil {
 			parsed, err := pmdoc.ParseRendering(rendered.markdown)
 			if err != nil {
@@ -132,8 +130,7 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 		reason, origin := restoredReason(newest)
 		return carryDecision{reason: reason, origin: origin}, nil
 	}
-	served := pmdoc.ServedSchema()
-	if overtaken && !textSaysTree(rendered.markdown, tree) || len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
+	if !provedByItsText(overtaken, rendered.markdown, tree) || len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
 		return carryDecision{}, nil
 	}
 	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
@@ -159,9 +156,6 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 		input.carriedTo = newest.Version
 	}
 	change, carried, err := carryVerdict(input)
-	if overtaken && pmdoc.ServedSchema() != served {
-		return carryDecision{}, nil
-	}
 	if err != nil {
 		return carryDecision{unreadable: err}, nil
 	}

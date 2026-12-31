@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -304,12 +305,8 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err := refuseStaleContentAt(ctx, write.deletes); err != nil {
 		return nil, err
 	}
-	if s.afterForkRead != nil {
-		s.afterForkRead(write.artifactID)
-	}
-	if s.checkRendering != nil {
-		s.checkRendering("fork", write)
-	}
+	s.serviceSeams.runAfterForkRead(write.artifactID)
+	s.serviceSeams.runCheckRendering("fork", write)
 	return fork, nil
 }
 
@@ -322,6 +319,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite, pending [][
 	case write.rebuilt:
 		fork, updates = crdt.New(forkOptions(write.clientID)...), write.updates[write.rebuiltAt:]
 	case write.cold:
+		defer accesslog.EditOf(ctx).Load()()
 		var err error
 		if fork, generation, err = s.storedFork(ctx, write); err != nil {
 			return nil, err
@@ -340,6 +338,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite, pending [][
 }
 
 func (s *Service) forkFromTransaction(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	defer accesslog.EditOf(ctx).Load()()
 	fork, _, err := s.storedFork(ctx, write)
 	if err != nil {
 		return nil, err
@@ -407,6 +406,12 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	return s.coldFork(ctx, write, stored, deletes)
 }
 
+func (s *Service) noteDocumentOpen(ctx context.Context, artifactID string) *crdt.Doc {
+	open := s.srv.GetDoc(artifactID)
+	accesslog.EditOf(ctx).FoundDocument(open != nil)
+	return open
+}
+
 func (s *Service) roomToForkFrom(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
 	if err := s.residentCursorResolved(ctx, write.artifactID); err != nil {
 		return nil, err
@@ -447,9 +452,7 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 
 func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
 	seq := write.state.creditSeq.Load()
-	if s.afterForkAuthorsTake != nil {
-		s.afterForkAuthorsTake(write.artifactID)
-	}
+	s.serviceSeams.runAfterForkAuthorsTake(write.artifactID)
 	fork, point, read, err := s.forkPoint(write.artifactID, live, write.clientID, nil)
 	if err != nil {
 		return nil, err
@@ -484,6 +487,7 @@ func clientEndedLoad(ctx context.Context, err error) error {
 }
 
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
+	defer accesslog.EditOf(ctx).Load()()
 	document, err := s.coldDocument(ctx, write)
 	if err != nil {
 		return nil, err
@@ -529,6 +533,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDoc
 		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return LoadedDocument{}, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
+	s.commitHooks.coldForkDecoded(write.artifactID)
 	return LoadedDocument{Doc: fork, Stamp: DocumentStamp{Version: int64(loaded.Version)}, Generation: loaded.Generation}, nil
 }
 
@@ -601,20 +606,23 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 }
 
 func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
-	if !w.renderingStored || w.fork != fork {
+	if !w.renderingStored || w.fork != fork || w.rendered.Schema != pmdoc.ServedSchema() {
 		return renderedTree{}, false
 	}
 	return w.storedRendering(), true
 }
 
 func (w *liveWrite) storedRendering() renderedTree {
-	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout}
+	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout, schema: w.rendered.Schema}
 }
 
 func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
 	known, path := write.rendered, &s.renderPaths.beforeFromWrite
 	if write.forkRendering != nil && startErr == nil {
 		known, path = write.forkRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+	}
+	if known != nil && known.Schema != schema {
+		known = nil
 	}
 	write.forkRendering = nil
 	if write.rendered == nil {
@@ -630,7 +638,9 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 		}
 		s.renderPaths.beforeRendered.Add(1)
 		rendered, err := renderedDocumentOf(schema, before)
-		write.rendered = rendered
+		if err == nil {
+			write.rendered = rendered
+		}
 		return rendered, err
 	})
 }
@@ -673,8 +683,16 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	var treeErr error
 	var behind *crdt.Doc
 	stale := false
+	open := s.noteDocumentOpen(ctx, artifactID)
+	loaded := sync.OnceFunc(accesslog.EditOf(ctx).Load())
+	if open == nil {
+		defer loaded()
+	}
 	err = s.whileRoomLoads(ctx, artifactID, func() error {
 		return s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+			if doc != open {
+				loaded()
+			}
 			if s.closeStaleRoom(artifactID, s.instanceOf(doc), deletes) {
 				stale = true
 				return
@@ -712,9 +730,7 @@ func (s *Service) reuseRendering(write *liveWrite, fork *crdt.Doc, at string) (r
 		return renderedTree{}, false
 	}
 	s.forkTrees.renderingReused.Add(1)
-	if s.checkRendering != nil {
-		s.checkRendering(at, write)
-	}
+	s.serviceSeams.runCheckRendering(at, write)
 	return rendering, true
 }
 
@@ -743,9 +759,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	}()
 	s.hooks.parkAfterCommit(s.logger, write.artifactID)
 	defer s.closeShadow(write)
-	if s.beforePublish != nil {
-		s.beforePublish(write)
-	}
+	s.serviceSeams.runBeforePublish(write)
 	var written *crdt.Doc
 	if write.cold && write.unsharedFork() {
 		written = write.fork
@@ -773,9 +787,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 			continue
 		}
 		s.log().Error("dispatch: publish committed live document write", "room", write.artifactID, "error", err)
-		if s.afterPublishRefused != nil {
-			s.afterPublishRefused(write.artifactID)
-		}
+		s.serviceSeams.runAfterPublishRefused(write.artifactID)
 		if !errors.Is(err, ErrServiceUnavailable) {
 			s.failRoom(write.artifactID, err)
 		}

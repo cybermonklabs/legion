@@ -103,7 +103,7 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 				"issue", issue, "touched", len(pass.Done), "dry_run", dryRun)
 			return pass, err
 		}
-		if errors.Is(err, errBlockIndexOwed) || errors.Is(err, ErrSchemaChangedDuringWrite) {
+		if errors.Is(err, errBlockIndexOwed) {
 			s.log().Info("dispatch: decisions step left an issue for a later pass", "issue", issue, "reason", err, "dry_run", dryRun)
 			pass.Left = append(pass.Left, DecisionIssueLeft{Issue: issue, Reason: err})
 			continue
@@ -131,6 +131,9 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 				"asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
 		for _, rebuilt := range result.Rebuilt {
+			if !dryRun {
+				continue
+			}
 			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",
 				"issue", issue, "room", rebuilt.Artifact, "removed_updates", rebuilt.RemovedUpdates,
 				"removed_snapshots", rebuilt.RemovedSnapshots, "head", rebuilt.Head,
@@ -141,6 +144,7 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 	return pass, nil
 }
 
+// kept for one release: decisions-step
 type decisionRestoreWork struct {
 	service *DecisionStep
 	schema  pmdoc.Schema
@@ -148,16 +152,14 @@ type decisionRestoreWork struct {
 	byIssue map[string][]graphcensus.RestoreWork
 }
 
+// kept for one release: decisions-step
 func (read *decisionRestoreWork) refresh(ctx context.Context) error {
 	if read.schema == pmdoc.ServedSchema() {
 		return nil
 	}
-	made, schema, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) ([]graphcensus.RestoreWork, error) {
+	made, schema, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) ([]graphcensus.RestoreWork, error) {
 		return graphcensus.ReadRestoreWork(ctx, read.service.database.Pool)
 	})
-	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) {
-		return ErrSchemaChangedDuringWrite
-	}
 	if err != nil {
 		return err
 	}
@@ -169,6 +171,7 @@ func (read *decisionRestoreWork) refresh(ctx context.Context) error {
 	return nil
 }
 
+// kept for one release: decisions-step
 func (s *DecisionStep) restoreIssueSnapshot(ctx context.Context, issue string, snapshot *decisionRestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	return UnderTransactionSchema(ctx, func(ctx context.Context) (DecisionIssue, error) {
 		if err := snapshot.refresh(ctx); err != nil {
@@ -179,6 +182,7 @@ func (s *DecisionStep) restoreIssueSnapshot(ctx context.Context, issue string, s
 	})
 }
 
+// kept for one release: decisions-step
 func (s *DecisionStep) restoreIssueAttempt(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	began := time.Now()
 	tx, err := s.database.Pool.Begin(ctx)

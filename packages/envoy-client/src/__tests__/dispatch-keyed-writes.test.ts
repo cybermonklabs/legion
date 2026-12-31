@@ -19,7 +19,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { hang, type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential, type RequestCredential } from "../bearer";
-import { askOnceWithinDryRun } from "../dispatch-commands/context";
+import { askOnceWithin, DRY_RUN_DEADLINE_MS } from "../dispatch-commands/context";
 import {
   AirlockTunnelRefusedError,
   DISPATCH_ANSWER_LOST,
@@ -332,7 +332,7 @@ describe("DispatchClient's writes", () => {
         })
       ),
       json(
-        routeAnswer("POST /api/v1/issues/{key}/handoffs/{phase}", {
+        routeAnswer("POST /api/v2/issues/{key}/handoffs", {
           issue_key: "DSP-1",
           phase: "implement",
         })
@@ -1053,7 +1053,7 @@ describe("DispatchClient's writes", () => {
             verdict: "pass",
             commit: "1111111111111111111111111111111111111111",
           }),
-        "http://dispatch.test/api/v1/issues/DSP-1/results/dry-run",
+        "http://dispatch.test/api/v2/issues/DSP-1/results/dry-run",
         dryRun,
         dryRun,
       ],
@@ -2263,7 +2263,7 @@ describe("DispatchClient's writes to an issue another write holds", () => {
         "http://dispatch.test",
         bearerCredential("secret"),
         fetchImpl,
-        askOnceWithinDryRun()
+        askOnceWithin(DRY_RUN_DEADLINE_MS)
       ).comment("DSP-1", comment)
     );
 

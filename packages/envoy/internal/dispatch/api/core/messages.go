@@ -301,6 +301,7 @@ func (s *Server) PrepareStoredMessage(
 	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.MentionPeople != nil {
+		*input.MentionPeople = nil
 		mentionTargets, err = VisiblePersonMentions(ctx, tx, mention, threads.PeopleIn(input.Body, s.Deps.Origins), nil)
 		if err != nil {
 			return nil, err
@@ -470,6 +471,8 @@ func WithdrawnMessageRefusal(deleted bool) error {
 	return nil
 }
 
+var ErrReplyParentOutsideConversation = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
+
 func LoadMessageReplyParent(
 	ctx context.Context, q Queryer, issueKey, target, inReplyTo *string,
 ) (MessageReplyParent, error) {
@@ -478,7 +481,7 @@ func LoadMessageReplyParent(
 	}
 	invalid := Errorf(apicode.MessageInput, "in_reply_to must identify a message on this issue")
 	if issueKey == nil {
-		invalid = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
+		invalid = ErrReplyParentOutsideConversation
 	}
 	if strings.TrimSpace(*inReplyTo) == "" {
 		return MessageReplyParent{}, invalid

@@ -72,16 +72,25 @@ func WithGitHubFacts(ctx context.Context, facts *gitHubFacts) context.Context {
 	return context.WithValue(ctx, gitHubFactsKey{}, facts)
 }
 
-// ShareGitHubFacts gives every check read under ctx one set of GitHub answers, so that a write
-// repeated after a schema install asks GitHub nothing twice.
-func ShareGitHubFacts(ctx context.Context) context.Context {
-	return WithGitHubFacts(ctx, newGitHubFacts())
+// IssueGitHubFacts holds GitHub's answers to the check reads of each issue that one write closes. An
+// issue keeps its answers when a schema install repeats the write, so GitHub is asked nothing twice
+// for it. It takes none of another issue's, and a second read of it within one run of the write drops
+// its own: GitHub can answer otherwise by then.
+type IssueGitHubFacts map[string]*gitHubFacts
+
+// Under gives the check reads of issue under ctx that issue's answers.
+func (f IssueGitHubFacts) Under(ctx context.Context, issue string) context.Context {
+	facts, held := f[issue]
+	if !held {
+		facts = newGitHubFacts()
+		f[issue] = facts
+	}
+	return WithGitHubFacts(ctx, facts)
 }
 
 type ComparisonReader struct {
 	*gitHubFacts
-	usedDefaults      map[string]defaultBranchAnswer
-	usedCommits       map[[3]string]comparedBranchCommit
+	used              usedAnswers
 	server            *Server
 	words             CheckWordsMemo
 	readOnly          bool
@@ -97,7 +106,6 @@ type ComparisonReader struct {
 	linkedMerges      map[string]linkedMergesAnswer
 	mergeSets         map[[2]string]mergeSet
 	afterMerges       map[[2]string]afterMergeSelection
-	containingMerges  map[[2]string][]workflowstore.ContainingMerge
 	landingSets       map[[2]string]mergeSet
 	merges            map[[3]string]mergeAnswer
 	readThroughs      map[[3]string]struct{}
@@ -110,6 +118,22 @@ type ComparisonReader struct {
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
+}
+
+// usedAnswers are the answers that one issue's reader took, for the confirmation of its close. The
+// facts it shares with other readers can hold more.
+type usedAnswers struct {
+	commits    map[[3]string]comparedBranchCommit
+	defaults   map[string]defaultBranchAnswer
+	containing map[[2]string][]workflowstore.ContainingMerge
+}
+
+func newUsedAnswers() usedAnswers {
+	return usedAnswers{
+		commits:    map[[3]string]comparedBranchCommit{},
+		defaults:   map[string]defaultBranchAnswer{},
+		containing: map[[2]string][]workflowstore.ContainingMerge{},
+	}
 }
 
 type applyKey struct {
@@ -181,10 +205,9 @@ type comparedBranchCommit struct {
 
 func NewComparisonReader(s *Server, at string, readOnly bool, repos map[string]RepositoryAnswer) *ComparisonReader {
 	reader := &ComparisonReader{
-		gitHubFacts:  newGitHubFacts(),
-		usedDefaults: map[string]defaultBranchAnswer{},
-		usedCommits:  map[[3]string]comparedBranchCommit{},
-		server:       s, readOnly: readOnly,
+		gitHubFacts: newGitHubFacts(),
+		used:        newUsedAnswers(),
+		server:      s, readOnly: readOnly,
 		at: at, repos: repos,
 		bases:          map[comparisonKey]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
@@ -1169,7 +1192,7 @@ func (c *ComparisonReader) RepositoryOf(ctx context.Context, issueKey string) (*
 
 func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
 	if answer, memoized := c.defaults[repo]; memoized {
-		c.usedDefaults[repo] = answer
+		c.used.defaults[repo] = answer
 		return answer.branch, answer.read
 	}
 	var branch string
@@ -1180,14 +1203,14 @@ func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 		branch, read = c.server.Branches.DefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), c.server.BranchWrite(), repo, c.server.ResultsNow())
 	}
 	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
-	c.usedDefaults[repo] = c.defaults[repo]
+	c.used.defaults[repo] = c.defaults[repo]
 	return branch, read
 }
 
 func (c *ComparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if compared, memoized := c.commits[memo]; memoized {
-		c.usedCommits[memo] = compared
+		c.used.commits[memo] = compared
 		return compared.answer
 	}
 	var carry *delivery.BranchCarry
@@ -1200,7 +1223,7 @@ func (c *ComparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		carry, repo, branch, sha, c.server.ResultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
 	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}
-	c.usedCommits[memo] = c.commits[memo]
+	c.used.commits[memo] = c.commits[memo]
 	return answer
 }
 

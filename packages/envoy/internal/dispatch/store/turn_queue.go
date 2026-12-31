@@ -80,11 +80,14 @@ func newTurnQueue(limits TurnLimits) *turnQueue {
 	return &turnQueue{limits: limits, byLock: map[turnLock][]*turn{}, loads: map[turnLock]bool{}}
 }
 
-func (q *turnQueue) join(request *turnRequest, load *TurnLoad) *turn {
+func (q *turnQueue) join(request *turnRequest, kept uint64, load *TurnLoad) *turn {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if kept == 0 {
+		kept = request.keptNumber(func() uint64 { q.last++; return q.last })
+	}
 	t := &turn{
-		number:  request.keptNumber(func() uint64 { q.last++; return q.last }),
+		number:  kept,
 		request: request,
 		writer:  request.writer(),
 		known:   map[turnLock]turnMode{},
@@ -232,15 +235,35 @@ func (q *turnQueue) end(t *turn) {
 	q.leaveEnded(t)
 }
 
+// keepPlace takes the claims from a turn that has not ended and leaves it in line, so that a writer
+// that came later still waits for it. It counts as no waiting request.
+func (q *turnQueue) keepPlace(t *turn) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if t.ended {
+		return false
+	}
+	q.noteWork(t)
+	t.state = turnWaiting
+	clear(t.claims)
+	clear(t.waits)
+	q.wakeOn(t.order)
+	return true
+}
+
+func (q *turnQueue) noteWork(t *turn) {
+	if !t.granted.IsZero() {
+		q.metrics.kept(t.writer, time.Since(t.granted))
+		t.granted = time.Time{}
+	}
+}
+
 func (q *turnQueue) leaveEnded(t *turn) {
 	if !t.ended || t.holds > 0 {
 		return
 	}
 	q.leavePlace(t)
-	if !t.granted.IsZero() {
-		q.metrics.kept(t.writer, time.Since(t.granted))
-		t.granted = time.Time{}
-	}
+	q.noteWork(t)
 	t.state = turnWorking
 	order := t.order
 	t.order = nil

@@ -147,6 +147,7 @@ go_library(
         "comment_list_watermark.go",
         "comment_mention_order.go",
         "comment_mentions.go",
+        "comment_state.go",
         "comment_window_tick.go",
         "comments.go",
         "committed_events.go",
@@ -154,6 +155,7 @@ go_library(
         "consented_token.go",
         "content_write_routes.go",
         "contract.go",
+        "conversation_reads.go",
         "conversion_approval.go",
         "coverage.go",
         "credential_check.go",
@@ -241,6 +243,7 @@ go_library(
         "handoffs.go",
         "iap_socket.go",
         "id_prefix.go",
+        "idle_transaction.go",
         "inbox_approval_gate.go",
         "inbox_dismiss.go",
         "inbox_dismiss_race.go",
@@ -487,7 +490,6 @@ go_library(
         "routes_v2_tour_snippets.go",
         "routes_v2_tour_steps.go",
         "safe_delete_mark.go",
-        "schema_overtook.go",
         "schema_repair.go",
         "scoped_read_cost.go",
         "search.go",
@@ -749,7 +751,10 @@ go_test(
     name = "apitest_test",
     size = "small",  # keep
     timeout = "short",  # keep
-    srcs = ["references_access_scalars_test.go"],
+    srcs = [
+        "references_access_scalars_test.go",
+        "sight_calls_test.go",
+    ],
     embed = [":apitest"],
 )
 
