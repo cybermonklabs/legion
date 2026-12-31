@@ -1566,6 +1566,9 @@ func (w *workflowRuntime) releaseSelectedTask(ctx context.Context, snapshot disp
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team, releaseID string) error {
 	if slot.ClosedAt == nil {
+		if slot.Cancelled {
+			return nil
+		}
 		closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{
 			TeamRun: team, Attempt: slot.Attempt, ReleaseID: releaseID,
 		})
