@@ -97,7 +97,7 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 		// The agent asks for a record by an id of its own words, which is no word of the row it is answered.
 		privateAddress := privateRow
 		privateAddress.id = privateAddressID
-		privatePath, publicPath := rowPath(route.Pattern, privateAddress)+"&row=private", rowPath(route.Pattern, publicRow)+"&row=public"
+		privatePath, publicPath := rowPath(route.Pattern, privateAddress), rowPath(route.Pattern, publicRow)
 		frame, err := json.Marshal(privateFrame(builtAnswer(answer, "", 0, privateRow.text), true))
 		if err != nil {
 			t.Fatal(err)
@@ -166,13 +166,25 @@ func requireNoPrivateRowReaches(t *testing.T, asker openRowsAsker, privatePath, 
 			jsonb_build_object('session_id', $2::text, 'projects', jsonb_build_array($3::text))), now(), now() + interval '1 minute')
 		on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 			sent_at = excluded.sent_at, expires_at = excluded.expires_at`, privateRow.session, publicRow.session, publicRow.project)
-	answers := map[string]string{privatePath: private, publicPath: public}
+	// A list read has one path for both answers: the agent reads the public answer first, then the
+	// private one, and a later read of the path is given the last.
+	answers := map[string][]string{publicPath: {public}}
+	if wholeOfVault {
+		answers[privatePath] = append(answers[privatePath], private)
+	}
+	var held sync.Mutex
 	reads := api.ServerAgentReadsForTest(w.Server)
 	routes := *reads
 	*reads = http.HandlerFunc(func(out http.ResponseWriter, in *http.Request) {
-		if body, crafted := answers[in.URL.RequestURI()]; crafted {
+		held.Lock()
+		bodies := answers[in.URL.RequestURI()]
+		if len(bodies) > 1 {
+			answers[in.URL.RequestURI()] = bodies[1:]
+		}
+		held.Unlock()
+		if len(bodies) != 0 {
 			out.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(out, body)
+			_, _ = io.WriteString(out, bodies[0])
 			return
 		}
 		routes.ServeHTTP(out, in)
@@ -287,7 +299,7 @@ func rowPath(pattern string, row rowValues) string {
 			segments[at] = row.id
 		}
 	}
-	return strings.Join(segments, "/") + "?limit=50"
+	return strings.Join(segments, "/")
 }
 
 func mixedRows(private, public any) any { return mixedAt(private, public, true) }
