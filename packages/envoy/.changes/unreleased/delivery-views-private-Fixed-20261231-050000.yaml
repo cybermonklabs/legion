@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  While a project is private, the live socket's `timeline`, `measures` and `pipeline` views leave out its pull requests, issues, components, session titles and session groups for a person or a token that does not see it, and everything counted from them. The last error of the delivery reconcile reads "The last delivery reconcile failed." there.
+  An open view follows a change of its reader's access with its next answer. It kept the pull requests of a project that turned private while it was open.
+time: 2026-12-31T05:00:00Z
+custom:
+  Issue: INFRA-10020
