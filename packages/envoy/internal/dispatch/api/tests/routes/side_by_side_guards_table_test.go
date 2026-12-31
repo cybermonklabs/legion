@@ -3,15 +3,14 @@
 package routes_test
 
 import (
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 	"maps"
 	"net/http"
 	"testing"
-
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 )
 
 var (
@@ -96,7 +95,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		at: []string{"PUT /comments/{id}/body"}, ready: guardedComment, later: commentedSince,
 		read: func(t *testing.T, g *guarding) map[string]any {
 			t.Helper()
-			_, tag := testserver.CommentBodyRead(t, g.w.handler, g.record)
+			_, tag := testserver.CommentBodyRead(t, g.w.Handler, g.record)
 			return map[string]any{generate.GuardIfMatch: tag}
 		},
 	}},
@@ -104,7 +103,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		at: []string{"PATCH /priorities/{id}"},
 		ready: func(t *testing.T, g *guarding) {
 			t.Helper()
-			g.record, g.body = g.mount.pathValues(g.built.send.target)["id"], map[string]any{"title": "Renamed over the title that was read"}
+			g.record, g.body = g.mount.PathValues(g.built.Send.Target)["id"], map[string]any{"title": "Renamed over the title that was read"}
 		},
 		read: func(t *testing.T, g *guarding) map[string]any {
 			t.Helper()
@@ -129,7 +128,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			at: []string{"PUT /projects/{key}/controller"}, caller: "daemon",
 			ready: func(t *testing.T, g *guarding) {
 				t.Helper()
-				g.record, g.body = g.mount.pathValues(g.built.send.target)["key"], map[string]any{"session": g.w.session, "status_session": g.w.session}
+				g.record, g.body = g.mount.PathValues(g.built.Send.Target)["key"], map[string]any{"session": g.w.Session, "status_session": g.w.Session}
 				publishController(t, g, 1)
 			},
 			read: func(t *testing.T, g *guarding) map[string]any {
@@ -142,15 +141,15 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			at: []string{"PUT /projects/{key}/privacy-state/acks/{store}"},
 			ready: func(t *testing.T, g *guarding) {
 				t.Helper()
-				g.record = g.mount.pathValues(g.built.send.target)["key"]
+				g.record = g.mount.PathValues(g.built.Send.Target)["key"]
 			},
 			read: func(t *testing.T, g *guarding) map[string]any {
 				t.Helper()
-				return revisionOf(t, g.caller(t, callerSend{method: http.MethodGet, target: "/api/v2/projects/" + g.record + "/privacy-state"}))
+				return revisionOf(t, g.caller(t, callerfixture.CallerSend{Method: http.MethodGet, Target: "/api/v2/projects/" + g.record + "/privacy-state"}))
 			},
 			later: func(t *testing.T, g *guarding) {
 				t.Helper()
-				testserver.SeedPrivacyPreparation(t, testserver.AccessFixture{Database: g.w.database}, g.record, "preparing", 2)
+				testserver.SeedPrivacyPreparation(t, testserver.AccessFixture{Database: g.w.Database}, g.record, "preparing", 2)
 			},
 		},
 		{
@@ -171,7 +170,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		ready: func(t *testing.T, g *guarding) {
 			t.Helper()
 			guardedIssue(t, g)
-			g.body = map[string]any{"advances": []string{g.w.tour.Priority(t)}}
+			g.body = map[string]any{"advances": []string{g.w.Tour.Priority(t)}}
 		},
 		read: func(t *testing.T, g *guarding) map[string]any {
 			t.Helper()
@@ -179,7 +178,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		},
 		later: func(t *testing.T, g *guarding) {
 			t.Helper()
-			g.alice(t, http.MethodPatch, "/api/v1/issues/"+g.record, map[string]any{"advances": []string{g.w.tour.Priority(t)}})
+			g.alice(t, http.MethodPatch, "/api/v1/issues/"+g.record, map[string]any{"advances": []string{g.w.Tour.Priority(t)}})
 		},
 	}},
 	"version": {
@@ -187,7 +186,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			at: []string{"POST /artifacts/{id}/plan-reviews", "POST /artifacts/{id}/reviews"},
 			ready: func(t *testing.T, g *guarding) {
 				t.Helper()
-				g.record = g.mount.pathValues(g.built.send.target)["id"]
+				g.record = g.mount.PathValues(g.built.Send.Target)["id"]
 			},
 			read: latestVersionRead("version"), later: lengthenedSince,
 		},
@@ -195,7 +194,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			at: []string{"PUT /going-runs/{id}/plan-review"},
 			ready: func(t *testing.T, g *guarding) {
 				t.Helper()
-				g.record = g.mount.pathValues(g.built.send.target)["id"]
+				g.record = g.mount.PathValues(g.built.Send.Target)["id"]
 			},
 			read: func(t *testing.T, g *guarding) map[string]any {
 				t.Helper()
@@ -204,12 +203,12 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			later: func(t *testing.T, g *guarding) {
 				t.Helper()
 				retitle(t, g, readsGoingPlan(t, g).Rows[0].Arguments.Issue)
-				g.caller(t, g.built.send)
+				g.caller(t, g.built.Send)
 			},
 		},
 		{
 			at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon",
-			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerfixture.CallerSend {
 				t.Helper()
 				document, plan := planDocument(t, g, 1), uuid.NewString()
 				apitest.WantStatus(t, "select the plan that a guarded write selects again", g.tasks.Call(t, http.MethodPut, "/plans/"+plan, g.tasks.Daemon,
@@ -225,7 +224,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 				t.Helper()
 				document := g.member(t, "artifact_id")
 				revisePlanDocument(t, g, document, 3)
-				selectPlan(t, g, g.mount.pathValues(g.built.send.target)["id"], apitest.WithFields(ownedPlan(document), map[string]any{"version": 3}))
+				selectPlan(t, g, g.mount.PathValues(g.built.Send.Target)["id"], apitest.WithFields(ownedPlan(document), map[string]any{"version": 3}))
 			},
 		},
 	},
@@ -241,14 +240,14 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		},
 		later: func(t *testing.T, g *guarding) {
 			t.Helper()
-			selectPlan(t, g, g.mount.pathValues(g.built.send.target)["id"],
+			selectPlan(t, g, g.mount.PathValues(g.built.Send.Target)["id"],
 				apitest.WithFields(editedPlan(g.member(t, "artifact_id")), map[string]any{"version": 2, "previous_version": 1}))
 		},
 	}},
 	"generation": {
 		{
 			at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon",
-			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerfixture.CallerSend {
 				t.Helper()
 				g.tasks.SetPlan(t, buildTask(false))
 				return g.selects(t, uuid.NewString(), map[string]any{"source": "default", "tasks": []map[string]any{buildTask(false)}})
@@ -298,8 +297,8 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			},
 			later: func(t *testing.T, g *guarding) {
 				t.Helper()
-				sent := g.built.send
-				sent.raw, sent.body = nil, apitest.WithFields(g.body, map[string]any{"sandbox_uid": uuid.NewString(), "generation": "2026-12-21T14:26:00Z"})
+				sent := g.built.Send
+				sent.Raw, sent.Body = nil, apitest.WithFields(g.body, map[string]any{"sandbox_uid": uuid.NewString(), "generation": "2026-12-21T14:26:00Z"})
 				g.caller(t, sent)
 			},
 		},
@@ -315,7 +314,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 	"readiness_revision": {
 		{
 			at: []string{"PUT /issues/{key}/runs/{run}/launches/{number}"}, caller: "daemon",
-			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerfixture.CallerSend {
 				t.Helper()
 				g.tasks.SetPlan(t, buildTask(false))
 				return g.launches(t, "build")
@@ -324,11 +323,11 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		},
 		{
 			at: []string{"POST /issues/{key}/tasks/{task}/take"}, caller: "daemon",
-			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerfixture.CallerSend {
 				t.Helper()
 				g.tasks.SetPlan(t, buildTask(false))
-				return callerSend{method: g.mount.method, target: callerFilled(t, g.mount.pattern, map[string]string{"key": g.record, "task": "build"}, nil),
-					body: map[string]any{"team_run": uuid.NewString(), "request_id": uuid.NewString()}}
+				return callerfixture.CallerSend{Method: g.mount.Method, Target: callerfixture.CallerFilled(t, g.mount.Pattern, map[string]string{"key": g.record, "task": "build"}, nil),
+					Body: map[string]any{"team_run": uuid.NewString(), "request_id": uuid.NewString()}}
 			}),
 			read: func(t *testing.T, g *guarding) map[string]any {
 				t.Helper()
@@ -358,8 +357,8 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		},
 		later: func(t *testing.T, g *guarding) {
 			t.Helper()
-			g.caller(t, callerSend{method: http.MethodPatch, target: "/api/v2/asks/" + g.member(t, "ask_id"),
-				body: map[string]any{"question": "Which way does the wait go now?"}})
+			g.caller(t, callerfixture.CallerSend{Method: http.MethodPatch, Target: "/api/v2/asks/" + g.member(t, "ask_id"),
+				Body: map[string]any{"question": "Which way does the wait go now?"}})
 		},
 	}},
 	"spec_version": {{
@@ -376,8 +375,8 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		ready: func(t *testing.T, g *guarding) {
 			t.Helper()
 			guardedIssue(t, g)
-			g.record = testserver.CreateIssueDocument(t, g.w.handler, g.record, "verification.md", "# Verification\n\nOne.\n").ID
-			testserver.AwaitSettled(t, g.w.database, g.record)
+			g.record = testserver.CreateIssueDocument(t, g.w.Handler, g.record, "verification.md", "# Verification\n\nOne.\n").ID
+			testserver.AwaitSettled(t, g.w.Database, g.record)
 			g.body = map[string]any{}
 		},
 		read: latestVersionRead("verification_version"), later: lengthenedSince,

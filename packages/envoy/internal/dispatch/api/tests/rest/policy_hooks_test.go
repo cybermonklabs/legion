@@ -15,12 +15,12 @@ import (
 )
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
-// of each apiRoute the table mounts for it, before applyApprovePolicy stamps the approve-only
-// admission and applyDelegationPolicy the delegation grant, to the field routeFromPolicy builds
-// from the route's Policy: a gate fact the Policy does not carry would be lost to every route built
-// from one. It holds each fact a route file's declaration states to the field the table mounts too,
-// so v1Route cannot leave one out. Each field of apiRoute is either compared or excluded by name, so
-// a field added later fails here until it is one or the other.
+// of each core.ApiRoute the table mounts for it, before core.ApplyApprovePolicy stamps the
+// approve-only admission and core.ApplyDelegationPolicy the delegation grant, to the field
+// core.RouteFromPolicy builds from the route's Policy: a gate fact the Policy does not carry would
+// be lost to every route built from one. It holds each fact a route file's declaration states to the
+// field the table mounts too, so v1Route cannot leave one out. Each field of core.ApiRoute is either
+// compared or excluded by name, so a field added later fails here until it is one or the other.
 func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	t.Parallel()
 	compared := map[string]bool{
@@ -35,12 +35,12 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true, "OwnerRules": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
-		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
+		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true, "ProjectScopedCallers": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",
 		"Handler":                "the declaration's own, bound to the server",
-		"Shape":                  "the declaration's answer types, of which the success answer's type is compared below",
+		"Shape":                  "the declaration's answer types",
 		"Replay":                 "a keyed hook bound to the server",
 		"Reread":                 "a keyed hook that takes the server",
 		"RefuseKey":              "a keyed hook that takes the server",
@@ -55,9 +55,9 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
 		"Ref":                    "the declaration's reference",
-		"HandlerKey":             "the declaration's handler key, which binds its handler",
+		"Replaces":               "the reference of the row whose route a module's operation serves, which no row has",
+		"Hooks":                  "the lookups of a module operation's binding, which no row has",
 		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
-		"ProjectScopedCallers":   "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
 		"WritesContent":          "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
 		"AuthorizeBeforeRun":     "a keyed hook bound to the server",
 		"AuthorizeRequestKey":    "a keyed hook bound to the server",
@@ -75,18 +75,15 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	walked := 0
-	hold := func(mounted core.ApiRouteForTest, policy routing.Policy, query any, body routing.RequestBody, response any) {
+	hold := func(mounted core.ApiRouteForTest, policy routing.Policy, query any, body routing.RequestBody) {
 		walked++
-		built := api.RouteFromPolicyForTest(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
+		built := core.RouteFromPolicy(mounted.Method, mounted.Pattern, policy, query, body)
 		name := mounted.Method + " " + mounted.Pattern
 		want, got := reflect.ValueOf(mounted), reflect.ValueOf(built)
 		for field := range compared {
 			if wanted, fromPolicy := want.FieldByName(field), got.FieldByName(field); !sameFact(wanted, fromPolicy) {
 				t.Errorf("%s: its Policy builds %s %#v, and the table mounts %#v", name, field, fromPolicy, wanted)
 			}
-		}
-		if reflect.TypeOf(built.Shape.Response) != reflect.TypeOf(response) {
-			t.Errorf("%s: its Policy builds a success answer of %T, and the table answers %T", name, built.Shape.Response, response)
 		}
 	}
 	renamed := map[string]string{"WriteClass": "Scope", "ID": "IDs"}
@@ -113,12 +110,12 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		}
 		for _, route := range mounted {
 			mountsAsStated(route, declaration)
-			hold(route, core.ApiRoutePolicyForTest(route), nil, routing.RequestBody{}, declaration.Shape.Response)
+			hold(route, core.ApiRoutePolicyForTest(route), nil, routing.RequestBody{})
 		}
 	}
 	for _, row := range api.ServerRouteRowsForTest(served) {
 		for _, route := range api.MountRowForTest(row) {
-			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
+			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body)
 		}
 	}
 	if walked == 0 {

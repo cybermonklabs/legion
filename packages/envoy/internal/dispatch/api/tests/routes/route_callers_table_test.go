@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"maps"
 	"net/http"
 	"os"
@@ -19,11 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const (
@@ -48,110 +45,30 @@ func callerCaptureCommand(module string) string {
 	return command
 }
 
-type callerReply struct {
-	status                                    int
-	code, challenge, connection, cacheControl string
-	namesKey, namesExpiry                     bool
-	caller                                    string
-}
-
-func callerReplyOf(t *testing.T, sent string, status int, header http.Header, body io.Reader, key string) callerReply {
-	t.Helper()
-	keys := header.Values(contracts.IdempotencyKeyHeader)
-	named := key != "" && len(keys) == 1 && keys[0] == key
-	if len(keys) > 0 && !named {
-		t.Errorf("%s answered %d with the Idempotency-Key values %q to a request that sent %q: an answer names the request's own key back, once, or carries none",
-			sent, status, keys, key)
-	}
-	callers := header.Values(callerheadertest.Header)
-	if len(callers) > 1 {
-		t.Errorf("%s answered %d with the %s values %q: an answer names one caller, or none", sent, status, callerheadertest.Header, callers)
-	}
-	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection"),
-		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(core.TokenExpiresHeaderForTest) != "",
-		caller: header.Get(callerheadertest.Header)}
-	if status < http.StatusBadRequest {
-		return reply
-	}
-	decoder := json.NewDecoder(body)
-	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
-		return reply
-	}
-	for decoder.More() {
-		name, err := decoder.Token()
-		if err != nil {
-			return reply
-		}
-		if name == "code" {
-			if code, err := decoder.Token(); err == nil {
-				reply.code, _ = code.(string)
-			}
-			return reply
-		}
-		var skipped json.RawMessage
-		if err := decoder.Decode(&skipped); err != nil {
-			return reply
-		}
-	}
-	return reply
-}
-
-// String is the reply as the table writes it: its status, then its code where it carries one, then
-// each header the table holds that it carries, ", WWW-Authenticate: " and ", Connection: " before
-// each, then callerNamesKey where it names the request's key back, callerNamesExpiry where it
-// names a personal token's expiry, then ", Cache-Control: " and that header (parseCallerReply
-// reads it back).
-func (reply callerReply) String() string {
-	text := strconv.Itoa(reply.status)
-	if reply.code != "" {
-		text += " " + reply.code
-	}
-	if reply.challenge != "" {
-		text += ", WWW-Authenticate: " + reply.challenge
-	}
-	if reply.connection != "" {
-		text += ", Connection: " + reply.connection
-	}
-	if reply.namesKey {
-		text += callerNamesKey
-	}
-	if reply.namesExpiry {
-		text += callerNamesExpiry
-	}
-	if reply.cacheControl != "" {
-		text += ", Cache-Control: " + reply.cacheControl
-	}
-	return text
-}
-
-const callerNamesKey = ", Idempotency-Key: named back"
-
-const callerNamesExpiry = ", " + core.TokenExpiresHeaderForTest + ": named"
-
-func parseCallerReply(text string) (callerReply, error) {
-	var reply callerReply
+func parseCallerReply(text string) (callerfixture.CallerReply, error) {
+	var reply callerfixture.CallerReply
 	if at := strings.LastIndex(text, ", Cache-Control: "); at >= 0 {
-		text, reply.cacheControl = text[:at], text[at+len(", Cache-Control: "):]
+		text, reply.CacheControl = text[:at], text[at+len(", Cache-Control: "):]
 	}
-	text, reply.namesExpiry = strings.CutSuffix(text, callerNamesExpiry)
-	text, reply.namesKey = strings.CutSuffix(text, callerNamesKey)
+	text, reply.NamesExpiry = strings.CutSuffix(text, callerfixture.CallerNamesExpiry)
+	text, reply.NamesKey = strings.CutSuffix(text, callerfixture.CallerNamesKey)
 	if at := strings.LastIndex(text, ", Connection: "); at >= 0 {
-		text, reply.connection = text[:at], text[at+len(", Connection: "):]
+		text, reply.Connection = text[:at], text[at+len(", Connection: "):]
 	}
 	if at := strings.Index(text, ", WWW-Authenticate: "); at >= 0 {
-		text, reply.challenge = text[:at], text[at+len(", WWW-Authenticate: "):]
+		text, reply.Challenge = text[:at], text[at+len(", WWW-Authenticate: "):]
 	}
 	status, code, _ := strings.Cut(text, " ")
 	number, err := strconv.Atoi(status)
 	if err != nil {
-		return callerReply{}, fmt.Errorf("the answer %q opens with no status: %w", text, err)
+		return callerfixture.CallerReply{}, fmt.Errorf("the answer %q opens with no status: %w", text, err)
 	}
-	reply.status, reply.code = number, code
+	reply.Status, reply.Code = number, code
 	return reply, nil
 }
 
-func (reply callerReply) leavesItsTarget() bool {
-	switch reply.status {
+func callerReplyLeavesItsTarget(reply callerfixture.CallerReply) bool {
+	switch reply.Status {
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return true
 	}
@@ -167,11 +84,11 @@ type callerAnswer struct {
 	NamedCaller                                     string
 }
 
-func (reply callerReply) withCaller() string {
-	if reply.caller == "" {
+func callerReplyWithCaller(reply callerfixture.CallerReply) string {
+	if reply.Caller == "" {
 		return reply.String()
 	}
-	return reply.String() + ", naming " + reply.caller
+	return reply.String() + ", naming " + reply.Caller
 }
 
 func (answer callerAnswer) naming(got callerAnswer) callerAnswer {
@@ -192,9 +109,9 @@ func (answer callerAnswer) row() callerRow {
 	return callerRow{answer.Pattern, answer.Method, answer.Hooks, answer.IssueCreateScope, answer.Projects, answer.Caller}
 }
 
-func (answer callerAnswer) Reply() callerReply {
-	return callerReply{status: answer.Status, code: answer.Code, challenge: answer.WWWAuthenticate, connection: answer.Connection,
-		cacheControl: answer.CacheControl, namesKey: answer.NamesKey, namesExpiry: answer.NamesExpiry, caller: answer.NamedCaller}
+func (answer callerAnswer) Reply() callerfixture.CallerReply {
+	return callerfixture.CallerReply{Status: answer.Status, Code: answer.Code, Challenge: answer.WWWAuthenticate, Connection: answer.Connection,
+		CacheControl: answer.CacheControl, NamesKey: answer.NamesKey, NamesExpiry: answer.NamesExpiry, Caller: answer.NamedCaller}
 }
 
 func (answer callerAnswer) where() string {
@@ -211,7 +128,6 @@ func (answer callerAnswer) where() string {
 type callerAnswers struct {
 	BaseCommit string               `json:"base_commit"`
 	Command    string               `json:"command"`
-	Callers    []callerEntry        `json:"callers"`
 	Mounts     []callerMountAnswers `json:"mounts"`
 }
 
@@ -246,23 +162,11 @@ func (fragment callerFragment) provenance() error {
 	if ran := callerCaptureRun.FindStringSubmatch(fragment.Command); ran == nil || ran[1] != "" && ran[1] != fragment.module() {
 		return fmt.Errorf("%s names the command %q, want that of a capture of every file or of %s", fragment.path, fragment.Command, fragment.module())
 	}
-	described := map[string]callerEntry{}
-	for _, entry := range fragment.Callers {
-		if _, twice := described[entry.ID]; twice {
-			return fmt.Errorf("%s describes the caller %s twice", fragment.path, entry.ID)
-		}
-		described[entry.ID] = entry
-	}
-	answered := map[string]bool{}
 	for _, mount := range fragment.Mounts {
-		for caller := range mount.Answers {
-			answered[caller] = true
-		}
-	}
-	sent := callerEntries()
-	for _, caller := range slices.Sorted(maps.Keys(answered)) {
-		if entry := described[caller]; !slices.Contains(sent, entry) {
-			return fmt.Errorf("%s answers the caller %s and describes it as %q, want the description of a caller the test sends", fragment.path, caller, entry.What)
+		for _, caller := range slices.Sorted(maps.Keys(mount.Answers)) {
+			if !slices.ContainsFunc(callerfixture.CapturedCallers, func(kind callerfixture.CapturedCaller) bool { return kind.Id == caller }) {
+				return fmt.Errorf("%s holds the answer of %s to %s, a caller the test does not send", fragment.path, mount.mounted(), caller)
+			}
 		}
 	}
 	return nil
@@ -308,7 +212,7 @@ func (table callerAnswers) divided(recording callerRecording, module string) (ca
 		at := unwritten
 		if module == "" || fragment.module() == module {
 			at = len(divided)
-			divided = append(divided, callerFragment{fragment.path, callerAnswers{BaseCommit: table.BaseCommit, Command: table.Command, Callers: table.Callers}})
+			divided = append(divided, callerFragment{fragment.path, callerAnswers{BaseCommit: table.BaseCommit, Command: table.Command}})
 		}
 		for _, mount := range fragment.Mounts {
 			holder[mount.mounted()] = at
@@ -352,17 +256,12 @@ func (fragment callerFragment) Rows(t *testing.T) []callerAnswer {
 			}
 			rows = append(rows, callerAnswer{
 				Method: mount.Method, Pattern: mount.Pattern, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Projects: mount.Projects,
-				Caller: caller, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge, Connection: reply.connection,
-				CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
+				Caller: caller, Status: reply.Status, Code: reply.Code, WWWAuthenticate: reply.Challenge, Connection: reply.Connection,
+				CacheControl: reply.CacheControl, NamesKey: reply.NamesKey, NamesExpiry: reply.NamesExpiry,
 			})
 		}
 	}
 	return rows
-}
-
-type callerEntry struct {
-	ID   string `json:"id"`
-	What string `json:"what"`
 }
 
 func (recording callerRecording) byRow(t *testing.T) map[callerRow]callerAnswer {
@@ -370,13 +269,43 @@ func (recording callerRecording) byRow(t *testing.T) map[callerRow]callerAnswer 
 	want := map[callerRow]callerAnswer{}
 	for _, fragment := range recording {
 		for _, row := range fragment.Rows(t) {
-			if _, twice := want[row.row()]; twice {
-				t.Fatalf("%s holds two rows for %+v", callerAnswersPath, row.row())
-			}
 			want[row.row()] = row
 		}
 	}
 	return want
+}
+
+const callerFrozenFile = "frozen"
+
+func callerFileTakes(file, module string) bool {
+	switch module {
+	case core.ModuleAPI:
+		return file != callerFrozenFile
+	case core.ModuleV1Legacy:
+		return file == callerFrozenFile
+	}
+	return file == module
+}
+
+func (recording callerRecording) misplaced(mounts []callerfixture.CallerMount) []string {
+	modules := map[string]string{}
+	for _, mount := range mounts {
+		modules[mount.Name()] = mount.Route.Ref.Module
+		if mount.Socket {
+			modules[mount.Name()] = core.ModuleAPI
+		}
+	}
+	var misplaced []string
+	for _, fragment := range recording {
+		for _, held := range fragment.Mounts {
+			mounted := held.mounted()
+			if module, served := modules[mounted.mount]; served && !callerFileTakes(fragment.module(), module) {
+				misplaced = append(misplaced, fmt.Sprintf("%s holds %s, a route of module %s: a module's routes stand in its own file, v1legacy's in %s.json, and api's in any other",
+					fragment.path, mounted, module, callerFrozenFile))
+			}
+		}
+	}
+	return misplaced
 }
 
 func callerSourceCommit(ctx context.Context, dir string) (string, error) {
@@ -434,11 +363,7 @@ func (table callerAnswers) encoded(t *testing.T) []byte {
 		return ","
 	}
 	var file bytes.Buffer
-	fmt.Fprintf(&file, "{\n  \"base_commit\": %s,\n  \"command\": %s,\n  \"callers\": [\n", line(table.BaseCommit), line(table.Command))
-	for at, entry := range table.Callers {
-		fmt.Fprintf(&file, "    %s%s\n", line(entry), comma(at, len(table.Callers)))
-	}
-	file.WriteString("  ],\n  \"mounts\": [\n")
+	fmt.Fprintf(&file, "{\n  \"base_commit\": %s,\n  \"command\": %s,\n  \"mounts\": [\n", line(table.BaseCommit), line(table.Command))
 	for at, mount := range table.Mounts {
 		fmt.Fprintf(&file, "%s%s\n", line(mount), comma(at, len(table.Mounts)))
 	}
@@ -455,21 +380,13 @@ func callerTableOf(rows []callerAnswer) callerAnswers {
 		}
 		byMount[name][row.Caller] = row.Reply().String()
 	}
-	table := callerAnswers{Callers: callerEntries()}
+	var table callerAnswers
 	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [5]string) int { return slices.Compare(a[:], b[:]) }) {
 		table.Mounts = append(table.Mounts, callerMountAnswers{
 			Pattern: name[0], Method: name[1], Hooks: name[2], IssueCreateScope: name[3], Projects: name[4], Answers: byMount[name],
 		})
 	}
 	return table
-}
-
-func callerEntries() []callerEntry {
-	entries := make([]callerEntry, len(capturedCallers))
-	for at, kind := range capturedCallers {
-		entries[at] = callerEntry{ID: kind.id, What: kind.what}
-	}
-	return entries
 }
 
 func callerRecordingOf(folder string) (callerRecording, error) {

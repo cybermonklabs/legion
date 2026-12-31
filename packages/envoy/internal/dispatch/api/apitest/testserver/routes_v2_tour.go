@@ -231,14 +231,29 @@ func NewTourContract(t *testing.T) *TourContract {
 	return contract
 }
 
-func loadTourContract() (*TourContract, error) {
-	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(api.OpenAPIV2DocumentPath)))
+// NewTourContractOver takes its document, since the committed one states no route of a module that a
+// test composes.
+func NewTourContractOver(t *testing.T, document []byte) *TourContract {
+	t.Helper()
+	contract, err := tourContractAt(document)
 	if err != nil {
-		return nil, err
+		t.Fatal(err)
 	}
+	return contract
+}
+
+func loadTourContract() (*TourContract, error) {
 	document, err := committedOpenAPI[api.OpenAPIV2DocumentPath]()
 	if err != nil {
 		return nil, fmt.Errorf("read the committed /api/v2 document: %w", err)
+	}
+	return tourContractAt(document)
+}
+
+func tourContractAt(document []byte) (*TourContract, error) {
+	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(api.OpenAPIV2DocumentPath)))
+	if err != nil {
+		return nil, err
 	}
 	return TourContractOf(location, document)
 }
