@@ -510,8 +510,8 @@ func TestArtifactRoutesResolveUUIDsAndIssueScopedSlugs(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			for _, target := range []string{
+				"/api/v1/artifacts/" + upload.Artifact.ID + route.suffix,
 				"/api/v2/artifacts/" + upload.Artifact.ID + route.suffix,
-				"/api/v1/issues/" + issue.Key + "/artifacts/" + upload.Artifact.Slug + route.suffix,
 			} {
 				response := apitest.DispatchRequest(t, handler, route.method, target, route.body, "alice")
 				if response.Code != http.StatusOK && response.Code != http.StatusCreated {

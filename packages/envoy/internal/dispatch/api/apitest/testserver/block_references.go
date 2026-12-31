@@ -42,8 +42,10 @@ func EditIssueDocument(t *testing.T, handler http.Handler, key, slug string, ops
 
 func EditIssueDocumentAs(t *testing.T, handler http.Handler, key, slug, login string, ops []map[string]any) model.Version {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/"+slug+"/edits", map[string]any{
+	document := apitest.IssueDocumentID(t, handler, key, slug)
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", map[string]any{
 		"ops": ops, "summary": "edit",
+		"precondition": map[string]any{"document": apitest.ReadDocumentPrecondition(t, handler, document).Token},
 	}, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("edit %s of %s as %s: status=%d body=%s", slug, key, login, response.Code, response.Body.String())

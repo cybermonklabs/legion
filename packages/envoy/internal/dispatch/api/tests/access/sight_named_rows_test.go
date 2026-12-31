@@ -131,7 +131,7 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	title := f.Lookup(`select title from issues where key = $1`, f.Hidden.Issue)
 	reads := []string{
 		"/api/v1/issues/" + f.Seen.Issue + "/references", "/api/v2/issues/" + f.Seen.Issue + "/references",
-		"/api/v1/artifacts/" + f.Seen.Document + "/references", "/api/v2/artifacts/" + f.Seen.Document + "/references?direction=out",
+		"/api/v2/artifacts/" + f.Seen.Document + "/references", "/api/v2/artifacts/" + f.Seen.Document + "/references?direction=out",
 	}
 	seenByControl := false
 	for _, path := range reads {
@@ -517,6 +517,54 @@ func TestAKeyedRepeatOfAnApprovalRequestTellsItsFormToAReaderOfEveryProjectAlone
 				t.Errorf("the repeat by the token naming SEEN answers spec_form %+v, want none and nothing of the root %s: %s", held.SpecForm, root, repeat.Body.String())
 			}
 		})
+	}
+}
+
+func TestAnApprovalRequestNamesNoRootThatItsCallersPersonMayNotRead(t *testing.T) {
+	t.Parallel()
+	f, root := galeUnderHiddensRoot(t)
+	caller := testserver.NewBrokerCaller(t)
+	send := func(person, method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		token := person + "'s token naming HIDDEN"
+		answer := apitest.LiveNamedToken(caller.Jkt)
+		answer.Person, answer.Projects = person, []string{apitest.SightHidden}
+		f.Rig.Broker.Says(token, answer)
+		request := caller.Presenting(t, method, path, token, body)
+		if method == http.MethodPost {
+			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		}
+		response := httptest.NewRecorder()
+		f.Rig.Handler.ServeHTTP(response, request)
+		return response
+	}
+	for _, version := range []string{"v1", "v2"} {
+		for person, sees := range map[string]bool{apitest.SightControl: true, apitest.SightOutsider: false} {
+			t.Run(version+" by "+person, func(t *testing.T) {
+				path := func(document, act string) string { return "/api/" + version + "/artifacts/" + document + "/" + act }
+				title := " asked for on " + version + " by " + person
+				kept := seenSpecUnder(t, f, root, "A kept form"+title, "# The Spec\n\nThe design of the written account.\n")
+				form := apitest.DecodeBody[documents.SpecFormReadForTest](t, apitest.WantStatus(t, "GET the spec form",
+					send(person, http.MethodGet, path(kept, "spec-form"), nil), http.StatusOK))
+				if (form.Root != nil && *form.Root == root) != sees || (len(form.Terms) == 1) != sees {
+					t.Fatalf("GET the spec form names the root %v and %d terms, want %s and its one term: %t", form.Root, len(form.Terms), root, sees)
+				}
+				asked := send(person, http.MethodPost, path(kept, "approval-requests"), map[string]any{})
+				summary := testserver.RequireFormRequestOpened(t, asked).SpecForm
+				if summary == nil || summary.Root != core.Deref(form.Root) || summary.Terms != len(form.Terms) || strings.Contains(asked.Body.String(), root) != sees {
+					t.Errorf("the approval request answers spec_form %+v: %s; want the root %q and the %d terms that GET the spec form gives, and %s named: %t",
+						summary, asked.Body.String(), core.Deref(form.Root), len(form.Terms), root, sees)
+				}
+
+				broken := seenSpecUnder(t, f, root, "A broken form"+title, apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind.")))
+				refused := send(person, http.MethodPost, path(broken, "approval-requests"), map[string]any{})
+				if code, says := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != apicode.SpecForm.Name() ||
+					strings.Contains(refused.Body.String(), root) != sees || !strings.Contains(says, "gale") {
+					t.Errorf("the approval request of a second definition of gale: %d %s; want 409 %s with the finding, and %s named: %t",
+						refused.Code, refused.Body.String(), apicode.SpecForm.Name(), root, sees)
+				}
+			})
+		}
 	}
 }
 
