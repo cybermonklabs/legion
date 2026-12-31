@@ -289,3 +289,46 @@ func TestAQuestionAboutOneIssueSearchesItsSubjectWhereTheWordsDoNotNameIt(t *tes
 		}
 	}
 }
+
+func TestASuggestionThatWasAcceptedOrRejectedIsGivenAsSuchAndNotAsOpen(t *testing.T) {
+	run := ferryRun("One suggestion is open.")
+	run.yes = map[string]bool{aspectRecords: true, aspectThis: true, aspectDiscussion: true}
+	suggestion := func(id, body, accepted, at string) string {
+		return `{"id":"` + id + `","author":{"kind":"user","id":"ana@example.com"},"body":"` + body + `","anchor":{"quote":"Whether the order is saved for each person"},` +
+			`"suggestion":{"replace_with":"` + body + `"` + accepted + `},"created_at":"` + at + `"}`
+	}
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[` + strings.Join([]string{
+		suggestion("s1", "The order is saved for each person.", `,"accepted":false`, "2026-11-16T09:00:00Z"),
+		suggestion("s2", "The order is saved for the whole board.", `,"accepted":true`, "2026-11-16T10:00:00Z"),
+		suggestion("s3", "The order is saved for each team.", "", "2026-11-16T11:00:00Z"),
+		`{"id":"c4","author":{"kind":"user","id":"dana@example.com"},"body":"The order is saved for each sailing.","created_at":"2026-11-16T12:00:00Z"}`,
+	}, ",") + `],"total":4}`
+	askOn(t, run, Request{Words: "which suggestions on FERRY-7 are open", Issue: "FERRY-7", Path: "/issues/FERRY-7"})
+	lines := strings.Split(factsOf(run), "\n")
+	head := func(body string) string {
+		at := slices.IndexFunc(lines, func(line string) bool { return line == body })
+		if at < 1 {
+			t.Fatalf("no comment holds %q:\n%s", body, factsOf(run))
+		}
+		return lines[at-1]
+	}
+	for _, c := range []struct{ body, state string }{
+		{body: "The order is saved for each person.", state: "rejected"},
+		{body: "The order is saved for the whole board.", state: "accepted"},
+		{body: "The order is saved for each team.", state: "open"},
+	} {
+		said := head(c.body)
+		if !strings.Contains(said, "a suggestion to replace") || !strings.Contains(said, `"Whether the order is saved for each person"`) {
+			t.Errorf("the suggestion %q is not given as one, with the text it replaces: %q", c.body, said)
+		}
+		if got := strings.Contains(said, "not open"); got == (c.state == "open") {
+			t.Errorf("the %s suggestion %q is given as open %t: %q", c.state, c.body, !got, said)
+		}
+		if !strings.Contains(said, c.state) {
+			t.Errorf("the suggestion %q is not given as %s: %q", c.body, c.state, said)
+		}
+	}
+	if said := head("The order is saved for each sailing."); strings.Contains(said, "suggestion") {
+		t.Errorf("a comment that suggests no edit is given as a suggestion: %q", said)
+	}
+}

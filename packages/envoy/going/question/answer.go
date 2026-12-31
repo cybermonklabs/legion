@@ -45,6 +45,7 @@ const (
 	projectDocumentsRead = 100
 	documentsNamedRead   = 2
 	itemChars            = 3000
+	suggestedChars       = 500
 	documentChars        = 12000
 	workIssuesKept       = 12
 	sessionWordsChars    = 600
