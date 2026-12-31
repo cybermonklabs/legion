@@ -1499,7 +1499,6 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeSessionsQueryRefusal(w, err)
 			return
 		}
-		page := &sessionsPage{query: query}
 		list := sessions.List
 		readRoles := registry.RolesBySession
 		if query.IDs != nil {
@@ -1526,12 +1525,13 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeBusUnavailable(w, err)
 			return
 		}
-		result := make([]listenerwire.SessionInfo, 0, page.capacity(len(entries)))
+		result := make([]listenerwire.SessionInfo, 0, len(entries))
+		matched := 0
 		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
-			if !page.listed(entry) {
+			if !strings.Contains(entry.Dir, query.Dir) || !strings.Contains(entry.Title, query.Title) {
 				continue
 			}
 			hidden, err := hold.over(entry.SessionID).hidesScope(entryScope(entry.SessionEntry))
@@ -1560,11 +1560,17 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
-			if page.selects(entry) && page.holds() {
+			if !sessionSelected(query, entry) {
+				continue
+			}
+			matched++
+			if query.Limit == 0 || matched <= query.Limit {
 				result = append(result, info)
 			}
 		}
-		page.writeHeader(w)
+		if query.Limit > 0 {
+			w.Header().Set(listenerwire.SessionsTotalHeader, strconv.Itoa(matched))
+		}
 		writeJSON(w, http.StatusOK, result)
 	}
 }

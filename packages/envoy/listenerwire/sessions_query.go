@@ -48,8 +48,9 @@ const SessionsTotalHeader = "Envoy-Total"
 // Limit 0 asks for every matching session in one answer, cut from one read of the listener's
 // session copy: the complete set, each session once. A Limit from 1 to MaxSessionPageLimit asks for
 // the first Limit matching sessions in the order of their session_id, and the answer's
-// SessionsTotalHeader holds how many matched (SessionsTotal). No answer continues another: to read
-// every matching session, send no Limit.
+// SessionsTotalHeader holds how many matched (SessionsTotal). An answer holds every matching
+// session when its query has no Limit, or when its total equals its row count. No answer continues
+// another.
 type SessionsQuery struct {
 	IDs                 []string
 	IncludeUnresponsive bool
@@ -62,8 +63,8 @@ type SessionsQuery struct {
 	Limit               int
 }
 
-// SessionsQueryError is ParseSessionsQuery's refusal of a query: Key names the query key, and
-// Reason says what is wrong with it.
+// SessionsQueryError is ParseSessionsRawQuery's refusal of a query: Key names the query key at
+// fault, or is empty for a query of more than 10,000 parameters, and Reason says what is wrong.
 type SessionsQueryError struct {
 	Key    string
 	Reason string
@@ -71,7 +72,8 @@ type SessionsQueryError struct {
 
 func (e *SessionsQueryError) Error() string { return e.Reason }
 
-// Values is the query a client sends for q: one key for each field q sets.
+// Values is the query a client sends for q: one key for each field q sets. It sends every Limit but
+// 0, so the listener refuses a negative one rather than answer every session.
 func (q SessionsQuery) Values() url.Values {
 	values := url.Values{}
 	if q.IDs != nil {
@@ -94,42 +96,62 @@ func (q SessionsQuery) Values() url.Values {
 	if len(q.ExcludeIDs) > 0 {
 		values.Set(SessionsExcludeIDsKey, strings.Join(q.ExcludeIDs, ","))
 	}
-	if q.Limit > 0 {
+	if q.Limit != 0 {
 		values.Set(SessionsLimitKey, strconv.Itoa(q.Limit))
 	}
 	return values
 }
 
-// ParseSessionsRawQuery reads GET /v1/sessions's raw query as the listener does. It refuses a
-// limit, machine, subagents, untitled or exclude_ids whose value url.ParseQuery cannot decode,
-// which ParseQuery would drop, and so would read a wider list than the caller asked for. It
-// reads the rest as ParseSessionsQuery does; a pair of any other key that does not decode is
-// dropped, as the listener always did.
+const maxSessionsQueryParams = 10000
+
+// ParseSessionsRawQuery reads GET /v1/sessions's raw query as the listener does: pair by pair, as
+// url.ParseQuery does. A refused query is a *SessionsQueryError. It refuses a query of more than
+// 10,000 parameters, which url.ParseQuery reads as no query at all. It refuses a limit, machine,
+// subagents, untitled or exclude_ids whose escape does not decode or that a semicolon joins to
+// another pair, which url.ParseQuery would drop and so widen the list. It refuses a limit,
+// machine, subagents, untitled, ids or exclude_ids sent more than once, an empty limit or one outside
+// 1 to MaxSessionPageLimit, a subagents or untitled other than true or false, and an ids or
+// exclude_ids of more than MaxSessionQueryIDs sessions. A pair of any other key that does not
+// decode is dropped, and a key it does not know is ignored.
 func ParseSessionsRawQuery(raw string) (SessionsQuery, error) {
+	if strings.Count(raw, "&") >= maxSessionsQueryParams {
+		return SessionsQuery{}, &SessionsQueryError{Reason: fmt.Sprintf("the query holds more than %d parameters", maxSessionsQueryParams)}
+	}
+	values := url.Values{}
 	for pair := range strings.SplitSeq(raw, "&") {
 		key, value, _ := strings.Cut(pair, "=")
-		name, err := url.QueryUnescape(key)
-		if err != nil || !slices.Contains(strictSessionsKeys, name) {
+		name, keyErr := url.QueryUnescape(key)
+		decoded, valueErr := url.QueryUnescape(value)
+		if keyErr == nil && valueErr == nil && !strings.Contains(pair, ";") {
+			if pair != "" {
+				values[name] = append(values[name], decoded)
+			}
 			continue
 		}
-		if _, err := url.QueryUnescape(value); err == nil && !strings.Contains(pair, ";") {
-			continue
-		}
-		if name == SessionsLimitKey {
+		switch strict := strictKeyIn(pair); strict {
+		case "":
+		case SessionsLimitKey:
 			return SessionsQuery{}, limitRefusal()
+		default:
+			return SessionsQuery{}, &SessionsQueryError{Key: strict, Reason: strict + " is not one query value: its escape does not decode, or a semicolon joins it to another pair"}
 		}
-		return SessionsQuery{}, &SessionsQueryError{Key: name, Reason: name + " does not decode as a query value"}
 	}
-	values, _ := url.ParseQuery(raw)
-	return ParseSessionsQuery(values)
+	return parseSessionsValues(values)
 }
 
 var strictSessionsKeys = []string{SessionsLimitKey, SessionsMachineKey, SessionsSubagentsKey, SessionsUntitledKey, SessionsExcludeIDsKey}
 
-// ParseSessionsQuery reads GET /v1/sessions's query as the listener does. A refused query is a
-// *SessionsQueryError. A query that sends limit, machine, subagents, untitled, ids or exclude_ids
-// more than once is refused, and so is an empty limit. A key it does not know is ignored.
-func ParseSessionsQuery(values url.Values) (SessionsQuery, error) {
+func strictKeyIn(pair string) string {
+	for part := range strings.SplitSeq(pair, ";") {
+		key, _, _ := strings.Cut(part, "=")
+		if name, err := url.QueryUnescape(key); err == nil && slices.Contains(strictSessionsKeys, name) {
+			return name
+		}
+	}
+	return ""
+}
+
+func parseSessionsValues(values url.Values) (SessionsQuery, error) {
 	q := SessionsQuery{
 		IncludeUnresponsive: slices.Contains(strings.Split(values.Get(SessionsIncludeKey), ","), SessionsIncludeUnresponsive),
 		Dir:                 values.Get(SessionsDirKey),

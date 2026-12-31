@@ -243,7 +243,7 @@ go_library(
         "session_relay.go",
         "session_rewrites.go",
         "session_successors.go",
-        "sessions_page.go",
+        "sessions_select.go",
         "shutdown_wait.go",
         "start_rule.go",
         "starting_gate.go",
