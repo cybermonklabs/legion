@@ -132,7 +132,10 @@ sh -eu -c '
   dd if=/dev/zero bs=1048576 count=1 >&4 2>/dev/null
   rm "$1"
   exec 5>&3
-  stat -Lc "%b %h $$" /proc/self/fd/3
+  # The test samples when it reads the witness, so the shell prints it
+  # only after the command substitution has reaped stat.
+  witness=$(stat -Lc "%b %h" /proc/self/fd/3)
+  echo "$witness $$"
   read -r release
   [ "$release" = release ]
 ' grandchild "$1" "$2" "$3"
