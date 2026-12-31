@@ -718,6 +718,16 @@ const GAPS: readonly {
     answer: { items: [], total: 0 },
   },
   {
+    read: "/api/v2/issues/DEMO-1/events?exclude_types=issue.updated&exclude_types=comment.created",
+    partial: [
+      ...recording,
+      capturedAnswer(
+        `${issueRoute}/events?exclude_types=issue.updated&exclude_types=comment.created`,
+        events(3)
+      ),
+    ],
+  },
+  {
     read: "/api/v2/issues?q=nothing-matches-this",
     partial: [
       ...recording,
@@ -1259,6 +1269,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     `${issueAt}/decisions?include=open_questions`,
     `${issueAt}/events`,
     `${issueAt}/events?after=1&sort=-seq`,
+    `${issueAt}/events?after=1&before=3`,
     `${issueAt}/events?sort=-seq`,
     `${issueAt}/handoffs`,
     `${issueAt}/handoffs?phase=implement&sort=-version`,
@@ -1296,6 +1307,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     [`${issueAt}/handoffs?include=body`, "the body of each handoff"],
     ["/api/v2/issues?ref=https://github.com/acme/widgets/pull/1", "the issue"],
     ["/api/v2/projects/DEMO/artifacts?slug=spec-md&include=text", "the text of each document"],
+    ["/api/v2/asks", "each ask"],
   ] as const)
     expect(() => RebuildCase.shape.dispatchReads.parse([read])).toThrow(
       `${read} also needs ${needs}, which only its answer names`
@@ -1306,6 +1318,11 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     ["/api/v2/projects/DEMO/artifacts?issue=DEMO-9", "issue"],
     ["/api/v2/projects/DEMO/artifacts?reference=out", "reference"],
     ["/api/v2/artifacts/art-1/asks?include=thread", "thread"],
+    [
+      `${issueAt}/events?exclude_types=issue.updated&exclude_types=comment.created`,
+      "exclude_types",
+    ],
+    [`${issueAt}/events?ids=1&ids=2`, "ids"],
   ] as const)
     expect(() => RebuildCase.shape.dispatchReads.parse([read])).toThrow(
       `${read} needs ${key}, which the /api/v1 read it is made of ignores`
@@ -1327,12 +1344,16 @@ test("a message a turn read at /api/v2 that holds a pasted run refuses its case"
   }
 });
 
-test("a split case keeps no /api/v2 read of the children it turned into tasks", () => {
-  const plan = { ...spec, id: "art-plan", name: "plan.md", primary: false, slug: "plan-md" };
+test("a split case keeps no /api/v2 read of the children it turned into tasks, and each row of the project's plans", () => {
+  const plansRead = capturedAnswer(
+    "/api/v2/projects/DEMO/plans?limit=20",
+    page([plan, { ...plan, issue: "DEMO-2", title: "The child" }], 20)
+  );
+  const document = { ...spec, id: "art-plan", name: "plan.md", primary: false, slug: "plan-md" };
   const child = { ...issue, key: "DEMO-2", title: "The child", artifacts: [], children: [] };
   const parent = {
     ...issue,
-    artifacts: [spec, plan],
+    artifacts: [spec, document],
     children: [
       { key: "DEMO-2", status: "todo" },
       { key: "DEMO-3", status: "todo" },
@@ -1343,11 +1364,12 @@ test("a split case keeps no /api/v2 read of the children it turned into tasks", 
     capturedAnswer("/api/v1/issues/DEMO-1", parent),
     capturedAnswer("/api/v1/issues/DEMO-2", { ...child, primary_artifact_id: "" }),
     capturedAnswer("/api/v1/issues/DEMO-3", { ...child, key: "DEMO-3" }),
-    capturedAnswer("/api/v1/artifacts/art-plan", plan),
+    capturedAnswer("/api/v1/artifacts/art-plan", document),
     capturedAnswer("/api/v1/artifacts/art-plan/text", { markdown: "# Plan\n" }),
     capturedAnswer("/api/v1/artifacts/art-1/text", { markdown: "# Spec\n" }),
     capturedAnswer("/api/v1/schema/blocks", { types: [{ name: "plan_task" }] }),
     capturedAnswer("/api/v2/issues/DEMO-2", { key: "DEMO-2" }),
+    plansRead,
   ];
   const { staged, tasks } = splitWorld(
     {
@@ -1377,5 +1399,7 @@ test("a split case keeps no /api/v2 read of the children it turned into tasks", 
     "/api/v1/artifacts/art-plan",
     "/api/v1/artifacts/art-plan/text",
     "/api/v1/schema/blocks",
+    "/api/v2/projects/DEMO/plans?limit=20",
   ]);
+  expect(staged.dispatch.at(-1)).toEqual(plansRead);
 });

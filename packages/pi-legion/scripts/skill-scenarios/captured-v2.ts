@@ -64,10 +64,16 @@ function v1Form(route: string): V1Form {
           template.startsWith("/issues/") ? issue : v1At("/artifacts/{id}", params),
         ],
       };
+    case "/asks":
+      query.delete("state");
+      return { routes: [v1At("/asks/open", {}, query)], unnamed: "each ask" };
     case "/issues/{key}/events":
-    case "/artifacts/{id}/events":
+    case "/artifacts/{id}/events": {
       query.delete("sort");
-      return { routes: [...new Set([v1At(v1, params), v1At(v1, params, query)])] };
+      const between = query.has("after") && query.has("before");
+      const windowed = between ? [] : [v1At(v1, params, query)];
+      return { routes: [...new Set([v1At(v1, params), ...windowed])] };
+    }
     case "/issues/{key}/handoffs": {
       const latest = latestHandoffAtV1(params, url.searchParams);
       if (include.has("body") && latest !== undefined) return { routes: [latest] };

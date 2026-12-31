@@ -90,7 +90,6 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
 };
 
 export const NO_V1_FORM: ReadonlySet<string> = new Set([
-  "/asks",
   "/dashboard-builds",
   "/issues/{key}/collaborators",
   "/issues/{key}/references",
@@ -417,9 +416,6 @@ function versionRead(read: Read): Json {
     code: "VERSION_NOT_FOUND",
     error: `the document has no version ${number}`,
   });
-  const listed = wholeVersions(artifact);
-  if (listed !== undefined && !listed.some((version) => String(version.number) === number))
-    throw new Ended(missing);
   for (const base of documentBases(id, artifact)) {
     const named = `${base}/versions/${encodeURIComponent(number)}`;
     const answer = read.v1.read(`${named}${query.size === 0 ? "" : `?${query}`}`);
@@ -431,7 +427,9 @@ function versionRead(read: Read): Json {
     if (isJson(body) && (artifact?.kind ?? "doc") === "doc") return body;
     throw new Ended(artifact?.kind === "doc" ? undefined : answer);
   }
-  throw new Ended(undefined);
+  const listed = wholeVersions(artifact);
+  const lacking = listed?.every((version) => String(version.number) !== number) === true;
+  throw new Ended(lacking ? missing : undefined);
 }
 
 function wholeVersions(artifact: Json | undefined): Json[] | undefined {
