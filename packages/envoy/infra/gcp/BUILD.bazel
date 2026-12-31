@@ -465,7 +465,12 @@ _GCPAUTOMATION_DEPS = [
     "@com_github_stretchr_testify//require",
     "@in_gopkg_yaml_v3//:yaml_v3",
     "@io_k8s_api//apps/v1:apps",
+    "@io_k8s_client_go//kubernetes/scheme",
 ]
+
+_GCPAUTOMATION_PARTS = {
+    "gcp_gcpautomation_killed_deploy_test": "TestAccountGateCompareRefusesTheWayBackFromAKilledDeploy",
+}
 
 # keep
 go_tagged_test(
@@ -473,6 +478,10 @@ go_tagged_test(
     size = "small",
     srcs = _GCPAUTOMATION_SRCS,
     of = "gcp_test",
+    args = [
+        "-test.skip",
+        anchored(_GCPAUTOMATION_PARTS.values()),
+    ],
     data = ["@pulumi_kubernetes_linux_amd64//:plugin"],
     deadline = 60,
     env = {
@@ -486,6 +495,20 @@ go_tagged_test(
     tools = ["pulumi"],
     deps = _GCPAUTOMATION_DEPS,
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "gcp_gcpautomation_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        tools = ["pulumi"],
+    )
+    for name, test in _GCPAUTOMATION_PARTS.items()
+]
 
 # keep
 go_tagged_test(
