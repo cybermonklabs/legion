@@ -114,7 +114,7 @@ A Sandbox that owns no kept claim and has no refusal record, one made while `kee
 That new Sandbox is counted first, so at the limit it is made with the refusal record and the refusal is told once.
 Removing the key returns to `keep_volume: true` for every issue: each Sandbox without a kept claim then drifts and is replaced at its issue's next launch that can replace it, as a change of `keep_volume` is.
 
-`legion state` prints `kept claims <N> of limit <L>`, and `GET /legion/v1/state` serves `keptVolumes` (`claims`, `limit` and `refusals`), read from the daemon's Sandbox store, from contract entry 20261229230759 on.
+`legion state` prints `kept claims <N> of limit <L>; <R> kept volumes refused at the limit since the daemon started`, and `GET /legion/v1/state` serves `keptVolumes` (`claims`, `limit` and `refusals`), read from the daemon's Sandbox store, from contract entry 20261229230759 on.
 `refusals` counts each refusal this daemon process told: a new Sandbox on a pod-owned disk, or a wait of a `codex_issues` launch.
 A project with `keep_volume: false` serves `keptVolumes` too while one of its issue Sandboxes owns a kept claim, such as an issue under `codex_issues`.
 
