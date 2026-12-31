@@ -222,7 +222,7 @@ func observeRequestViewer(ctx context.Context, tx pgx.Tx, sql string) (pgx.Tx, e
 	}
 	state, err := scanRequestViewerState(tx.QueryRow(ctx, requestViewerStateSQL), sql)
 	if err != nil {
-		rollbackBounded(ctx, tx)
+		RollbackDetached(ctx, tx)
 		return nil, err
 	}
 	observe(ctx, state)

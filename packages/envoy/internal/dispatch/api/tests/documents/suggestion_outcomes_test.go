@@ -460,7 +460,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	quietIssue := apitest.CreateOutcomeIssue(t, handler, project, "Quiet issue")
 	quietDocument := testserver.CreateProjectDocument(t, handler, project, "Quiet notes", "# Quiet notes\n")
 	activeDocument := testserver.CreateProjectDocument(t, handler, project, "Active notes", "# Active notes\n")
-	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+quietDocument.ID+"/asks", map[string]any{
+	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+quietDocument.ID+"/asks", map[string]any{
 		"question": "Which quiet option do we keep?",
 	}, "alice")
 	if asked.Code != http.StatusCreated {
@@ -494,7 +494,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	}
 	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
-	commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+activeDocument.ID+"/comments", map[string]any{
+	commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+activeDocument.ID+"/comments", map[string]any{
 		"body": "Progress on the active notes.",
 	}, "bob")
 	if commented.Code != http.StatusCreated {
