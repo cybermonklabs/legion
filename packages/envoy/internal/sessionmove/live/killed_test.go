@@ -127,7 +127,7 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 			if record.State != native.TransferOpen || m.consumer(t) == nil {
 				t.Errorf("the record is %+v, and the consumer %v", record, m.consumer(t))
 			}
-			m.isRefused(t, "while the move is open")
+			m.awaitRefused(t, "the listener to refuse the session while its move is open")
 			testwait.Until(t, "the listener to measure since when the move is open", func() (int, bool) {
 				oldest := s.count(t, "envoy_session_moves_oldest_unfinished_timestamp_seconds")
 				return oldest, int64(oldest) == record.OpenedAt.Unix()
@@ -151,7 +151,7 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 			if code != sessionmove.ExitOpen || !strings.HasPrefix(result, "still open: stopped while move ID waited for the old logins to end, since TIME.\n") || !strings.Contains(result, "Nobody serves "+m.ID+" now.") {
 				t.Errorf("the stopped run ended with %d and\n%s", code, result)
 			}
-			m.isRefused(t, "while the move is open")
+			m.awaitRefused(t, "the listener to refuse the session while its move is open")
 			m.service.Lock()
 			m.service.OldLogins = 0
 			m.service.Unlock()
