@@ -454,9 +454,6 @@ func before(t *testing.T, writes []string, first, second string) {
 // partition that the stack sets on the StatefulSet holds in the first roll and in each later one. The old
 // place keeps its data from before the first accounts, through a changed value of the chart too.
 //
-// A deploy from A that ends before the StatefulSet is written, to a file without accounts or to B, changes
-// no object that the pod template of A names. So a server that restarts after it comes back on A.
-//
 // Where the object of the file in use is gone, a deploy alone does not bring it back. A refresh and a deploy
 // do, and the pod template stays the same.
 //
@@ -470,7 +467,6 @@ func before(t *testing.T, writes []string, first, second string) {
 func TestHubFileByPulumi(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	t.Run("forward, back and forward again", hubFileForwardBackAndForwardAgain)
-	t.Run("a deploy that ends before the servers", hubFileOfADeployThatEndsBeforeTheServers)
 	t.Run("a file that somebody deleted while a server needs it", hubFileDeletedWhileInUse)
 	t.Run("the old place after the comparison", hubFileLeavesTheOldPlaceAfterTheComparison)
 	t.Run("a new hub", hubFileOfANewHub)
@@ -543,45 +539,18 @@ func configMapsNamedIn(value any) []string {
 	return named
 }
 
-func hubFileOfADeployThatEndsBeforeTheServers(t *testing.T) {
-	t.Parallel()
-	h := newHubStack(t)
-	h.deploy(accountsHub("example.a"))
-	servers := h.api.held(statefulSetPath)
-	named := map[string]map[string]any{}
-	for _, name := range configMapsNamedIn(servers["spec"]) {
-		at := path.Join(path.Dir(sharedPath), name)
-		named[at] = h.api.held(at)
-		require.NotEmpty(t, named[at])
-	}
-	require.NotEmpty(t, named, "the pod template names the file")
-	h.api.close(statefulSetPath)
-	for _, step := range []struct {
-		to   string
-		args *gcp.ClusteredNatsHubArgs
-	}{
-		{"no accounts", flatHub()},
-		{"other accounts", accountsHub("example.b")},
-	} {
-		h.args = step.args
-		var ended error
-		writes := h.api.writesOf(func() { ended = h.up() })
-		for at, object := range named {
-			require.Equal(t, object, h.api.held(at), "to %s: %s, after %q", step.to, at, writes)
-		}
-		require.ErrorContains(t, ended, "takes no write", "to %s", step.to)
-		require.NotEmpty(t, writes, "to %s: the deploy ends on its way", step.to)
-		require.Equal(t, servers, h.api.held(statefulSetPath), "to %s", step.to)
-	}
-}
-
-// A deploy to a file B that is killed or cancelled after it has written the StatefulSet leaves a record of
-// Pulumi that says A. The way back to A then writes no StatefulSet, and the servers finish the roll to B. So
-// Gate fails that deploy, with the names that the hub gives it. After a refresh of the StatefulSet, a deploy
-// gives the StatefulSet A, and Gate passes. B has other accounts, or another user's right alone, or A has no
+// A deploy from a file A that ends before the StatefulSet is written, to a file without accounts or to B,
+// changes no object that the pod template of A names. So a server that restarts after it comes back on A,
+// and a proof of A stays true.
+//
+// A deploy to B that is killed or cancelled after it has written the StatefulSet leaves a record of Pulumi
+// that says A. The way back to A then writes no StatefulSet, and the servers finish the roll to B. So Gate
+// fails that deploy, with the names that the hub gives it. After a refresh of the StatefulSet, a deploy gives
+// the StatefulSet A, and Gate passes. B has other accounts, or another user's right alone, or A has no
 // accounts.
-func TestAccountGateCompareRefusesTheWayBackFromAKilledDeploy(t *testing.T) {
+func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
+	t.Run("before it wrote the servers", hubFileOfADeployThatEndsBeforeTheServers)
 	containment := func() *gcp.ClusteredNatsHubArgs {
 		args := accountsHub("example.a")
 		args.AccountLayout = string(natslayout.StepContainment)
@@ -616,6 +585,38 @@ func TestAccountGateCompareRefusesTheWayBackFromAKilledDeploy(t *testing.T) {
 			require.Equal(t, wanted["spec"], h.api.held(statefulSetPath)["spec"])
 			require.NoError(t, h.gate())
 		})
+	}
+}
+
+func hubFileOfADeployThatEndsBeforeTheServers(t *testing.T) {
+	t.Parallel()
+	h := newHubStack(t)
+	h.deploy(accountsHub("example.a"))
+	servers := h.api.held(statefulSetPath)
+	named := map[string]map[string]any{}
+	for _, name := range configMapsNamedIn(servers["spec"]) {
+		at := path.Join(path.Dir(sharedPath), name)
+		named[at] = h.api.held(at)
+		require.NotEmpty(t, named[at])
+	}
+	require.NotEmpty(t, named, "the pod template names the file")
+	h.api.close(statefulSetPath)
+	for _, step := range []struct {
+		to   string
+		args *gcp.ClusteredNatsHubArgs
+	}{
+		{"no accounts", flatHub()},
+		{"other accounts", accountsHub("example.b")},
+	} {
+		h.args = step.args
+		var ended error
+		writes := h.api.writesOf(func() { ended = h.up() })
+		for at, object := range named {
+			require.Equal(t, object, h.api.held(at), "to %s: %s, after %q", step.to, at, writes)
+		}
+		require.ErrorContains(t, ended, "takes no write", "to %s", step.to)
+		require.NotEmpty(t, writes, "to %s: the deploy ends on its way", step.to)
+		require.Equal(t, servers, h.api.held(statefulSetPath), "to %s", step.to)
 	}
 }
 

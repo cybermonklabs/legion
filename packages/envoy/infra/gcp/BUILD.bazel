@@ -469,7 +469,8 @@ _GCPAUTOMATION_DEPS = [
 ]
 
 _GCPAUTOMATION_PARTS = {
-    "gcp_gcpautomation_killed_deploy_test": "TestAccountGateCompareRefusesTheWayBackFromAKilledDeploy",
+    "gcp_gcpautomation_closed_limit_test": "TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI",
+    "gcp_gcpautomation_cut_off_deploy_test": "TestAccountGateCompareAfterADeployThatWasCutOff",
 }
 
 # keep
