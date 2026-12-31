@@ -443,12 +443,6 @@ func (d *listenerDeps) serveTaskCall(ctx context.Context, w http.ResponseWriter,
 			writeTaskAnswer(w, request.TargetSession, taskID, prior.Answer)
 			return
 		}
-		if prior.ByMessage {
-			// A call sent this task as a message, or is sending it, so the recipient may hold it already:
-			// it is never offered natively, and only the message route answers or sends it again.
-			d.sendTaskAsMessage(ctx, w, r, logger, request, project, checkOnly, deadline)
-			return
-		}
 		if prior.ExpiresAt > d.clk().Now().UnixNano() {
 			d.waitForTaskAnswer(ctx, w, store, key, taskID, request.TargetSession, prior.Claimed || prior.ReadOnly)
 			return
