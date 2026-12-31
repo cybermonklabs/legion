@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index 06bedbb6a5e..a716e8b546e 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -113,8 +113,6 @@ func endOutdated(request string, run endRun, state ClaimState, tree string, gene
+ 		why = fmt.Sprintf("it was decided on the claim in tree %s, and the claim is in tree %s", run.tree, tree)
+ 	case run.row > 0 && startRow > run.row:
+ 		why = fmt.Sprintf("it was decided at outbox row %d, and a start written at row %d started the claim again", run.row, startRow)
+-	case run.kind == runOf && generation != run.generation && (!next || generation != run.generation+1) && !replaced.carries(run, generation):
+-		why = fmt.Sprintf("it was decided on process generation %d, and the claim is at generation %d", run.generation, generation)
+ 	default:
+ 		return nil
+ 	}

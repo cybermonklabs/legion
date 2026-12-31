@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index a05fe32f961..58218ce1bac 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4039,9 +4039,6 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
+ 			left = true
+ 		}
+ 	}
+-	if err := r.closeUnnamedTreeClaims(ctx, payload.Tree, payload.Linger); err != nil {
+-		return true, err
+-	}
+ 	if !left {
+ 		// The team's tasks go only after the close ended the claim: a claim the close leaves alone keeps both.
+ 		if r.releaseOutsideForTeam != nil {

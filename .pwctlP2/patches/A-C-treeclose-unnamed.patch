@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index a05fe32f961..93d5e4b0d0b 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3753,7 +3753,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 				"tree", issue.Tree, "role", payload.Role, "linger", payload.Linger)
+ 			return nil
+ 		}
+-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree).DecidedAt(row.ID)); err != nil {
++		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.DecidedAt(row.ID)); err != nil {
+ 			if errors.Is(err, supervise.ErrEndOutdated) {
+ 				return r.outdatedTreeClose(row, payload, machine, err)
+ 			}
+@@ -4029,7 +4029,7 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
+ 	}
+ 	left := false
+ 	if machine, found := r.supervisor.Machine(token); found {
+-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree).DecidedAt(row.ID)); err != nil {
++		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.DecidedAt(row.ID)); err != nil {
+ 			if !errors.Is(err, supervise.ErrEndOutdated) {
+ 				return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
+ 			}

@@ -1,0 +1,21 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/sandbox.go b/packages/daemon/internal/runtime/sandbox/sandbox.go
+index ec05228bd3d..0ffd1998b4a 100644
+--- a/packages/daemon/internal/runtime/sandbox/sandbox.go
++++ b/packages/daemon/internal/runtime/sandbox/sandbox.go
+@@ -1417,13 +1417,13 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
+ 		return err
+ 	}
+ 	defer release()
++	if live, err := r.store.TreeLive(ctx, r.project, tree); err != nil || live {
++		return err
++	}
+ 	read, err := r.store.ReadIssueHome(ctx, r.project, issue, tree, "")
+ 	if err != nil {
+ 		return fmt.Errorf("reconcile orphans: %w", err)
+ 	}
+-	if read.LabelLive {
+-		return nil
+-	}
+ 	home, held, _ := homeFrom(read, issue, tree)
+ 	if home != "" && (labelValue(home) == tree || held != "") {
+ 		return nil

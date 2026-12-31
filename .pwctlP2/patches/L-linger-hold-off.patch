@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 944d3ebf174..b0f61b7feb3 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -475,17 +475,6 @@ func (w *workflowRuntime) taskTreeHold(ctx context.Context, issue string, c supe
+ 	if begun {
+ 		return fmt.Errorf("%w: the cleanup of tree %s, where %s would start, has begun", errTaskLaunchHeld, c.Tree, c.Token)
+ 	}
+-	if lingerKeeps || issue == c.Tree {
+-		return nil
+-	}
+-	rootDone, err := w.bootStore.TreeRootClosedDone(ctx, w.projectID, c.Tree)
+-	if err != nil {
+-		return err
+-	}
+-	if rootDone {
+-		return fmt.Errorf("%w: the root of tree %s, where %s would start, closed as done and lingers, so the work of %s there ended",
+-			errTaskLaunchHeld, c.Tree, c.Token, issue)
+-	}
+ 	return nil
+ }
+ 

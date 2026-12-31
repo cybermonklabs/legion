@@ -1,0 +1,54 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 4b33ffc75de..cc38c8fab46 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1030,9 +1030,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	}
+ 	var replaceSession string
+ 	var reuseRoleType string
+-	// seen is the process of the live session the confirmation names, read before Dispatch confirms it; an end
+-	// that clears the claim's locator while Dispatch answers leaves the launch this process to end it by.
+-	var seen *runtime.Locator
+ 	heldSession := launch.Session
+ 	confirmedReportRoute := false
+ 	for _, prior := range attempt.Launches {
+@@ -1072,7 +1069,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	restartReview := readyProcess && !outside && replaceSession == "" && heldSession == "" && launch.ProcessGeneration == 0 &&
+ 		binding.PullRequest > 0 && reviewTask
+ 	if readyProcess && replaceSession == "" && !restartReview {
+-		binding.Session, seen = c.Session, c.Locator
++		binding.Session = c.Session
+ 		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
+ 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
+ 		}
+@@ -1172,7 +1169,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 				}
+ 			}
+ 		}
+-		if err := w.bootStore.BindTaskProcessSeen(ctx, launch, c.Generation, seen); err != nil {
++		if err := w.bootStore.BindTaskProcess(ctx, launch, c.Generation); err != nil {
+ 			return err
+ 		}
+ 		if adopted != "" {
+diff --git a/packages/daemon/internal/store/task_custody.go b/packages/daemon/internal/store/task_custody.go
+index 86103ca2c93..6cf908cc648 100644
+--- a/packages/daemon/internal/store/task_custody.go
++++ b/packages/daemon/internal/store/task_custody.go
+@@ -726,17 +726,6 @@ func (s *Store) BindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
+ 	return s.bindTaskProcess(ctx, saved, generation, nil)
+ }
+ 
+-// BindTaskProcessSeen binds the launch to generation and to the process seen at that generation before the
+-// caller confirmed the launch, where the launch holds none yet. An end that clears the claim's locator after
+-// that read leaves the launch the process it confirmed, which a probe of the launch then ends. A nil seen
+-// binds as BindTaskProcess does.
+-func (s *Store) BindTaskProcessSeen(ctx context.Context, saved SavedTaskLaunch, generation uint64, seen *runtime.Locator) error {
+-	if seen != nil && seen.Claim != saved.Claim {
+-		return ErrTaskCustodyChanged
+-	}
+-	return s.bindTaskProcess(ctx, saved, generation, seen)
+-}
+-
+ func (s *Store) BindTaskProcessAt(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
+ 	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Sandbox == nil {
+ 		return ErrTaskCustodyChanged

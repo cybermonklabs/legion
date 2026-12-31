@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/cleanup.go b/packages/daemon/internal/runtime/sandbox/cleanup.go
+index c79221b7273..5a1b5d1b90a 100644
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -67,7 +67,7 @@ func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *u
+ 		return false, err
+ 	}
+ 	switch {
+-	case home == "" || labelValue(home) == s.Labels[labelTree] && !waits:
++	case home == "" || labelValue(home) == s.Labels[labelTree]:
+ 		return false, r.deleteSandbox(ctx, object)
+ 	case labelValue(home) == s.Labels[labelTree]:
+ 		// The tree's root was moved back to todo after its cleanup was reserved: it waits for its slot to open

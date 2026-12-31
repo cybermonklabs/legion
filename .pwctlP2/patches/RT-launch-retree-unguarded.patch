@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 1aaca7ab16f..5f7551f042c 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -796,7 +796,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	if c := m.View().Claim; c.Tree != tree && c.RunsNothing() {
+ 		// The issue may have moved since the launch read its tree: the worker goes into that tree only while the
+ 		// issue is still placed there, and otherwise the next pass reads the issue again.
+-		err := m.Retree(supervise.Standing(ctx, w.placedIn(issue, tree)), tree)
++		err := m.Retree(ctx, tree)
+ 		if errors.Is(err, supervise.ErrStepLeft) {
+ 			w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its issue moved after the launch read the issue's tree",
+ 				fmt.Errorf("%s is no longer placed in tree %s that the launch read: %w", issue, tree, err))

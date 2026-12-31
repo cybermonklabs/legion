@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index 06bedbb6a5e..342958867d9 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -157,7 +157,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
+ 	}
+ 	reason := request.Reason
+ 	cutShort := m.startCutShort()
+-	if m.pauseEnded(request) && !cutShort {
++	if m.pauseEnded(request) {
+ 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
+ 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
+ 	}

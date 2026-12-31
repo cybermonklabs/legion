@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 944d3ebf174..911d8884798 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -730,7 +730,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 		if c.State == supervise.StateFailed && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
+ 			return w.noticeTaskLaunchFailure(ctx, c, launch)
+ 		}
+-		if supervise.ClaimOver(&c) && !afterClose || outsideTask && c.State == supervise.StateFailed {
++		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
+ 			return nil
+ 		}
+ 		if outsideTask && !c.ProcessEndedAt().IsZero() {

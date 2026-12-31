@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/sandbox.go b/packages/daemon/internal/runtime/sandbox/sandbox.go
+index 563e2b59260..e70a7512814 100644
+--- a/packages/daemon/internal/runtime/sandbox/sandbox.go
++++ b/packages/daemon/internal/runtime/sandbox/sandbox.go
+@@ -1307,7 +1307,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
+ 		// issue's tree (ensureSandbox), which it carries from then on. One an issue adopted whose
+ 		// launch neither labelled nor settled it is settled here (settleStrandedGuest).
+ 		if u.GetLabels()[labelPool] != "" && u.GetLabels()[labelTree] == "" {
+-			if u.GetLabels()[labelIssue] != "" && r.now().Sub(u.GetCreationTimestamp().Time) >= grace {
++			if false && u.GetLabels()[labelIssue] != "" && r.now().Sub(u.GetCreationTimestamp().Time) >= grace {
+ 				if err := r.settleStrandedGuest(ctx, u); err != nil {
+ 					errs = append(errs, err)
+ 				}

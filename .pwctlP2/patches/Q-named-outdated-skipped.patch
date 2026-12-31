@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/tree_close_late.go b/packages/daemon/internal/daemon/tree_close_late.go
+index a370c6700e1..ec1420f4cd3 100644
+--- a/packages/daemon/internal/daemon/tree_close_late.go
++++ b/packages/daemon/internal/daemon/tree_close_late.go
+@@ -75,7 +75,7 @@ func (r *outbox) closeUnnamedTreeClaims(ctx context.Context, tree string, linger
+ 	for _, member := range slices.Sorted(maps.Keys(members)) {
+ 		unnamed := r.claimsOfIssueWhere(member, func(c supervise.Claim) bool {
+ 			at, seen := named[c.Token]
+-			return c.Tree == tree && !c.Over && !c.RunsNothing() && c.Role != claim.RoleRetro && (!seen || at > 0 && c.LastStartRow > at)
++			return c.Tree == tree && !c.Over && !c.RunsNothing() && c.Role != claim.RoleRetro && !seen && at == 0
+ 		})
+ 		for _, machine := range unnamed {
+ 			held := machine.Published()
