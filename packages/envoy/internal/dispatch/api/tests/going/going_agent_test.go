@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1091,19 +1093,23 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 
 func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 	t.Parallel()
-	for name, moves := range map[string]bool{"a still list": false, "a session that moves to the first page between two pages": true} {
+	for name, tc := range map[string]struct{ fillers, ended, lastSeen int }{
+		"a still list": {fillers: 204, lastSeen: 100},
+		"a session that moves to the first page between two pages": {fillers: 204, lastSeen: 300},
+		"a session of the first page that ends between two pages":  {fillers: 200, ended: 1, lastSeen: 100},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			const last = "ses-000-last"
-			listed := func(lastSeen int) string {
+			listed := func(ended, lastSeen int) string {
 				rows := []string{fmt.Sprintf(`{"session_id":%q,"title":"Last fixture","state":"live","last_seen":%d}`, last, lastSeen)}
-				for n := range 204 {
+				for n := ended; n < tc.fillers; n++ {
 					rows = append(rows, fmt.Sprintf(`{"session_id":"ses-filler-%03d","state":"live","last_seen":200}`, n))
 				}
 				return "[" + strings.Join(rows, ",") + "]"
 			}
 			var roster atomic.Value
-			roster.Store(listed(100))
+			roster.Store(listed(0, 100))
 			envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte(roster.Load().(string)))
 			}))
@@ -1119,8 +1125,8 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 					t.Errorf("the roster is read at %s, want /api/v2 alone", r.URL.Path)
 				}
 				routes.ServeHTTP(w, r)
-				if reads.Add(1) == 1 && moves {
-					roster.Store(listed(300))
+				if reads.Add(1) == 1 {
+					roster.Store(listed(tc.ended, tc.lastSeen))
 					testserver.ExpireStoredRoster(t, served)
 				}
 			})
@@ -1146,10 +1152,34 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 					live++
 				}
 			}
-			if told.Total != 205 || live != 1 {
-				t.Fatalf("the roster counts %d sessions and tells of %s live with its claim %d times, want 205 and once: %s", told.Total, last, live, answer.Body)
+			if want := tc.fillers - tc.ended + 1; told.Total != want || live != 1 {
+				t.Fatalf("the roster counts %d sessions and tells of %s live with its claim %d times, want %d and once: %s", told.Total, last, live, want, answer.Body)
 			}
 		})
+	}
+}
+
+func TestGoingPagesRefusesAListThatKeepsGrowing(t *testing.T) {
+	t.Parallel()
+	reads := 0
+	rows, _, err := core.GoingPages(nil, strconv.Itoa, func(page url.Values) (agentwire.CallAnswer, error) {
+		reads++
+		if reads > 20 {
+			t.Fatalf("the list was read %d times, want an error before that", reads)
+		}
+		offset, err := strconv.Atoi(page.Get("offset"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := make([]int, core.MaxListLimit)
+		for i := range items {
+			items[i] = offset + i
+		}
+		body, err := json.Marshal(core.Page[int]{Items: items, Total: offset + 2*len(items)})
+		return agentwire.CallAnswer{Status: http.StatusOK, Body: body}, err
+	})
+	if err == nil || rows != nil {
+		t.Fatalf("a list that grows at each page answers %d rows and the error %v, want no rows and an error", len(rows), err)
 	}
 }
 
