@@ -548,7 +548,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				}
 				answer := roleRouteRequest(t, p, route.Method, path, "{", session)
 				if hasAPI {
-					wantedLogs = append(wantedLogs, logLine(accesslog.Message, "method", route.Method, "route", route.Path, "path", accesslog.Clip(path)))
+					wantedLogs = append(wantedLogs, logLine(accesslog.Message, "method", route.Method, "route", route.Path, "path", accesslog.ClipShown(path)))
 				} else if answer.status != http.StatusNotFound || string(answer.body) != "404 page not found\n" {
 					t.Errorf("process %s %s %s = %s, want the unmounted route's 404", id, route.Method, path, answer)
 				}
@@ -1125,7 +1125,7 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 	d := startTaggedRole(t, database, "past-d", "worker", options)
 	d.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 
-	step := keywordFillStepper(t, database)
+	step := keywordFillStepper(t, database, "past-c")
 	var comment model.Comment
 	if err := json.Unmarshal(a.call(t, http.MethodPost, "/api/v1/issues/"+textversionstest.Issue+"/comments",
 		`{"body":"The signing keys of region 9 rotate on Monday."}`, http.StatusCreated), &comment); err != nil {
@@ -2751,6 +2751,7 @@ func (r *workerAloneRig) seedSearchSegments() {
 	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
 		r.t.Fatal("nine spills left another number of segments than nine")
 	}
+	r.exec(`alter index search_items_bm25_message reset (compaction)`)
 }
 
 func (r *workerAloneRig) seedOwedIndex() {
@@ -4802,7 +4803,8 @@ func awaitTwoLoadReadsOfEachFill(t *testing.T, database *store.Store, p *dispatc
 	seen := map[string][]time.Time{sessionName(t, p, tag): nil, sessionName(t, p, tag+"/dispatch-leases"): nil}
 	testwait.Until(t, "the keyword fill and the BM25 fill to read the database load two more times each", func() (map[string][]time.Time, bool) {
 		rows, err := database.Pool.Query(t.Context(), `select application_name, max(query_start) from pg_stat_activity
-			where datname = current_database() and application_name = any($1) and query = $2
+			where datname = current_database() and application_name = any($1)
+			  and query = left($2, (select setting::int - 1 from pg_settings where name = 'track_activity_query_size'))
 			group by application_name`, slices.Collect(maps.Keys(seen)), textversions.LoadSignalStatement)
 		if err != nil {
 			t.Fatalf("read when the fills last read the load: %v", err)
@@ -4985,7 +4987,7 @@ func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 	owesBM25Counts(t, database)
 	owesLongBM25Comments(t, database, "bm25-load-01", "bm25-load-02", "bm25-load-03")
 	ids := writeKeywordFillComments(t, database, 2000)
-	step := keywordFillStepper(t, database)
+	step := keywordFillStepper(t, database, tag)
 	gate, blocker := lockBM25Comment(t, database, "bm25-load-02")
 	p := startTaggedRole(t, database, tag, "worker", dispatchOptions{
 		Env: map[string]string{"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8"},
@@ -5115,7 +5117,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		textversionstest.SeedIssue(t, database)
 		ids := writeKeywordFillComments(t, database, 4000)
 		writes := recordKeywordFillWrites(t, database)
-		step := keywordFillStepper(t, database)
+		step := keywordFillStepper(t, database, "fill-take-c")
 		c := startTaggedRole(t, database, "fill-take-c", "worker", options)
 		c.waitHealthy(t)
 		first := keywordFillHolder(t, c)
