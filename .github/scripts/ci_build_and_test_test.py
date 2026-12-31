@@ -499,6 +499,33 @@ class PackagePartsStepTest(BuildAndTestStep):
         self.assertIn('The package plan lost its workers: ["layout","web","other"]', ran.stdout)
         self.assertFalse((runner / "affected-targets.txt").exists())
 
+    def test_a_base_recorder_without_check_records_plans_no_workers(self):
+        """prepare-packages plans no workers when the base's recorder has no check-records, so the selection's check of
+        the plan passes on to the selection itself (whose own workspace check then stops this stand-in); with the current
+        recorder in the same workspace, the same plan output fails as a lost plan."""
+        workspace = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
+        scripts = workspace / ".github/scripts"
+        scripts.mkdir(parents=True)
+        for path in (ROOT / ".github/scripts").iterdir():
+            if path.name != "ci-build-and-test.sh":
+                (scripts / path.name).symlink_to(path)
+        current = (ROOT / ".github/scripts/ci-build-and-test.sh").read_text()
+        for name, recorder, lost in (("current recorder", current, True),
+                                     ("older recorder", current.replace("check-records)", "record)"), False),
+                                     ("no recorder", None, False)):
+            with self.subTest(name):
+                if recorder is None:
+                    (scripts / "ci-build-and-test.sh").unlink()
+                else:
+                    (scripts / "ci-build-and-test.sh").write_text(recorder)
+                runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
+                ran = self.step("Select affected targets with bazel-diff", runner, GITHUB_WORKSPACE=str(workspace),
+                                LEGION_PLAN_RESULT="success", LEGION_PART_RESULT="skipped", LEGION_PACKAGE_PARTS="",
+                                GITHUB_ENV=str(runner / "env"))
+                self.assertNotEqual(ran.returncode, 0)
+                self.assertEqual("The package plan lost its workers" in ran.stdout, lost, ran.stdout)
+                self.assertEqual("GITHUB_WORKSPACE does not match the comparison base" in ran.stderr, not lost, ran.stderr)
+
     def test_an_empty_selection_cannot_skip_the_check_against_the_workers(self):
         runner = self.collector()
         (runner / "affected-targets.txt").write_text("")

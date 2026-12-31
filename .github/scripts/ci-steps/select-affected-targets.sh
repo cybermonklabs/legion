@@ -7,6 +7,10 @@ if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
       exit 1
     fi
     expected=$(python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" plan "$LEGION_BASE_SHA" "$TESTED_SHA")
+    # prepare-packages plans no workers when the base's recorder (in $GITHUB_WORKSPACE) has no check-records.
+    recorder=
+    if [[ -f $GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh ]]; then recorder=$(<"$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"); fi
+    if [[ $recorder != *'check-records)'* ]]; then expected=; fi
     if [[ -n $expected ]]; then
       echo "::error::The package plan lost its workers: $expected"
       exit 1

@@ -1652,6 +1652,7 @@ sh_test rule //pkg/new:moved
         self.write(router, SCRIPT.with_name('ci-package-parts.py').read_text())
         self.write('.github/scripts/ci-merge.py', SCRIPT.with_name('ci-merge.py').read_text())
         self.write('.github/changelog-packages', 'packages/envoy\n')
+        self.write('.github/scripts/ci-build-and-test.sh', SCRIPT.with_name('ci-build-and-test.sh').read_text())
         self.write('packages/dispatch/BUILD.bazel')
         base = self.commit()
         for path in (router, '.github/scripts/ci-required.py'):
@@ -1679,6 +1680,41 @@ sh_test rule //pkg/new:moved
                                            'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1', 'GITHUB_RUN_ATTEMPT': '2'})
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual('parts=["layout","web","other"]\nattempt=2\n', output.read_text())
+
+    def test_planner_runs_no_workers_when_the_base_recorder_has_no_check_records(self):
+        """A worker uploads its part record only through check-records, so a base whose recorder lacks it, or has no
+        recorder, gets no workers, and the ci job runs every package test."""
+        plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps'][-1]
+        self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        self.write('.github/changelog-packages', 'packages/envoy\n')
+        self.write('packages/dispatch/BUILD.bazel')
+        current = SCRIPT.with_name('ci-build-and-test.sh').read_text()
+        recorder = self.root / '.github/scripts/ci-build-and-test.sh'
+        for name, text, split in (('current recorder', current, True),
+                                  ('older recorder', current.replace('check-records)', 'record)'), False),
+                                  ('no recorder', None, False)):
+            with self.subTest(name):
+                if text is None:
+                    recorder.unlink()
+                else:
+                    recorder.write_text(text)
+                self.write('packages/dispatch/BUILD.bazel', name)
+                base = self.commit()
+                self.write('packages/dispatch/example', name)
+                proposed = self.commit()
+                merge = self.git('commit-tree', 'HEAD^{tree}', '-p', base, '-p', proposed, '-m', 'merge')
+                self.git('checkout', '-q', '--detach', merge)
+                output = self.root / 'output'
+                output.unlink(missing_ok=True)
+                result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
+                                        env=dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output),
+                                                 GITHUB_WORKSPACE=str(self.root), HELPER_REF='', BASE=base, MERGE=merge,
+                                                 GIT_NO_LAZY_FETCH='1', GITHUB_RUN_ATTEMPT='1'))
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(split, output.read_text() != 'parts=\nattempt=1\n', output.read_text())
+                self.assertRegex(output.read_text(), r'^parts=(\[.+\])?\nattempt=1\n$')
+                self.assertEqual('has no check-records' in result.stdout, not split, result.stdout)
+                self.git('checkout', '-q', '-')
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']

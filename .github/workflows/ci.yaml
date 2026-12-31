@@ -76,6 +76,12 @@ jobs:
             git -C "$repository" cat-file blob "$BASE:.github/$helper" > "$trusted/$helper"
           done
           parts=$(python3 -I "$trusted/scripts/ci-package-parts.py" plan "$BASE" "$MERGE")
+          # A worker uploads its part record only through check-records, which the base's recorder may not have.
+          recorder=$(git -C "$repository" cat-file blob "$BASE:.github/scripts/ci-build-and-test.sh" 2>/dev/null || true)
+          if [[ -n $parts && $recorder != *'check-records)'* ]]; then
+            echo "::notice::The base's ci-build-and-test.sh has no check-records, so the ci job runs every package test."
+            parts=
+          fi
           printf 'parts=%s\nattempt=%s\n' "$parts" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   ci:
