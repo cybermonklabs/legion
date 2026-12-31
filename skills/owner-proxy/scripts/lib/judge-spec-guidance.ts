@@ -47,7 +47,9 @@ function replayApproval(
     time > cut ||
     (pin.version === native.version ? time !== native.time : time < native.time)
   )
-    throw new UnreadableDispatchFact(`The replay pin does not match the native approval for ${ref}`);
+    throw new UnreadableDispatchFact(
+      `The replay pin does not match the native approval for ${ref}`
+    );
   return { version: pin.version, approvedAt: pin.approvedAt, time };
 }
 
@@ -120,7 +122,9 @@ async function readNativeApproval(
     const path = `${log}?order=desc&limit=${eventPageSize}${paging}`;
     const next = await read(path, (answer) => {
       if (!Array.isArray(answer) || answer.length > eventPageSize)
-        throw new UnreadableDispatchFact(`Dispatch returned no readable approval event page at ${path}`);
+        throw new UnreadableDispatchFact(
+          `Dispatch returned no readable approval event page at ${path}`
+        );
       let last = before ?? Infinity;
       for (const value of answer) {
         const row = asObject(value);
@@ -154,6 +158,7 @@ async function readNativeApproval(
           approval.kind !== "person" ||
           approval.carries_version != null ||
           actor.kind !== "user" ||
+          actor.act != null ||
           actor.id.toLowerCase() !== owner
         )
           continue;
@@ -184,13 +189,20 @@ function readSnapshot(artifact: string, version: number, time: bigint, read: Rea
       created > time
     )
       throw new UnreadableDispatchFact(`Dispatch returned no matching Spec version at ${path}`);
-    return { version, createdAt, markdown: snapshot.markdown, summary: snapshot.summary, blocks: snapshot.blocks };
+    return {
+      version,
+      createdAt,
+      markdown: snapshot.markdown,
+      summary: snapshot.summary,
+      blocks: snapshot.blocks,
+    };
   });
 }
 
 function proofVersion(snapshot: Awaited<ReturnType<typeof readSnapshot>>): PublicLearningVersion {
   const { version, createdAt, markdown, summary, blocks } = snapshot;
-  const fail = () => new UnreadableDispatchFact(`Unreadable paragraph blocks in Spec version ${version}`);
+  const fail = () =>
+    new UnreadableDispatchFact(`Unreadable paragraph blocks in Spec version ${version}`);
   if (!Array.isArray(blocks)) throw fail();
   const bytes = Buffer.from(markdown);
   const paragraphs = new Map<string, string>();
@@ -205,7 +217,9 @@ function proofVersion(snapshot: Awaited<ReturnType<typeof readSnapshot>>): Publi
       !Number.isInteger(from) ||
       typeof to !== "number" ||
       !Number.isInteger(to) ||
-      from < 0 || to <= from || to > bytes.length
+      from < 0 ||
+      to <= from ||
+      to > bytes.length
     )
       throw fail();
     paragraphs.set(id, bytes.subarray(from, to).toString().trim());
@@ -214,7 +228,8 @@ function proofVersion(snapshot: Awaited<ReturnType<typeof readSnapshot>>): Publi
 }
 
 function learningCandidates(versions: unknown, native: number, cut: bigint, ref: string) {
-  const fail = () => new UnreadableDispatchFact(`Dispatch returned unreadable Spec version history for ${ref}`);
+  const fail = () =>
+    new UnreadableDispatchFact(`Dispatch returned unreadable Spec version history for ${ref}`);
   if (!Array.isArray(versions)) throw fail();
   const all = new Set<number>();
   const candidates = [];
@@ -258,7 +273,7 @@ function datedPath(path: string, guidanceAt: string, cut: bigint) {
 }
 
 export async function readJudgeSpecGuidance(
-  config: ProxyConfig,
+  config: Pick<ProxyConfig, "path" | "owner" | "specs" | "learning_to">,
   project: string,
   options: {
     guidanceAt: string;
@@ -266,6 +281,7 @@ export async function readJudgeSpecGuidance(
     read?: (path: string) => Promise<unknown>;
     proofRead?: PublicLearningRead;
     replayPins?: readonly JudgeSpecReplayPin[];
+    includeBlocks?: boolean;
   }
 ) {
   const { guidanceAt, work, read = dispatchGet, proofRead = read, replayPins } = options;
@@ -285,11 +301,11 @@ export async function readJudgeSpecGuidance(
       continue;
     }
     const { artifact } = document;
-    const approval = replayPins
+    const approval: NativeApproval = replayPins
       ? replayApproval(replayPins[documents.length], ref, artifact, native, cut)
       : native;
     let snapshot = await readSnapshot(artifact, approval.version, approval.time, readSpec);
-    let approvedAt = approval.approvedAt;
+    let approvedAt: string = approval.approvedAt;
     const learnedSources: PublicLearnedSpecReceipt[] = [];
     if (!replayPins && config.learning_to) {
       const scope = `dispatch://${config.learning_to}`;
@@ -297,32 +313,51 @@ export async function readJudgeSpecGuidance(
       for (const candidate of candidates) {
         const next = await readSnapshot(artifact, candidate.number, cut, readSpec);
         if (next.createdAt !== candidate.createdAt || next.summary !== candidate.summary)
-          throw new UnreadableDispatchFact(`Spec version ${candidate.number} changed in the history for ${ref}`);
+          throw new UnreadableDispatchFact(
+            `Spec version ${candidate.number} changed in the history for ${ref}`
+          );
         let readError: unknown;
-        const proof = () => readPublicLearnedSpecVersion({
-          artifact: document,
-          learningTo: scope,
-          owner: config.owner.email,
-          base: proofVersion(snapshot),
-          candidate: proofVersion(next),
-          read: (path) => {
-            const target = datedPath(path, guidanceAt, cut);
-            const run = async () => checkedProofAnswer(path, await proofRead(target));
-            return (work ? withJudgeRead(config, work, `Spec learning evidence ${path}`, run) : run())
-              .catch((error: unknown) => {
+        const proof = () =>
+          readPublicLearnedSpecVersion({
+            artifact: document,
+            learningTo: scope,
+            owner: config.owner.email,
+            base: proofVersion(snapshot),
+            candidate: proofVersion(next),
+            read: (path) => {
+              const target = datedPath(path, guidanceAt, cut);
+              const run = async () => checkedProofAnswer(path, await proofRead(target));
+              return (
+                work ? withJudgeRead(config, work, `Spec learning evidence ${path}`, run) : run()
+              ).catch((error: unknown) => {
                 readError = error;
                 throw error;
               });
-          },
-          onReadError: (error) => { throw error; },
-        });
+            },
+            onReadError: (error) => {
+              throw error;
+            },
+          });
         const receipt = work
-          ? await withJudgeRead(config, work, `Spec learning proof for ${ref}@v${candidate.number}`, proof, undefined, (error) => error !== readError)
+          ? await withJudgeRead(
+              config,
+              work,
+              `Spec learning proof for ${ref}@v${candidate.number}`,
+              proof,
+              undefined,
+              (error) => error !== readError
+            )
           : await proof();
         if (!receipt) continue;
         const approved = timestampMicros(receipt.approvedAt);
-        if (approved === undefined || approved > cut || approved < (timestampMicros(approvedAt) ?? approved))
-          throw new UnreadableDispatchFact(`Spec learning approval falls outside the approved history for ${ref}`);
+        if (
+          approved === undefined ||
+          approved > cut ||
+          approved < (timestampMicros(approvedAt) ?? approved)
+        )
+          throw new UnreadableDispatchFact(
+            `Spec learning approval falls outside the approved history for ${ref}`
+          );
         snapshot = next;
         approvedAt = receipt.approvedAt;
         learnedSources.push(receipt);
@@ -334,6 +369,7 @@ export async function readJudgeSpecGuidance(
       nativeVersion: native.version,
       version: snapshot.version,
       markdown: snapshot.markdown,
+      ...(options.includeBlocks ? { blocks: snapshot.blocks } : {}),
       approvedAt,
       learnedSources,
     });

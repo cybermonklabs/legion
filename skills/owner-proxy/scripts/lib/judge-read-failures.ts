@@ -24,7 +24,7 @@ export class JudgeReadHttpAnswer extends UnreadableJudgeFact {
   }
 }
 
-class JudgeReadHttpFailure extends Error {
+export class JudgeReadHttpFailure extends Error {
   constructor(
     read: string,
     readonly status: number

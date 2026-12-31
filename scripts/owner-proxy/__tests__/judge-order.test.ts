@@ -344,6 +344,11 @@ test.each([
     expected: `Keep the queue.\n\n${expectedAttribution}`,
   },
   {
+    name: "legacy disclosure on the last line",
+    input: "Keep the queue.\n\nThe owner's proxy wrote this.",
+    expected: `Keep the queue.\n\n${expectedAttribution}`,
+  },
+  {
     name: "standalone disclosure",
     input: `Keep the queue.\n${expectedAttribution}`,
     expected: `Keep the queue.\n\n${expectedAttribution}`,
@@ -364,6 +369,25 @@ test.each([
   expect(
     judgement.parseLateVerdict(raw, [], { argument: "Keep the queue?", item: "dispatch://TEST-1" })
   ).toMatchObject({ act_text: expected });
+});
+
+test("act parsers preserve valid daily review evidence and omit malformed review", () => {
+  const review = {
+    reason: "lesson",
+    situation: "The request extends the queue policy.",
+    asker: "The service maintainer",
+    uncertainty: "The cited correction may only apply to one service.",
+    impact: 4,
+    confidence: 0.6,
+    owner_words: evidence,
+  };
+  const raw = { ...after, review };
+  const late = { argument: "The queue is shared.", item: "dispatch://TEST-1" };
+  expect(parseVerdict(raw, [])).toHaveProperty("review", review);
+  expect(judgement.parseLateVerdict(raw, [], late)).toHaveProperty("review", review);
+  const malformed = { ...raw, review: { ...review, confidence: 2 } };
+  expect(parseVerdict(malformed, [])).not.toHaveProperty("review");
+  expect(judgement.parseLateVerdict(malformed, [], late)).not.toHaveProperty("review");
 });
 
 test.each([

@@ -1,3 +1,4 @@
+import type { DailyReviewEvidence } from "./daily-review-evidence.ts";
 import { hashVerdict } from "./entry.ts";
 import { asObject } from "./json.ts";
 
@@ -10,7 +11,13 @@ export interface Evidence {
 }
 
 export type JudgeVerdict = { evidence: Evidence[] } & (
-  | { verdict: "act"; act_text: string; action?: string; selected?: string[] }
+  | {
+      verdict: "act";
+      act_text: string;
+      action?: string;
+      selected?: string[];
+      review?: DailyReviewEvidence;
+    }
   | { verdict: "hold"; hold_reason: string }
   | { verdict: "cannot_judge"; cannot_judge_reason: string }
 );
@@ -23,7 +30,7 @@ export interface LateJudgement {
   new_fact_span?: string;
 }
 
-interface StagedJudgement extends LateJudgement {
+export interface StagedJudgement extends LateJudgement {
   verdict_before: JudgeVerdict;
   verdict_before_at: string;
   verdict_before_hash: string;

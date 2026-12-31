@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { DAILY_REVIEW_PROMPT, parseDailyReviewEvidence } from "./daily-review-evidence.ts";
 import { asObject, field, stringField } from "./json.ts";
 import { JUDGE_ACTIONS, type JudgeActionKind, type JudgeArgumentChoices } from "./judge-actions.ts";
 import type { Evidence, JudgeVerdict } from "./judge-stages.ts";
@@ -21,11 +22,20 @@ const HOLD_CATEGORIES = new Set([
   "waiting-legion-root",
 ]);
 
-export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Follow each tool result's artifact:// continuation with read until you have the full result.
+const firstReads = [
+  "owner_proxy_facts",
+  "owner_proxy_instructions",
+  "dispatch_decision_support",
+  "owner_proxy_thread",
+];
+
+export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call ${firstReads.join(", ")} in that order. Follow each tool result's artifact:// continuation with read until you have the full result.
 Return one JSON object with verdict (act or hold) and evidence (objects with link and quote). For act include action and act_text. Use ${JUDGE_ACTIONS.approvals.join(" or ")} for approvals and code-owner reviews. Use ${JUDGE_ACTIONS.deployments.join(" or ")} for deployments.
-For a question's first verdict, the asker's wording and options are sealed for the later read. Use the dated issue or document and the owner's instructions, principles and earlier decisions to answer the decision topic. Use action answer and write the answer in your own words. If the evidence supports a conditional answer, state its condition.
+For a question's first verdict, the asker's wording and options are sealed for the later read. Answer the decision topic using the dated facts, approved guidance, owner's instructions and decisions in force. Where a decision in force conflicts with a Spec line, use and cite the decision. Use action answer and write the answer in your own words. State any condition the evidence supports.
+For an issue Spec review with approved provisions, check the issue_spec_review packet. A statement that relies on an approved provision needs a link to that provision in the statement. For a missing link, request changes, quote the statement and cite the exact approved provision. A link to that exact provision satisfies this check.
 Use hold only when the evidence matches an exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}. Put that exact entry or category in hold_reason. An unrecognized hold is rejected and the item is judged again under a new claim.
-The runtime records cannot_judge for an established unreadable required fact or a gap in the fixed deployment rule.`;
+The runtime records cannot_judge for an established unreadable required fact or a gap in the fixed deployment rule.
+${DAILY_REVIEW_PROMPT}`;
 
 type ConfirmedCannotJudge =
   | { unreadableFact: string; deploymentRuleHasNoClause?: never }
@@ -116,12 +126,14 @@ export function parseVerdict(
         if (selected.length > 1 && restrictions.multiple !== true)
           throw new Error("Select only one label for a choose-one question");
       }
+      const review = parseDailyReviewEvidence(raw.review);
       return {
         verdict: "act",
         action,
         evidence,
         act_text: text,
         ...(selected === undefined ? {} : { selected: selected as string[] }),
+        ...(review && { review }),
       };
     }
     case "hold":
@@ -179,12 +191,11 @@ export async function readFirstJudgement(
     .trimEnd()
     .split("\n")
     .map((line) => field(JSON.parse(line), "name"));
-  if (
-    !["owner_proxy_facts", "dispatch_decision_support", "owner_proxy_instructions"].every((name) =>
-      tools.includes(name)
-    )
-  ) {
-    throw new Error("The judge omitted a required first read");
+  let prior = -1;
+  for (const name of firstReads) {
+    const index = tools.indexOf(name, prior + 1);
+    if (index < 0) throw new Error(`The judge omitted the required first read ${name}`);
+    prior = index;
   }
   return { verdict: parseVerdict(output, alwaysAsk, { kind }), reads };
 }

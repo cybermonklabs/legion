@@ -1,9 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Mode } from "./config.ts";
 import { type ProxyEntry, utcTime } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Revision } from "./judge-packet.ts";
+import { requestMicros } from "./judge-request.ts";
 import type { JudgeReplayGuidance } from "./judge-spec-guidance.ts";
-import { sameRequestInstance } from "./request-binding.ts";
 
 export { stopIsCurrent } from "./ledger.ts";
 
@@ -16,9 +17,11 @@ export interface JudgeWork {
   item: string;
   entry_id: string | null;
   revision: Revision;
-  arrived: string;
+  arrived: string | null;
   revision_arrived?: string;
   request_seq?: number;
+  observed_at?: string;
+  observation_source?: string;
   free_at: string | null;
   project: string;
   mode: Exclude<Mode, "off">;
@@ -50,7 +53,18 @@ export function readWork(value: unknown): JudgeWork {
     throw new Error("The item has no supported judge kind");
   }
   const { kind, item, entry_id, revision, arrived, free_at, project, mode, slot, packetDir } = raw;
-  const requestSeq = raw.request_seq;
+  const { revision_arrived, request_seq } = raw;
+  if (
+    (revision_arrived !== undefined &&
+      (typeof revision_arrived !== "string" || requestMicros(revision_arrived) === undefined)) ||
+    (request_seq !== undefined &&
+      (kind !== "approvals" ||
+        typeof request_seq !== "number" ||
+        !Number.isSafeInteger(request_seq) ||
+        request_seq < 1))
+  ) {
+    throw new Error("The judge work item has an invalid Dispatch request binding");
+  }
   if (
     typeof item !== "string" ||
     typeof project !== "string" ||
@@ -61,8 +75,6 @@ export function readWork(value: unknown): JudgeWork {
       typeof revision !== "number" &&
       !asObject(revision)) ||
     (mode !== "shadow" && mode !== "decide") ||
-    (requestSeq !== undefined &&
-      (typeof requestSeq !== "number" || !Number.isSafeInteger(requestSeq) || requestSeq < 1)) ||
     (packetDir !== undefined && (typeof packetDir !== "string" || !packetDir)) ||
     (slot !== undefined && (typeof slot !== "number" || !Number.isSafeInteger(slot) || slot < 0))
   ) {
@@ -78,6 +90,18 @@ export function readWork(value: unknown): JudgeWork {
       throw new Error("A GitHub judge needs a source URL");
     }
   }
+  const observed =
+    arrived === null
+      ? {
+          observed_at: utcTime(raw.observed_at, "observed_at"),
+          observation_source: raw.observation_source,
+        }
+      : undefined;
+  if (
+    observed &&
+    (typeof observed.observation_source !== "string" || !observed.observation_source.trim())
+  )
+    throw new Error("The judge work item needs an observation source");
   return {
     kind,
     item,
@@ -85,11 +109,13 @@ export function readWork(value: unknown): JudgeWork {
     revision: revision as Revision,
     project,
     mode,
-    arrived: utcTime(arrived, "arrived"),
-    ...(raw.revision_arrived === undefined
-      ? {}
-      : { revision_arrived: utcTime(raw.revision_arrived, "revision_arrived") }),
-    ...(typeof requestSeq === "number" ? { request_seq: requestSeq } : {}),
+    arrived: arrived === null ? null : utcTime(arrived, "arrived"),
+    ...(revision_arrived === undefined ? {} : { revision_arrived }),
+    ...(request_seq === undefined ? {} : { request_seq }),
+    ...(observed && {
+      observed_at: observed.observed_at,
+      observation_source: observed.observation_source as string,
+    }),
     free_at: free_at === null ? null : utcTime(free_at, "free_at"),
     ...(slot === undefined ? {} : { slot }),
     ...(typeof packetDir === "string" ? { packetDir } : {}),
@@ -97,11 +123,28 @@ export function readWork(value: unknown): JudgeWork {
 }
 
 export function matchesWork(entry: ProxyEntry, work: JudgeWork) {
-  return sameRequestInstance(entry, work);
+  return (
+    entry.kind === work.kind &&
+    entry.item === work.item &&
+    isDeepStrictEqual(entry.revision, work.revision)
+  );
 }
 
 export function judgeFields(job: JudgeJob): Record<string, unknown> {
-  const { kind, item, revision, project, mode, arrived, free_at, slot } = job.work;
+  const {
+    kind,
+    item,
+    revision,
+    project,
+    mode,
+    arrived,
+    revision_arrived,
+    request_seq,
+    observed_at,
+    observation_source,
+    free_at,
+    slot,
+  } = job.work;
   return {
     kind,
     item,
@@ -109,8 +152,10 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
     project,
     mode,
     arrived,
-    revision_arrived: job.work.revision_arrived,
-    request_seq: job.work.request_seq,
+    revision_arrived,
+    request_seq,
+    observed_at,
+    observation_source,
     free_at,
     slot,
     session: job.session,
@@ -121,7 +166,8 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
 }
 
 export function judgeDue(work: JudgeWork): string {
-  const arrivalDue = Date.parse(work.arrived) + 60 * 60_000;
+  const arrival = work.arrived ?? utcTime(work.observed_at, "observed_at");
+  const arrivalDue = Date.parse(arrival) + 60 * 60_000;
   const slotDue = work.free_at === null ? arrivalDue : Date.parse(work.free_at) + 30 * 60_000;
   return new Date(Math.min(arrivalDue, slotDue)).toISOString();
 }

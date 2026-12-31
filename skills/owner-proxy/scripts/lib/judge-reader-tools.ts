@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { captureCommand } from "./commands.ts";
 import {
   decisionReadAnswer,
+  decisionReadHistoryKey,
   decisionReadPath,
   requiredDecisionRead,
 } from "./decision-read-answer.ts";
@@ -11,15 +12,16 @@ import { dispatchGet } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import {
   JudgeReadHttpAnswer,
+  JudgeReadHttpFailure,
   PersistentJudgeReadFailure,
   UnreadableJudgeFact,
+  withJudgeRead,
 } from "./judge-read-failures.ts";
 import {
   judgeDirectory,
   loadActiveJudgeConfig,
   loadJudgeJob,
   RequiredReadFailed,
-  trackDispatchRead,
 } from "./judge-runtime.ts";
 
 export { decisionReadPath } from "./decision-read-answer.ts";
@@ -126,42 +128,70 @@ export default function readerTools(host: ReaderHost): void {
       : { block: true, reason: "Use one of the decision reader's read-only tools." }
   );
 
-  let tracked: Promise<typeof dispatchGet> | undefined;
+  let savedJob:
+    | Promise<{
+        job: Awaited<ReturnType<typeof loadJudgeJob>>;
+        config: ReturnType<typeof loadActiveJudgeConfig>;
+      }>
+    | undefined;
   let dispatchFailure: unknown;
   const pendingReads = new Map<string, Promise<unknown>>();
+  async function readAnswer(path: string, isRequired: boolean): Promise<unknown> {
+    try {
+      return decisionReadAnswer(path, await dispatchGet(path));
+    } catch (error) {
+      if (!isRequired && error instanceof JudgeReadHttpAnswer)
+        return { status: error.status, reason: "not found" };
+      if (
+        !isRequired &&
+        error instanceof JudgeReadHttpFailure &&
+        [400, 409, 422].includes(error.status)
+      )
+        return { status: error.status };
+      throw error;
+    }
+  }
+
+  async function trackedRead(path: string, isRequired: boolean): Promise<unknown> {
+    if (!jobSession) return readAnswer(path, isRequired);
+    savedJob ??= loadJudgeJob(jobSession)
+      .then((job) => ({ job, config: loadActiveJudgeConfig(job) }))
+      .catch((error: unknown) => {
+        throw new RequiredReadFailed("Could not read the saved judgement for decision support", {
+          cause: error,
+        });
+      });
+    const { job, config } = await savedJob;
+    return withJudgeRead(config, job.work, DECISION_READ_PHASE + decisionReadHistoryKey(path), () =>
+      readAnswer(path, isRequired)
+    );
+  }
+
   async function readDispatch(path: string): Promise<unknown> {
     if (dispatchFailure) throw dispatchFailure;
     const pending = pendingReads.get(path);
     if (pending) return pending;
-    tracked ??= jobSession
-      ? loadJudgeJob(jobSession)
-          .then((job) =>
-            trackDispatchRead(loadActiveJudgeConfig(job), job.work, DECISION_READ_PHASE)
-          )
-          .catch((error: unknown) => {
-            throw new RequiredReadFailed(
-              "Could not read the saved judgement for decision support",
-              {
-                cause: error,
-              }
-            );
-          })
-      : Promise.resolve(dispatchGet);
     const isRequired = requiredDecisionRead(path, required);
-    const reading = tracked
-      .then(async (get) => decisionReadAnswer(path, await get(path)))
+    const reading = trackedRead(path, isRequired)
       .catch((error: unknown) => {
-        if (!isRequired && error instanceof JudgeReadHttpAnswer)
-          return { status: error.status, reason: "not found" };
+        const failure =
+          error instanceof UnreadableJudgeFact ||
+          error instanceof PersistentJudgeReadFailure ||
+          error instanceof RequiredReadFailed
+            ? error
+            : new RequiredReadFailed(
+                `Could not read ${path} with Dispatch${error instanceof JudgeReadHttpFailure ? ` (HTTP ${error.status})` : ""}`,
+                { cause: error }
+              );
         if (
           jobSession &&
-          (isRequired || !(error instanceof UnreadableJudgeFact)) &&
+          (isRequired || !(failure instanceof UnreadableJudgeFact)) &&
           !dispatchFailure &&
-          recordDecisionReadFailure(judgeDirectory(jobSession), error)
+          recordDecisionReadFailure(judgeDirectory(jobSession), failure)
         ) {
-          dispatchFailure = error;
+          dispatchFailure = failure;
         }
-        throw error;
+        throw failure;
       })
       .finally(() => pendingReads.delete(path));
     pendingReads.set(path, reading);

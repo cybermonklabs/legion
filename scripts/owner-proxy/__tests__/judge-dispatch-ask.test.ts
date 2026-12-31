@@ -34,6 +34,7 @@ const queuedConfig = JSON.stringify({
   owner: { email: "owner@example.org", github: "fixture-owner" },
   model: "fixture/model",
   ledger: "./ledger.md",
+  report_to: "file:./notices.jsonl",
   kinds: { approvals: "off", questions: "shadow", code_owner_reviews: "off", deployments: "off" },
 });
 
@@ -377,6 +378,32 @@ test("refuses a dated question whose wording is absent from the historical respo
   expect(cuts).toEqual([undefined, at]);
 });
 
+test("the parent packet reuses a previously bound ask and still checks its identity", async () => {
+  const item = {
+    id: askId,
+    item: `dispatch://${issue}/ask/${askId}`,
+    kind: "questions" as const,
+    issue,
+    project,
+    arrived: at,
+    revision: null,
+    documents: [],
+  };
+  const read = async (path: string) => {
+    if (path === `/api/v1/issues/${issue}`) return { title: "Build selection" };
+    if (path === `/api/v1/issues/${issue}/comments`) return [];
+    throw new Error(`The parent already read ${path}`);
+  };
+  const saved = { ...ask, issue_key: issue, question: "Sensitive wording" };
+  const facts = await dispatchFacts(item, "owner", { read, ask: saved });
+  expect(facts.evidence).toEqual([
+    { link: `dispatch://${issue}`, text: '{"title":"Build selection"}' },
+  ]);
+  expect(facts.cannotRead).toBeUndefined();
+  const wrong = await dispatchFacts(item, "owner", { read, ask: { ...saved, id: artifact } });
+  expect(wrong.cannotRead).toContain(`different ask at ${askPath}`);
+});
+
 test.each([
   { name: "edited", editedAt: "2026-04-01T03:00:00.000Z", askedOfAt: null },
   {
@@ -522,7 +549,7 @@ test.each([
   }
 );
 
-test("dated instructions exclude a principle learned one microsecond after the cutoff", async () => {
+test("dated no-Spec instructions use configured principles and ignore legacy ledger lines", async () => {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-dated-instructions-"));
   try {
     const configPath = join(directory, "config.json");
@@ -532,6 +559,8 @@ test("dated instructions exclude a principle learned one microsecond after the c
         owner: { email: "owner@example.test", github: "fixture-owner" },
         model: "fixture/model",
         ledger: join(directory, "ledger.md"),
+        report_to: "file:./notices.jsonl",
+        principles: { text: "Retain a tested rollback route." },
         kinds: {
           approvals: "off",
           questions: "shadow",
@@ -564,8 +593,13 @@ test("dated instructions exclude a principle learned one microsecond after the c
       [prior, later],
       prior.at
     );
-    const { learned } = await Bun.file(join(directory, "instructions.json")).json();
-    expect(learned).toEqual([prior]);
+    const instructions = await Bun.file(join(directory, "instructions.json")).json();
+    expect(instructions.guidance).toEqual([]);
+    expect(instructions.principles).toEqual({
+      source: `${configPath}#principles.text`,
+      text: "Retain a tested rollback route.",
+    });
+    expect(instructions.learned).toBeUndefined();
   } finally {
     await rm(directory, { recursive: true });
   }

@@ -23,9 +23,14 @@ export interface DispatchItem extends DispatchAskTarget {
   documents: { artifact_id: string; name: string; version: number }[];
 }
 
-export function decisionEvidenceCut(item: Pick<DispatchItem, "arrived" | "evidence_at">): string {
-  const arrived = timestampMicros(item.arrived);
-  const evidence = timestampMicros(item.evidence_at ?? item.arrived);
+export function decisionEvidenceCut(item: {
+  arrived: string | null;
+  observed_at?: string;
+  evidence_at?: string;
+}): string {
+  const arrival = item.arrived ?? item.observed_at;
+  const arrived = timestampMicros(arrival);
+  const evidence = timestampMicros(item.evidence_at ?? arrival);
   if (arrived === undefined || evidence === undefined)
     throw new Error("The decision evidence cutoff is unreadable");
   const lastEligible = arrived - 1n;

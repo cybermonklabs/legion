@@ -1,13 +1,19 @@
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { loadConfig } from "./config.ts";
-import { newEntry, type ProxyEntry, parseEntry } from "./entry.ts";
-import { UnrecognizedHold } from "./judge-verdict.ts";
-import { type JudgeJob, judgeFields, matchesWork } from "./judge-work.ts";
+import { type ProxyEntry, parseEntry } from "./entry.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
-import { sameRequestInstance } from "./request-binding.ts";
+import { requireCurrentLedger } from "./lifecycle-location.ts";
 
 export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyEntry[]) {
-  const matching = records.filter((record) => sameRequestInstance(record, entry));
+  if (entry.mode === "decide" && !entry.instructions_revision) {
+    throw new Error("A deciding verdict requires its instruction revision");
+  }
+  const matching = records.filter(
+    (record) =>
+      record.item === entry.item &&
+      record.kind === entry.kind &&
+      isDeepStrictEqual(record.revision, entry.revision)
+  );
   const session = entry.judge_session ?? entry.session;
   const first = matching.findLast(
     (record) =>
@@ -18,6 +24,14 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
     !entry.verdict_before ||
     entry.verdict_before_hash !== first.verdict_before_hash ||
     entry.verdict_before_at !== first.verdict_before_at ||
+    (entry.guidance_revision ?? entry.instructions_revision) !==
+      (first.guidance_revision ?? first.instructions_revision) ||
+    first.cited_decisions?.some(
+      (before) =>
+        !entry.cited_decisions?.some(
+          (decision) => before.source === decision.source && before.revision === decision.revision
+        )
+    ) ||
     !isDeepStrictEqual(entry.verdict_before, first.verdict_before)
   ) {
     throw new Error("The final verdict needs its persisted first verdict and hash");
@@ -34,40 +48,7 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
   return ledger.append(entry, { ifLatest: latest?.id ?? null, ifRunning: true });
 }
 
-export function appendJudgeRetry(
-  ledger: Ledger,
-  job: JudgeJob,
-  latest: ProxyEntry,
-  records: readonly ProxyEntry[],
-  error: unknown,
-  finished = new Date().toISOString()
-) {
-  return ledger.append(
-    newEntry({
-      ...judgeFields(job),
-      type: "retry",
-      state: "retry",
-      reason: error instanceof Error ? error.message : String(error),
-      standalone: job.standalone,
-      rejected_hold_reason: error instanceof UnrecognizedHold ? error.proposedReason : undefined,
-      finished,
-      attempts:
-        1 +
-        records.filter((entry) => entry.type === "retry" && matchesWork(entry, job.work)).length,
-      verdict_before: latest.verdict_before,
-      verdict_before_at: latest.verdict_before_at,
-      verdict_before_hash: latest.verdict_before_hash,
-    }),
-    // Release the claim even when a stop races this write.
-    { ifLatest: latest.id }
-  );
-}
-
-export async function recordCommand(
-  args: string[],
-  configPath?: string,
-  stdin: Pick<Blob, "text"> = Bun.stdin
-) {
+export async function recordCommand(args: string[], configPath?: string) {
   const { values } = parseArgs({
     args,
     options: {
@@ -77,8 +58,8 @@ export async function recordCommand(
   });
   if (values["entry-json"] !== "-")
     throw new Error("Use --entry-json - to read the entry from stdin");
-  const raw: unknown = JSON.parse(await stdin.text());
-  const ref = values.ledger ?? loadConfig(configPath).ledger;
+  const raw: unknown = JSON.parse(await Bun.stdin.text());
+  const ref = values.ledger ?? requireCurrentLedger(loadConfig(configPath));
   const ledger = openLedger(ref);
   const entry = parseEntry(raw);
   return {

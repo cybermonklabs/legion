@@ -93,7 +93,12 @@ parentPort.postMessage(await decisionContext(work, facts, "owner@example.test", 
     );
     expect(JSON.parse(input)).toEqual({ question: facts.subject, issue: "TEST-42" });
     expect(context.as_of).toBe(asOf);
-    expect(await readFile(join(directory, "decision-support", context.session, "reader-cutoff.txt"), "utf8")).toBe(asOf);
+    expect(
+      await readFile(
+        join(directory, "decision-support", context.session, "reader-cutoff.txt"),
+        "utf8"
+      )
+    ).toBe(asOf);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -124,7 +129,7 @@ test.each([
     };
     const paths = {
       ...(fixture.issue
-        ? { [`/api/v1/issues/${fixture.issue}`]: { title: fixture.title } }
+        ? { [`/api/v1/issues/${fixture.issue}`]: { key: fixture.issue, title: fixture.title } }
         : {
             [`/api/v1/artifacts/${artifactId}`]: document,
             [`/api/v1/artifacts/${uuidSlug}`]: {
@@ -237,7 +242,6 @@ for await (const line of console) {
       expect(result.argument).toContain(marker);
       expect(result.facts.subject).toBe("Answer the Dispatch question.");
       if (!fixture.issue) expect(result.facts.cannotRead).toContain("Cannot read");
-      expect(result.limits).toEqual([]);
       const session = join(directory, "decision-support", result.session);
       const jsonLines = (text: string) =>
         text
@@ -257,7 +261,8 @@ for await (const line of console) {
       if (readerModel) {
         expect(queries).toContain(fixture.title);
       } else {
-        expect(queries).toEqual([fixture.title, fixture.title]);
+        expect(result.records).toEqual([]);
+        expect(queries).toEqual([fixture.title]);
       }
       expect(JSON.parse(input)).toMatchObject(
         fixture.issue ? { issue: fixture.issue } : { project: "TEST" }
@@ -292,6 +297,12 @@ const decisionReadCases = [
     response: "mismatch",
     unreadable: true,
   },
+  {
+    name: "missing issue key on the question lookup is final",
+    at: "issue",
+    response: "missing-key",
+    unreadable: true,
+  },
   { name: "failed reader search retries", at: "search", response: 503, unreadable: false },
   {
     name: "missing reader comment is final",
@@ -318,12 +329,15 @@ const decisionReadCases = [
     response: "missing-list",
     unreadable: true,
   },
-  { name: "wrong fallback ask is final", at: "prior-ask", response: "mismatch", unreadable: true },
   {
-    name: "blank fallback answer is final",
+    name: "an empty reader result does not look up a mismatched prior ask",
+    at: "prior-ask",
+    response: "mismatch",
+  },
+  {
+    name: "an empty reader result does not look up a blank prior answer",
     at: "prior-ask",
     response: "blank-answer",
-    unreadable: true,
   },
   {
     name: "the reader reports a missing linked issue and refuses an unrelated wrong issue",
@@ -338,11 +352,9 @@ const decisionReadCases = [
     expected: priorAnswer.link,
   },
   {
-    name: "a matching project-document fallback answer reaches the judge",
+    name: "an empty reader result does not look up a matching project-document prior answer",
     at: "prior-ask",
     response: "project-answer",
-    expected:
-      "dispatch://TEST/artifact/01111111-1111-4222-8333-444444444444/ask/01333333-1111-4222-8333-444444444444",
   },
   {
     name: "persistent reader comment failure is final",
@@ -370,8 +382,18 @@ const decisionReadCases = [
     response: "missing-owner",
     unreadable: true,
   },
-  { name: "reader refusal stays local", at: "model", response: "refusal" },
-  { name: "malformed reader reply stays local", at: "model", response: "malformed" },
+  {
+    name: "a refused decision reader retries",
+    at: "model",
+    response: "refusal",
+    unreadable: false,
+  },
+  {
+    name: "a malformed decision reader retries",
+    at: "model",
+    response: "malformed",
+    unreadable: false,
+  },
 ] as const;
 
 async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[number]) {
@@ -426,7 +448,7 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
       identity: identityPath,
       model: "",
     }[fixture.at];
-    const trackedRead = `decision support ${failedPath}`;
+    const trackedRead = `decision support ${failedPath.replace(/[?&]as_of=[^&]+$/, "")}`;
     const owner = { email: "owner@example.test", github: "fixture-owner" };
     const work = {
       item:
@@ -444,7 +466,12 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
     const identity = { kind: "agent", owner: "caller@example.test", session, service: null };
     const routes = {
       [issuePath]: {
-        key: fixture.at === "issue" && fixture.response === "mismatch" ? "TEST-43" : "TEST-42",
+        key:
+          fixture.response === "missing-key"
+            ? undefined
+            : fixture.at === "issue" && fixture.response === "mismatch"
+              ? "TEST-43"
+              : "TEST-42",
         title: fixture.response === "blank" ? "  " : "Queue selection",
       },
       [askPath]: { ask: { id, issue_key: null, artifact_id: artifactId } },
@@ -504,6 +531,7 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
         JSON.stringify({
           owner,
           model: "fixture/model",
+          report_to: "file:./notices.jsonl",
           kinds: {
             approvals: "off",
             questions: "shadow",
@@ -535,6 +563,7 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
             documents: [],
           },
           owner: owner.email,
+          as_of: "2026-01-01T23:59:59.999999Z",
           checkout: directory,
           model: "fixture/model",
           deadline: Date.parse(started) + 10_000,
@@ -555,6 +584,7 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
               : [],
         })
       ),
+      Bun.write(join(root, "instructions.json"), "{}"),
       writeFile(
         join(directory, "dispatch"),
         `#!/bin/sh
@@ -649,22 +679,24 @@ if (${JSON.stringify("persistent" in fixture)}) {
 const tools = new Map();
 activateJudgeTools({ on() {}, registerTool(tool) { tools.set(tool.name, tool.execute); } });
 await tools.get("owner_proxy_facts")();
+await tools.get("owner_proxy_instructions")();
 const read = () => tools.get("dispatch_decision_support")().then(
   value => ({ value }),
   error => ({ error: error instanceof Error ? error.message : String(error), name: error?.name })
 );
-parentPort.postMessage([await read(), await read()]);
+parentPort.postMessage(await read());
 `;
-    const [firstRead, secondRead] = await runInPrivateJudgeWorker<
-      { value?: unknown; error?: string; name?: string }[]
-    >(
+    const firstRead = await runInPrivateJudgeWorker<{
+      value?: { details: DecisionContext };
+      error?: string;
+      name?: string;
+    }>(
       script,
       privateJudgeEnvironment(directory, {
         OWNER_PROXY_JUDGE_DIRECTORY: root,
         OWNER_PROXY_OMP: launcher,
       })
     );
-    expect(secondRead).toEqual(firstRead);
     const calls = (await readFile(callLog, "utf8")).trimEnd().split("\n");
     const expectedCalls = {
       issue: [issuePath],
@@ -672,7 +704,7 @@ parentPort.postMessage([await read(), await read()]);
       search: [issuePath, searchPath],
       comment: [issuePath, searchPath, commentPath],
       "reader-ask": [issuePath, ownAskPath],
-      "prior-ask": [issuePath, fallbackSearchPath, priorAskPath],
+      "prior-ask": [issuePath],
       comments: [issuePath, commentsPath],
       free: [issuePath, missingIssuePath, wrongIssuePath],
       identity: fixture.response === "broken-job" ? [issuePath] : [issuePath, identityPath],
@@ -680,6 +712,12 @@ parentPort.postMessage([await read(), await read()]);
     }[fixture.at];
     expect(calls).toEqual(expectedCalls);
     const receipt = Bun.file(join(root, "decision-read-failure.json"));
+    if (fixture.at === "prior-ask") {
+      expect(firstRead.error).toBeUndefined();
+      expect(firstRead.value?.details.records).toEqual([]);
+      expect(await receipt.exists()).toBe(false);
+      return;
+    }
     if ("expected" in fixture) {
       expect(firstRead.error).toBeUndefined();
       const reply = JSON.stringify(firstRead.value);
@@ -695,18 +733,14 @@ parentPort.postMessage([await read(), await read()]);
       return;
     }
     expect(firstRead.error).toEqual(expect.any(String));
-    if (!("unreadable" in fixture)) {
-      if (fixture.response === "refusal") expect(firstRead.error).toBe("Synthetic refusal");
-      else expect(firstRead.name).toBe("SyntaxError");
-      expect(await receipt.exists()).toBe(false);
-      return;
-    }
     expect(await receipt.json()).toEqual({
       reason: firstRead.error,
       unreadable: fixture.unreadable,
     });
     if (fixture.response === "broken-job")
       expect(firstRead.error).toContain("saved judgement for decision support");
+    else if (fixture.at === "model")
+      expect(firstRead.error).toContain("Could not complete the decision support reader");
     else expect(firstRead.error).toContain(failedPath.split("?")[0]);
     if (
       fixture.response === 503 ||

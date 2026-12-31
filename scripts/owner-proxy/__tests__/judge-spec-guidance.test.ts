@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
-import { privateJudgeEnvironment, runInPrivateJudgeWorker } from "./fixtures/private-judge-environment.ts";
+import {
+  privateJudgeEnvironment,
+  runInPrivateJudgeWorker,
+} from "./fixtures/private-judge-environment.ts";
 
 const cutoff = "2026-05-15T12:00:00.000Z";
 const caseCutoff = "2026-05-15T11:15:00.000Z";
@@ -81,30 +84,42 @@ test.each(cases)("approved Spec guidance $name", async ({ approved, fail, replay
       [
         serviceEvents,
         [
-            {
-              seq: 4,
-              type: "artifact.approved",
-              created_at: "2026-05-15T11:00:00.000Z",
-              payload: {
-                artifact_id: serviceId,
-                version: 3,
-                actor: { kind: "user", id: "someone-else@example.test" },
-                kind: "person",
-                carries_version: null,
-              },
+          {
+            seq: 5,
+            type: "artifact.approved",
+            created_at: "2026-05-15T11:05:00.000Z",
+            payload: {
+              artifact_id: serviceId,
+              version: 3,
+              actor: { kind: "user", id: owner, act: { token_id: "fixture-proxy" } },
+              kind: "person",
+              carries_version: null,
             },
-            {
-              seq: 3,
-              type: "artifact.approved",
-              created_at: approvedAt,
-              payload: {
-                artifact_id: serviceId,
-                version: 2,
-                actor: { kind: "user", id: owner },
-                kind: "person",
-                carries_version: null,
-              },
+          },
+          {
+            seq: 4,
+            type: "artifact.approved",
+            created_at: "2026-05-15T11:00:00.000Z",
+            payload: {
+              artifact_id: serviceId,
+              version: 3,
+              actor: { kind: "user", id: "someone-else@example.test" },
+              kind: "person",
+              carries_version: null,
             },
+          },
+          {
+            seq: 3,
+            type: "artifact.approved",
+            created_at: approvedAt,
+            payload: {
+              artifact_id: serviceId,
+              version: 2,
+              actor: { kind: "user", id: owner },
+              kind: "person",
+              carries_version: null,
+            },
+          },
         ],
       ],
       [loggingEvents, []],
@@ -168,13 +183,15 @@ esac
     const replayGuidance = replay
       ? {
           guidanceAt: cutoff,
-          replayPins: [{
-            ref: service,
-            artifact: serviceId,
-            nativeVersion: replay === "verified" ? 2 : 1,
-            version: 3,
-            approvedAt: "2026-05-15T11:30:00.000Z",
-          }],
+          replayPins: [
+            {
+              ref: service,
+              artifact: serviceId,
+              nativeVersion: replay === "verified" ? 2 : 1,
+              version: 3,
+              approvedAt: "2026-05-15T11:30:00.000Z",
+            },
+          ],
         }
       : undefined;
     const decision = runInPrivateJudgeWorker<void>(
@@ -185,7 +202,14 @@ const config = { ...loadConfig(configPath), specs: { PILOT: refs } };
 await writeJudgeInstructions(directory, config, work.project, [], at, work, replay);
 parentPort.postMessage(undefined);`,
       privateJudgeEnvironment(directory),
-      { directory, configPath, refs, work, at: replay ? caseCutoff : cutoff, replay: replayGuidance }
+      {
+        directory,
+        configPath,
+        refs,
+        work,
+        at: replay ? caseCutoff : cutoff,
+        replay: replayGuidance,
+      }
     );
     const packet = Bun.file(join(directory, "instructions.json"));
     if (fail) {
@@ -203,12 +227,14 @@ parentPort.postMessage(undefined);`,
     expect(decoded.instructions).toBe("Quote the exact provision governing the outcome.");
     expect(decoded.missing_approved_specs).toEqual([logging]);
     if (approved) {
-      expect(decoded.guidance).toEqual([{
-        artifact: serviceId,
-        ref: service,
-        version: replay ? 3 : 2,
-        markdown: replay ? replayText : approvedText,
-      }]);
+      expect(decoded.guidance).toEqual([
+        {
+          artifact: serviceId,
+          ref: service,
+          version: replay ? 3 : 2,
+          markdown: replay ? replayText : approvedText,
+        },
+      ]);
       expect(decoded.principles).toBeUndefined();
       const called = await Bun.file(calls).text();
       if (replay) {
@@ -300,16 +326,19 @@ test.each(["shadow", "decide", "different project"] as const)(
         ),
       ]);
       const cli = fileURLToPath(new URL("../owner-proxy.ts", modules));
-      const child = Bun.spawn([process.execPath, cli, "judge", "--config", config, "--work-json", "-"], {
-        env: privateJudgeEnvironment(directory, {
-          OWNER_PROXY_REPLAY_SOCKET: socket,
-          OWNER_PROXY_REPLAY_GUIDANCE_AT: cutoff,
-          OWNER_PROXY_REPLAY_SPEC_PINS: pinsFile,
-        }),
-        stdin: new Blob([JSON.stringify(work)]),
-        stdout: "pipe",
-        stderr: "pipe",
-      });
+      const child = Bun.spawn(
+        [process.execPath, cli, "judge", "--config", config, "--work-json", "-"],
+        {
+          env: privateJudgeEnvironment(directory, {
+            OWNER_PROXY_REPLAY_SOCKET: socket,
+            OWNER_PROXY_REPLAY_GUIDANCE_AT: cutoff,
+            OWNER_PROXY_REPLAY_SPEC_PINS: pinsFile,
+          }),
+          stdin: new Blob([JSON.stringify(work)]),
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
       const [status, output, error] = await Promise.all([
         child.exited,
         new Response(child.stdout).text(),

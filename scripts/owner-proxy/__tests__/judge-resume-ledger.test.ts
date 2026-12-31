@@ -41,7 +41,7 @@ interface CommandResult {
 }
 
 interface SavedJudgeFixture {
-  job: JudgeJob;
+  job: JudgeJob & { work: JudgeWork & { arrived: string } };
   jobPath: string;
   jobDir: string;
   claim: ProxyEntry;
@@ -70,6 +70,7 @@ function writeConfig(
       owner: { email: "owner@example.org", github: "example-owner" },
       model: "fixture/model",
       ledger,
+      report_to: "file:./notices.jsonl",
       kinds: {
         approvals: "off",
         questions: kind === "questions" ? "shadow" : "off",
@@ -96,7 +97,7 @@ async function savedJudge(
   // An expired claim can reach the real worker without a model or network call.
   const started = new Date(Date.now() - 60 * 60_000).toISOString();
   const day = started.slice(0, 10);
-  const work: JudgeWork = {
+  const work: SavedJudgeFixture["job"]["work"] = {
     kind,
     item:
       kind === "questions"
@@ -124,7 +125,7 @@ async function savedJudge(
   const stop = newEntry({ type: "stop", kind: "proxy", session, actor: session, at: started });
   const claimHistory = insertInDay("", day, work.kind, renderEntry(claim));
   const oldHistory = insertInDay(claimHistory, day, "proxy", renderEntry(stop));
-  const job: JudgeJob = {
+  const job: SavedJudgeFixture["job"] = {
     work,
     session,
     configPath: savedConfig,
@@ -141,6 +142,17 @@ async function savedJudge(
     writeFile(jobPath, JSON.stringify(job)),
     writeFile(join(packetDir, "facts.json"), "{}"),
     writeFile(join(packetDir, "argument.json"), "{}"),
+    writeFile(
+      join(directory, "git"),
+      `#!/bin/sh
+case "$3:$4" in
+  remote:get-url) printf '%s\\n' 'https://github.com/example/repo.git' ;;
+  ls-tree:-rtz) printf '100644 blob %040d\\tREADME.md\\000' 1 ;;
+  *) exit 92 ;;
+esac
+`,
+      { mode: 0o700 }
+    ),
   ]);
 
   async function run(args: string[], stdin?: Blob, cwd = directory, launcher = "/bin/true") {
@@ -429,10 +441,17 @@ test.each([
       : { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] };
     const hash = hashVerdict(verdict);
     const started = expired ? fixture.job.started : new Date().toISOString();
+    const receipt = readable
+      ? {
+          missing_approved_specs: ["dispatch://EXAMPLE/artifact/queue-spec-md"],
+          missing_architecture: "example/repo",
+        }
+      : {};
     const before = newEntry({
       ...fixture.claim,
       started,
       type: "verdict_before",
+      ...receipt,
       verdict_before: verdict,
       verdict_before_hash: hash,
       verdict_before_at: fixture.claim.at,
@@ -473,6 +492,7 @@ test.each([
     expect(rows.map((row) => row.type)).toEqual(["verdict_before", expired ? "retry" : "verdict"]);
     expect(rows.at(-1)).toMatchObject({
       ...(expired ? { state: "retry", reason: expect.stringContaining("time limit") } : verdict),
+      ...receipt,
       verdict_before: verdict,
       verdict_before_hash: hash,
       judge_session: fixture.job.session,
@@ -790,6 +810,7 @@ printf '%s\\n' ${shellWord(reply)} '{"type":"prompt_result","id":"judgement-1","
 
 const decisionFixture = temporaryDirectory("owner-proxy-model-fixture", { root: scratchRoot });
 const decisionLauncher = join(decisionFixture, "omp");
+const decisionSearch = "/api/v1/search?q=Build+queue+selection&project=EXAMPLE&kind=ask&limit=20";
 beforeAll(async () => {
   const model = join(decisionFixture, "judge-model.ts");
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -803,14 +824,22 @@ const tools = new Map();
 activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
 for await (const line of console) {
   const request = JSON.parse(line);
-  await tools.get("owner_proxy_facts").execute();
-  try {
-    await tools.get("dispatch_decision_support").execute();
-    await tools.get("owner_proxy_instructions").execute();
-  } catch {
-    await tools.get("dispatch_decision_support").execute().catch(() => {});
+  let reply;
+  if (tools.has("decision_read_skill")) {
+    for (const name of ["dispatch-decision-support", "using-dispatch"]) {
+      await tools.get("decision_read_skill").execute("skill", { uri: "skill://" + name });
+    }
+    await tools.get("decision_dispatch_read").execute("search", {
+      path: ${JSON.stringify(decisionSearch)}
+    }).catch(() => {});
+    reply = [];
+  } else {
+    try {
+      for (const name of ["owner_proxy_facts", "owner_proxy_instructions", "dispatch_decision_support", "owner_proxy_thread"])
+        await tools.get(name).execute();
+    } catch {}
+    reply = { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] };
   }
-  const reply = { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] };
   console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(reply)}]}}));
   console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
 }
@@ -819,16 +848,6 @@ for await (const line of console) {
     writeFile(
       decisionLauncher,
       `#!/bin/sh
-for flag in "$@"; do
-  if [ "$flag" = --skills=dispatch-decision-support,using-dispatch ]; then
-    printf '%s\\n' '{"skill":"dispatch-decision-support","path":"SKILL.md"}' \\
-      '{"skill":"using-dispatch","path":"SKILL.md"}' > skills.jsonl
-    IFS= read -r prompt || exit 1
-    printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"[]"}]}}' \\
-      '{"type":"prompt_result","id":"judgement-1","status":"completed"}'
-    exit 0
-  fi
-done
 exec ${quote(process.execPath)} ${quote(model)} "$@"
 `,
       { mode: 0o700 }
@@ -974,13 +993,13 @@ test.each([
   },
 ])("$name", async ({ principles, persistent, recovered, deleted }) => {
   await withSavedJudge(async (fixture) => {
-    const cutoff = new Date(Date.parse(fixture.job.work.arrived) - 1)
-      .toISOString()
-      .replace("Z", "999Z");
-    const source = principles
-      ? "dispatch://EXAMPLE-12/artifact/principles"
-      : `/api/v1/search?q=Build+queue+selection&project=EXAMPLE&kind=ask&limit=20&as_of=${encodeURIComponent(cutoff)}`;
-    const read = principles ? source : `decision support ${source}`;
+    const source = principles ? "dispatch://EXAMPLE-12/artifact/principles" : decisionSearch;
+    const principleId = "01222222-1111-4222-8333-eeeeeeeeeeee";
+    const metadata = "/api/v1/issues/EXAMPLE-12/artifacts/principles";
+    const principleText = `/api/v1/artifacts/${principleId}/text`;
+    const read = principles
+      ? `principles ${source} ${principleText}`
+      : `decision support ${source}`;
     const first = new Date(Date.now() - 31 * 60_000).toISOString();
     const readLog = join(fixture.jobDir, "required-read");
     const config = await Bun.file(fixture.activeConfig).json();
@@ -1016,12 +1035,35 @@ test.each([
         `#!/bin/sh
 printf '%s\\n' "$*" >> '${readLog}'
 ${
+  principles
+    ? `
+if [ "$3" = '${metadata}' ]; then
+  printf '%s\\n' '${JSON.stringify({ id: principleId, project: "EXAMPLE", issue_key: "EXAMPLE-12", slug: "principles" })}'
+  exit 0
+fi
+[ "$3" = '${principleText}' ] || exit 92
+`
+    : ""
+}
+${
   recovered
     ? `printf '%s\\n' '{"results":[]}'`
     : deleted
       ? `printf '%s\\n' 'warning: settings changed' 'ARTIFACT_DELETED: document deleted'\nexit 1`
       : "exit 1"
 }
+`,
+        { mode: 0o700 }
+      ),
+      writeFile(
+        join(fixture.job.checkout, "gh"),
+        `#!/bin/sh
+[ "$1" = api ] && [ "$2" = --include ] || exit 2
+case "$3" in
+  repos/example/repo/pulls/42/reviews?*|repos/example/repo/pulls/42/comments?*)
+    printf 'HTTP/2 200\\r\\n\\r\\n[]\\n' ;;
+  *) exit 2 ;;
+esac
 `,
         { mode: 0o700 }
       ),
@@ -1046,9 +1088,10 @@ parentPort.postMessage(result);`,
     }
 
     const { status, stderr } = await fixture.runWorker(undefined, decisionLauncher);
-    expect(await Bun.file(readLog).text()).toBe(
-      `${principles ? "doc-read --ref" : "api --path"} ${source}\n`
-    );
+    const called = (await Bun.file(readLog).text()).trimEnd().split("\n");
+    if (principles)
+      expect(called).toEqual([`api --path ${metadata}`, `api --path ${principleText}`]);
+    else expect(called).toEqual([expect.stringContaining(`api --path ${source}&as_of=`)]);
     const rows = await openLedger(fixture.activeLedger).readDays();
     if (!persistent) {
       expect(rows.map((row) => row.type)).toEqual(["judging", "retry"]);
@@ -1065,7 +1108,7 @@ parentPort.postMessage(result);`,
     } else if (deleted) {
       expect(rows.at(-1)).toMatchObject({
         verdict: "cannot_judge",
-        cannot_judge_reason: expect.stringContaining(`Dispatch answered 410 for ${source}`),
+        cannot_judge_reason: expect.stringContaining(`Dispatch answered 410 for ${principleText}`),
         cost: 0,
       });
       const history = join(fixture.job.checkout, "state", "legion", "owner-proxy", "judge-reads");
@@ -1168,7 +1211,8 @@ printf '%s\\n' ${shellWord(reply)} '{"type":"prompt_result","id":"judgement-1","
       expect(final).toMatchObject({
         type: "verdict",
         verdict: "act",
-        act_text: "Keep the queue.\n\nThe owner's proxy wrote this.",
+        act_text:
+          "Keep the queue.\n\nWritten by the owner's proxy, an agent that acts for the owner.",
         verdict_before: verdict,
         verdict_before_hash: saved.verdict_before_hash,
         verdict_before_at: saved.verdict_before_at,

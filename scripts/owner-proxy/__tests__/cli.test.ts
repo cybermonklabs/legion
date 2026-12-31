@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { newEntry, parseEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import { recordCommand } from "../../../skills/owner-proxy/scripts/lib/record.ts";
+import { appendVerdict } from "../../../skills/owner-proxy/scripts/lib/record.ts";
 
 const cli = join(import.meta.dir, "../../../skills/owner-proxy/scripts/owner-proxy.ts");
 
@@ -61,8 +61,8 @@ test("record only appends a final verdict against a persisted first verdict", as
     at: "2026-01-01T00:00:01Z",
   });
   const args = ["record", "--ledger", path, "--entry-json", "-"];
-  function record(entry = verdict) {
-    return recordCommand(args.slice(1), undefined, new Blob([JSON.stringify(entry)]));
+  async function append(entry = verdict) {
+    return appendVerdict(ledger, entry, await ledger.readDays());
   }
   async function recordThroughCli(entry: typeof verdict) {
     const child = Bun.spawn([process.execPath, cli, ...args], {
@@ -73,11 +73,11 @@ test("record only appends a final verdict against a persisted first verdict", as
     return child.exited;
   }
   try {
-    await expect(record()).rejects.toThrow("needs its persisted first verdict and hash");
+    await expect(append()).rejects.toThrow("needs its persisted first verdict and hash");
     expect(await ledger.readDays()).toEqual([]);
     const fixed = newEntry({ ...fields, type: "verdict_before", at: "2026-01-01T00:00:00Z" });
-    await expect(record({ ...fixed, verdict_before_hash: "a".repeat(64) })).rejects.toThrow();
-    expect(await record(fixed)).toEqual({ entry: fixed });
+    expect(() => parseEntry({ ...fixed, verdict_before_hash: "a".repeat(64) })).toThrow();
+    expect(await ledger.append(fixed)).toEqual(fixed);
     const next = {
       ...fields,
       actor: "other-judge",
@@ -92,13 +92,13 @@ test("record only appends a final verdict against a persisted first verdict", as
       verdict: "hold",
       at: "2026-01-01T00:00:04Z",
     });
-    await expect(record(final)).rejects.toThrow("needs its persisted first verdict and hash");
+    await expect(append(final)).rejects.toThrow("needs its persisted first verdict and hash");
     const nextFirst = newEntry({
       ...next,
       type: "verdict_before",
       at: "2026-01-01T00:00:03Z",
     });
-    expect(await record(nextFirst)).toEqual({ entry: nextFirst });
+    expect(await ledger.append(nextFirst)).toEqual(nextFirst);
     expect(await recordThroughCli(final)).toBe(0);
     expect(await ledger.readDays()).toEqual([fixed, claim, nextFirst, final]);
   } finally {

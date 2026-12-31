@@ -21,6 +21,7 @@ const base = `owner:
   github: example-owner
 model: provider/model
 ledger: dispatch://RECORDS
+report_to: dispatch://REPORTS-1
 kinds:
   approvals: decide
   questions: shadow
@@ -112,6 +113,7 @@ test("reads the file and its modification time with per-kind timing defaults", (
     owner: { email: "owner@example.org", github: "example-owner" },
     model: "provider/model",
     ledger: "dispatch://RECORDS",
+    report_to: "dispatch://REPORTS-1",
     kinds: {
       approvals: "decide",
       questions: "shadow",
@@ -143,9 +145,7 @@ test("normalizes owner and project YAML settings without losing instructions or 
   expect(
     config(
       base +
-        `report_to: dispatch://REPORTS-1
-report_project: REPORTS
-instructions: |-
+        `instructions: |-
   Preserve the recorded option.
   Link the evidence.
 principles: { path: /var/owner/principles.md }
@@ -177,7 +177,6 @@ projects:
     )
   ).toMatchObject({
     report_to: "dispatch://REPORTS-1",
-    report_project: "REPORTS",
     instructions: "Preserve the recorded option.\nLink the evidence.",
     principles: { path: "/var/owner/principles.md" },
     github: {

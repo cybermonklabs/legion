@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { KINDS, PROJECT_KEY } from "./config.ts";
 import { markedEntry } from "./entry-format.ts";
+import type { InstructionSeal } from "./instruction-seal.ts";
 import { asObject } from "./json.ts";
 
 type Revision = string | number | null | Record<string, unknown>;
@@ -10,7 +11,7 @@ export function hashVerdict(verdict: object): string {
   return createHash("sha256").update(JSON.stringify(verdict)).digest("hex");
 }
 
-export interface ProxyEntry extends Record<string, unknown> {
+export interface ProxyEntry extends Record<string, unknown>, InstructionSeal {
   type: string;
   kind: string;
   id: string;
@@ -22,8 +23,9 @@ export interface ProxyEntry extends Record<string, unknown> {
   revision?: Revision;
   mode?: "off" | "shadow" | "decide";
   state?: string;
-  arrived?: string;
-  revision_arrived?: string;
+  arrived?: string | null;
+  observed_at?: string;
+  observation_source?: string;
 }
 
 const itemTypes = [
@@ -55,18 +57,31 @@ const proxyTypes = [
   "cursor",
   "wake",
   "report",
+  "grant_status",
+  "grant_request",
   "principle_line",
   "principle_retired",
+  "principle_file_change",
+  "principle_file_restored",
   "principle_target",
   "principle_update",
   "learning_skipped",
   "learning_attribution",
+  "learning_source",
+  "learning_day",
+  "learning_batch",
+  "learning_proposal",
+  "learning_edit",
+  "learning_draft_decision",
+  "learning_spec_notice_plan",
+  "learning_spec_followup",
   "mode_hold",
   "mode_hold_cleared",
   "round",
   "shadow_report",
   "handled",
   "event_wait",
+  "source_read",
   "cover_cutoff",
   "daily_report",
   "daily_review",
@@ -126,9 +141,17 @@ export function parseEntry(value: unknown): ProxyEntry {
   const session = text(raw.session, "session");
   const actor = text(raw.actor, "actor");
   if (raw.project !== undefined) text(raw.project, "project");
-  if (raw.arrived !== undefined) utcTime(raw.arrived, "arrived");
-  if (raw.revision_arrived !== undefined) utcTime(raw.revision_arrived, "revision_arrived");
+  if (raw.arrived === null) {
+    utcTime(raw.observed_at, "observed_at");
+    text(raw.observation_source, "observation_source");
+  } else if (raw.arrived !== undefined) utcTime(raw.arrived, "arrived");
   if (raw.state !== undefined) text(raw.state, "state");
+  if (
+    raw.instructions_revision !== undefined &&
+    (typeof raw.instructions_revision !== "string" ||
+      !/^[0-9a-f]{64}$/.test(raw.instructions_revision))
+  )
+    throw new Error("entry.instructions_revision needs a SHA-256 digest");
   if (type === "cover_cutoff") {
     if (!KINDS.some((candidate) => candidate === kind))
       throw new Error("entry.kind needs a manual cover kind");

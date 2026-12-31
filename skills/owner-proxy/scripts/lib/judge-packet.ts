@@ -54,8 +54,12 @@ async function readDocument(
 export async function dispatchFacts(
   work: DispatchItem,
   owner: string,
-  get = dispatchGet
+  input:
+    | typeof dispatchGet
+    | { read?: typeof dispatchGet; ask?: Record<string, unknown> } = dispatchGet
 ): Promise<JudgeFacts> {
+  const { read: get = dispatchGet, ask: savedAsk } =
+    typeof input === "function" ? { read: input } : input;
   const cut = decisionEvidenceCut(work);
   const documentCut = work.kind === "questions" ? cut : work.arrived;
   const subject =
@@ -64,7 +68,12 @@ export async function dispatchFacts(
       : DISPATCH_QUESTION_SUBJECT;
   const evidence: JudgeFacts["evidence"] = [];
   try {
-    const { ask, document } = await readAsk(work, get, documentCut, work.arrived);
+    const ownAsk = `/api/v1/asks/${work.id}`;
+    const read = savedAsk
+      ? (path: string, at?: string) =>
+          path === ownAsk ? Promise.resolve({ ask: savedAsk }) : get(path, at)
+      : get;
+    const { ask, document } = await readAsk(work, read, documentCut, work.arrived);
     const scope = work.issue ?? work.project;
     const link = `dispatch://${scope}${document ? `/artifact/${stringField(document, "slug")}` : ""}`;
     const path = document

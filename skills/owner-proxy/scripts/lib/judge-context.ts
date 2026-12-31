@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { decisionReadAnswer } from "./decision-read-answer.ts";
 import { dispatchGet, readAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
@@ -28,21 +29,15 @@ export interface DecisionContext {
   session: string;
   as_of: string;
   records: DecisionEvidence[];
-  limits: string[];
 }
 
-const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read and dated principles through decision_architecture. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. Return only the validated JSON list.`;
+const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read and dated principles through decision_architecture. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. An owner decision comes from the owner's direct answer or comment. Omit delegated acts, including acts whose owner login matches. A comment qualifies when it states or changes a decision. Omit open thoughts and requests for facts. Note when a later decision explicitly replaces an earlier decision. Return only the validated JSON list.`;
 
 async function questionLookup(work: DispatchItem, cut: string, get = dispatchGet) {
   if (work.issue) {
     const path = `/api/v1/issues/${work.issue}`;
-    const issue = await get(path, cut);
-    const key = field(issue, "key");
-    if (key !== undefined && key !== work.issue)
-      throw new UnreadableDispatchFact(`Dispatch returned a different issue at ${path}`);
+    const issue = decisionReadAnswer(path, await get(path, cut));
     const question = stringField(issue, "title").trim();
-    if (!question)
-      throw new UnreadableDispatchFact(`Dispatch returned no readable title at ${path}`);
     return { question, issue: work.issue };
   }
   const { document } = await readAsk(work, get, cut, work.arrived);
@@ -131,5 +126,5 @@ export async function decisionContext(
   ) {
     throw new Error("The decision reader omitted a required installed skill");
   }
-  return { session, as_of: cut, records, limits: [] };
+  return { session, as_of: cut, records };
 }

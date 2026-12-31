@@ -24,6 +24,13 @@ export function decisionReadPath(path: string, cut: string): string {
   return `${url.pathname}${url.search}`;
 }
 
+export function decisionReadHistoryKey(path: string): string {
+  const url = new URL(path, "http://localhost");
+  url.searchParams.delete("as_of");
+  if (url.pathname.startsWith("/api/v1/me/")) url.searchParams.delete("until");
+  return `${url.pathname}${url.search}`;
+}
+
 export function decisionReadAnswer(path: string, value: unknown): unknown {
   const { pathname, searchParams } = new URL(path, "http://localhost");
   const [, , , resource, id, subresource, numberOrSlug] = pathname.split("/");
@@ -76,6 +83,11 @@ export function decisionReadAnswer(path: string, value: unknown): unknown {
           if (field(row, "issue_key") !== id) wrong("issue artifact");
         }
       }
+      if (
+        subresource === "asks" &&
+        rows.some((row) => field(threaded ? field(row, "ask") : row, "issue_key") !== id)
+      )
+        wrong("issue ask");
     }
   } else if (resource === "artifacts") {
     if (!subresource) {

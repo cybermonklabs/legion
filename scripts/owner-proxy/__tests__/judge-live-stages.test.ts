@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { privateJudgeEnvironment } from "./fixtures/private-judge-environment.ts";
 
 const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
 const cli = join(lib, "../owner-proxy.ts");
@@ -31,13 +33,64 @@ const sensitive = "The proposed step opens an outside account.";
 const title = "Build queue selection";
 const currentPrinciple = "Prefer the existing build queue while it has capacity.";
 const alwaysAsk = "approve a purchase over the configured limit";
-const missingSpec = "dispatch://TEST/artifact/spec-queue-md";
-const missingSpecId = "01222222-1111-4222-8333-555555555555";
+const projectSpec = "dispatch://TEST/artifact/spec-queue-md";
+const projectSpecId = "01222222-1111-4222-8333-555555555555";
+const provision = "Run the restore drill before switching queues.";
+const provisionLink = `dispatch://TEST/artifact/${projectSpecId}@v2#b-restore`;
+const issueSpecLink = `${issue}/artifact/${approvalDocument.artifact_id}@v2`;
+const unlinkedStatement = "We will switch queues only after a successful restore drill.";
+const linkedStatement = `We will switch queues only after a [successful restore drill](${projectSpec}@v2#b-restore).`;
+const contraryAskId = "01222222-1111-4222-8333-bbbbbbbbbbbb";
+const contraryAnswer = {
+  user: "owner@example.test",
+  at: "2025-12-16T12:00:00.000Z",
+  text: "Switch to the new build queue.",
+  selected: [],
+};
+const contraryLink = `dispatch://TEST-7/ask/${contraryAskId}`;
+const contraryRecord = {
+  kind: "answer",
+  link: contraryLink,
+  date: contraryAnswer.at,
+  quotes: [contraryAnswer.text],
+  context: "The owner answered a build queue selection question.",
+  same_question: true,
+};
+const otherOption = "Use a new queue";
+const ownerReply = {
+  id: "01222222-1111-4222-8333-cccccccccccc",
+  ask_id: askId,
+  author: { kind: "user", id: "owner@example.test" },
+  body: "The existing queue has spare capacity.",
+  created_at: newEvidenceAt,
+};
+const requesterReply = {
+  ...ownerReply,
+  id: "01222222-1111-4222-8333-dddddddddddd",
+  author: { kind: "user", id: "requester@example.test" },
+  body: `The closing snapshot lists the choice ${otherOption}.`,
+};
+const firstTools = [
+  "owner_proxy_facts",
+  "owner_proxy_instructions",
+  "dispatch_decision_support",
+  "owner_proxy_thread",
+];
 const answer = {
   verdict: "act",
   action: "answer",
-  act_text: "Keep the existing build queue.\n\nWritten by the owner's proxy, an agent that acts for the owner.",
+  act_text:
+    "Keep the existing build queue.\n\nWritten by the owner's proxy, an agent that acts for the owner.",
   evidence: [{ link: issue, quote: title }],
+};
+const ordinaryReview = {
+  reason: "scope",
+  situation: "The question asks for a build queue decision.",
+  asker: "The build maintainer",
+  uncertainty: "The existing queue may only cover the current build.",
+  impact: 3,
+  confidence: 0.7,
+  owner_words: [{ link: `${item}/comment/${ownerReply.id}`, quote: ownerReply.body }],
 };
 const hold = {
   verdict: "hold",
@@ -63,6 +116,8 @@ const fixtures: {
   changeDuringFacts?: "edit" | "hand-back";
   approvalScenario?: "intact" | "hand-back-after-verdict";
   measurePreparation?: boolean;
+  decisionList?: "empty" | "with-answer";
+  issueSpec?: "linked" | "missing-link";
   // The slow cases use these to stay well within their limits. A shell script answers the
   // decision reader with no Bun process. The queued parent reads the packet in memory, with no
   // `dispatch` or `flock` launch for each read.
@@ -75,6 +130,21 @@ const fixtures: {
     label: "Keep the existing queue",
     lateHold: false,
   },
+  ...(["empty", "with-answer"] as const).map((decisionList) => ({
+    name: `a contrary answered ask beside a completed decision list (${decisionList})`,
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: false,
+    decisionList,
+  })),
+  ...(["linked", "missing-link"] as const).map((issueSpec) => ({
+    name: `an issue Spec with a ${issueSpec} provision`,
+    currentTitle: title,
+    createdAt: "2026-01-01T23:00:00.000Z",
+    label: "Keep the existing queue",
+    lateHold: false,
+    issueSpec,
+  })),
   {
     name: "later issue title",
     createdAt: "2026-01-01T23:00:00.000Z",
@@ -275,15 +345,25 @@ test.each(fixtures)(
       const change = fixture.changeDuringFacts;
       const transition = join(directory, "dispatch-updated");
       const approvalScenario = fixture.approvalScenario;
-      const approval = change === "hand-back" || approvalScenario !== undefined;
+      const ordinary = fixture.name === "ordinary question";
+      const approval =
+        change === "hand-back" || approvalScenario !== undefined || !!fixture.issueSpec;
+      const approvedDocument = fixture.issueSpec
+        ? { ...approvalDocument, name: "spec.md" }
+        : approvalDocument;
+      const statement = fixture.issueSpec === "linked" ? linkedStatement : unlinkedStatement;
       const preparing = join(directory, "prepare-start");
       const retried = join(directory, "retry-started");
       const modelStarted = join(directory, "model-started");
       const lateQuestion = change === "edit" ? revisedQuestion : sensitive;
       const modelAnswer = approval
         ? { ...answer, action: "approve" }
-        : fixture.name === "ordinary question"
-          ? { ...answer, act_text: "Keep the existing build queue. The owner's proxy wrote this." }
+        : ordinary
+          ? {
+              ...answer,
+              act_text: "Keep the existing build queue. The owner's proxy wrote this.",
+              review: ordinaryReview,
+            }
           : answer;
       await writeFile(
         config,
@@ -291,7 +371,7 @@ test.each(fixtures)(
           owner: { email: "owner@example.test", github: "fixture-owner" },
           model: "fixture/model",
           report_to: "file:./notices.jsonl",
-          ...(fixture.name === "ordinary question" ? { specs: { TEST: [missingSpec] } } : {}),
+          ...(ordinary || fixture.issueSpec ? { specs: { TEST: [projectSpec] } } : {}),
           principles: { document: "dispatch://TEST-43/artifact/principles" },
           kinds: {
             approvals: approval ? "shadow" : "off",
@@ -312,8 +392,8 @@ test.each(fixtures)(
         edited_at: fixture.createdAt ? arrived : null,
         question: sensitive,
         ...(approval
-          ? { approval: { ...approvalDocument, documents: [approvalDocument] } }
-          : { options: [{ label: fixture.label }, { label: "Use a new queue" }] }),
+          ? { approval: { ...approvedDocument, documents: [approvedDocument] } }
+          : { options: [{ label: fixture.label }, { label: otherOption }] }),
       };
       const queuedRetry =
         !fixture.standalone &&
@@ -341,27 +421,94 @@ test.each(fixtures)(
         join(directory, "dispatch"),
         `#!/bin/sh
 case "$1:$2:$3" in
-  doc-read:--ref:*)
-    if [ "$4" = --as-of ]; then
-      printf '%s' 'The previous build queue policy.'
-    else
-      printf '%s' ${shellText(currentPrinciple)}
-    fi
+  'api:--path:/api/v1/issues/TEST-43/artifacts/principles'|'api:--path:/api/v1/issues/TEST-43/artifacts/principles?'*)
+    ${shellJson({
+      id: "01222222-1111-4222-8333-eeeeeeeeeeee",
+      project: "TEST",
+      issue_key: "TEST-43",
+      slug: "principles",
+    })}
+    ;;
+  'api:--path:/api/v1/artifacts/01222222-1111-4222-8333-eeeeeeeeeeee/text')
+    ${shellJson({ version: 2, markdown: currentPrinciple })}
+    ;;
+  'api:--path:/api/v1/artifacts/01222222-1111-4222-8333-eeeeeeeeeeee/text?'*)
+    ${shellJson({ version: 1, markdown: "The previous build queue policy." })}
     ;;
   'api:--path:/api/v1/projects/TEST/artifacts/spec-queue-md?'*)
     ${shellJson({
-      id: missingSpecId, project: "TEST", issue_key: null,
-      kind: "doc", slug: "spec-queue-md", name: "spec-queue.md",
+      id: projectSpecId,
+      project: "TEST",
+      issue_key: null,
+      kind: "doc",
+      slug: "spec-queue-md",
+      name: "spec-queue.md",
     })}
     ;;
-  'api:--path:/api/v1/artifacts/${missingSpecId}/events?'*)
-    ${shellJson([])}
+  'api:--path:/api/v1/artifacts/${projectSpecId}/events?'*)
+    ${shellJson(
+      fixture.issueSpec
+        ? [
+            {
+              seq: 1,
+              type: "artifact.approved",
+              created_at: "2025-12-20T12:00:00.000Z",
+              payload: {
+                artifact_id: projectSpecId,
+                version: 2,
+                kind: "person",
+                actor: { kind: "user", id: "owner@example.test" },
+              },
+            },
+          ]
+        : []
+    )}
+    ;;
+  'api:--path:/api/v1/artifacts/${projectSpecId}/versions/2?blocks=true&as_of='*)
+    ${shellJson({
+      number: 2,
+      created_at: "2025-12-19T12:00:00.000Z",
+      markdown: provision,
+      blocks: [{ id: "restore", type: "paragraph", from: 0, to: Buffer.byteLength(provision) }],
+    })}
+    ;;
+  'api:--path:/api/v1/asks/${contraryAskId}'|'api:--path:/api/v1/asks/${contraryAskId}?'*)
+    ${
+      fixture.decisionList
+        ? shellJson({
+            ask: {
+              id: contraryAskId,
+              issue_key: "TEST-7",
+              kind: "question",
+              state: "answered",
+              question: "Should we switch the build queue?",
+              answer: contraryAnswer,
+            },
+            replies: [],
+          })
+        : details
+    }
+    ;;
+  'api:--path:/api/v1/asks/${askId}?as_of=${encodeURIComponent(arrived)}')
+    ${change === "edit" || fixture.wording ? details : shellJson({ ask, replies: [] })}
     ;;
   'api:--path:/api/v1/asks/${askId}'|'api:--path:/api/v1/asks/${askId}?'*)
-    ${change === "edit" || fixture.wording ? details : shellJson({ ask })}
+    ${
+      change === "edit" || fixture.wording
+        ? details
+        : shellJson({ ask, replies: ordinary ? [ownerReply, requesterReply] : [] })
+    }
     ;;
   'api:--path:/api/v1/issues/TEST-42'|'api:--path:/api/v1/issues/TEST-42?'*)
-    ${fixture.currentTitle === title ? shellJson({ title }) : details}
+    ${
+      fixture.currentTitle === title
+        ? shellJson({
+            key: "TEST-42",
+            title,
+            ...(fixture.issueSpec ? { primary_artifact_id: approvalDocument.artifact_id } : {}),
+          })
+        : details
+    }
     ;;
   'api:--path:/api/v1/issues/TEST-42/comments'|'api:--path:/api/v1/issues/TEST-42/comments?'*)
     if ${!!fixture.measurePreparation}; then
@@ -379,10 +526,25 @@ case "$1:$2:$3" in
     fi
     ;;
   'api:--path:/api/v1/artifacts/${approvalDocument.artifact_id}/versions/2'|'api:--path:/api/v1/artifacts/${approvalDocument.artifact_id}/versions/2?'*)
-    ${approval ? shellJson({ number: 2, markdown: "The build queue policy." }) : details}
+    ${
+      approval
+        ? shellJson({
+            number: 2,
+            markdown: fixture.issueSpec ? statement : "The build queue policy.",
+          })
+        : details
+    }
     ;;
   'api:--path:/api/v1/search?'*)
-    ${fixture.name === "later issue title" ? details : shellJson({ results: [] })}
+    ${
+      fixture.name === "later issue title"
+        ? details
+        : shellJson({
+            results: fixture.decisionList
+              ? [{ kind: "ask", id: contraryAskId, ask: { answer: { user: contraryAnswer.user } } }]
+              : [],
+          })
+    }
     ;;
   *)
     ${details}
@@ -410,14 +572,15 @@ if (url.pathname === "/api/v1/asks/${askId}") {
   const atChangedRequest = asOf === null || Date.parse(asOf) >= Date.parse(${JSON.stringify(movedAt)});
   result = { ask: moved && change === "edit" && atChangedRequest
     ? { ...ask, edited_at: ${JSON.stringify(movedAt)}, question: ${JSON.stringify(revisedQuestion)} }
-    : ask };
+    : ask, replies: [] };
 }
 else if (url.pathname === "/api/v1/issues/TEST-42") result = {
+  key: "TEST-42",
   title: beforeOpening ? ${JSON.stringify(title)} : ${JSON.stringify(fixture.currentTitle)},
 };
 else if (url.pathname === "/api/v1/issues/TEST-42/asks") result = [
   ask,
-  { id: "01222222-1111-4222-8333-555555555555", question: "Which prior build queue worked?" }
+  { id: "01222222-1111-4222-8333-555555555555", issue_key: "TEST-42", question: "Which prior build queue worked?" }
 ];
 else if (url.pathname === "/api/v1/issues/TEST-42/comments") {
   const comment = ${JSON.stringify(newEvidence)};
@@ -432,12 +595,10 @@ else if (url.pathname === "/api/v1/search" && url.searchParams.get("q") === "pri
     { kind: "document", id: "01222222-1111-4222-8333-888888888888", snippet: "Use a new queue" },
   ], total: 3, offset: 0, limit: 20,
 };
-else if (url.pathname === "/api/v1/comments/01222222-1111-4222-8333-666666666666" &&
-  beforeOpening) result = {
+else if (url.pathname === "/api/v1/comments/01222222-1111-4222-8333-666666666666") result = {
   comment: { id: "01222222-1111-4222-8333-666666666666", ask_id: ${JSON.stringify(askId)} }
 };
-else if (url.pathname === "/api/v1/comments/01222222-1111-4222-8333-777777777777" &&
-  beforeOpening) result = {
+else if (url.pathname === "/api/v1/comments/01222222-1111-4222-8333-777777777777") result = {
   comment: { id: "01222222-1111-4222-8333-777777777777", ask_id: null }
 };
 else if (url.pathname === "/api/v1/search") result = { results: [] };
@@ -460,6 +621,8 @@ const { default: activate } = await import(flags[flags.indexOf("--extension") + 
 const tools = new Map();
 activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
 let turn = 0;
+let sealedReply;
+const firstTools = ${JSON.stringify(firstTools)};
 const scenario = ${JSON.stringify(fixture.name)};
 for await (const line of console) {
   const request = JSON.parse(line);
@@ -486,50 +649,127 @@ for await (const line of console) {
         throw new Error("The current ask reached Decision Support in a historical search snippet");
     }
     reply = [];
-  } else if (++turn === 1) {
-    for (const name of ["owner_proxy_facts", "dispatch_decision_support", "owner_proxy_instructions"])
-      await tools.get(name).execute();
-    if (scenario === "unreadable late packet") await Bun.write("packet/argument.json", "{");
-    if (scenario === "empty packet without a completed late response") {
-      const { binding } = await Bun.file("packet/argument.json").json();
-      await Bun.write("packet/argument.json", JSON.stringify({binding,argument:"",entries:[]}));
+    if (scenario === "ordinary question") {
+      const { content } = await tools.get("decision_dispatch_read").execute("own-ask", {
+        path: "/api/v1/asks/${askId}"
+      });
+      if ([${JSON.stringify(sensitive)}, ${JSON.stringify(otherOption)}, ${JSON.stringify(requesterReply.body)}]
+        .some(text => content[0].text.includes(text))) {
+        throw new Error("The decision reader could see the sealed ask or its closing thread");
+      }
     }
-    reply = !retry && ${fixture.rejectHold === "first"}
-      ? ${JSON.stringify({ ...hold, hold_reason: fixture.holdReason })}
-      : ${JSON.stringify(modelAnswer)};
+    const decisionList = ${JSON.stringify(fixture.decisionList)};
+    if (decisionList) {
+      const read = async (path) => {
+        const { content } = await tools.get("decision_dispatch_read").execute("prior-queue", { path });
+        return JSON.parse(content[0].text);
+      };
+      const search = await read("/api/v1/search?q=prior+build+queue");
+      const hit = search.results.find(({ id }) => id === "${contraryAskId}");
+      if (!hit) throw new Error("The contrary decision is missing from the search");
+      const { ask: prior } = await read("/api/v1/asks/" + hit.id);
+      if (prior.answer.user !== ${JSON.stringify(contraryAnswer.user)} ||
+          prior.answer.text !== ${JSON.stringify(contraryAnswer.text)}) {
+        throw new Error("The reader did not receive the owner's contrary answer");
+      }
+      if (decisionList === "with-answer") {
+        reply = [{
+          ...${JSON.stringify(contraryRecord)},
+          link: "dispatch://" + prior.issue_key + "/ask/" + prior.id,
+          date: prior.answer.at,
+          quotes: [prior.answer.text],
+        }];
+      }
+    }
   } else {
-    if (scenario === "refused late response" || scenario === "empty packet without a completed late response") {
-      console.log(JSON.stringify({type:"response",id:request.id,success:false,error:"Synthetic refusal"}));
-      continue;
+    const first = ++turn === 1;
+    const readings = new Map();
+    if (first || request.message.includes("owner_proxy_facts")) {
+      if (!request.message.includes(firstTools.join(", ")))
+        throw new Error("The verdict prompt omitted the ordered first reads");
+      for (const name of firstTools) {
+        const { content } = await tools.get(name).execute();
+        readings.set(name, content[0].text);
+      }
+    } else if (request.message.includes("dispatch_decision_support")) {
+      await tools.get("dispatch_decision_support").execute();
     }
-    if (!request.message.includes(${JSON.stringify(lateQuestion)}))
-      throw new Error("Missing late argument");
-    if (scenario === "malformed late response") {
-      console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:'{"verdict":'}]}}));
-      console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
-      continue;
+    if (first) {
+      if (scenario === "unreadable late packet") await Bun.write("packet/argument.json", "{");
+      if (scenario === "empty packet without a completed late response") {
+        const { binding } = await Bun.file("packet/argument.json").json();
+        await Bun.write("packet/argument.json", JSON.stringify({binding,argument:"",entries:[]}));
+      }
+      reply = !retry && ${fixture.rejectHold === "first"}
+        ? ${JSON.stringify({ ...hold, hold_reason: fixture.holdReason })}
+        : ${JSON.stringify(modelAnswer)};
+      if (${fixture.decisionList !== undefined}) {
+        const precedent = JSON.parse(readings.get("dispatch_decision_support")).records.find(
+          ({ link }) => link === ${JSON.stringify(contraryLink)}
+        );
+        if (precedent) reply = {
+          ...reply,
+          act_text: precedent.quotes[0],
+          evidence: [{ link: precedent.link, quote: precedent.quotes[0] }],
+        };
+      }
+      if (${fixture.issueSpec !== undefined}) {
+        if (!request.message.includes("issue_spec_review") ||
+            !/missing link[^.]*request changes/i.test(request.message) ||
+            !/exact provision[^.]*satisfies/i.test(request.message)) {
+          throw new Error("The verdict prompt omitted the issue Spec link check");
+        }
+        const {
+          issue_spec, approved_provisions: [approved], statements: [claim],
+        } = JSON.parse(readings.get("owner_proxy_instructions")).issue_spec_review;
+        const missing = !claim.approved_links.includes(approved.link);
+        reply = {
+          verdict: "act",
+          action: missing ? "request_changes" : "approve",
+          act_text: missing ? "Add the link to the approved restore drill provision." : "Approve the issue Spec.",
+          evidence: [{ link: issue_spec, quote: claim.quote }, approved],
+        };
+      }
+      sealedReply = reply;
+    } else {
+      if (scenario === "refused late response" || scenario === "empty packet without a completed late response") {
+        console.log(JSON.stringify({type:"response",id:request.id,success:false,error:"Synthetic refusal"}));
+        continue;
+      }
+      if (!request.message.includes(${JSON.stringify(lateQuestion)}))
+        throw new Error("Missing late argument");
+      if (scenario === "malformed late response") {
+        console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:'{"verdict":'}]}}));
+        console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
+        continue;
+      }
+      const lateReply = ${JSON.stringify(
+        fixture.name === "incomplete late verdict"
+          ? { verdict: "act", action: "answer" }
+          : fixture.lateHold
+            ? {
+                ...hold,
+                hold_reason: fixture.holdReason ?? hold.hold_reason,
+                evidence:
+                  fixture.holdEvidence === undefined
+                    ? [{ link: item, quote: fixture.holdQuote ?? sensitive }]
+                    : {
+                        missing: undefined,
+                        object: { link: item, quote: sensitive },
+                        "malformed entry": [{ link: item, quote: 7 }],
+                        empty: [],
+                      }[fixture.holdEvidence],
+                new_fact: "The proposed step creates an external account.",
+                new_fact_span: sensitive,
+              }
+            : undefined
+      )};
+      reply = retry ? ${JSON.stringify(hold)} : lateReply ?? sealedReply;
+      if (scenario === "ordinary question") {
+        await Bun.write("late-prompt.txt", request.message);
+        reply = { ...sealedReply, act_text: "Switch queues after seeing the question." };
+      }
     }
-    reply = retry ? ${JSON.stringify(hold)} : ${JSON.stringify(
-      fixture.name === "incomplete late verdict"
-        ? { verdict: "act", action: "answer" }
-        : fixture.lateHold
-          ? {
-              ...hold,
-              hold_reason: fixture.holdReason ?? hold.hold_reason,
-              evidence:
-                fixture.holdEvidence === undefined
-                  ? [{ link: item, quote: fixture.holdQuote ?? sensitive }]
-                  : {
-                      missing: undefined,
-                      object: { link: item, quote: sensitive },
-                      "malformed entry": [{ link: item, quote: 7 }],
-                      empty: [],
-                    }[fixture.holdEvidence],
-              new_fact: "The proposed step creates an external account.",
-              new_fact_span: sensitive,
-            }
-          : modelAnswer
-    )};
   }
   console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(reply)}]}}));
   console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
@@ -583,7 +823,7 @@ const preparePacket = ${
   const reads = [
     ["facts", askPath, undefined, ask],
     ["facts", askPath, arrival, ask],
-    ["facts", issuePath, cutoff, ${JSON.stringify({ title })}],
+    ["facts", issuePath, cutoff, ${JSON.stringify({ key: "TEST-42", title })}],
     ["facts", issuePath + "/comments", cutoff, []],
     ["argument", askPath, arrival, ask],
     ["closing", askPath, undefined, ask],
@@ -647,17 +887,15 @@ try {
 }
 `;
       const command =
-        change || approvalScenario || fixture.standalone
+        approval || change || fixture.standalone
           ? [process.execPath, cli, "judge", "--config", config, "--item", item, "--ledger", ledger]
           : [process.execPath, "--eval", code];
       function invoke() {
         return Bun.spawnSync(command, {
-          env: {
-            ...process.env,
-            PATH: `${directory}:${process.env.PATH}`,
+          env: privateJudgeEnvironment(directory, {
             XDG_STATE_HOME: directory,
             OWNER_PROXY_OMP: launcher,
-          },
+          }),
           stdout: "pipe",
           stderr: "pipe",
           timeout: 24_000,
@@ -777,6 +1015,43 @@ try {
         expect(second.exitCode).toBe(0);
         return;
       }
+      if (fixture.issueSpec) {
+        const linked = fixture.issueSpec === "linked";
+        const rows = await openLedger(ledger).readDays();
+        expect(rows.map((row) => row.type)).toEqual(["judging", "verdict_before", "verdict"]);
+        const [, before, final] = rows;
+        const initial = String(before.initial_reads)
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(initial.map(({ name }) => name)).toEqual(firstTools);
+        expect(initial[1].value.issue_spec_review).toEqual({
+          issue_spec: issueSpecLink,
+          approved_provisions: [{ link: provisionLink, quote: provision }],
+          statements: [{ quote: statement, approved_links: linked ? [provisionLink] : [] }],
+        });
+        const verdict = {
+          verdict: "act",
+          action: linked ? "approve" : "request_changes",
+          act_text: `${linked ? "Approve the issue Spec." : "Add the link to the approved restore drill provision."}\n\nWritten by the owner's proxy, an agent that acts for the owner.`,
+          evidence: [
+            { link: issueSpecLink, quote: statement },
+            { link: provisionLink, quote: provision },
+          ],
+        };
+        expect(before.verdict_before).toEqual(verdict);
+        expect(final).toMatchObject({
+          ...verdict,
+          kind: "approvals",
+          request_seq: 2,
+          verdict_before_hash: before.verdict_before_hash,
+        });
+        expect(JSON.parse(child.stdout.toString()).entry).toMatchObject({
+          id: final.id,
+          ...verdict,
+        });
+        return;
+      }
       if (approvalScenario) {
         const first = JSON.parse(child.stdout.toString()).entry;
         expect(first).toMatchObject({ type: "verdict", verdict: "act", request_seq: 2 });
@@ -853,7 +1128,15 @@ try {
         "verdict",
       ]);
       const [, , before, final] = rows;
-      expect(before.verdict_before).toMatchObject(answer);
+      const expectedAnswer =
+        fixture.decisionList === "with-answer"
+          ? {
+              ...answer,
+              act_text: `${contraryAnswer.text}\n\nWritten by the owner's proxy, an agent that acts for the owner.`,
+              evidence: [{ link: contraryLink, quote: contraryAnswer.text }],
+            }
+          : answer;
+      expect(before.verdict_before).toMatchObject(expectedAnswer);
       expect(final.verdict_before_hash).toBe(before.verdict_before_hash);
       expect(final.arrived).toBe(arrived);
       if (fixture.measurePreparation) {
@@ -870,10 +1153,86 @@ try {
         (read: { name: string }) => read.name === "owner_proxy_instructions"
       ).value;
       expect(instructions.principles.text).toBe(currentPrinciple);
-      if (fixture.name === "ordinary question") {
-        expect(instructions.missing_approved_specs).toEqual([missingSpec]);
-        expect(before.missing_approved_specs).toEqual([missingSpec]);
-        expect(final.missing_approved_specs).toEqual([missingSpec]);
+      if (fixture.decisionList) {
+        const decision = reads.find(
+          (read: { name: string }) => read.name === "dispatch_decision_support"
+        ).value;
+        expect(decision.records).toEqual(fixture.decisionList === "empty" ? [] : [contraryRecord]);
+        if (fixture.decisionList === "with-answer") {
+          const sourceRevision = createHash("sha256")
+            .update(
+              JSON.stringify([
+                contraryLink,
+                [
+                  null,
+                  null,
+                  null,
+                  "Should we switch the build queue?",
+                  [],
+                  contraryAnswer.at,
+                  null,
+                  [],
+                  contraryAnswer.text,
+                ],
+              ])
+            )
+            .digest("hex");
+          expect(before.cited_decisions).toEqual([
+            { source: contraryLink, revision: sourceRevision },
+          ]);
+          expect(before.guidance_revision).toMatch(/^[0-9a-f]{64}$/);
+          const bound = createHash("sha256")
+            .update(JSON.stringify([before.guidance_revision, [[contraryLink, sourceRevision]]]))
+            .digest("hex");
+          expect(before.instructions_revision).toBe(bound);
+          expect(final.cited_decisions).toEqual(before.cited_decisions);
+          expect(final.instructions_revision).toBe(bound);
+        }
+      }
+      if (ordinary) {
+        expect(before.verdict_before.review).toEqual(ordinaryReview);
+        expect(final.review).toEqual(ordinaryReview);
+        expect(instructions.missing_approved_specs).toEqual([projectSpec]);
+        expect(before.missing_approved_specs).toEqual([projectSpec]);
+        expect(final.missing_approved_specs).toEqual([projectSpec]);
+        expect(before.verdict_before_hash).toMatch(/^[a-f0-9]{64}$/);
+        const initial = before.initial_reads
+          .trimEnd()
+          .split("\n")
+          .map((line: string) => JSON.parse(line));
+        expect(initial.map(({ name }: { name: string }) => name)).toEqual(firstTools);
+        expect(reads.slice(0, firstTools.length)).toEqual(initial);
+        expect(initial[3].value).toEqual([
+          { link: `${item}/comment/${ownerReply.id}`, text: ownerReply.body },
+        ]);
+        const decision = initial[2].value;
+        expect(decision.records).toEqual([]);
+        expect(decision.session).toMatch(/^[a-f0-9-]{36}$/);
+        expect(Date.parse(decision.as_of)).toBeGreaterThan(Date.parse(arrived));
+        expect(Date.parse(decision.as_of)).toBeLessThanOrEqual(Date.parse(initial[2].at));
+        for (const text of [sensitive, fixture.label, otherOption, requesterReply.body]) {
+          expect(before.initial_reads).not.toContain(text);
+        }
+        const root = join(directory, "legion", "owner-proxy", "judges", final.judge_session);
+        const latePrompt = await Bun.file(join(root, "late-prompt.txt")).text();
+        expect(latePrompt).not.toContain(requesterReply.body);
+        const afterSeal = reads.slice(firstTools.length);
+        const lateTools = latePrompt.includes("owner_proxy_facts")
+          ? firstTools
+          : latePrompt.includes("dispatch_decision_support")
+            ? ["dispatch_decision_support"]
+            : [];
+        expect(afterSeal.map(({ name }: { name: string }) => name)).toEqual([
+          "owner_proxy_argument",
+          ...lateTools,
+        ]);
+        const refreshed = afterSeal.find(
+          ({ name }: { name: string }) => name === "dispatch_decision_support"
+        )?.value;
+        expect(refreshed?.session).toBeTruthy();
+        expect(refreshed.session).not.toBe(decision.session);
+        expect(Date.parse(refreshed.as_of)).toBeGreaterThan(Date.parse(decision.as_of));
+        expect(await Bun.file(marker).exists()).toBe(false);
       }
       const late = reads.find((read: { name: string }) => read.name === "owner_proxy_argument");
       expect(JSON.stringify(firstPacket)).not.toContain(sensitive);
@@ -890,10 +1249,10 @@ try {
       }
       expect(late.at >= before.verdict_before_at).toBe(true);
       expect(late.value.argument).toContain(sensitive);
-      if (fixture.name === "option label") {
+      if (ordinary || fixture.name === "option label") {
         expect(late.value).toMatchObject({
-          option_labels: [sensitive, "Use a new queue"],
-          allowedActions: expect.any(Array),
+          option_labels: [fixture.label, otherOption],
+          allowedActions: ["answer"],
         });
       }
       if (fixture.lateHold) {
@@ -915,12 +1274,10 @@ try {
               }
         );
       } else {
-        expect(final).toMatchObject(answer);
-        if (fixture.name !== "ordinary question") {
-          expect(JSON.stringify(firstPacket)).not.toContain("Use a new queue");
-          expect(facts.item.evidence_at).toBe(cut);
-          expect(late.value.argument).toContain(`- ${fixture.label}`);
-        }
+        expect(final).toMatchObject(expectedAnswer);
+        expect(JSON.stringify(firstPacket)).not.toContain(otherOption);
+        expect(facts.item.evidence_at).toBe(cut);
+        expect(late.value.argument).toContain(`- ${fixture.label}`);
       }
     } finally {
       await rm(directory, { recursive: true, force: true });
