@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -437,8 +439,9 @@ var AsOfEqualityRows = []AsOfRow{
 
 type AsOfRig struct {
 	*BrokerTokenRig
-	key        *BrokerCaller
-	Statements *MarkedStatements
+	key         *BrokerCaller
+	Statements  *MarkedStatements
+	ObserveRead func(counted bool, serving, waiting time.Duration)
 }
 
 func NewAsOfRig(t *testing.T) *AsOfRig {
@@ -447,13 +450,25 @@ func NewAsOfRig(t *testing.T) *AsOfRig {
 }
 
 func NewTracedAsOfRig(t *testing.T, serving TestServerOptions) *AsOfRig {
+	return newTracedAsOfRig(t, serving, false)
+}
+
+func NewTimedTracedAsOfRig(t *testing.T, serving TestServerOptions) *AsOfRig {
+	return newTracedAsOfRig(t, serving, true)
+}
+
+func newTracedAsOfRig(t *testing.T, serving TestServerOptions, timed bool) *AsOfRig {
 	t.Helper()
 	statements := &MarkedStatements{}
 	database := serving.Store
 	if database == nil {
 		database = storetest.Open(t)
 	}
-	rig := NewAsOfRigOn(t, storetest.TracedStore(t, database, statements), serving)
+	var tracer pgx.QueryTracer = statements
+	if timed {
+		tracer = store.WithRequestTimeForTest(tracer)
+	}
+	rig := NewAsOfRigOn(t, storetest.TracedStore(t, database, tracer), serving)
 	rig.Statements = statements
 	return rig
 }
@@ -531,9 +546,19 @@ func (r *AsOfRig) Read(t *testing.T, caller apitest.AsOfReader, target string, c
 	if counted {
 		request = request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))
 	}
+	var started, served time.Time
+	if r.ObserveRead != nil {
+		started = time.Now()
+	}
 	response := r.Serve(request)
+	if r.ObserveRead != nil {
+		served = time.Now()
+	}
 	if counted {
 		AwaitBackgroundWrites(t, r.Served)
+	}
+	if r.ObserveRead != nil {
+		r.ObserveRead(counted, served.Sub(started), time.Since(served))
 	}
 	return apitest.AsOfAnswer{Status: response.Code, Header: response.Header().Clone(), Body: bytes.Clone(response.Body.Bytes())}
 }
