@@ -137,6 +137,7 @@ go_test(
         "externalaccount_printed_test.go",
         "externalaccount_repeated_test.go",
         "externalaccount_sources_test.go",
+        "filecredential_printed_test.go",
         "filecredential_test.go",
         "github_actions_test.go",
         "githubactions_test.go",

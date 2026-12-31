@@ -1,6 +1,8 @@
 package cipherclient
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -8,55 +10,48 @@ import (
 func TestOwnKeyIdentityRefusesTheIdentitiesWhoseKeyIsNotTheProgramsOwn(t *testing.T) {
 	t.Parallel()
 	const program = "fixture-program"
-	accepted := map[string]map[string]string{
-		IdentityKubernetes: {MachineTokenFileVar: "/fixture/token"},
-		IdentityMetadata:   {MachineAudienceVar: "https://cipher.example"},
-		IdentityPool: {
-			MachineTokenFileVar: "/fixture/token", MachineAudienceVar: "https://cipher.example",
-			PoolAudienceVar: "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/example/providers/example",
-			PoolAccountVar:  "fleet@example.iam.gserviceaccount.com",
-		},
-		IdentityGitHubActions: {
-			ActionsIDTokenRequestURLVar: "https://actions.example/token", ActionsIDTokenRequestTokenVar: "fixture-request-token",
-			MachineAudienceVar: "https://cipher.example",
-		},
+	notOwnKey := map[string]bool{IdentityPane: true, IdentityDeviceLogin: true}
+	raw, err := os.ReadFile("testdata/machine-identities.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for kind, extra := range accepted {
-		env := map[string]string{IdentityVar: kind}
-		for name, value := range extra {
-			env[name] = value
+	var corpus machineIdentities
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatal(err)
+	}
+	var accepted []string
+	refusals := map[string]string{}
+	for _, identity := range corpus.Identities {
+		env := map[string]string{IdentityVar: " " + identity.Kind + " ", "HOME": t.TempDir()}
+		for _, variable := range identity.Variables {
+			env[variable.Name] = variable.Example
 		}
 		getenv := func(name string) string { return env[name] }
 		want, err := MachineIdentity(getenv)
 		if err != nil || want == nil {
-			t.Fatalf("MachineIdentity(%s) = %v, %v; want a source", kind, want, err)
+			t.Fatalf("MachineIdentity(%s) = %v, %v; want a source", identity.Kind, want, err)
 		}
 		got, err := OwnKeyIdentity(getenv, program)
-		if err != nil || got == nil || got.Describe() != want.Describe() {
-			t.Errorf("OwnKeyIdentity(%s) = %v, %v; want the source MachineIdentity gives", kind, got, err)
+		switch {
+		case notOwnKey[identity.Kind]:
+			if got != nil || err == nil {
+				t.Errorf("OwnKeyIdentity(%s) = %v, %v; want a refusal", identity.Kind, got, err)
+				continue
+			}
+			refusals[identity.Kind] = err.Error()
+		case err != nil || got == nil || got.Describe() != want.Describe():
+			t.Errorf("OwnKeyIdentity(%s) = %v, %v; want the source MachineIdentity gives", identity.Kind, got, err)
+		default:
+			accepted = append(accepted, identity.Kind)
 		}
 	}
-	for _, kind := range []string{"pane", " device-login "} {
-		env := map[string]string{
-			IdentityVar: kind, PaneRegistrarVar: "fixture-registrar", BrokerURLVar: "https://broker.example", "HOME": t.TempDir(),
-		}
-		getenv := func(name string) string { return env[name] }
-		if source, err := MachineIdentity(getenv); err != nil || source == nil {
-			t.Fatalf("MachineIdentity(%q) = %v, %v; want a source, so the refusal below is OwnKeyIdentity's own", kind, source, err)
-		}
-		source, err := OwnKeyIdentity(getenv, program)
-		if source != nil || err == nil {
-			t.Fatalf("OwnKeyIdentity(%q) = %v, %v; want a refusal", kind, source, err)
-		}
-		text := err.Error()
-		for _, part := range []string{program, IdentityVar + "=" + strings.TrimSpace(kind)} {
+	if len(refusals) != len(notOwnKey) || len(accepted) == 0 {
+		t.Fatalf("the corpus gave %d refused and %d accepted identities; want both pane and device-login refused and at least one accepted", len(refusals), len(accepted))
+	}
+	for kind, text := range refusals {
+		for _, part := range append([]string{program, IdentityVar + "=" + kind}, accepted...) {
 			if !strings.Contains(text, part) {
-				t.Errorf("OwnKeyIdentity(%q) refused with %q, which does not name %q", kind, text, part)
-			}
-		}
-		for usable := range accepted {
-			if !strings.Contains(text, usable) {
-				t.Errorf("OwnKeyIdentity(%q) refused with %q, which does not offer %s, an identity it accepts", kind, text, usable)
+				t.Errorf("OwnKeyIdentity(%s) refused with %q, which does not name %q", kind, text, part)
 			}
 		}
 	}
