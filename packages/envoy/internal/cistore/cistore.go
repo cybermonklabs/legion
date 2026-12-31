@@ -560,6 +560,7 @@ type Store struct {
 
 	combineMu sync.Mutex
 	combiners map[string]*keyCombiner
+	gaps      map[string]chan struct{}
 
 	logger *logging.Logger
 
@@ -692,6 +693,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	s := &Store{
 		direct:         directReads{slots: make(chan struct{}, directReadsAtOnce)},
 		combiners:      map[string]*keyCombiner{},
+		gaps:           map[string]chan struct{}{},
 		commits:        map[string]map[string]struct{}{},
 		rewatched:      make(chan struct{}),
 		changedWake:    make(chan struct{}, 1),
@@ -803,6 +805,7 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	kv = o.bucketWrap.Apply(kv)
 	s := &Store{
 		combiners:    map[string]*keyCombiner{},
+		gaps:         map[string]chan struct{}{},
 		rewatched:    make(chan struct{}),
 		logger:       logger,
 		clock:        o.clock,

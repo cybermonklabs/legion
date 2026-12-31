@@ -54,6 +54,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				_ = s.clock.Sleep(context.Background(), casBackoff(attempt-1))
 			}
 		}
+		began := s.clock.Now()
 		rewatched, kv := s.currentHandle()
 		read := kv.Get
 		if fromLeader {
@@ -112,9 +113,9 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			b.wasOverflowed = true
 			return fmt.Errorf("%w: %w: head %s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, key)
 		}
-		s.rearmChangedReport(&st, before)
+		moved := s.rearmChangedReport(&st, before)
 		checks = len(st.Checks)
-		buf, written, err := sealRecord(key, &st, rev != 0, before.hash, generation)
+		buf, written, err := sealRecord(key, &st, rev != 0 && moved, generation)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if b.fitHeadEvidence {
@@ -154,6 +155,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		})
 		switch {
 		case err == nil:
+			s.openGap(key, s.clock.Now().Sub(began))
 			if written != nil {
 				s.written.wrote(key, revision, buf, *written, s.verdictApp)
 			} else {
@@ -202,8 +204,8 @@ func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error)
 }
 
 // sealRecord also answers st where the store may keep it as the record's decoded state, and nil where it may not (State.encode).
-func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, *State, error) {
-	if existing && st.Hash() != hash {
+func sealRecord(key string, st *State, moved bool, generation uint64) ([]byte, *State, error) {
+	if moved {
 		st.unverify()
 		if st.Generation == generation {
 			bumpGeneration(st)
@@ -302,9 +304,9 @@ func (s *Store) replacementsMoved(st State, before, after []checkRunID) bool {
 	})
 }
 
-func (s *Store) rearmChangedReport(st *State, before recordEvidence) {
+func (s *Store) rearmChangedReport(st *State, before recordEvidence) (moved bool) {
 	after := s.evidenceOf(*st)
-	changed := after.hash != before.hash
+	moved = after.hash != before.hash
 	if after.window != before.window {
 		st.RefusedHash = ""
 		st.LastEventAt = s.clock.Now().UnixMilli()
@@ -312,15 +314,16 @@ func (s *Store) rearmChangedReport(st *State, before recordEvidence) {
 			rearm(st)
 		}
 	}
-	if !changed && after.proven == before.proven && after.observed == before.observed && !s.replacementsMoved(*st, before.replaced, after.replaced) {
-		return
+	if !moved && after.proven == before.proven && after.observed == before.observed && !s.replacementsMoved(*st, before.replaced, after.replaced) {
+		return false
 	}
 	st.RefusedHash = ""
 	rearm(st)
-	if changed {
+	if moved {
 		st.unverify()
 	}
 	st.LastEventAt = s.clock.Now().UnixMilli()
+	return moved
 }
 
 type evidenceRefusal struct {
@@ -382,8 +385,8 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		if !b.apply(&st, false, existing) {
 			return nil, nil
 		}
-		s.rearmChangedReport(&st, before)
-		buf, written, err := sealRecord(key, &st, existing, before.hash, generation)
+		moved := s.rearmChangedReport(&st, before)
+		buf, written, err := sealRecord(key, &st, existing && moved, generation)
 		bounded.state = written
 		return buf, err
 	}
