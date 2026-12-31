@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -335,6 +337,40 @@ func TestAReplyToALaterBuildsPostIsDecidedAtTheCallWhileNoProjectIsPrivate(t *te
 	}
 }
 
+func TestACheckOfAnAnswerToADeletedMessageDecidesAsItsCall(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "messages")
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["messages"], "person-broker")
+	const pattern = "/api/v2/messages/{id}/replies"
+	route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPost, pattern)
+	body, err := json.Marshal(mergeMap(matrixPostBody, map[string]any{"attempt": 1, "actor": apitest.NamedSession(apitest.BrokerTestSession)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name    string
+		message int
+		want    apitest.MatrixWant
+		status  int
+	}{
+		{"holding the answer", matrixAnsweredWithdrawnMessage, apitest.WantAllowed(), http.StatusOK},
+		{"holding no answer", matrixUnansweredWithdrawnMessage, apitest.WantDenied("POST_DELETED"), http.StatusConflict},
+	} {
+		id := matrixMessageID(row.message)
+		step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+			Route: route, Path: strings.Replace(pattern, "{id}", id, 1), Values: core.StepPathForTest{"id": id}, Body: body,
+		})
+		advice := testserver.DirectStepAdvice(t, rig.Check, rig.class, step)
+		if advice.Step.Verdict != row.want.Verdict || advice.Step.Code != row.want.Code {
+			t.Errorf("a deleted message %s: the check answered %+v, want %s", row.name, *advice.Step, row.want)
+		}
+		call := testserver.ServeRawPairCall(t, rig.Call, rig.class, step)
+		if call.Status != row.status || call.Code != row.want.Code {
+			t.Errorf("a deleted message %s: the call answered %d %s, want %d %s", row.name, call.Status, call.Body, row.status, row.want.Code)
+		}
+	}
+}
+
 var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_message", state: "post", traced: true,
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, withheld: matrixPostBody,
@@ -390,19 +426,6 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		}),
 		delegated:  new(apitest.WantRuleAtCall("DELEGATION_ONLY_TOKEN")),
 		restricted: new(apitest.WantRuleAtCall("REPLY_FORBIDDEN"))},
-	{tool: "dispatch_message", state: "delivery-reply-to-a-deleted-message-that-holds-it",
-		targets: map[string]string{"in_reply_to": matrixMessageID(matrixAnsweredWithdrawnMessage)}, withheld: matrixPostBody,
-		added: map[string]any{"attempt": 1},
-		want: matrixMessagesWant(matrixIssuesGate, apitest.WantAllowed(), map[string]apitest.MatrixWant{
-			"browser": apitest.WantDenied("REPLY_FORBIDDEN"), "writing-personal": apitest.WantRuleAtCall("REPLY_FORBIDDEN"),
-			"shared-agent": apitest.WantRuleAtCall("REPLY_FORBIDDEN"), "service-token": apitest.WantRuleAtCall("REPLY_FORBIDDEN"),
-		}),
-		restricted: new(wantTargetNotReadable())},
-	{tool: "dispatch_message", state: "delivery-reply-to-a-deleted-message-that-holds-none",
-		targets: map[string]string{"in_reply_to": matrixMessageID(matrixUnansweredWithdrawnMessage)}, withheld: matrixPostBody,
-		added:      map[string]any{"attempt": 1},
-		want:       matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("POST_DELETED"), map[string]apitest.MatrixWant{"browser": apitest.WantDenied("REPLY_FORBIDDEN")}),
-		restricted: new(wantTargetNotReadable())},
 	{tool: "dispatch_message", state: "delivery-reply-to-a-missing-message",
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
 		want:      matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.MatrixWant{"browser": apitest.WantDenied("REPLY_FORBIDDEN")}),
