@@ -269,9 +269,9 @@ describe.skipIf(!envoyStackEnabled)(
         await waitFor(
           () =>
             proxy.connections[firstRedial]?.closedAt !== undefined &&
-            proxy.connections.some(
-              (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
-            ),
+            proxy.connections
+              .slice(firstRedial + 1)
+              .some((opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined),
           undefined,
           "the hung redial to close and the session to subscribe again",
         )
