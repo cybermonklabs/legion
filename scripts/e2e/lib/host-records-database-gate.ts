@@ -20,10 +20,12 @@ function inOrder(parts: readonly Buffer[]): (chunk: Buffer) => boolean {
   };
 }
 
+/** A TCP route to PostgreSQL that can hold a client between two of its transactions. */
 export class DatabaseGate {
   private readonly sockets = new Set<Socket>();
   private wanted?: Buffer;
   private readonly released = Promise.withResolvers<void>();
+  /** When the gate began to hold its client, or nothing while it holds none. */
   heldAt?: number;
   private constructor(
     private readonly server: Server,
@@ -41,6 +43,7 @@ export class DatabaseGate {
     );
     return gate;
   }
+  /** Holds the next statement of the client that read `words`, once the transaction that read them has ended. */
   holdAfterReading(words: string): void {
     this.wanted = Buffer.from(words);
   }
