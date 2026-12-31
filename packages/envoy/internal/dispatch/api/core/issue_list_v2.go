@@ -65,6 +65,9 @@ func newChangedAfterPageV2(items []issueListItemV2, query PageQuery, through int
 }
 
 func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page IssueListPageV2, billingOwner bool, link string) {
+	if len(page.Items) > 0 {
+		page.Items = page.Items[1:]
+	}
 	if billingOwner {
 		if err := readIssueBillingOwners(r.Context(), s.Deps.Store.Pool, page.Items); err != nil {
 			s.WriteHandlerError(w, r, err)

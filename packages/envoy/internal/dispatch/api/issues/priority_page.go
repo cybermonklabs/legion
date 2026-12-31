@@ -153,7 +153,7 @@ func (s *Server) listPriorityPage(w http.ResponseWriter, r *http.Request, priori
 		return
 	}
 	s.ShapeComponentsReasons(r, issues)
-	answer := page.holding(issues, total)
+	answer := page.holding(issues, total+1)
 	if more && len(issues) > 0 {
 		answer.NextAfter = priorityPageCursorOf(issues[len(issues)-1])
 	}
