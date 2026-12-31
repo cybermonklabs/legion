@@ -21,11 +21,13 @@ type boundWriter struct {
 
 	mu     sync.Mutex
 	bounds []changeplan.Bound
+	inputs []string
 }
 
-func (b *boundWriter) Write(_ context.Context, bound changeplan.Bound, _, _ string) (changeplan.Written, error) {
+func (b *boundWriter) Write(_ context.Context, bound changeplan.Bound, _, input string) (changeplan.Written, error) {
 	b.mu.Lock()
 	b.bounds = append(b.bounds, bound)
+	b.inputs = append(b.inputs, input)
 	b.mu.Unlock()
 	if b.clock != nil {
 		b.clock.advance(b.took)

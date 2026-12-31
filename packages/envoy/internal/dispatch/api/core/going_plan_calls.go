@@ -262,6 +262,9 @@ func (a *AgentListener) carryOutCall(
 		return none, apirefusal.AgentError(agentCode, message, code.Name())
 	}
 	switch {
+	case answer.Status >= 200 && answer.Status < 300 && goingplan.CallChangedNothing(lookups, row, answer.Body):
+		landing.Answer = goingUnchangedAnswer(answer.Status)
+		return a.keepCallLanding(ctx, request, landing, "done")
 	case answer.Status >= 200 && answer.Status < 300:
 		effect, err := goingplan.CallEffect(lookups, row, answer.Status, answer.Body)
 		if err != nil {

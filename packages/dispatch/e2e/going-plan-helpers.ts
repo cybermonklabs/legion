@@ -84,6 +84,15 @@ export async function openBar(page: Page): Promise<void> {
     .toBe(true);
 }
 
+// While a run works or its plan waits, Ctrl+K opens that conversation; New brings the search back.
+export async function openSearchOverRun(page: Page): Promise<void> {
+  await openBar(page);
+  await bar(page).getByRole("button", { name: "New conversation" }).click();
+  await expect(bar(page).getByTestId("plan-run"), "the search, with no conversation").toHaveCount(
+    0
+  );
+}
+
 export function runStart(page: Page): Promise<string | undefined> {
   return page
     .waitForResponse(

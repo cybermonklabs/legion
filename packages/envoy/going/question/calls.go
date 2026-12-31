@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -16,7 +17,7 @@ const noCallLeft = "The level of this answer allows no more model calls, so Disp
 
 const (
 	doLook      = "judge what the question asks for"
-	doChoose    = "choose which of Dispatch's records to read for the question"
+	doChoose    = "choose which of Dispatch's records to read for the question beyond the issues it names"
 	doList      = "work out which issues or asks the question lists or counts"
 	doCatalogue = "read more of Dispatch's records for the question"
 	doOutside   = "read GitHub or the web for the question"
@@ -58,7 +59,11 @@ func (a *answer) decideKeeping(ctx context.Context, state json.RawMessage, quest
 }
 
 func (a *answer) sayUncalled() {
-	if len(a.uncalled) == 0 {
+	uncalled := a.uncalled
+	if a.request.ThenPlan {
+		uncalled = slices.DeleteFunc(slices.Clone(uncalled), func(step string) bool { return step == doLook })
+	}
+	if len(uncalled) == 0 || a.request.PlanAsks != "" {
 		return
 	}
 	level := "this answer's level"
@@ -66,5 +71,5 @@ func (a *answer) sayUncalled() {
 		level += ", " + strings.ToUpper(a.request.Level[:1]) + a.request.Level[1:] + ","
 	}
 	a.facts = append(a.facts, fmt.Sprintf("Dispatch made no more model calls for this answer, as %s allows no more, so it did not %s. "+
-		"Say so in a few words, and that a deeper level reads more.", level, strings.Join(a.uncalled, ", nor ")))
+		"Say so in a few words, and that a deeper level reads more.", level, strings.Join(uncalled, ", nor ")))
 }

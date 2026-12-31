@@ -10,6 +10,7 @@ import {
   latencyOf,
   needsStandIns,
   openBar,
+  openSearchOverRun,
   planRow,
   priorityOf,
   untick,
@@ -40,7 +41,7 @@ test("two waiting plans are both kept, and a plan with an untick reopened at 400
   await untick(plan, plan.getByRole("checkbox", { name: new RegExp(`${crate}$`, "u") }));
   await closeBar(page);
 
-  await openBar(page);
+  await openSearchOverRun(page);
   await ask(page, `set ${barrel} to P1`);
   await expect(
     bar(page).getByRole("region", { name: "Plan" }).getByRole("checkbox"),
@@ -54,7 +55,7 @@ test("two waiting plans are both kept, and a plan with an untick reopened at 400
       response.request().method() === "GET" &&
       new URL(response.url()).pathname === `/api/v2/going-runs/${held}`
   );
-  await openBar(page);
+  await openSearchOverRun(page);
   const kept = bar(page).getByTestId("kept-run");
   await expect(kept, "a line for each waiting plan").toHaveCount(2);
   expect([200, 304], "the kept line's read of the waiting plan").toContain(
@@ -135,11 +136,10 @@ test("a kept plan opened on another page plans its follow-up for the page it was
     "the other issue's page, opened without a fresh page load"
   ).toBeVisible();
   await openBar(page);
-  await bar(page)
-    .getByTestId("kept-run")
-    .filter({ hasText: words })
-    .getByRole("button", { name: "Open" })
-    .click();
+  await expect(
+    bar(page).getByTestId("plan-run"),
+    "the waiting plan, which Ctrl+K opens on the other page"
+  ).toContainText(words);
   await ask(page, "make it P0 instead");
   await expect(
     bar(page).getByRole("region", { name: "Plan" }).getByRole("checkbox"),
