@@ -99,6 +99,104 @@ func TestInstallParentWithholdsIntegrityTextWhenALocalStepFails(t *testing.T) {
 	}
 }
 
+// Ruling 196b item 2: when central's index read is partial and a local step for west's listed
+// parent fails, installParent still returns central's typed index-partial line beside the local
+// error, and the failure stays on the unverified source path. No reason and no error holds the
+// store's error text (ruling 145).
+func TestInstallParentKeepsIndexReasonsWhenALocalStepFails(t *testing.T) {
+	const (
+		westBucket, centralBucket = "fixture-west", "fixture-central"
+		parentGeneration          = "5d2e8f14-7a3b-4c6d-9e0f-1a2b3c4d5e6f"
+		plantedLine               = "codegraph: parsed 12 symbols in src/private/secret-handler.ts"
+	)
+	engine := publicationEngine()
+	indexName, err := codegraphbases.IndexObjectName(publicationRepo, publicationRepositoryID, engine.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := func(engineStore string) string {
+		return filepath.Join(engineStore, filepath.FromSlash(publicationRepo), "bases", parentGeneration)
+	}
+	for _, tc := range []struct {
+		name        string
+		scratch     func(t *testing.T, root string) string
+		engineStore func(t *testing.T, root string) string
+		download    func(t *testing.T, scratch, stage string) error
+		local       func(error) bool
+	}{
+		{name: "staging directory", scratch: func(t *testing.T, root string) string { return filepath.Join(root, "missing") },
+			local: func(err error) bool { return errors.Is(err, os.ErrNotExist) }},
+		{name: "local download failure", download: func(t *testing.T, scratch, stage string) error {
+			return &os.PathError{Op: "write", Path: filepath.Join(stage, "codegraph.db"), Err: syscall.ENOSPC}
+		}, local: func(err error) bool { return errors.Is(err, syscall.ENOSPC) }},
+		{name: "staging cleanup", download: func(t *testing.T, scratch, stage string) error {
+			breakStagingCleanup(t, scratch, stage)
+			return errors.New("parent transfer interrupted")
+		}, local: func(err error) bool { return errors.Is(err, syscall.ELOOP) }},
+		{name: "base directory", engineStore: func(t *testing.T, root string) string {
+			store := filepath.Join(root, "engine-store")
+			if err := os.WriteFile(store, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			return store
+		}, local: func(err error) bool { return errors.Is(err, syscall.ENOTDIR) }},
+		{name: "base rename", engineStore: func(t *testing.T, root string) string {
+			store := filepath.Join(root, "engine-store")
+			if err := os.MkdirAll(base(store), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(base(store), "codegraph.db"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			return store
+		}, local: func(err error) bool {
+			var link *os.LinkError
+			return errors.As(err, &link)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			scratch := filepath.Join(root, "scratch")
+			if err := os.Mkdir(scratch, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.scratch != nil {
+				scratch = tc.scratch(t, root)
+			}
+			engineStore := t.TempDir()
+			if tc.engineStore != nil {
+				engineStore = tc.engineStore(t, root)
+			}
+			store := &withdrawalParentStore{
+				indexes: map[string]codegraphbases.Index{
+					westBucket: {Engine: engine, Entries: []codegraphbases.Entry{{RepositoryID: publicationRepositoryID, Generation: parentGeneration, RunSequence: 1}}, Withdrawn: []string{}},
+				},
+				readErrs: map[string]error{centralBucket: fmt.Errorf("%w: gs://%s/%s: %s", codegraphbases.ErrIndexPartial, centralBucket, indexName, plantedLine)},
+			}
+			if tc.download != nil {
+				store.download = func(stage string) error { return tc.download(t, scratch, stage) }
+			}
+			req := Request{Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
+				Buckets: codegraphbases.BucketPair{"us-west1": westBucket, "us-central1": centralBucket}}
+			parent, reasons, bytes, err := installParent(t.Context(), store, req, scratch, engineStore)
+			var failure *stageFailure
+			if parent != nil || bytes != 0 || err == nil || errors.As(err, &failure) || !tc.local(err) {
+				t.Fatalf("installParent = (%+v, %d, %v), want no parent and the local error on the source path", parent, bytes, err)
+			}
+			want := []string{"index-partial: gs://" + centralBucket + "/" + indexName}
+			if !slices.Equal(reasons, want) {
+				t.Errorf("reasons after the local failure = %q, want %q", reasons, want)
+			}
+			for _, text := range append([]string{err.Error()}, reasons...) {
+				if strings.Contains(text, plantedLine) {
+					t.Errorf("installParent output holds the store's text %q:\n%s", plantedLine, text)
+				}
+			}
+		})
+	}
+}
+
 // Rulings 196 and 196b and requirement R20: a generation that any index
 // withdraws is never a parent, whichever bucket lists a usable copy of it.
 // A withdrawal that the read parsed counts also when the rest of that index
