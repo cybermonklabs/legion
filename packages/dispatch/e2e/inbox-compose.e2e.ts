@@ -1409,7 +1409,7 @@ for (const width of [1280, 390]) {
       const page = await context.newPage();
       await page.clock.install();
       const messages = await holdPosts(page, `**/api/v1/agents/${builder.session_id}/messages`);
-      const broadcasts = await holdPosts(page, "**/api/v1/broadcasts");
+      const broadcasts = await holdPosts(page, "**/api/v2/broadcasts");
       try {
         const dialog = composeDialog(page);
         await page.goto(`/agents/${builder.session_id}/live`);
