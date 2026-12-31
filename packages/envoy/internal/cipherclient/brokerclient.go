@@ -798,7 +798,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer, said)
 		}
 		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
-		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(redact.Code(said)), withCode(sentence, said)}
+		return nil, shown, &quotingError{text: sentence + " " + c.brokerURL.Words(redact.Code(said)), unquoted: withCode(sentence, said), status: resp.StatusCode}
 	}
 	return body, shown, nil
 }
@@ -823,7 +823,10 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 // quotingError is a failure of a trade whose text quotes the broker's answer as the address lets
 // it print (cipheraddr.Address.Words), and unquoted the same failure with no text the broker chose,
 // as AirlockPlaceholder answers it (unquotedAnswer).
-type quotingError struct{ text, unquoted string }
+type quotingError struct {
+	text, unquoted string
+	status         int
+}
 
 func (e *quotingError) Error() string { return e.text }
 
@@ -831,7 +834,7 @@ func (e *quotingError) Error() string { return e.text }
 // the value it could not read, which is the answer's own text.
 func (c *Client) notJSON(shown string, err error) *quotingError {
 	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
-	return &quotingError{sentence + ": " + c.brokerURL.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
+	return &quotingError{text: sentence + ": " + c.brokerURL.Words(err.Error()), unquoted: sentence + "; the decoder's error, which quotes it, is not printed"}
 }
 
 // withCode is sentence followed by code, the error member of the broker's answer, where it is a

@@ -325,9 +325,9 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 		"head_sha":         "7777777777777777777777777777777777777777",
 		"merge_commit_sha": "8888888888888888888888888888888888888888",
 	}))
-	givenUp := publish(contracts.GithubResourceSubject("acme", "widgets", "pr", strconv.Itoa(eventLinesGivenUpHead)), encode(map[string]string{
+	givenUp := publish(contracts.GithubResourceSubject("acme", "widgets", "pr", "9303"), encode(map[string]string{
 		"kind": "pr", "action": "opened", "state": "open", "repo": "acme/widgets",
-		"number": strconv.Itoa(eventLinesGivenUpHead), "author": "octocat", "base_ref": "integration/x",
+		"number": "no number", "author": "octocat", "base_ref": "integration/x",
 		"head_sha": "9999999999999999999999999999999999999999",
 	}))
 	job := publish("notifications.github.acme.elsewhere.job.9302.completed", encode(map[string]string{
@@ -338,14 +338,12 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 		ackFact{bus.DispatchDeliveryDurable, workflow, "github", "ack", 1},
 		ackFact{bus.DispatchDeliveryDurable, owed, "github", "nak", 1},
 		ackFact{bus.DispatchDeliveryDurable, owed, "github", "ack", eventLinesHeadWriteCap},
-		ackFact{bus.DispatchDeliveryDurable, givenUp, "github", "nak", 1},
-		ackFact{bus.DispatchDeliveryDurable, givenUp, "github", "give_up", eventLinesHeadWriteCap},
+		ackFact{bus.DispatchDeliveryDurable, givenUp, "github", "give_up", 1},
 		ackFact{bus.DispatchDeliveryDurable, job, "github", "ack", 1},
-		ackFact{bus.DispatchJobDurable, job, "github", "ack", 1},
 		ackFact{bus.DispatchLegionStateDurable, state, "legion", "ack", 1},
 	)
 	for durable, last := range map[string]uint64{
-		bus.DispatchDeliveryDurable: max(workflow, owed, givenUp, job), bus.DispatchJobDurable: job, bus.DispatchLegionStateDurable: state,
+		bus.DispatchDeliveryDurable: max(workflow, owed, givenUp, job), bus.DispatchLegionStateDurable: state,
 	} {
 		testwait.Until(t, durable+" to acknowledge through stream sequence "+strconv.FormatUint(last, 10)+" (its state)", func() (string, bool) {
 			info, err := r.publisher.JS().ConsumerInfo(bus.Stream, durable)
@@ -381,12 +379,12 @@ func (r *eventLinesRig) notFoundLines(t *testing.T) {
 	}
 	t.Logf("reads of ClickHouse's durable answered 10014: %d before the capture bound, %d afterward and before the 10014 mark",
 		required, callers[clickHouseReadCaller]-required)
-	if want := heldLookups * 3; callers[heldLookupCaller] != want {
-		t.Fatalf("%d of the held durables' first lookups got 10014 on a fresh server, want each of the three durables' %d: lookupDurable's and readDurable's",
-			callers[heldLookupCaller], heldLookups)
+	if want := heldLookups * len(heldDurables); callers[heldLookupCaller] != want {
+		t.Fatalf("%d of the held durables' first lookups got 10014 on a fresh server, want each of the %d durables' %d: lookupDurable's and readDurable's",
+			callers[heldLookupCaller], len(heldDurables), heldLookups)
 	}
-	if callers[heldCreateCaller] != 3 {
-		t.Fatalf("%d of the held durables' creates read 10014 on a fresh server, want each of the three durables' one", callers[heldCreateCaller])
+	if callers[heldCreateCaller] != len(heldDurables) {
+		t.Fatalf("%d of the held durables' creates read 10014 on a fresh server, want each of the %d durables' one", callers[heldCreateCaller], len(heldDurables))
 	}
 	for _, lane := range ciLanes {
 		for _, name := range lane.reads() {

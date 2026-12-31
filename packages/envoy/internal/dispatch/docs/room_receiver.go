@@ -20,11 +20,11 @@ func (s *Service) Signalled(ctx context.Context, signal roombus.Signal) {
 }
 
 func (s *Service) headSignalled(room string, generation, head int64) {
+	s.noteOwnedUpdates(room, head)
 	if s.currentLoad(room) == nil {
 		return
 	}
 	s.raiseResidentRoomHead(room, generation, head)
-	s.noteOwnedUpdates(room, head)
 	if live := s.srv.GetDoc(room); live != nil {
 		if cursor := s.cursorOf(live); cursor != nil {
 			held := cursor.historyGeneration()

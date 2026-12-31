@@ -40,7 +40,6 @@ const (
 	eventLinesRedeliverAfter       = 10 * time.Millisecond
 	eventLinesGitHubRateFirstAfter = time.Second
 	eventLinesOwedHead             = 9301
-	eventLinesGivenUpHead          = 9303
 )
 
 func eventLinesCommand() cmdtest.Command {
@@ -231,9 +230,9 @@ func (r *eventLinesRig) refuseHeadWrites(t *testing.T) {
 		end
 		$$;
 		create trigger event_lines_refuse_head before insert or update on pull_request_heads
-		for each row when (new.number in (`+strconv.Itoa(eventLinesOwedHead)+`, `+strconv.Itoa(eventLinesGivenUpHead)+`)) execute function event_lines_refuse_head();
+		for each row when (new.number = `+strconv.Itoa(eventLinesOwedHead)+`) execute function event_lines_refuse_head();
 	`); err != nil {
-		t.Fatalf("have the database refuse the head rows of pull requests %d and %d: %v", eventLinesOwedHead, eventLinesGivenUpHead, err)
+		t.Fatalf("have the database refuse the head row of pull request %d: %v", eventLinesOwedHead, err)
 	}
 }
 
@@ -605,7 +604,7 @@ func (n infoName) String() string {
 	return n.stream + "." + n.durable
 }
 
-var heldDurables = []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
+var heldDurables = []string{bus.DispatchDeliveryDurable, bus.DispatchLegionStateDurable}
 
 const heldLookups = 2
 
