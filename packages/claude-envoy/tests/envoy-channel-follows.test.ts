@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, setSystemTime, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient, UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
@@ -92,6 +92,7 @@ async function delivered(
     readonly topic: string
     readonly seq: number
     readonly at: number
+    readonly gap?: boolean
   },
 ): Promise<{ readonly answer: string; readonly shown: number }> {
   const eventId = `evt-${post.topic}-${post.seq}`
@@ -109,6 +110,7 @@ async function delivered(
     }),
     reply,
     storedAt: new Date(post.at).toISOString(),
+    gap: post.gap === true,
   })
   const answer = await nats.settled(reply)
   return {
@@ -375,6 +377,46 @@ test("an unsubscribe that Dispatch names only after the session was left ends no
     expect(issueTopics(registry.releases.flat())).toEqual([])
   } finally {
     listing.resolve()
+    await session.shutdown()
+  }
+})
+
+test("open unsubscribe requests are asked for again on a reconnect after three days", async () => {
+  const { registry, lists, open } = unsubscribing(async () => [])
+  const nats = new FakeNats()
+  const session = await open(nats)
+  try {
+    await waitFor(async () => lists.length > 0, "the question for open requests")
+    await settled()
+    const before = registry.registrations.length
+    setSystemTime(new Date(minutesFromNow(73 * 60)))
+    nats.emitStatus("reconnect")
+    await waitFor(
+      async () => registry.registrations.length > before,
+      "a registration after the reconnect",
+    )
+    await settled()
+    expect(lists).toEqual([SESSION, SESSION])
+  } finally {
+    setSystemTime()
+    await session.shutdown()
+  }
+})
+
+test("open unsubscribe requests are asked for again after a gap that names no lost message", async () => {
+  const { lists, open } = unsubscribing(async () => [])
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const session = await open(nats, { notifier })
+  try {
+    await waitFor(async () => lists.length > 0, "the question for open requests")
+    await settled()
+    const topic = legacyAgentSubject(SESSION)
+    const post = { session: SESSION, topic, seq: 4, at: minutesFromNow(0), gap: true }
+    expect(await delivered(nats, notifier, post)).toEqual({ answer: "done", shown: 1 })
+    await settled()
+    expect(lists).toEqual([SESSION, SESSION])
+  } finally {
     await session.shutdown()
   }
 })

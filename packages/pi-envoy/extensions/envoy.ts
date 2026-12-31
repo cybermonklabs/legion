@@ -5789,7 +5789,10 @@ function installDelivery(
       },
       host: {
         deliver: (frame) => deliverRelayed(delivery, frame),
-        gap: tellGapNotice,
+        gap: (notice) => {
+          owner.removals.ask();
+          return tellGapNotice(notice);
+        },
         isForSubagent: (mail) => followingSubagents(mail).length > 0,
         durableGap,
         log: (message, error) =>

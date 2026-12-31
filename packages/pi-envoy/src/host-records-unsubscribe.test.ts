@@ -396,4 +396,20 @@ describe("a person's unsubscribe", () => {
       expect(FORMS.map(host.listed)).toEqual([true, true]);
     })
   );
+
+  test(
+    "that is still open is asked for after a gap that names no lost message",
+    inRow(async () => {
+      const { dispatch, lists } = requestingDispatch();
+      const host = await bootRecordedHost("gap", new ConfirmedJournal(), { dispatch });
+      await settlement(host, host.relay(1, sessionMail("before the gap")));
+      await settle();
+      expect(lists).toEqual([RECORDED_SESSION]);
+
+      const after = host.relay(1, sessionMail("after the gap"), { stream: "stream-made-again" });
+      await settlement(host, after);
+      await settle();
+      expect(lists).toEqual([RECORDED_SESSION, RECORDED_SESSION]);
+    })
+  );
 });

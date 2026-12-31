@@ -3306,7 +3306,10 @@ function installRelay(
             },
       host: {
         deliver: (frame) => deliverRelayed(owner, frame),
-        gap: tellGapNotice,
+        gap: (notice) => {
+          tellGapNotice(notice)
+          vars.removals?.ask()
+        },
         ...(records === undefined
           ? {}
           : {
@@ -3459,6 +3462,7 @@ function installRelay(
   const renewRelayEpoch = (): void => {
     if (vars.shuttingDown || vars.relay === undefined) return
     vars.relay.delivery.beginEpoch()
+    vars.removals?.connected()
     registrations.register().catch((error: unknown) => {
       if (vars.shuttingDown) return
       sessionStderr(

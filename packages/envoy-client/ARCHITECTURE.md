@@ -94,6 +94,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A host whose start still has to bring follows back gives `followsBack`: no request is carried out before that, but the question for open requests goes out at once.
   At its turn at the listener, the unfollow leaves out each topic that is followed again by then.
   Only a success of the listener confirms it; a 404 is asked again.
+  Open requests are asked for at a start, after each gap, and at a connection three days after the last answer, since the relay keeps the notice for 72 hours.
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
   Every page of open requests is read before a report goes out, since each report moves the later rows up.
 

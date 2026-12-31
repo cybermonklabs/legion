@@ -555,6 +555,7 @@ export async function bootRecordedHost(
         readonly delivered?: number;
         readonly gap?: { readonly stream_id: string; readonly sequence: number };
         readonly storedAt?: number;
+        readonly stream?: string;
         readonly subject?: string;
       } = {}
     ): string => {
@@ -567,7 +568,7 @@ export async function bootRecordedHost(
       relayed.push(raw, inbox, {
         [RelayHeader.subject]: frame.subject ?? `notifications.agent.${journal.sessionId}`,
         [RelayHeader.streamSeq]: String(sequence),
-        [RelayHeader.streamID]: RECORDED_STREAM,
+        [RelayHeader.streamID]: frame.stream ?? RECORDED_STREAM,
         [RelayHeader.delivered]: String(frame.delivered ?? 1),
         [RelayHeader.storedAt]: new Date(frame.storedAt ?? Date.now()).toISOString(),
         ...(frame.gap !== undefined && {
