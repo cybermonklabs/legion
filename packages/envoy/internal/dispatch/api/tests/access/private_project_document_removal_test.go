@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -273,7 +274,7 @@ func callerOf(t *testing.T, rig *testserver.PrivateDocumentRig, caller apitest.D
 	if answer.Code != http.StatusOK {
 		return ""
 	}
-	return api.CallerHeaderValueForTest(apitest.DecodeBody[api.MeV2ForTest](t, answer))
+	return api.CallerHeaderValueForTest(apitest.DecodeBody[access.MeV2ForTest](t, answer))
 }
 
 func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *testing.T) {
