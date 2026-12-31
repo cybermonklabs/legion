@@ -11,14 +11,6 @@ const FirstTriesUnsettledLineForTest = firstTriesUnsettledLine
 
 const IndexBuildOverdueLineForTest = indexBuildOverdueLine
 
-const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
-
-const IndexRetirementFailedLineForTest = indexRetirementFailedLine
-
-const IndexRetirementHeldLineForTest = indexRetirementHeldLine
-
-const IndexesRetiredLineForTest = indexesRetiredLine
-
 const OwedIndexBuildRetryLineForTest = owedIndexBuildRetryLine
 
 const OwedIndexBuildWaitsLineForTest = owedIndexBuildWaitsLine
@@ -30,8 +22,6 @@ var OwedIndexBuildReadsForTest = owedIndexBuildReads
 var PushWaitingIDsForTest = pushWaitingIDs
 
 var RunIndexBuildOverdueCheckOnForTest = runIndexBuildOverdueCheckOn
-
-var RunIndexRetirementOnForTest = runIndexRetirementOn
 
 var RunOwedIndexBuildOnForTest = runOwedIndexBuildOn
 
