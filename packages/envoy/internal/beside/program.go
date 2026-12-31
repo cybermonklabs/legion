@@ -93,7 +93,8 @@ func Run(ctx context.Context, s Settings) error {
 		s.Log.Error("what the agent asked of Envoy earlier cannot be read", "error", err)
 	}
 	if s.Resumed {
-		l.given = l.asked.Given
+		// This program gave the role back itself, so it claims it at the first look.
+		l.given, l.missing = l.asked.Given, true
 	}
 	if l.asked.Instance == "" {
 		l.asked.Instance = id.New()
@@ -169,7 +170,9 @@ type link struct {
 	changing sync.Mutex
 	// given is the role from Legion. It is on the disk only while it is given back: at each other start of
 	// this program, whoever claimed the role starts again too, and must find it free.
-	given   claimed
+	given claimed
+	// missing is set when nobody had that role at the last look.
+	missing bool
 	mu      sync.Mutex
 	asked   asked
 	trouble error
