@@ -108,8 +108,6 @@ func (r *CopiesRun) start(ctx context.Context) error {
 	return nil
 }
 
-// settledTop answers the highest seq of graph_tuples once every transaction that could still commit a lower one has
-// ended, so that the rows up to it are the same at the end of the run.
 func (r *CopiesRun) settledTop(ctx context.Context) (int64, error) {
 	top, err := highestSeq(ctx, r.conn)
 	if err != nil {

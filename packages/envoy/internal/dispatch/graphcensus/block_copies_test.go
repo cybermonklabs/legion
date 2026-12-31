@@ -31,8 +31,6 @@ func (p plantedCopies) counts() CopyCounts {
 	return CopyCounts{graphstore.AttributeProject: int64(len(p.goes) / 2), graphstore.AttributeVisibility: int64(len(p.goes) / 2)}
 }
 
-// plantCopies writes each case of copyCases as a document and a block of its own, once for the project and once for the
-// visibility, and answers which rows go and which stay for which reason.
 func plantCopies(t *testing.T, database *store.Store) plantedCopies {
 	t.Helper()
 	planted := plantedCopies{stays: map[string]KeptCopies{}}
@@ -124,7 +122,6 @@ func plantCopies(t *testing.T, database *store.Store) plantedCopies {
 	return planted
 }
 
-// unwatched runs one statement as SQL by hand on a stored database would, with no trigger.
 func unwatched(t *testing.T, database *store.Store, statement string, args ...any) {
 	t.Helper()
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -158,7 +155,6 @@ func copiesRunOf(t *testing.T, database *store.Store) *CopiesRun {
 	return run
 }
 
-// everyRow answers each row of each table as text, but for the run's own record.
 func everyRow(t *testing.T, database *store.Store) map[string][]string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
