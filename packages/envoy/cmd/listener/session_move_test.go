@@ -1048,6 +1048,35 @@ func TestATokensWordOnThePathCountsWhereNoRecordNamesASide(t *testing.T) {
 	}
 }
 
+func TestAStoreOfRecordsThatIsAwayAtTheStartIsReadOnceItIsBack(t *testing.T) {
+	t.Parallel()
+	const noToken, never, token = "ses_start_without_token", "ses_start_never_moved", "access-token-of-never"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	looks := clocktest.New(time.Now())
+	records := followMovesOn(t, rig.sessionConsumerRig, looks)
+	edge := newEdgeRigServingOn(t, []string{"PRIV"}, rig)
+	says := sessionAnswer(never, "outside@example.com", edge.caller.JKT())
+	says.Projects, says.StoredPath, says.StoredPathPlace = []string{"PRIV"}, "none", new(int64(0))
+	edge.broker.Says(token, says)
+
+	records.reads.fail.Store(true)
+	records.follow()
+	waitFor(t, "a look that fails", func() bool { return records.reads.asked.Load() > 0 })
+	rig.refusedSubscribe(t, consumerRegistration(noToken, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "path_unknown")
+	rig.requireNoConsumer(t, noToken)
+	if response := edge.subscribe(t, token, never); response.Code != http.StatusOK {
+		t.Fatalf("a session that never moved got %d %s", response.Code, response.Body)
+	}
+	rig.requireConsumer(t, never)
+
+	records.reads.fail.Store(false)
+	looks.AwaitArmedAt(t, "the next look", looks.Now().Add(sessionpath.LookEvery))
+	looks.Advance(sessionpath.LookEvery)
+	waitFor(t, "the first good look", func() bool { return !records.delivery.paths.Measure().Complete.IsZero() })
+	rig.subscribe(t, consumerRegistration(noToken, "epoch-1"))
+	rig.requireConsumer(t, noToken)
+}
+
 func TestASilentStoreOfRecordsDoesNotSlowEachRestart(t *testing.T) {
 	t.Parallel()
 	const within = 10 * time.Second
