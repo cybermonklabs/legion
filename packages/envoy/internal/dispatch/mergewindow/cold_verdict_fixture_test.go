@@ -24,6 +24,11 @@ func buildColdVerdictFixture(t *testing.T, socket string) {
 	t.Helper()
 	storetest.BuildBazelFixture(t, socket, coldVerdictFixture, func(database *store.Store) {
 		fillColdVerdictFixture(t, database)
+		tag, err := database.Pool.Exec(t.Context(), `update pull_request_window_facts
+			set draft = true where repo = $1 and number = 350 and draft is distinct from true`, mergewindowtest.Repo)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("plant the archived draft flag: affected %d rows: %v", tag.RowsAffected(), err)
+		}
 	})
 }
 
