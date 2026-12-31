@@ -243,8 +243,9 @@ func testHoldBoundWorstSchedule(t *testing.T, scale clock.DurationScale) {
 		People: r.people, SignIn: signInFlow(boot), Rule: signInRule(boot), TimingScale: scale,
 	}
 	brokerTokenFile := writeFile(t, "pass-broker-account-token", r.broker.UIToken+"\n")
-	outliving := api.PassOutlivingAskOf(pool, dispatchcipher.New(r.brokerFront.url, brokerTokenFile,
-		dispatchcipher.WithTimeout(scale.Duration(dispatchcipher.CallTimeout))))
+	brokerClient := dispatchcipher.New(r.brokerFront.url, brokerTokenFile)
+	brokerClient.HTTP.Timeout = scale.Duration(dispatchcipher.CallTimeout)
+	outliving := api.PassOutlivingAskOf(pool, brokerClient)
 	pass := identity.MembershipPass{
 		People: people, Membership: membership,
 		Outliving: func(ctx, beforeStart context.Context, email string, mayStart func() bool) (bool, error) {
