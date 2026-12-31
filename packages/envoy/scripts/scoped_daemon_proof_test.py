@@ -40,7 +40,7 @@ case "$*" in
         echo '{"config":{"filter_subject":"notifications.legion.example.wake","ack_policy":"explicit"},"ack_floor":{"stream_seq":'$floor'}}' ;;
     *'$JS.ACK.'*) . "$0.ack" ;;
     *' --inbox-prefix '*' subscribe '*) refuse Subscription "${!#}" ;;
-    *' --inbox-prefix '*) refuse Publish "$subject" ;;
+    *' --inbox-prefix '*) [ -e "$0.wide" ] && echo '{}' && exit; refuse Publish "$subject" ;;
     *'$JS.API.DIRECT.GET.'*) cat "$0.peer" ;;
     *' notifications.legion.other.wake '*) echo "${!#}" > "$0.peer"; echo '{"stream":"ENVOY_NOTIFICATIONS","seq":1}' ;;
     *'.wake '*) echo '{"stream":"ENVOY_NOTIFICATIONS","seq":2}' ;;
@@ -156,6 +156,12 @@ esac
                 result = self.prove(self.daemon(self.inbox))
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)
                 self.assertIn(error, result.stderr)
+
+    def test_a_daemon_login_that_the_hub_refuses_nothing_fails(self):
+        (self.scratch / "nats.wide").touch()
+        result = self.prove(self.daemon(self.inbox))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no broker permission refusal for Publish", result.stderr)
 
     def test_the_old_client_control_fails(self):
         result = self.prove(self.daemon("_INBOX.abcdefghijklmnopqrstuv.*"))
