@@ -358,21 +358,30 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
 	began := time.Now()
+	heads := make([]string, open)
+	for i, n := range numbers {
+		heads[i] = fmt.Sprintf("%040x", n)
+		worker.head(heads[i], n)
+	}
+	// The answers to every pair of heads are the test's own work; it builds them while PostgreSQL
+	// opens the pull requests.
+	var building sync.WaitGroup
+	if answers != nil {
+		building.Go(func() {
+			for i, n := range numbers {
+				for k, previous := range heads[:i] {
+					q := conflicts.Question{Head: heads[i], Protected: previous}
+					answers[mergewindow.ConflictKey{Base: r.base, Head: q.Head, Protected: q.Protected}] = verdictTimeAnswer(q, n, numbers[k])
+				}
+			}
+		})
+	}
 	var seed *verdictSeed
 	if open == verdictTimePRCount {
 		seed = newVerdictSeed(t, r.h, verdictTimeIntakeNumbers(numbers))
 	}
-	heads := make([]string, 0, open)
-	for _, n := range numbers {
-		head := fmt.Sprintf("%040x", n)
-		if answers != nil {
-			for i, previous := range heads {
-				q := conflicts.Question{Head: head, Protected: previous}
-				answers[mergewindow.ConflictKey{Base: r.base, Head: q.Head, Protected: q.Protected}] = verdictTimeAnswer(q, n, numbers[i])
-			}
-		}
-		heads = append(heads, head)
-		worker.head(head, n)
+	for i, n := range numbers {
+		head := heads[i]
 		if seed != nil && !seed.intake[n] {
 			r.h.OpenOnGitHub(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main", mergewindowtest.Repo)
 			r.h.CI.Failed(head)
@@ -391,15 +400,19 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		seed.fill(t, numbers)
 		seed.requireEqual(t, numbers)
 	}
+	opened := time.Now()
 	r.h.Reconcile()
 	if seed != nil {
 		seed.requireReconciled(t, numbers)
 	}
+	read := time.Now()
+	building.Wait()
 	if !cold {
 		r.h.Exec("analyze")
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
 	}
-	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
+	t.Logf("opened, settled and read %d pull requests in %s (opened in %s, read in %s, then %s)",
+		open, time.Since(began), opened.Sub(began), read.Sub(opened), time.Since(read))
 
 	r.h.Exec(`create function verdict_time_notify_decided() returns trigger language plpgsql as $$
 		begin
