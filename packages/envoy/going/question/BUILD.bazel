@@ -38,6 +38,7 @@ go_test(
     name = "question_test",
     size = "small",
     srcs = [
+        "catalogue_test.go",
         "claims_test.go",
         "counts_test.go",
         "files_test.go",
@@ -60,6 +61,7 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/going",
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
     ],
