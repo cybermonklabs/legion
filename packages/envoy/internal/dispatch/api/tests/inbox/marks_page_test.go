@@ -107,7 +107,7 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	seedMarks(t, database,
 		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq) values
-			('Alice', 'MARK-2', false, 0, '[]', 0), ('Alice', 'MARK-1', true, 3, '["event:7"]', 5), ('alice', 'MARK-3', true, 0, '[]', 0), ('bob', 'MARK-4', true, 0, '[]', 0)`,
+			('alice', 'MARK-2', false, 0, '[]', 0), ('alice', 'MARK-1', true, 3, '["event:7"]', 5), ('Alice', 'MARK-3', true, 0, '[]', 0), ('bob', 'MARK-4', true, 0, '[]', 0)`,
 		`insert into user_agent_pin (login, session_id, pinned_at) values ('alice', 'ses-b', '2026-01-02T03:04:05Z'), ('alice', 'ses-a', '2026-01-02T03:04:06Z')`,
 		`insert into user_document_reads (login, artifact_id, version, read_at)
 			select login, id::uuid, version, '2026-01-03T00:00:00Z' from (values
