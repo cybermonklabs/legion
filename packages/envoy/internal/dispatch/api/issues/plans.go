@@ -855,13 +855,16 @@ func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstor
 }
 
 func daemonPassesOverOwnerPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project, issue string, previous *workflowstore.Plan, input core.PlanRecordInput) (bool, error) {
-	if previous == nil || previous.Source != workflowstore.PlanSourceOwner || previous.FixedGroup() ||
+	if previous == nil || previous.Source != workflowstore.PlanSourceOwner || !previous.TaskForm() || previous.FixedGroup() ||
 		input.Source == nil || *input.Source != workflowstore.PlanSourceDefault || input.PlanGroup != "default" ||
 		!writer.ProvesProjectDaemon(project) {
 		return false, nil
 	}
-	started, err := workflowstore.IssueHasTaskAttempts(ctx, tx, issue)
-	return !started, err
+	if started, err := workflowstore.IssueHasTaskAttempts(ctx, tx, issue); err != nil || started {
+		return false, err
+	}
+	steps, err := workflowstore.IssueSteps(ctx, tx, issue)
+	return len(steps) == 0, err
 }
 
 func refusePlanDefectsAndCancellations(

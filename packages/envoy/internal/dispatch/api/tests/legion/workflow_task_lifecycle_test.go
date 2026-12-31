@@ -358,11 +358,12 @@ func TestTheDaemonsDefaultPlanPassesOverAnOwnerPlanThatStartedNoWork(t *testing.
 	}
 	for _, arm := range []struct {
 		name, group, source string
-		started             bool
+		started, stepped    bool
 	}{
 		{name: "default", group: "default", source: "default"},
 		{name: "owner", group: "owner", source: "owner"},
 		{name: "started", group: "default", source: "owner", started: true},
+		{name: "stepped", group: "default", source: "owner", stepped: true},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
@@ -380,6 +381,9 @@ func TestTheDaemonsDefaultPlanPassesOverAnOwnerPlanThatStartedNoWork(t *testing.
 				}
 				apitest.WantStatus(t, "take the owner's task", f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(owner.Tasks[0].BlockID)+"/take", f.Daemon,
 					apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), f.Revision(t, "build"))), http.StatusOK)
+			}
+			if arm.stepped {
+				f.WriteStep(t, f.Issue, uuid.NewString(), apitest.TourStepStart())
 			}
 			written := apitest.DecodeBody[planFields](t, apitest.WantStatus(t, "write the default steps of the group "+arm.group,
 				f.Call(t, http.MethodPut, path, f.Daemon, map[string]any{

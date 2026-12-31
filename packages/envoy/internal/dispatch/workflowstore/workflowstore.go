@@ -345,6 +345,7 @@ type PlanDocument struct {
 // Document left zero states none, as a default plan's does. The project is set once, never
 // required.
 // CancelAll permits an explicitly empty tasks list after the selector validates the cancellations.
+// PassesOverOwner lets a default plan replace an owner's plan, as PutPlan says.
 type PlanWrite struct {
 	ID, Issue           string
 	Group               string
