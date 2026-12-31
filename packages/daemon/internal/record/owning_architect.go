@@ -40,6 +40,17 @@ func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	return aboutItsArchitect || kind == "child-closed" || kind == "child-status"
 }
 
+// ArchitectLaunchesFailing is the failure detail of the notice the daemon queues each time an architect's
+// failed launches reach a multiple of the limit. It marks the notice in a field every released daemon decodes.
+const ArchitectLaunchesFailing = "the architect's launches keep failing"
+
+// LaunchesFailing reports whether notice is that notice. A child's goes to its parent alone, and it is
+// dropped once the child runs again, since only the failing launches needed the parent's action.
+func LaunchesFailing(notice Notice) bool {
+	return notice.Kind == "worker-died" && notice.Role == claim.RoleArchitect && notice.Failure != nil &&
+		notice.Failure.Detail == ArchitectLaunchesFailing
+}
+
 func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) string {
 	return owningIssue(project, tree, issue, fromParent, issue.Tree, runs)
 }
@@ -95,7 +106,7 @@ func TreeByKey(members []Issue) map[string]Issue {
 }
 
 func ClaimEnded(state supervise.ClaimState) bool {
-	return state == "" || state == supervise.StateFailed
+	return state == "" || supervise.IsGone(state)
 }
 
 func SessionEnded(state supervise.ClaimState, session string) bool {

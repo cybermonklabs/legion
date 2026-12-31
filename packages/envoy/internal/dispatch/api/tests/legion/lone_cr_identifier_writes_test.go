@@ -14,10 +14,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -229,22 +229,22 @@ func TestDesignGateWarningsFollowEachValidatedEntry(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			for _, row := range []struct {
 				name  string
-				gates []api.IssueDesignGateInputForTest
+				gates []issues.IssueDesignGateInputForTest
 				warn  bool
 			}{
-				{"later invalid step", []api.IssueDesignGateInputForTest{
+				{"later invalid step", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "not-a-step", ArtifactID: "plain"},
 				}, true},
-				{"later duplicate step", []api.IssueDesignGateInputForTest{
+				{"later duplicate step", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "criteria", ArtifactID: "plain"},
 				}, true},
-				{"later missing document", []api.IssueDesignGateInputForTest{
+				{"later missing document", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "spec"},
 				}, true},
-				{"invalid step before warning", []api.IssueDesignGateInputForTest{
+				{"invalid step before warning", []issues.IssueDesignGateInputForTest{
 					{Step: "not-a-step", ArtifactID: "criterion\rdoc"}, {Step: "spec", ArtifactID: "spec\rdoc"},
 				}, false},
-				{"duplicate step before warning", []api.IssueDesignGateInputForTest{
+				{"duplicate step before warning", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "plain"}, {Step: "criteria", ArtifactID: "criterion\rdoc"},
 				}, false},
 			} {

@@ -169,9 +169,11 @@ func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contra
 	return c
 }
 
+// stale is a claim on an older plugin that owes a task its process has not taken: an older plugin
+// alone moves no process, so only owed work gives the claim a plugin refresh.
 func (r *pacingLive) stale(n int, issue string) supervise.Claim {
 	r.t.Helper()
-	return r.idle(n, issue, podUpdateContract-1)
+	return r.owing(n, r.idle(n, issue, podUpdateContract-1))
 }
 
 func (r *pacingLive) owing(n int, c supervise.Claim) supervise.Claim {

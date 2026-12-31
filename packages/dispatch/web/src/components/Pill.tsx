@@ -151,7 +151,7 @@ export function approvalPillClassName(
     size === "control"
       ? `ds-control ${dsMinHeight} py-1`
       : size === "compact"
-        ? "min-h-6 py-0 leading-[18px]"
+        ? "min-h-6 py-0"
         : "py-1";
   return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
 }
