@@ -11,13 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type limitedTokenGrant struct {
 	approveOnly     bool
 	approveStates   string
 	approvalAsks    bool
-	delegation      core.DelegationWrite
+	delegation      routing.DelegationWrite
 	delegationState string
 	delegationRead  bool
 }
@@ -34,12 +35,12 @@ var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
 	"PUT /api/v2/credential-requests/{id}/state":          {approveOnly: true, approveStates: "approved,denied"},
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": {approveOnly: true, approveStates: "kept"},
 
-	"POST /api/v2/artifacts/{id}/comments": {delegation: core.DelegationDocumentComment},
-	"POST /api/v2/comments/{id}/replies":   {delegation: core.DelegationCommentReply},
-	"POST /api/v2/issues/{key}/comments":   {delegation: core.DelegationIssueComment},
-	"POST /api/v2/issues/{key}/messages":   {delegation: core.DelegationIssueMessage},
-	"POST /api/v2/messages/{id}/replies":   {delegation: core.DelegationMessageReply},
-	"PUT /api/v2/comments/{id}/state":      {delegation: core.DelegationResolve, delegationState: "resolved"},
+	"POST /api/v2/artifacts/{id}/comments": {delegation: routing.DelegationDocumentComment},
+	"POST /api/v2/comments/{id}/replies":   {delegation: routing.DelegationCommentReply},
+	"POST /api/v2/issues/{key}/comments":   {delegation: routing.DelegationIssueComment},
+	"POST /api/v2/issues/{key}/messages":   {delegation: routing.DelegationIssueMessage},
+	"POST /api/v2/messages/{id}/replies":   {delegation: routing.DelegationMessageReply},
+	"PUT /api/v2/comments/{id}/state":      {delegation: routing.DelegationResolve, delegationState: "resolved"},
 
 	"POST /api/v2/delivery-rank":                   {delegationRead: true},
 	"POST /api/v2/issues/{key}/results/dry-run":    {delegationRead: true},

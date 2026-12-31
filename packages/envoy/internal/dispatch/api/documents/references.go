@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -48,5 +49,5 @@ func (s *Server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	registerBacklinkExcerpts(answer.ReferencedBy, texttrees.Wanted(r))
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

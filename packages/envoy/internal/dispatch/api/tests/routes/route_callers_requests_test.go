@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -153,7 +154,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		add(name, request)
 		written[name] = nil
 	}
-	for name, step := range callerTourWrites() {
+	for name, step := range callerTourWrites(testserver.TourSteps()) {
 		if _, ok := written[name]; !ok {
 			add(name, callerTourWrite(step, name))
 		}
@@ -172,7 +173,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.readsBuild(m, func(t *testing.T) callerSend {
-				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + testserver.ReceivingRequestKey(t, w.served, "caller-") + "/received"}
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
 			})
 		}
 	}
@@ -311,6 +312,7 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 			projects = w.projectsOf(t)
 		}
 		send := make(t)
+		w.tieReadSession(t, mount, send.target)
 		return callerBuilt{send: send, target: callerTarget{
 			project: cmp.Or(callerPathProject(send.target), apitest.DriveProject), projects: projects, session: callerPathSession(send.target), person: person,
 		}}
@@ -505,6 +507,21 @@ func callerPathSession(target string) string {
 	return session
 }
 
+func (w *callerWorld) tieReadSession(t *testing.T, mount callerMount, target string) {
+	t.Helper()
+	session := mount.pathValue(target, "{session_id}")
+	if session == "" {
+		return
+	}
+	person := "alice"
+	if slices.Contains(callerSessionAnswersMounts, mount.Name()) {
+		person = apitest.DrivePerson
+	}
+	if err := access.TieSession(t.Context(), w.database.Pool, session, person); err != nil {
+		t.Fatalf("tie %s to %s: %v", session, person, err)
+	}
+}
+
 func callerGET(drive apitest.RowDrive) callerRequest {
 	return func(_ *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
@@ -569,9 +586,9 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	return ""
 }
 
-func callerTourWrites() map[string]testserver.TourStep {
+func callerTourWrites(tour []testserver.TourStep) map[string]testserver.TourStep {
 	chosen := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range tour {
 		if step.Method == http.MethodGet {
 			continue
 		}
@@ -605,7 +622,7 @@ func callerTourWrites() map[string]testserver.TourStep {
 		}
 		successor := route.Successor.Method + " /api/v2" + route.Successor.Pattern
 		step, ok := chosen[successor]
-		if !ok || route.Successor.Deleted || !slices.Equal(core.PatternWildcards(route.Pattern), core.PatternWildcards(route.Successor.Pattern)) {
+		if !ok || route.Successor.Deleted || !slices.Equal(routing.PatternWildcards(route.Pattern), routing.PatternWildcards(route.Successor.Pattern)) {
 			continue
 		}
 		for _, row := range table {
@@ -639,7 +656,7 @@ func callerTourWrite(step testserver.TourStep, mount string) callerRequest {
 func callerFilled(t *testing.T, pattern string, path map[string]string, query url.Values) string {
 	t.Helper()
 	target := pattern
-	for _, name := range core.PatternWildcards(pattern) {
+	for _, name := range routing.PatternWildcards(pattern) {
 		value, named := path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, pattern)

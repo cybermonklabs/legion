@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/members/{email}", Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI},
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPut, Pattern: "/members/{email}", Caller: routing.Caller{Kind: routing.CallerAdminApprove},
+		Sight: routing.SightOpenOnly,
 		Description: "Make the person {email} a full or a restricted member, as an administrator (DISPATCH_ADMINS) signed in " +
 			"as themselves; an agent credential acting for one, whatever its project list, is 403 ADMIN_REQUIRED, as is any " +
 			"other caller. A restricted member sees only the projects whose lists name them. member_kind restricted is " +
@@ -22,14 +23,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"MEMBER_INPUT. Answers the person as the write left them.",
 		Handler:     (&Server{Server: s}).putMember,
 		GoingExempt: core.GoingWriteProjectAccess,
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: memberInput{}},
+		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: memberInput{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.Member{}},
-		Scope:       core.ScopeDeploymentForAPI,
-		Resource:    "members", Kind: core.KindItemForAPI, Key: "{email}",
+		Scope:       routing.ScopeDeployment,
+		Resource:    "members", Kind: routing.KindItem, Key: "{email}",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, adminRequiredRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
 			restrictedMemberRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

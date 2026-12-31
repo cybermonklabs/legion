@@ -23,9 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 const (
@@ -48,8 +48,8 @@ func requireDeploysTokenRefusal(t *testing.T, method, path string, response *htt
 		}
 		return
 	}
-	if got := response.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
-		t.Errorf("%s refusal Content-Type = %q, want %s", path, got, apirefusal.ProblemContentType)
+	if got := response.Header().Get("Content-Type"); got != refusalform.ProblemContentType {
+		t.Errorf("%s refusal Content-Type = %q, want %s", path, got, refusalform.ProblemContentType)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
 	decoder.DisallowUnknownFields()

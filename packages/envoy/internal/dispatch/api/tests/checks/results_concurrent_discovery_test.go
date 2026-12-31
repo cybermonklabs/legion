@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -136,7 +137,7 @@ func (r *discoveryRig) startClaimDiscovery(t *testing.T, ctx context.Context, ca
 			http.Error(answer, err.Error(), http.StatusInternalServerError)
 		} else {
 			issues.AnswerCompatibilityCurrencyForTest(body.Checks, core.NoCommitNamed)
-			core.WriteJSON(answer, http.StatusOK, body)
+			routing.WriteJSON(answer, http.StatusOK, body)
 		}
 		response <- answer
 	}()
@@ -208,12 +209,12 @@ func (g *raceGates) Hold(point racePoint, name string) *claimGate {
 }
 
 func (g *raceGates) install(served *api.ServerForTest) {
-	(*api.ServerResultsReadingThroughForTest(served)) = g.hook(raceReadingThrough)
-	(*api.ServerResultsClaimingForTest(served)) = g.hook(raceClaiming)
-	(*api.ServerResultsClaimedForTest(served)) = g.hook(raceClaimed)
+	(*api.ServerResultsReadingThroughForTest(served)) = g.Hook(raceReadingThrough)
+	(*api.ServerResultsClaimingForTest(served)) = g.Hook(raceClaiming)
+	(*api.ServerResultsClaimedForTest(served)) = g.Hook(raceClaimed)
 }
 
-func (g *raceGates) hook(point racePoint) func(ctx context.Context, repo, sha string) {
+func (g *raceGates) Hook(point racePoint) func(ctx context.Context, repo, sha string) {
 	return func(ctx context.Context, _, sha string) {
 		name, _ := ctx.Value(raceReadKey{}).(string)
 		gate := g.gates[point][name]

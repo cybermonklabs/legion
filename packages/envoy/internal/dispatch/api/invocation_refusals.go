@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func (s *server) addInvocationStepsToRefusals(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -143,10 +144,10 @@ func invocationRefusalJSON(header http.Header) bool {
 }
 
 func invocationStepsMember(header http.Header) string {
-	if apirefusal.IsProblem(header) {
-		return apirefusal.InvocationStepsMember(apirefusal.V2Problem)
+	if refusalform.IsProblem(header) {
+		return refusalform.InvocationStepsMember(refusalform.V2Problem)
 	}
-	return apirefusal.InvocationStepsMember(apirefusal.V2)
+	return refusalform.InvocationStepsMember(refusalform.V2)
 }
 
 func (s *server) withInvocationRefusalSteps(r *http.Request, member string, body []byte, excludeKey string) ([]byte, bool) {

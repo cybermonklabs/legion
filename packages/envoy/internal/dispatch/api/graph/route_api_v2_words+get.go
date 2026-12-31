@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/words", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/words", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
 		Description: "The words one person asked about, the person reader names by their login, one page " +
 			"of them: {items, total, limit, offset}, items limit words (1 to 200, default 50) from offset, the most recently " +
@@ -22,10 +23,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"INVALID_QUERY. Any agent's token reads any reader's words, and a person signed in at a browser their own: " +
 			"another person's are 403 READER_WORDS_FORBIDDEN.",
 		Handler:  (&Server{Server: s}).getReaderWords,
-		Resource: "words", Kind: core.KindCollectionForAPI,
+		Resource: "words", Kind: routing.KindCollection,
 		Query:       readerWordsQuery{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[store.ReaderWord]{}},
 		Refusals:    core.ListRefusals(readerUnnamedRefusal, readerWordsForbiddenRefusal),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })
