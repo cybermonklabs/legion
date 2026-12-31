@@ -62,6 +62,7 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
+	phase := storePhaseATimer(t, "rank-fixture")
 	set := migrationsThrough(t, readerGrantVersion)
 	for name, file := range set {
 		if pgmigrate.IsBaselineText(string(file.Data)) {
@@ -85,10 +86,13 @@ func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	if first {
 		set[rankOrderFiles[0]] = &fstest.MapFile{Data: []byte(rankOrderFirstText)}
 	}
+	phase("prepare-old-release-migration-set")
 	database := openMigratedTestStore(t, rankOrderVersion-1)
+	phase("open-historical-store")
 	if err := database.migrate(context.Background(), set); err != nil {
 		t.Fatalf("migrate the database as the release before left it: %v", err)
 	}
+	phase("apply-old-release-text")
 	return database
 }
 
@@ -372,8 +376,10 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 // records the three versions.
 func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 	t.Parallel()
+	phase := storePhaseACase(t)
 	ctx := t.Context()
 	database := openBeforeTheRankOrderSetting(t, true)
+	phase("prepare-old-release-store")
 	// The column's release wrote no setting through a route, so these rows set it in SQL, as a
 	// test or a live proof did there.
 	if _, err := database.Pool.Exec(ctx, `
@@ -385,10 +391,12 @@ func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 		t.Fatalf("create the projects as the release holding the column stored them: %v", err)
 	}
 	before := projectRowsAsStored(t, database)
+	phase("seed-and-read-original-projects")
 
 	if err := database.MigrateThrough(ctx, readerGrantVersion); err != nil {
 		t.Fatalf("migrate the database as the next release's boot does: %v", err)
 	}
+	phase("apply-carry-and-reader-migrations")
 	requireRankOrderTableShape(t, database, true)
 	want := map[string]string{"BOARD": "board_rank_alone", "PRIO": "priority_first"}
 	if stored := rankOrdersStored(t, database); !maps.Equal(stored, want) {
@@ -404,6 +412,7 @@ func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 		t.Errorf("projects lost rank_order, want the column kept: dropping it takes ACCESS EXCLUSIVE on projects")
 	}
 	requireRankOrderVersionsRecorded(t, database)
+	phase("check-table-values-untouched-projects-and-versions")
 }
 
 // The widening keeps every row of project_rank_orders as the release before stored it,

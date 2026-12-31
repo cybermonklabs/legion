@@ -33,6 +33,37 @@ import (
 	"github.com/sjawhar/envoy/migrationid"
 )
 
+func storePhaseATimer(t *testing.T, scope string) func(string) {
+	t.Helper()
+	switch t.Name() {
+	case "TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType",
+		"TestFileTextReachesFilesFromBeforeTheChange",
+		"TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds",
+		"TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart1",
+		"TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2",
+		"TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart1",
+		"TestOnePlanMadeOnAFewAnalyzedRowsStaysGoodWhileTheTableGrowsPart2",
+		"TestTheQueueTriggersChangeOwnerBesideHeldTables",
+		"TestEveryStampLocksItsSourcesInTheLockOrder":
+	default:
+		return func(string) {}
+	}
+	last := time.Now()
+	return func(phase string) {
+		t.Helper()
+		now := time.Now()
+		t.Logf("STORE_PHASE_A case=%q scope=%s phase=%s seconds=%.9f", t.Name(), scope, phase, now.Sub(last).Seconds())
+		last = now
+	}
+}
+
+func storePhaseACase(t *testing.T) func(string) {
+	t.Helper()
+	phase := storePhaseATimer(t, "case")
+	t.Cleanup(func() { phase("cleanup") })
+	return phase
+}
+
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
@@ -1454,10 +1485,15 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 // applying the history again.
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
+	phase := storePhaseATimer(t, "open-migrated")
 	admin := adminDatabaseURL(t)
+	phase("read-admin-url")
 	template := migratedTemplates.template(t, admin, version)
+	phase("obtain-template")
 	store := openTemplateCopy(t, admin, template)
+	phase("clone-and-open")
 	requireNoOwableIndexStands(t, store, template)
+	phase("check-owed-indexes")
 	return store
 }
 
@@ -1488,7 +1524,9 @@ func adminDatabaseURL(t *testing.T) url.URL {
 
 func (l *templateLadder) template(t *testing.T, admin url.URL, version int) string {
 	t.Helper()
+	phase := storePhaseATimer(t, "template")
 	if version == latestVersion && l.head != nil {
+		defer phase("use-head-template")
 		return l.head(t)
 	}
 	baseline := 0
@@ -1500,11 +1538,13 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 			}
 		}
 	}
+	phase("select-baseline")
 	name := "dispatch_template_" + randomDatabaseSuffix(t)
 	l.mu.Lock()
 	if rung, ok := l.rungs[version]; ok {
 		l.mu.Unlock()
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d", version), rung.built)
+		phase("wait-existing-rung")
 		if rung.failed {
 			t.Fatalf("the build of the template migrated through version %d failed in the test that started it", version)
 		}
@@ -1519,7 +1559,9 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 		}
 	}
 	l.mu.Unlock()
+	phase("select-earlier-rung")
 	l.build(t, admin, rung, base, baseline != 0)
+	phase("build-rung")
 	return name
 }
 
@@ -1529,6 +1571,7 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 // deferred publish still ends the build, marked failed, so no ask waiting for it hangs.
 func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *templateRung, useBaseline bool) {
 	t.Helper()
+	phase := storePhaseATimer(t, "template-build")
 	published := false
 	defer func() { l.publish(rung, published) }()
 	from := 0
@@ -1541,7 +1584,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		from = base.version
 		statement = "create database " + rung.name + " template " + base.name + " strategy file_copy"
 	}
+	phase("wait-earlier-rung")
 	adminExec(t, admin, statement)
+	phase("create-database")
 	l.mu.Lock()
 	l.made = append(l.made, rung.name)
 	l.mu.Unlock()
@@ -1552,6 +1597,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		t.Fatalf("open template database %s: %v", rung.name, err)
 	}
 	database.locking.Deadline = pgmigrate.DeadlineForTest(testwait.MainGiveUpAt())
+	phase("configure-and-open")
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
@@ -1560,6 +1606,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
 		}
+		phase("apply-baseline-and-pending")
 		versions := make([]int64, 0, len(migrations))
 		applied := make([]string, 0, len(migrations))
 		for _, migration := range migrations {
@@ -1574,17 +1621,21 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			where m.version = f.version and m.applied_checksum is distinct from f.applied`, versions, applied); err != nil {
 			t.Fatalf("record applied checksums for the template through version %d: %v", rung.version, err)
 		}
+		phase("record-checksums")
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
+		phase("apply-above")
 	}
 	if l.atEach != nil {
 		l.atEach(t, database)
 	}
+	phase("check-built-rung")
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()
 	adminExec(t, admin, "alter database "+rung.name+" with allow_connections false")
 	published = true
+	phase("close-and-seal")
 }
 
 // publish ends rung's build: it records whether the build failed, then closes built, which each

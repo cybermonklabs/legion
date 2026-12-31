@@ -516,8 +516,11 @@ func dearerWrites(t *testing.T, state, table string, owner, fixed pgx.Tx, writes
 // functions that it calls.
 func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 	t.Helper()
+	phase := storePhaseATimer(t, "plan-fixture")
 	database := openTestStore(t)
+	phase("clone-and-open")
 	seedStampSources(t, database)
+	phase("seed-stamp-sources")
 	changeRow(t, database, `do $$ declare held regclass; begin
 		for held in select c.oid from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' loop
 			execute format('alter table %s set (autovacuum_enabled = false)', held);
@@ -526,7 +529,10 @@ func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 		for held in select g.tgrelid from pg_trigger g where g.tgname = 'zz_row_security_stamp' loop
 			execute format('alter table %s enable trigger zz_row_security_stamp', held);
 		end loop; end $$`)
-	return database, onePlanTables(t, database, part)
+	phase("configure-triggers-and-autovacuum")
+	tables := onePlanTables(t, database, part)
+	phase("enumerate-planned-tables")
+	return database, tables
 }
 
 func eachTable(rows int) func(string) int { return func(string) int { return rows } }
@@ -541,10 +547,15 @@ func TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart2(t *testing.T) {
 
 func judgeOnePlanOfAnalyzedTables(t *testing.T, part int) {
 	t.Parallel()
+	phase := storePhaseACase(t)
 	database, tables := openOnePlanStore(t, part)
+	phase("open-and-seed-store")
 	growForOnePlan(t, database, tables, 0, eachTable(onePlanRows))
+	phase("grow-all-tables")
 	changeRow(t, database, `analyze`)
+	phase("analyze-all-tables")
 	judgeOnePlan(t, "SKEWED", database, onePlanSession(t, database), tables)
+	phase("judge-all-writes")
 }
 
 // Every row of the table below has one word when it is analyzed, so a plan for every word expects all rows and reads the
@@ -601,11 +612,15 @@ func TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2(t *testing.T
 // does after 50 new rows and a tenth of the table.
 func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part int) {
 	t.Parallel()
+	phase := storePhaseACase(t)
 	const few = 4
 	database, tables := openOnePlanStore(t, part)
+	phase("open-and-seed-store")
 	growForOnePlan(t, database, tables, 0, eachTable(few))
+	phase("grow-all-tables-to-four-rows")
 	if analyzed {
 		changeRow(t, database, `analyze`)
+		phase("analyze-small-tables")
 	}
 	fixed := onePlanSession(t, database)
 	inOnePlanSession(t, fixed, func(tx pgx.Tx) {
@@ -613,6 +628,9 @@ func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part
 			readsOfWrites(t, tx, onePlanWrites(t, database, table))
 		}
 	})
+	phase("prepare-plans-on-small-tables")
 	growForOnePlan(t, database, tables, few, eachTable(onePlanRows))
+	phase("grow-tables-with-live-plans")
 	judgeOnePlan(t, state, database, fixed, tables)
+	phase("judge-all-writes")
 }

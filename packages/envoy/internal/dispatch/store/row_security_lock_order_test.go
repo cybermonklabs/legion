@@ -161,11 +161,13 @@ type sourceLocks struct{ short, full []string }
 
 func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList) map[string]sourceLocks {
 	t.Helper()
+	phase := storePhaseATimer(t, "stamp-catalog")
 	rows, err := database.Pool.Query(t.Context(), `select replace(proname::text, '_row_security_stamp', ''), prosrc from pg_proc
 		where pronamespace = 'public'::regnamespace and proname like '%\_row\_security\_stamp'`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	phase("start-reading-functions")
 	locks := map[string]sourceLocks{}
 	var name, body string
 	if _, err := pgx.ForEachRow(rows, []any{&name, &body}, func() error {
@@ -193,23 +195,31 @@ func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList
 	if len(locks) == 0 {
 		t.Fatal("no installed stamp locks a source")
 	}
+	phase("read-and-parse-all-stamps")
 	return locks
 }
 
 func openLockOrderStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
+	phase := storePhaseATimer(t, "lock-order-fixture")
 	database, classes := openTestStore(t), graphPropagationClasses()
+	phase("open-store-and-assemble-registry")
 	installPropagation(t, database, classes, graphRowSecurityTables...)
+	phase("install-propagation-fixture")
 	for _, name := range contentSQLTables() {
 		table := classes[name]
 		if !table.installed() || len(table.Parents) == 0 && table.Owner == "" && !table.Writer && !table.HasTargets() {
 			continue
 		}
+		detail := storePhaseATimer(t, "stamp")
 		stamp, err := classes.stampSQL(name)
 		if err != nil {
 			t.Fatal(err)
 		}
+		detail("render-" + name)
 		changeRow(t, database, stamp)
+		detail("install-" + name)
+		phase("render-and-install-stamp-" + name)
 	}
 	return database, classes
 }
@@ -357,8 +367,11 @@ func TestEveryPropagationTakesTablesInTheLockOrder(t *testing.T) {
 
 func TestEveryStampLocksItsSourcesInTheLockOrder(t *testing.T) {
 	t.Parallel()
+	phase := storePhaseACase(t)
 	database, classes := openLockOrderStore(t)
+	phase("open-and-install-lock-order-fixture")
 	locks := installedSourceLocks(t, database, classes)
+	phase("read-and-parse-installed-source-locks")
 	shortened := 0
 	for _, name := range slices.Sorted(maps.Keys(locks)) {
 		full, rest := locks[name].full, locks[name].full
@@ -383,4 +396,5 @@ func TestEveryStampLocksItsSourcesInTheLockOrder(t *testing.T) {
 	if shortened == 0 {
 		t.Error("control: no short way of a stamp locks a source, so none was compared")
 	}
+	phase("check-every-full-and-short-lock-order")
 }

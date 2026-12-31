@@ -561,8 +561,10 @@ func openerOf(objects files.Store) FileObjectOpener {
 // writes its text, which the search table then holds.
 func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	t.Parallel()
+	phase := storePhaseACase(t)
 	ctx := context.Background()
 	store := openMigratedTestStore(t, fileTextTableVersion-1)
+	phase("open-historical-store")
 	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
 	inRow := seedFileTextArtifact(t, store, "file", "audit.sql")
@@ -577,10 +579,12 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	document := seedFileTextArtifact(t, store, "doc", "design.md")
 	seedSearchItemsExec(t, store, "the document's version", `
 		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, '# Design', '[]')`, document)
+	phase("seed-all-five-artifacts")
 
 	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
 	}
+	phase("apply-file-text-migrations")
 	requireFileText(t, store, "the file with its bytes in its rows", inRow, 2, "pending", "")
 	requireFileText(t, store, "the file with its bytes in the file store", inStore, 1, "pending", "")
 	requireFileText(t, store, "the binary file", binary, 1, "pending", "")
@@ -589,18 +593,22 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 			t.Errorf("%s has the file_text row %+v, want none: only a file has a file text", what, row)
 		}
 	}
+	phase("check-initial-file-text-debt")
 
 	drainSearchItems(t, store)
+	phase("drain-old-search-items")
 	if claimed := extractFileTexts(t, store, objects); claimed != 3 {
 		t.Fatalf("the extractor's batch claimed %d rows, want the 3 the migration owed", claimed)
 	}
 	requireFileText(t, store, "the file with its bytes in its rows", inRow, 2, "text", "-- whose project label differs from its owner\n")
 	requireFileText(t, store, "the file with its bytes in the file store", inStore, 1, "text", "{\"note\":\"a phrase kept in the bucket\"}\n")
 	requireFileText(t, store, "the binary file", binary, 1, "not_text", "")
+	phase("extract-and-check-existing-versions")
 
 	if err := store.migrate(ctx, migrationsThrough(t, fileTextSearchQueueVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", fileTextSearchQueueVersion, err)
 	}
+	phase("apply-file-search-queue-migrations")
 	var queued int
 	if err := store.Pool.QueryRow(ctx, `select count(*) from search_items_queue where kind = 'document' and item_id = any($1)`,
 		[]string{inRow, inStore, binary}).Scan(&queued); err != nil {
@@ -626,7 +634,9 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	if !slices.Equal(owedItems, want) {
 		t.Errorf("queueOwedFileSearchItem queued %v over three calls, want each text file once, %v", owedItems, want)
 	}
+	phase("check-migration-queue-and-pay-debt")
 	drainSearchItems(t, store)
+	phase("drain-new-search-items")
 	for what, file := range map[string]struct{ id, text string }{
 		"the file with its bytes in its rows":       {inRow, "-- whose project label differs from its owner\n"},
 		"the file with its bytes in the file store": {inStore, "{\"note\":\"a phrase kept in the bucket\"}\n"},
@@ -638,6 +648,7 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	if text, _, ok := readSearchItemOf(t, store, binary); ok {
 		t.Errorf("the binary file has the search item %q, want none", text)
 	}
+	phase("check-indexed-text-and-binary-exclusion")
 
 	storeFileVersion(t, store, objects, inStore, 2, []byte("a phrase the previous build stored\n"), false)
 	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "pending", "")
@@ -647,6 +658,7 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	if text, _, ok := readSearchItemOf(t, store, inStore); !ok || !strings.Contains(text, "a phrase the previous build stored") {
 		t.Errorf("the version the previous build inserted: search item %q (there: %v), want its file text", text, ok)
 	}
+	phase("write-extract-and-search-previous-build-version")
 }
 
 // TestAFileTextRowTakesOnlyAVersionAtLeastItsOwn: the trigger owes a file the text of a version

@@ -59,10 +59,12 @@ func propagationStatements(classes RowSecurityList, tables []string) (rowSecurit
 
 func installPropagation(t *testing.T, database *Store, classes RowSecurityList, tables ...string) {
 	t.Helper()
+	phase := storePhaseATimer(t, "propagation-fixture")
 	statements, err := propagationStatements(classes, tables)
 	if err != nil {
 		t.Fatal(err)
 	}
+	phase("obtain-generated-statements")
 	changeRow(t, database, `alter table key_fills add column if not exists started_at timestamptz;
 do $$
 declare held record;
@@ -76,10 +78,13 @@ begin
     execute format('drop function %s', held.function);
   end loop;
 end $$`)
+	phase("drop-installed-propagation")
 	for _, name := range tables {
 		changeRow(t, database, statements.Columns[name])
 	}
+	phase("install-graph-columns")
 	changeRow(t, database, statements.Stamps)
+	phase("install-generated-stamps")
 }
 
 func plantTuples(t *testing.T, database *Store) {
