@@ -9,13 +9,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -67,16 +67,27 @@ func messageDeleteDeadlockHandler(t *testing.T, deps core.Deps) (http.Handler, u
 	return handler, pid, observed
 }
 
+func storedMessage(t *testing.T, database *store.Store, issue, body string) string {
+	t.Helper()
+	var id string
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
+	`, issue, body).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func messageDeleteDuringFill(t *testing.T, handler http.Handler, database *store.Store) (string, string) {
 	t.Helper()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete during the messages fill", "before")
-	parent := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "An old question."}, "alice")
+	parent := storedMessage(t, database, issue.Key, "An old question.")
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			return err
 		}
 		columns := store.RowSecurityClasses.KeyColumns("messages")
-		_, err := tx.Exec(t.Context(), `update messages set `+strings.Join(columns, " = null, ")+` = null where id = $1`, parent.ID)
+		_, err := tx.Exec(t.Context(), `update messages set `+strings.Join(columns, " = null, ")+` = null where id = $1`, parent)
 		return err
 	}); err != nil {
 		t.Fatalf("store the parent as a message from before the keys: %v", err)
@@ -86,18 +97,19 @@ func messageDeleteDuringFill(t *testing.T, handler http.Handler, database *store
 		insert into messages (issue_key, author, body, target, in_reply_to, replies_to_quote)
 		values ($1, '{"kind":"user","id":"alice"}', 'The reply to withdraw.', 'session:reader', $2, 'old question')
 		returning id::text
-	`, issue.Key, parent.ID).Scan(&reply); err != nil {
+	`, issue.Key, parent).Scan(&reply); err != nil {
 		t.Fatal(err)
 	}
-	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), database.Pool,
-		refs.OwedItemBlock{Kind: refs.ItemMessage, ID: reply}, apitest.TestOrigins); err != nil || !indexed {
-		t.Fatalf("index the reply before the fill begins: indexed=%t err=%v", indexed, err)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		return storetest.IndexBaseMessage(t.Context(), tx, reply, time.Now(), apitest.TestOrigins)
+	}); err != nil {
+		t.Fatalf("index the reply before the fill begins: %v", err)
 	}
 	apitest.SeedExec(t, database, "the reply's pending send", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 		values ($1, 1, 'steer', 'reader', 'pending')`, reply)
 	apitest.SeedExec(t, database, "the parent's first keys before messages begins", `
-		update messages set body = 'An old question, edited.', edited_at = now() where id = $1`, parent.ID)
+		update messages set body = 'An old question, edited.', edited_at = now() where id = $1`, parent)
 	apitest.SeedExec(t, database, "the begun messages fill", `
 		insert into key_fills (table_name, started_at) values ('messages', now())
 		on conflict (table_name) do update set started_at = excluded.started_at, done_at = null`)
@@ -111,8 +123,9 @@ func messageDeleteDuringFill(t *testing.T, handler http.Handler, database *store
 	return issue.Key, reply
 }
 
-// PostgreSQL checks each lock wait for a deadlock once. The block-row gate lets the
-// delivery wait first, so the delete closes and detects the cycle after the gate opens.
+// The message is one that the build before release 1 stored: its delete goes from the comment to the message, then to the
+// attempt that a delivery through the older build holds. PostgreSQL checks each lock wait for a deadlock once. The
+// block-row gate lets the delivery wait first, so the delete closes and detects the cycle after the gate opens.
 func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
@@ -258,10 +271,10 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 				if got := apitest.CountRows(t, database, `select count(*) from post_body_history where message_id = $1`, messageID); got != 1 {
 					t.Fatalf("the delete kept %d old bodies, want one", got)
 				}
-				if got := len(apitest.IssueEventsOfType(t, handler, issue, "message.deleted")); got != 1 {
-					t.Fatalf("the delete appended %d message.deleted events, want one", got)
+				if got := len(apitest.IssueEventsOfType(t, handler, issue, "comment.deleted")); got != 1 {
+					t.Fatalf("the delete appended %d comment.deleted events, want one", got)
 				}
-				if got := len(apitest.IssueEventsOfType(t, handler, issue, "message.delivery")); got != 1 {
+				if got := len(apitest.IssueEventsOfType(t, handler, issue, "comment.delivery")); got != 1 {
 					t.Fatalf("the delete appended %d delivery receipts, want one", got)
 				}
 			})
@@ -280,7 +293,7 @@ func TestAMessageDeleteStopsAfterFiveDeadlocks(t *testing.T) {
 				t.Parallel()
 				handler, database := testserver.NewTestHandlerWithStore(t)
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Bound message deletion retries", "before")
-				message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Keep this message."}, "alice")
+				message := storedMessage(t, database, issue.Key, "Keep this message.")
 				apitest.SeedExec(t, database, "a nontransactional attempt counter", `create sequence message_delete_attempts maxvalue 6`)
 				apitest.SeedExec(t, database, "a refused message update", `
 					create function message_delete_fault() returns trigger language plpgsql as $$
@@ -292,7 +305,7 @@ func TestAMessageDeleteStopsAfterFiveDeadlocks(t *testing.T) {
 				apitest.SeedExec(t, database, "the message update fault trigger", `
 					create trigger message_delete_fault before update of body on messages
 					for each row execute function message_delete_fault()`)
-				answer := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/messages/"+message.ID, nil, "alice")
+				answer := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/messages/"+message, nil, "alice")
 				if answer.Code != http.StatusInternalServerError {
 					t.Fatalf("delete refused with %s: %d %s, want 500", fault.state, answer.Code, answer.Body.String())
 				}
@@ -304,13 +317,13 @@ func TestAMessageDeleteStopsAfterFiveDeadlocks(t *testing.T) {
 				if err := database.Pool.QueryRow(t.Context(), `select last_value, is_called from message_delete_attempts`).Scan(&attempts, &called); err != nil || !called || attempts != fault.tries {
 					t.Fatalf("delete refused with %s made %d attempts (called=%t err=%v), want %d", fault.state, attempts, called, err, fault.tries)
 				}
-				if got := apitest.CountRows(t, database, `select count(*) from messages where id = $1 and body = 'Keep this message.' and deleted_at is null`, message.ID); got != 1 {
+				if got := apitest.CountRows(t, database, `select count(*) from messages where id = $1 and body = 'Keep this message.' and deleted_at is null`, message); got != 1 {
 					t.Fatal("the refused delete changed the message")
 				}
-				if got := apitest.CountRows(t, database, `select count(*) from post_body_history where message_id = $1`, message.ID); got != 0 {
+				if got := apitest.CountRows(t, database, `select count(*) from post_body_history where message_id = $1`, message); got != 0 {
 					t.Fatalf("the refused delete kept %d bodies, want none", got)
 				}
-				if got := len(apitest.IssueEventsOfType(t, handler, issue.Key, "message.deleted")); got != 0 {
+				if got := len(apitest.IssueEventsOfType(t, handler, issue.Key, "comment.deleted")); got != 0 {
 					t.Fatalf("the refused delete appended %d deletion events, want none", got)
 				}
 			})

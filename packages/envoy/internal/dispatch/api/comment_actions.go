@@ -66,27 +66,23 @@ func correctionActorOf(ctx context.Context, q core.Queryer, caller model.Actor, 
 	return actor.Recorded(), nil
 }
 
-func (s *server) beginCommentCorrection(
-	w http.ResponseWriter, r *http.Request, actor model.Actor, verb string,
-) (pgx.Tx, model.Comment, bool) {
+func (s *server) beginCommentCorrection(ctx context.Context, id string, actor model.Actor, verb string) (pgx.Tx, model.Comment, error) {
 	var comment model.Comment
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		comment, _, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, _, err = s.lockedCommentAllowingClosed(ctx, tx, id)
 		if err == nil && verb == "delete" {
 			err = core.LockSuggestionPlanHolder(ctx, tx, comment)
 		}
 		return err
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Comment{}, false
+		return nil, model.Comment{}, err
 	}
-	if err := commentCorrectionRefusal(r.Context(), comment, actor, verb); err != nil {
-		_ = tx.Rollback(r.Context())
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Comment{}, false
+	if err := commentCorrectionRefusal(ctx, comment, actor, verb); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, model.Comment{}, err
 	}
-	return tx, comment, true
+	return tx, comment, nil
 }
 
 func commentCorrectionRefusal(ctx context.Context, comment model.Comment, writer model.Actor, verb string) error {
@@ -272,8 +268,9 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "edit")
-	if !ok {
+	tx, comment, err := s.beginCommentCorrection(r.Context(), r.PathValue("id"), actor, "edit")
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
