@@ -249,10 +249,10 @@ PY
       # The file reaches \copy as descriptor 3 and not by its path: psql would read a quote in
       # $DATA as the end of the file name and send the rest of the line to the server as COPY
       # options, and a newline would end \copy and start a statement.
-      live=$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 3<"$DATA/live.tsv" << 'SQL'
+      live=$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 << SQL
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 CREATE TEMP TABLE live_sends (delivery text, kind text, sent_at timestamptz) ON COMMIT DROP;
-\copy live_sends FROM '/dev/fd/3'
+\copy live_sends FROM '$DATA/live.tsv'
 SELECT json_build_object('count', count(*), 'pending', count(*) FILTER (WHERE NOT done),
   'oldest_seconds', coalesce(extract(epoch FROM transaction_timestamp() - min(sent_at) FILTER (WHERE NOT done)), 0))
 FROM (
