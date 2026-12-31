@@ -45,9 +45,9 @@ const inPanel = () => within(panel() ?? document.body);
 const messageField = () =>
   inPanel().getByRole<HTMLTextAreaElement>("textbox", { name: THREADS_WORDS.message_box });
 const sendButton = () =>
-  within(document.querySelector<HTMLElement>('[data-thread-box="new"]') ?? document.body).getByRole(
-    "button"
-  );
+  within(
+    document.querySelector<HTMLElement>('[data-thread-box="new"]') ?? document.body
+  ).getByRole<HTMLButtonElement>("button");
 const option = (target: string) =>
   panel()?.querySelector<HTMLElement>(`[data-thread-party="${target}"]`) ?? undefined;
 
@@ -234,21 +234,38 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  test("no agent chosen or no words: Send is not offered", async () => {
+  test("no agent chosen or no words: Send is refused with its reason, Tab passes it, and a press sends nothing", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
+    const create = spyOn(api, "createMessage");
+    const refusedFor = async (reason: string) => {
+      const send = sendButton();
+      expect(heldNotDisabled(send, "Send"), reason).toBe(true);
+      expect(send).toHaveAccessibleDescription(reason);
+      await user.click(messageField());
+      await user.tab();
+      expect(send, `Tab reaches Send: ${reason}`).not.toHaveFocus();
+      await user.click(send);
+      expect(send).toHaveFocus();
+      expect(create).not.toHaveBeenCalled();
+    };
     try {
       await openNewThread(user);
-      expect(sendButton(), "Send is offered with no agent and no words").toBeDisabled();
+      await refusedFor(THREADS_WORDS.choose_first);
       await user.type(messageField(), WORDS);
-      expect(sendButton(), "Send is offered with no agent chosen").toBeDisabled();
+      await refusedFor(THREADS_WORDS.choose_first);
       await user.click(option(PLANNER_ROLE) as HTMLElement);
       expect(option(PLANNER_ROLE)).toHaveAttribute("aria-selected", "true");
       expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "false");
-      expect(sendButton(), "Send is not offered once an agent and words are there").toBeEnabled();
+      expect(sendButton()).not.toHaveAttribute("aria-disabled");
+      expect(sendButton()).not.toHaveAccessibleDescription();
+      await user.click(messageField());
+      await user.tab();
+      expect(sendButton(), "Tab passes Send once an agent and words are there").toHaveFocus();
       await user.clear(messageField());
-      expect(sendButton(), "Send is offered with no words").toBeDisabled();
+      await refusedFor(THREADS_WORDS.write_first);
     } finally {
+      create.mockRestore();
       at.done();
     }
   });
@@ -286,6 +303,9 @@ describe("New thread (R10, R11, R15)", () => {
       await waitFor(() => expect(heldNotDisabled(messageField(), "Message")).toBe(true));
       expect(sendButton()).toHaveTextContent(ANSWER_LINES.sending);
       expect(heldNotDisabled(sendButton() as HTMLButtonElement, "Send")).toBe(true);
+      await user.click(messageField());
+      await user.tab();
+      expect(sendButton(), "Tab passes Send while the message is sent").toHaveFocus();
       expect(messageField().value, "the send took the reader's words").toBe(WORDS);
     } finally {
       await act(async () => answered.resolve(CREATED));
@@ -304,7 +324,9 @@ describe("New thread (R10, R11, R15)", () => {
       await user.click(option(PLANNER_ROLE) as HTMLElement);
       await user.click(messageField());
       await user.paste(" \n\t\n ");
-      expect(sendButton(), "Send is offered for whitespace alone").toBeDisabled();
+      expect(sendButton()).toHaveAccessibleDescription(THREADS_WORDS.write_first);
+      await user.click(sendButton());
+      expect(create).not.toHaveBeenCalled();
       await user.clear(messageField());
       await user.paste("\n    code\n1) b  \n");
       await user.click(sendButton());

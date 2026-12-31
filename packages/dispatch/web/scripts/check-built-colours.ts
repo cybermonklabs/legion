@@ -55,16 +55,37 @@ const PAGE_PALETTE: Readonly<Record<string, string>> = {
   "text-disabled": "page-quiet",
   "text-muted": "page-muted",
 };
+const DECISION_PALETTE: Readonly<Record<string, string>> = {
+  "border-strong": "page-decision",
+  "on-primary": "page-paper",
+  primary: "page-decision",
+  surface: "page-paper",
+  "surface-hover": "page-mark",
+  text: "page-decision",
+};
 const APP_ROLES = "the app's colours, kept for the parts inside the page";
-const PALETTE_RULES: Readonly<
-  Record<string, (role: string, colour: string) => readonly [property: string, value: string]>
-> = {
-  "[data-palette=page]": (role, colour) => [`--color-${role}`, `var(--color-${colour})`],
-  "[data-palette=page]>:not([data-palette=page])": (role) => [
+
+function expected(
+  palette: Readonly<Record<string, string>>,
+  declaration: (role: string, colour: string) => readonly [property: string, value: string]
+): ReadonlyMap<string, string> {
+  return new Map(Object.entries(palette).map(([role, colour]) => declaration(role, colour)));
+}
+
+const PALETTE_RULES: Readonly<Record<string, ReadonlyMap<string, string>>> = {
+  "[data-palette=page]": expected(PAGE_PALETTE, (role, colour) => [
+    `--color-${role}`,
+    `var(--color-${colour})`,
+  ]),
+  "[data-palette=page-decision]": expected(DECISION_PALETTE, (role, colour) => [
+    `--color-${role}`,
+    `var(--color-${colour})`,
+  ]),
+  "[data-palette=page]>:not([data-palette=page])": expected(PAGE_PALETTE, (role) => [
     `--color-${role}`,
     `var(--app-${role})`,
-  ],
-  [APP_ROLES]: (role) => [`--app-${role}`, `var(--color-${role})`],
+  ]),
+  [APP_ROLES]: expected(PAGE_PALETTE, (role) => [`--app-${role}`, `var(--color-${role})`]),
 };
 
 function paletteRule(path: readonly string[]): string | undefined {
@@ -92,16 +113,13 @@ function paletteDifferences(css: string): string[] {
     }
   }
   read(css, []);
-  return Object.entries(PALETTE_RULES).flatMap(([rule, expect]) => {
+  return Object.entries(PALETTE_RULES).flatMap(([rule, wanted]) => {
     const values = declared.get(rule) ?? new Map<string, string>();
-    const expected = new Map(
-      Object.entries(PAGE_PALETTE).map(([role, colour]) => expect(role, colour))
-    );
-    return [...new Set([...expected.keys(), ...values.keys()])]
-      .filter((property) => values.get(property) !== expected.get(property))
+    return [...new Set([...wanted.keys(), ...values.keys()])]
+      .filter((property) => values.get(property) !== wanted.get(property))
       .map(
         (property) =>
-          `${rule} ${property}: expected ${expected.get(property) ?? "nothing"}, got ${values.get(property) ?? "nothing"}`
+          `${rule} ${property}: expected ${wanted.get(property) ?? "nothing"}, got ${values.get(property) ?? "nothing"}`
       );
   });
 }
@@ -204,7 +222,9 @@ for (const [index, scheme] of (["light", "dark"] as const).entries()) {
   }
 }
 if (differences.length === 0) {
-  console.log(`the new issue page: ${Object.keys(PAGE_PALETTE).length} of its own roles match`);
+  console.log(
+    `the new issue page: ${Object.keys(PAGE_PALETTE).length} of its own roles match, and ${Object.keys(DECISION_PALETTE).length} of a decision`
+  );
 } else {
   console.error(differences.join("\n"));
   process.exitCode = 1;
