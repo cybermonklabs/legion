@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -524,9 +525,15 @@ func TestTheHubTakesAnOlderServersKeysAndPassesOverANumberWithNoRow(t *testing.T
 	page.unread(t, from, "two numbers with no row, then the key of another project", legion.StateChannel, "OTHER")
 }
 
+// TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages gives the hub a store with no
+// statement_timeout, so that only the look-up's own limit can end it.
 func TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewStillHubRig(t, nil)
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	unbounded := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["statement_timeout"] = "0"
+	})
+	rig := testserver.HubOnStore(t, handler, database, deps, unbounded, testserver.NewStillHubClock(), nil)
 	apitest.SeedLegionProjects(t, rig.Handler, "LIVE")
 	apitest.NameLegionDaemon(t, rig.Handler, "LIVE", "http://legion-live.invalid:13370")
 	key := apitest.SeedLegionIssue(t, rig.Database, "LIVE", 5, "An issue behind a lock", "a", nil, "")
