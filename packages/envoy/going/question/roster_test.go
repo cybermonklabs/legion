@@ -176,3 +176,33 @@ func TestAPersonMissingFromThePeopleIsOnlyUnnamed(t *testing.T) {
 		}
 	}
 }
+
+func TestTheSessionThatHoldsTheClaimOfASubIssueIsSaidWithIt(t *testing.T) {
+	const child = `{"key":"FERRY-8","title":"Winter: a landscape timetable","status":"testing","assignee":"femi@example.com",` +
+		`"claim":{"actor":{"kind":"session","id":"s-tester","origin":{"session_title":"Tester of the winter timetable"}},"at":"2026-11-17T09:00:00Z"},"created_at":"2026-11-01T09:00:00Z"}`
+	for _, c := range []struct {
+		name   string
+		roster string
+	}{
+		{name: "a session the roster lists", roster: `{"items":[{"session_id":"s-tester","title":"Tester of the winter timetable","state":"live","last_seen":1763467140000}],"total":1}`},
+		{name: "a session the roster does not list", roster: `{"items":[],"total":0}`},
+	} {
+		run := ferryRun("[FERRY-8](1) is in testing.")
+		run.yes = map[string]bool{aspectRecords: true, aspectWork: true, aspectChildren: true}
+		run.reads["/api/v2/issues?limit=250&parent=FERRY-7"] = `{"items":[` + child + `],"total":1}`
+		run.reads["/api/v2/agents?limit=200&offset=0"] = c.roster
+		run.reads["/api/v2/agents/states?id=s-tester"] = `{"items":[{"session_id":"s-tester","title":"Tester of the winter timetable","state":"live","last_seen":1763467140000}]}`
+		if _, err := Answer(t.Context(), run, Request{Words: "how is the winter side of FERRY-7 going", Issue: "FERRY-7", Path: "/issues/FERRY-7", Now: noon}); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(factsOf(run), "\n")
+		if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "s-tester") && strings.Contains(line, "FERRY-8") }) {
+			t.Errorf("%s: no line gives the session s-tester together with FERRY-8, whose claim it holds:\n%.3000s", c.name, factsOf(run))
+		}
+		if !slices.ContainsFunc(lines, func(line string) bool {
+			return strings.Contains(line, "sub-issue of FERRY-7") && strings.Contains(line, "FERRY-8") && strings.Contains(line, "Tester of the winter timetable")
+		}) {
+			t.Errorf("%s: the line of the sub-issue FERRY-8 does not name the session that holds its claim:\n%.3000s", c.name, factsOf(run))
+		}
+	}
+}
