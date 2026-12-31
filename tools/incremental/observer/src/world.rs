@@ -1931,6 +1931,7 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
+        self.doings.takes();
         // A program in Go sets some sixty handlers at its start, and one call in four of its tests is such a one. It asks for nothing
         // and changes nothing that a record is about, so it does not wait for its turn beside the others. After a rename the call
         // that comes next says that it is over, whichever it is.
@@ -2167,11 +2168,6 @@ impl World {
                     self.state().canary = true;
                     return None;
                 }
-                if std::str::from_utf8(&path).is_err() {
-                    // A question is a text, so the engine could not ask for this path again.
-                    self.gap(tid, "name", format!("{}: a path that is not UTF-8", answer::text(&path)));
-                    return None;
-                }
                 // The C library looks there for the stack of the first thread: for the runtime of Rust as each program starts,
                 // and for whoever else asks for that stack. The paths that it reads on the way reach nobody.
                 let is_outside = |library: Vec<u8>| self.told_by(&library).is_empty();
@@ -2321,6 +2317,7 @@ impl World {
             SYS_prctl | SYS_capset | SYS_setuid | SYS_setgid | SYS_setreuid | SYS_setregid | SYS_setresuid
             | SYS_setresgid | SYS_setgroups | SYS_setfsuid | SYS_setfsgid => self.gave_away.store(true, Relaxed),
             SYS_unshare => self.gave_away.store(true, Relaxed),
+            SYS_exit | SYS_exit_group => {}
             SYS_rt_sigaction => match ends_no_call(tid, args[1]) {
                 Ok(true) => {}
                 Ok(false) => {

@@ -238,9 +238,10 @@ How a signal ends no such call (`src/guard.rs`):
   fault, and each program in Rust has such a handler. Where one process sends another such a signal, that is the gap.
 - Before Linux 6.17 a signal can also end a call that the recorder has taken, if the answer comes at the same moment. Below
   6.18, which was tried, a call that can wait first gets something to do there, after which only a fatal signal ends its wait.
-- There the kernel can also take the answer and still give up a call whose process was just killed. So for a call that changes
-  something the recorder then looks whether its thread was killed. What stays open is a process that is already gone at that look, or
-  a signal whose handler never comes back, while somebody outside does the same thing at the same place in that moment.
+- There the kernel can also take the answer and still give up a call whose process was killed just before. So for a call that changes
+  something the recorder then looks whether its thread was killed. For that a thread or a process that ends by itself stops there once
+  more (`exit`, `exit_group`): one that is gone and did not was killed. A process that is killed right after such a call is taken for
+  one whose call was given up, and its unit runs again without need.
 
 What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
 recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.

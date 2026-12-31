@@ -375,13 +375,14 @@ pub fn is_proc(dir: &[u8]) -> bool {
     let is_it = |dir: File| {
         let (mut there, mut on): (stat64, statfs) = unsafe { std::mem::zeroed() };
         let is_told = unsafe { fstat64(dir.as_raw_fd(), &raw mut there) | fstatfs(dir.as_raw_fd(), &raw mut on) } == 0;
-        is_told && there.st_ino == 1 && on.f_type as i64 == PROC
+        is_told && there.st_ino == 1 && on.f_type == PROC
     };
     dir == b"/proc" || open_by(dir, O_NOFOLLOW | O_DIRECTORY, 0).is_ok_and(is_it)
 }
 
 /// A path in `/proc` with no `..` before the first link that leads out of there (`cwd`, `root`, `exe`, a descriptor, a mapped file). Up to
 /// that all is a directory of the kernel's own, or a link into the directory of the process that asks, so the names alone say the way.
+/// Borrowed where the path is straight already.
 pub fn straight_in_proc(path: &[u8]) -> Cow<'_, [u8]> {
     let Some(names) = path.strip_prefix(b"/proc/") else { return Cow::Borrowed(path) };
     if !names.split(|byte| *byte == b'/').any(|name| name == b"..") {
@@ -406,7 +407,8 @@ pub fn straight_in_proc(path: &[u8]) -> Cow<'_, [u8]> {
             Some(name) => at.push(name),
         }
     }
-    Cow::Owned(at.into_iter().chain(names).fold(b"/proc".to_vec(), |way, name| [&way[..], name].join(&b'/')))
+    let straight = at.into_iter().chain(names).fold(b"/proc".to_vec(), |way, name| [&way[..], name].join(&b'/'));
+    if straight == path { Cow::Borrowed(path) } else { Cow::Owned(straight) }
 }
 
 /// Where a path comes to `/proc`, by its names and by the links on its way: the rest of it, from `/proc` on, also where that is mounted
@@ -911,6 +913,7 @@ pub(crate) mod tests {
             ("/a/../proc/self/cwd/a", "/a/../proc/self/cwd/a"),
         ] {
             assert_eq!(OsStr::from_bytes(&straight_in_proc(path.as_bytes())), way, "{path}");
+            assert!(matches!(straight_in_proc(way.as_bytes()), Cow::Borrowed(_)), "{way}: this one is straight");
         }
     }
 

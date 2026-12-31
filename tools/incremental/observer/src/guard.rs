@@ -532,7 +532,7 @@ pub mod tests {
     fn nobody_waits_for_a_first_thread_that_went_without_a_word() {
         let two = Two::new();
         can_wake();
-        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[]));
+        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[], false));
         let told = guard.tells(two.pid, SYS_bind as i32, 0).expect("the kernel lets it trace the thread");
         let (say, said) = channel();
         let waits = std::thread::spawn(move || say.send(told.gave()));

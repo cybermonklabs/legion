@@ -118,7 +118,7 @@ fn gave(tid: i32, call: &Call) -> Option<i64> {
 struct Behind {
     call: Call,
     asks: Option<Asks>,
-    does: bool,
+    does: Option<u64>,
 }
 
 impl Behind {
@@ -127,8 +127,8 @@ impl Behind {
         if let Some(asks) = self.asks {
             world.ended(&asks, None);
         }
-        if self.does {
-            world.doings.ends(&self.call, false);
+        if let Some(number) = self.does {
+            world.doings.ends(number, &self.call, false);
         }
     }
 }
@@ -148,8 +148,8 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
         EVENT_SECCOMP => match stopped_call(tid) {
             Ok(call) => {
                 world.take(&call);
-                let (does, asks) = (world.doings.is_one(), world.awaits(tid, call.nr));
-                if does || asks.is_some() {
+                let (does, asks) = (world.doings.number(), world.awaits(tid, call.nr));
+                if does.is_some() || asks.is_some() {
                     behind.insert(tid, Behind { call, asks, does });
                     how = PTRACE_SYSCALL;
                 }
@@ -169,8 +169,8 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
                     }
                     None => one.lose(world),
                     gave => {
-                        if one.does {
-                            world.doings.ends(&one.call, true);
+                        if let Some(number) = one.does {
+                            world.doings.ends(number, &one.call, true);
                         }
                         one.asks.iter().for_each(|asks| world.ended(asks, gave));
                     }
@@ -191,9 +191,9 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
     }
     // It fails for a thread that was killed while it stood there, and the kernel skips the call of that one.
     if unsafe { ptrace(how, tid, 0, deliver as c_ulong) } != 0
-        && let Some(Behind { call, does: true, .. }) = behind.remove(&tid)
+        && let Some(Behind { call, does: Some(number), .. }) = behind.remove(&tid)
     {
-        world.doings.ends(&call, false);
+        world.doings.ends(number, &call, false);
     }
 }
 
@@ -215,7 +215,7 @@ mod tests {
         let at = SocketAddr::from(([127, 0, 0, 1], 7001));
         let asks = world.asks_for(two.pid, at);
         let call = *asks.call();
-        let mut behind = HashMap::from([(two.pid, Behind { call, asks: Some(asks), does: false })]);
+        let mut behind = HashMap::from([(two.pid, Behind { call, asks: Some(asks), does: None })]);
         two.starts_now();
         let mut status = 0;
         assert_eq!(unsafe { waitpid(two.pid, &raw mut status, __WALL) }, two.pid);

@@ -547,7 +547,7 @@ mod tests {
             let mut program = File::options().create(true).write(true).truncate(true).mode(0o755).open(&at).unwrap();
             program.write_all(b"#!/bin/sh\nexit 7\n").unwrap();
             assert_eq!(unsafe { flock(program.as_raw_fd(), LOCK_EX) }, 0);
-            let filter = keeper.as_ref().map(|_| crate::filter::build(crate::filter::RET_USER_NOTIF, &[]));
+            let filter = keeper.as_ref().map(|_| crate::filter::build(crate::filter::RET_USER_NOTIF, &[], false));
             let dir = std::env::temp_dir();
             let work = start(&["/bin/true".into()], &dir, &[], keeper.as_ref(), filter, true, false).unwrap();
             drop(program);
