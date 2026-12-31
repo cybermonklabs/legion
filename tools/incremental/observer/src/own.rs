@@ -11,7 +11,7 @@
 use crate::answer::{self, Stamp};
 use crate::mem;
 use crate::span::{By, FILE, LINK, right};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Who did something.
@@ -66,8 +66,12 @@ pub struct Owned {
     real_dirs: HashMap<Vec<u8>, Vec<u8>>,
     /// When each span last made a call that changes a place, in nanoseconds of the system clock: by the place, also under the
     /// real name of its directory, which span and the moment. The moment is taken before the kernel makes the call. A
-    /// directory counts where a name came to it or went from it.
-    changed_at: HashMap<Vec<u8>, Vec<(usize, u64)>>,
+    /// directory counts where a name came to it or went from it. The moments of a unit go once its record is made; those of
+    /// the client and of the processes outside the units stay, since they count for each unit that ends later.
+    changed_at: BTreeMap<Vec<u8>, Vec<(usize, u64)>>,
+    /// The places of [`Self::changed_at`] by the span that changed them, so that a record reads only those of the spans that
+    /// count for its unit.
+    changed_by: HashMap<usize, HashSet<Vec<u8>>>,
 }
 
 /// A path and each directory above it, without the root.
@@ -251,14 +255,31 @@ impl Owned {
     }
 
     /// For each place that a span changed of which `is_own` says yes, the moment of the last call of those spans that changed
-    /// it ([`Owned::changed_at`]).
-    pub fn changed_at(&self, is_own: &dyn Fn(usize) -> bool) -> Vec<(Vec<u8>, u64)> {
-        let last = |(path, all): (&Vec<u8>, &Vec<(usize, u64)>)| {
-            let at = all.iter().filter(|(span, _)| is_own(*span)).map(|(_, at)| *at).max()?;
-            Some((path.clone(), at))
-        };
-        let mut changed: Vec<(Vec<u8>, u64)> = self.changed_at.iter().filter_map(last).collect();
-        changed.sort_unstable();
+    /// it ([`Owned::changed_at`]). Only the places of those spans are read. The moments of `target` go then, since its record is
+    /// made: so what a record costs goes with what its unit and the spans that count for it changed, and not with the units
+    /// before it.
+    pub fn changed_at(&mut self, target: usize, is_own: &dyn Fn(usize) -> bool) -> Vec<(Vec<u8>, u64)> {
+        let mut changed: BTreeMap<&[u8], u64> = BTreeMap::new();
+        for places in self.changed_by.iter().filter(|(span, _)| is_own(**span)).map(|(_, places)| places) {
+            for place in places {
+                if changed.contains_key(place.as_slice()) {
+                    continue;
+                }
+                let all = self.changed_at.get(place).into_iter().flatten();
+                if let Some(at) = all.filter(|(span, _)| is_own(*span)).map(|(_, at)| *at).max() {
+                    changed.insert(place, at);
+                }
+            }
+        }
+        let changed: Vec<(Vec<u8>, u64)> = changed.into_iter().map(|(place, at)| (place.to_vec(), at)).collect();
+        for place in self.changed_by.remove(&target).unwrap_or_default() {
+            if let Some(all) = self.changed_at.get_mut(&place) {
+                all.retain(|(span, _)| *span != target);
+                if all.is_empty() {
+                    self.changed_at.remove(&place);
+                }
+            }
+        }
         changed
     }
 
@@ -271,10 +292,12 @@ impl Owned {
             let dirs: Vec<Vec<u8>> = paths.iter().map(|path| split(path).0.to_vec()).collect();
             paths.extend(dirs);
         }
+        let its = self.changed_by.entry(span).or_default();
         for path in paths {
-            let all = self.changed_at.entry(path).or_default();
+            let all = self.changed_at.entry(path.clone()).or_default();
             all.retain(|(by, _)| *by != span);
             all.push((span, now));
+            its.insert(path);
         }
     }
 
@@ -340,10 +363,16 @@ impl Owned {
         let is_below = |path: &Vec<u8>| is_dir && path.len() > from.len() && below(path, from);
         let carried: Vec<_> = self
             .changed_at
-            .iter()
+            .range(from.to_vec()..)
+            .take_while(|(path, _)| path.starts_with(from))
             .filter(|(path, _)| is_below(path))
             .map(|(path, all)| ([to, &path[from.len()..]].concat(), all.clone()))
             .collect();
+        for (path, all) in &carried {
+            for (span, _) in all {
+                self.changed_by.entry(*span).or_default().insert(path.clone());
+            }
+        }
         self.changed_at.extend(carried);
         self.take(from, by, is_dir || is_link);
         self.make(to, by, new, is_link);
@@ -359,5 +388,69 @@ impl Owned {
             self.make(&[to, &link[from.len()..]].concat(), by, true, true);
         }
         self.real_dirs.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::span::{SHARED, UNKNOWN};
+    use std::time::{Duration, Instant};
+
+    /// Gives the time that the moments of the last thousand units take, after 2,000 and after 20,000 units, and asks that what is
+    /// kept of them stays as small as after one unit: where it grows with the units, each record costs more the longer the recorder
+    /// lives.
+    #[test]
+    fn what_the_moments_of_a_unit_cost_after_many_units() {
+        let mut kept = Vec::new();
+        for units in [2_000, 20_000] {
+            let mut owned = Owned::default();
+            let client = Doer { span: SHARED, program: UNKNOWN };
+            let (started, mut last, mut found) = (Instant::now(), Duration::ZERO, 0);
+            for unit in 0..units {
+                let by = Doer { span: 10 + unit, program: UNKNOWN };
+                owned.write(format!("/not there/{unit}").as_bytes(), by);
+                owned.write(b"/not there/all", by);
+                owned.write(b"/not there/client", client);
+                let call = Instant::now();
+                found += owned.changed_at(by.span, &|span| span == by.span || span == SHARED).len();
+                if unit + 1_000 >= units {
+                    last += call.elapsed();
+                }
+            }
+            let all = owned.changed_at.get(&b"/not there/all"[..]).map_or(0, Vec::len);
+            println!(
+                "test note: {units} units: all {:?}, the last 1000 calls {last:?}, places kept {}, moments of /not there/all {all}, found {found}",
+                started.elapsed(),
+                owned.changed_at.len()
+            );
+            assert_eq!(found, 3 * units, "each record has the two places of its unit and that of the client");
+            kept.push((units, owned.changed_at.len()));
+        }
+        assert!(kept.iter().all(|(_, places)| *places <= 2), "what is kept grows with the units: {kept:?}");
+    }
+
+    /// What the client and a process outside the units changed keeps its moment for each unit that it counts for, and the moments
+    /// of a unit go once its record is made.
+    #[test]
+    fn the_moments_of_the_client_and_of_a_helper_stay_and_those_of_a_unit_go_with_its_record() {
+        let mut owned = Owned::default();
+        let (first, second, helper) = (10, 11, 5);
+        let by = |span| Doer { span, program: UNKNOWN };
+        owned.write(b"/not there/client", by(SHARED));
+        owned.write(b"/not there/helped", by(helper));
+        owned.write(b"/not there/first", by(first));
+        owned.write(b"/not there/second", by(second));
+        let is_own = |of: usize| move |span: usize| span == of || span == SHARED || span == helper;
+        let names = |changed: Vec<(Vec<u8>, u64)>| changed.into_iter().map(|(place, _)| place).collect::<Vec<_>>();
+        let [client, helped, first_place, second_place] =
+            ["client", "helped", "first", "second"].map(|name| format!("/not there/{name}").into_bytes());
+        let found = names(owned.changed_at(first, &is_own(first)));
+        assert_eq!(found, [client.clone(), first_place.clone(), helped.clone()], "the record of the first unit");
+        assert!(!owned.changed_at.contains_key(&first_place), "the moments of a unit whose record is made stay");
+        let found = names(owned.changed_at(second, &is_own(second)));
+        assert_eq!(found, [client.clone(), helped.clone(), second_place], "the record of the second unit");
+        assert!(owned.changed_at.contains_key(&client), "the client's moment went");
+        assert!(owned.changed_at.contains_key(&helped), "the helper's moment went");
     }
 }

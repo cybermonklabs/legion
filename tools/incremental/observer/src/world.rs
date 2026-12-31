@@ -2630,7 +2630,8 @@ impl World {
             }
         }
         if target != SHARED {
-            seen.changed_at = state.owned.changed_at(&|by| state.spans.is_own(by, target));
+            let state = &mut *state;
+            seen.changed_at = state.owned.changed_at(target, &|by| state.spans.is_own(by, target));
         }
         if let Some(target) = unit.and_then(|unit| state.spans.span_of(unit)) {
             state.spans.is_told(target);
