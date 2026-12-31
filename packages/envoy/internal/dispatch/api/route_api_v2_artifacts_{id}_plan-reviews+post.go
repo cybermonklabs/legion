@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
 			{Condition: apicode.NotThePlan, Code: apicode.NotPlanDocument},
 		},
-		Going:       goingapi.Declared{Own: goingapi.OwnApproval, Row: "Approve the plan of", Words: map[string]string{"version": "version"}},
+		Going:       goingapi.Declared{Own: goingapi.OwnApproval, Row: "Approve the plan of", Words: map[string]string{"version": "version"}, Example: "sign off on the plan"},
 		RefusalForm: core.RefusalProblem,
 	}
 })

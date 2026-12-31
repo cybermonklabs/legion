@@ -59,7 +59,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"has not listed the session. " +
 			"role_not_taken is the named role where it is not the role stored. " +
 			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
-		Going:    goingapi.Declared{Row: "Record a result on", Words: goingResultWords},
+		Going:    goingapi.Declared{Row: "Record a result on", Words: goingResultWords, Example: "the smoke check passed on commit 9f2e1c0"},
 		Handler:  (&server{Server: s}).recordIssueResultV2,
 		Resource: "results", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultInput{}},

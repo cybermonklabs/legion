@@ -774,6 +774,11 @@ function PaletteDialog({
       navigate(buildIssuePath({ key, kind: "issue" }));
       onClose();
     },
+    onPlan: (id) => {
+      if (login === undefined) return;
+      keepAtSide({ draft: "", earlier: [], id, login, place: scope.place, typed: "" });
+      onClose();
+    },
     project: scope.targets.project,
     words: searchText,
   });

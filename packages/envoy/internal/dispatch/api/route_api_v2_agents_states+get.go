@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"long as the listener has not answered.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, core.KnownSessionIDMax),
 		Handler:  (&server{Server: s}).listAgentStates,
-		Resource: "states", Kind: core.KindCollectionForAPI,
+		Resource: "states", Kind: core.KindCollectionForAPI, Key: "{session_id}",
 		Query: agentStatesQuery{},
 		List:  core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape: core.RouteShape{

@@ -4,6 +4,7 @@ go_library(
     name = "goingplan",
     srcs = [
         "arguments.go",
+        "beside.go",
         "calls.go",
         "execution_store.go",
         "kept.go",

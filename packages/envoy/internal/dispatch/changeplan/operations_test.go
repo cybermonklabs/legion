@@ -20,17 +20,28 @@ const (
 	resolveAsk   = "PUT /api/v2/asks/{id}/state state=resolved"
 	retractAsk   = "PUT /api/v2/asks/{id}/state state=retracted"
 	messageAgent = "POST /api/v2/agents/{session_id}/messages"
+	editByOps    = "POST /api/v2/artifacts/{id}/edits"
+	editByBlocks = "POST /api/v2/artifacts/{id}/block-edits"
+	issueDone    = "PUT /api/v2/issues/{key}/state state=done"
 )
 
 func testCatalogue(t *testing.T) goingapi.Catalogue {
 	t.Helper()
 	catalogue, err := goingapi.New([]goingapi.Operation{
-		{Name: createIssue, Method: "POST", Pattern: "/api/v2/issues", Group: "issues", Description: "Create an issue, a bearer naming its session in actor. It answers 201."},
-		{Name: changeIssue, Method: "PATCH", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Change an issue (its title or status), a bearer naming its session in actor."},
+		{Name: createIssue, Method: "POST", Pattern: "/api/v2/issues", Group: "issues", Description: "Create an issue, a bearer naming its session in actor. It answers 201.",
+			Row: "Create an issue", Example: "file a bug: the export times out"},
+		{Name: changeIssue, Method: "PATCH", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Change an issue (its title or status), a bearer naming its session in actor.",
+			Row: "Change", Example: "set DEMO-1 to P1"},
 		{Name: readIssue, Method: "GET", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Read an issue."},
-		{Name: resolveAsk, Method: "PUT", Pattern: "/api/v2/asks/{id}/state", Group: "asks", Description: "Move an ask to a state.", Picks: map[string]any{"state": "resolved"}},
-		{Name: retractAsk, Method: "PUT", Pattern: "/api/v2/asks/{id}/state", Group: "asks", Description: "Move an ask to a state.", Picks: map[string]any{"state": "retracted"}},
+		{Name: issueDone, Method: "PUT", Pattern: "/api/v2/issues/{key}/state", Group: "issues", Description: "Move an issue to a state.", Picks: map[string]any{"state": "done"},
+			Row: "Set the state of", Example: "mark this done", Same: changeIssue},
+		{Name: resolveAsk, Method: "PUT", Pattern: "/api/v2/asks/{id}/state", Group: "asks", Description: "Move an ask to a state.", Picks: map[string]any{"state": "resolved"},
+			Row: "Resolve", Example: "the ask about the budget is settled"},
+		{Name: retractAsk, Method: "PUT", Pattern: "/api/v2/asks/{id}/state", Group: "asks", Description: "Move an ask to a state.", Picks: map[string]any{"state": "retracted"},
+			Row: "Withdraw", Example: "withdraw my question about the deadline"},
 		{Name: messageAgent, Method: "POST", Pattern: "/api/v2/agents/{session_id}/messages", Group: "agents", Description: "Send an issue-less targeted message to a session."},
+		{Name: editByOps, Method: "POST", Pattern: "/api/v2/artifacts/{id}/edits", Group: "artifacts", Description: "Apply a batch of edit ops to a document.", Row: "Edit", Edits: goingapi.EditOps},
+		{Name: editByBlocks, Method: "POST", Pattern: "/api/v2/artifacts/{id}/block-edits", Group: "artifacts", Description: "Replace blocks of a document.", Row: "Edit", Edits: goingapi.EditBlocks},
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -66,13 +77,18 @@ func yes() agentloop.Decision { return agentloop.Decision{Type: "noul", Noul: 0.
 
 func no() agentloop.Decision { return agentloop.Decision{Type: "noul", Noul: 0.1} }
 
-func offered(t *testing.T, question agentloop.Question) []string {
+func optionsOf(t *testing.T, question agentloop.Question) map[string]string {
 	t.Helper()
 	var options map[string]string
 	if err := json.Unmarshal(question.Criteria, &options); err != nil {
 		t.Fatalf("a choice offers no options: %v", err)
 	}
-	return slices.Sorted(maps.Keys(options))
+	return options
+}
+
+func offered(t *testing.T, question agentloop.Question) []string {
+	t.Helper()
+	return slices.Sorted(maps.Keys(optionsOf(t, question)))
 }
 
 func same(got []string, want ...string) bool {
@@ -86,234 +102,200 @@ func choose(t *testing.T, answer func(call int, id string) agentloop.Decision, r
 	return chosen, calls, err
 }
 
-func firstThen(group string, route agentloop.Decision) func(int, string) agentloop.Decision {
+func answering(first agentloop.Decision, several bool, next ...string) func(int, string) agentloop.Decision {
 	return func(call int, id string) agentloop.Decision {
 		switch {
-		case call == 1 && id == "group":
-			return picked(group, 0.9)
-		case call == 1 && id == "instructs":
+		case call == 1 && id == "route":
+			return first
+		case call == 1 && id == "several" && several:
 			return yes()
 		case call == 1:
 			return no()
-		case id == "route":
-			return route
+		case id == "more" && call-2 < len(next) && next[call-2] != noRoute:
+			return yes()
+		case id == "more":
+			return no()
+		case id == "next" && call-2 < len(next):
+			return picked(next[call-2], 0.8)
 		}
 		return picked(noRoute, 0.9)
 	}
 }
 
-func TestAChangeChoosesItsRouteFromTheWritesOfItsGroup(t *testing.T) {
+func TestOneChoiceHoldsEveryWriteAndNoWrite(t *testing.T) {
 	t.Parallel()
-	chosen, calls, err := choose(t, firstThen("issues", picked(changeIssue, 0.8)), Request{Words: "set DEMO-1 to done"})
+	chosen, calls, err := choose(t, answering(picked(changeIssue, 0.8), false), Request{Words: "set DEMO-1 to done"})
 	if err != nil || !slices.Equal(chosen, []string{changeIssue}) {
 		t.Fatalf("chosen = %v, %v; want the issue change", chosen, err)
 	}
-	if len(calls) != 2 {
-		t.Fatalf("%d calls; want the group, then the route", len(calls))
+	if len(calls) != 1 {
+		t.Fatalf("%d calls; want one", len(calls))
 	}
 	first := calls[0].questions
-	if got := offered(t, first["group"]); !same(got, "agents", "asks", "issues", noWrite) {
-		t.Errorf("the group choice offers %v; want every group with a write and the explicit no-write answer", got)
+	if ids := slices.Sorted(maps.Keys(first)); !slices.Equal(ids, []string{"route", "several"}) {
+		t.Errorf("the first call asks %v; want the write and whether there are several, and no gate beside them", ids)
 	}
-	for _, id := range []string{"instructs", "several", "rule:agent", "rule:suggest", "rule:feedback"} {
-		if first[id].Type != "noul" {
-			t.Errorf("the first call does not ask %s beside the group", id)
-		}
+	if got := offered(t, first["route"]); !same(got, createIssue, changeIssue, resolveAsk, retractAsk, messageAgent, documentText, noWrite) {
+		t.Errorf("the choice offers %v; want every write but one that makes another's change, the text of a document once, and the explicit no-write answer, never a read", got)
+	}
+	route := first["route"].Instructions
+	if !strings.Contains(route, "is a message on the issue that the session works on") || !strings.Contains(route, "is a comment on that issue") {
+		t.Errorf("the choice does not say where a message to an agent and a comment on a document go: %q", route)
 	}
 	if !strings.Contains(first["several"].Instructions, "one write and a question that the assistant answers") {
 		t.Errorf("the several question counts every question as no second write: %q", first["several"].Instructions)
 	}
-	if got := offered(t, calls[1].questions["route"]); !same(got, createIssue, changeIssue, noRoute) {
-		t.Errorf("the route choice offers %v; want the group's writes and the explicit none, and never a read", got)
+}
+
+func TestEachWriteIsOfferedAsWhatItDoesToWhichRecordWithAnExample(t *testing.T) {
+	t.Parallel()
+	_, calls, err := choose(t, answering(picked(noWrite, 0.9), false), Request{Words: "the export spec"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, asked := calls[1].questions["next"]; asked {
-		t.Error("the next write was asked although the words ask for one write")
+	options := optionsOf(t, calls[0].questions["route"])
+	for name, want := range map[string]string{
+		createIssue:  "Create an issue. Create an issue, a bearer naming its session in actor. For example: “file a bug: the export times out”.",
+		changeIssue:  "Change an issue. Change an issue, a bearer naming its session in actor. For example: “set DEMO-1 to P1”.",
+		retractAsk:   "Withdraw an ask. Move an ask to a state. This one is state retracted. For example: “withdraw my question about the deadline”.",
+		messageAgent: "Send an issue-less targeted message to a session.",
+	} {
+		if options[name] != want {
+			t.Errorf("%s is offered as %q; want %q", name, options[name], want)
+		}
+	}
+	if said := options[documentText]; !strings.Contains(said, "spec") || !strings.Contains(said, "For example:") {
+		t.Errorf("the text of a document is offered as %q; want the documents it changes and an example", said)
 	}
 }
 
 func TestWordsThatAskNoWriteChooseNoOperation(t *testing.T) {
 	t.Parallel()
 	for name, answer := range map[string]func(int, string) agentloop.Decision{
-		"the group says no write": firstThen(noWrite, picked(changeIssue, 0.9)),
-		"the words tell nothing": func(call int, id string) agentloop.Decision {
-			if id == "instructs" {
-				return no()
-			}
-			return firstThen("issues", picked(changeIssue, 0.9))(call, id)
-		},
-		"the route is none":          firstThen("issues", picked(noRoute, 0.9)),
-		"the route is under 0.4":     firstThen("issues", picked(changeIssue, 0.39)),
-		"the route has no certainty": firstThen("issues", agentloop.Decision{Choice: changeIssue}),
+		"no write":               answering(picked(noWrite, 0.9), false),
+		"no write among several": answering(picked(noWrite, 0.9), true, changeIssue),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			chosen, _, err := choose(t, answer, Request{Words: "the export spec"})
-			if err != nil || len(chosen) != 0 {
-				t.Fatalf("chosen = %v, %v; want no operation", chosen, err)
+			chosen, calls, err := choose(t, answer, Request{Words: "the export spec"})
+			if err != nil || len(chosen) != 0 || len(calls) != 1 {
+				t.Fatalf("chosen = %v, %v after %d calls; want no operation after one", chosen, err, len(calls))
 			}
 		})
 	}
-	chosen, _, err := choose(t, firstThen("issues", picked(changeIssue, 0.4)), Request{Words: "close it"})
-	if err != nil || !slices.Equal(chosen, []string{changeIssue}) {
-		t.Fatalf("a route chosen at exactly 0.4 gave %v, %v; want it", chosen, err)
-	}
 }
 
-func TestTwoWritesChooseTwoOperationsTheSecondAfterTheFirst(t *testing.T) {
+func TestSeveralWritesAreChosenOneAfterAnotherUpToFour(t *testing.T) {
 	t.Parallel()
-	answer := func(call int, id string) agentloop.Decision {
-		switch {
-		case call == 1 && id == "several":
-			return yes()
-		case call == 2 && id == "next":
-			return picked("asks", 0.8)
-		case call == 3 && id == "route":
-			return picked(resolveAsk, 0.7)
-		}
-		return firstThen("issues", picked(changeIssue, 0.8))(call, id)
-	}
-	chosen, calls, err := choose(t, answer, Request{Words: "close DEMO-1 and resolve its ask"})
+	chosen, calls, err := choose(t, answering(picked(changeIssue, 0.8), true, resolveAsk, noRoute), Request{Words: "close DEMO-1 and resolve its ask"})
 	if err != nil || !slices.Equal(chosen, []string{changeIssue, resolveAsk}) {
 		t.Fatalf("chosen = %v, %v; want the change, then the ask's resolution", chosen, err)
 	}
 	if len(calls) != 3 {
-		t.Fatalf("%d calls; want the group, the route with the next group, then the next route", len(calls))
+		t.Fatalf("%d calls; want the first write, the next, and the answer that there is no other", len(calls))
 	}
-	if got := offered(t, calls[1].questions["next"]); !same(got, "agents", "asks", "issues", noRoute) {
-		t.Errorf("the next group offers %v; want every group with a write and an explicit none", got)
+	second := calls[1].questions["next"]
+	if got := offered(t, second); !same(got, createIssue, resolveAsk, retractAsk, messageAgent, documentText, noRoute) {
+		t.Errorf("the next write offers %v; want every write not chosen yet and an explicit none", got)
 	}
-	third := calls[2].questions["route"]
-	if got := offered(t, third); !same(got, resolveAsk, retractAsk, noRoute) {
-		t.Errorf("the next route offers %v; want the next group's writes and none", got)
+	if !strings.Contains(second.Instructions, "Change an issue.") {
+		t.Errorf("the next write does not name the write chosen first: %q", second.Instructions)
 	}
-	if !strings.Contains(third.Instructions, "Change an issue, a bearer") {
-		t.Errorf("the next route does not name the write chosen first: %q", third.Instructions)
+	third := calls[2].questions["next"]
+	if got := offered(t, third); slices.Contains(got, changeIssue) || slices.Contains(got, resolveAsk) {
+		t.Errorf("the third write offers a write chosen before: %v", got)
 	}
-	answer = func(call int, id string) agentloop.Decision {
-		switch {
-		case call == 1 && id == "several":
-			return yes()
-		case call == 2 && id == "next":
-			return picked("issues", 0.8)
-		case call == 3 && id == "route":
-			return picked(createIssue, 0.7)
-		}
-		return firstThen("issues", picked(changeIssue, 0.8))(call, id)
+	if !strings.Contains(third.Instructions, "Change an issue.") || !strings.Contains(third.Instructions, "Resolve an ask.") {
+		t.Errorf("the third write does not name both writes chosen before it: %q", third.Instructions)
 	}
-	chosen, calls, err = choose(t, answer, Request{Words: "close DEMO-1 and file its follow-up"})
-	if err != nil || !slices.Equal(chosen, []string{changeIssue, createIssue}) {
-		t.Fatalf("two writes of one group gave %v, %v; want both", chosen, err)
-	}
-	if got := offered(t, calls[2].questions["route"]); slices.Contains(got, changeIssue) {
-		t.Errorf("the next route offers the route chosen first again: %v", got)
+	chosen, calls, err = choose(t, answering(picked(changeIssue, 0.8), true, createIssue, resolveAsk, retractAsk, messageAgent), Request{Words: "do five things"})
+	if err != nil || !slices.Equal(chosen, []string{changeIssue, createIssue, resolveAsk, retractAsk}) || len(calls) != maxWrites {
+		t.Fatalf("chosen = %v, %v after %d calls; want the first four writes after four calls", chosen, err, len(calls))
 	}
 }
 
-func TestWordsOfTwoWritesKeepAFirstRouteUnderTheFloor(t *testing.T) {
+func TestAFurtherWriteIsTakenWhenTheWordsAskForOneMore(t *testing.T) {
 	t.Parallel()
-	answer := func(call int, id string) agentloop.Decision {
-		if call == 1 && id == "several" {
-			return yes()
-		}
-		return firstThen("issues", picked(changeIssue, 0.3))(call, id)
-	}
-	chosen, _, err := choose(t, answer, Request{Words: "set this to P1 and ask Robin whether it ships"})
-	if err != nil || !slices.Equal(chosen, []string{changeIssue}) {
-		t.Fatalf("chosen = %v, %v; want the route under 0.4 kept, as the words ask for two writes", chosen, err)
-	}
-}
-
-func TestTheNextWriteWeighsTheIssueGroupWhenTheBarPostsItOnAnIssue(t *testing.T) {
-	t.Parallel()
-	answer := func(rule bool, next, third string) func(int, string) agentloop.Decision {
-		return func(call int, id string) agentloop.Decision {
-			switch {
-			case call == 1 && (id == "several" || id == "rule:feedback" && rule):
-				return yes()
-			case call == 2 && id == "next":
-				return picked(next, 0.8)
-			case call == 3 && id == "route":
-				return picked(third, 0.7)
+	for name, tc := range map[string]struct {
+		more agentloop.Decision
+		next string
+		want []string
+	}{
+		"no more":          {no(), resolveAsk, []string{changeIssue}},
+		"one more":         {yes(), resolveAsk, []string{changeIssue, resolveAsk}},
+		"one more of none": {yes(), noRoute, []string{changeIssue}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			answer := func(call int, id string) agentloop.Decision {
+				switch {
+				case call == 2 && id == "more":
+					return tc.more
+				case call == 2 && id == "next":
+					return picked(tc.next, 0.8)
+				}
+				return answering(picked(changeIssue, 0.8), true)(call, id)
 			}
-			return firstThen("asks", picked(resolveAsk, 0.8))(call, id)
-		}
-	}
-	chosen, calls, err := choose(t, answer(true, "agents", createIssue), Request{Words: "resolve this thread and reply that it is fixed"})
-	if err != nil || !slices.Equal(chosen, []string{resolveAsk, createIssue}) {
-		t.Fatalf("chosen = %v, %v; want the resolution, then the issue's write", chosen, err)
-	}
-	third := calls[2].questions["route"]
-	if got := offered(t, third); !same(got, messageAgent, createIssue, changeIssue, noRoute) {
-		t.Errorf("the next route offers %v; want the next group's writes and the issue group's", got)
-	}
-	if !strings.Contains(third.Instructions, "is a comment on that issue") {
-		t.Errorf("the next route does not say the rule that put the issue group in it: %q", third.Instructions)
-	}
-	_, calls, err = choose(t, answer(true, "issues", createIssue), Request{Words: "resolve this thread and reply that it is fixed"})
-	if got := offered(t, calls[2].questions["route"]); err != nil || !same(got, createIssue, changeIssue, noRoute) {
-		t.Errorf("the next route of the issue group offers %v, %v; want its writes once", got, err)
-	}
-	_, calls, err = choose(t, answer(false, "agents", messageAgent), Request{Words: "resolve this thread and close it"})
-	third = calls[2].questions["route"]
-	if got := offered(t, third); err != nil || !same(got, messageAgent, noRoute) || strings.Contains(third.Instructions, "is a comment on that issue") {
-		t.Errorf("with no rule the next route offers %v (%v) and says %q; want the next group's writes alone and no rule", got, err, third.Instructions)
+			chosen, calls, err := choose(t, answer, Request{Words: "close DEMO-1 and resolve its ask"})
+			if err != nil || !slices.Equal(chosen, tc.want) {
+				t.Fatalf("chosen = %v, %v; want %v", chosen, err, tc.want)
+			}
+			if more := calls[1].questions["more"]; more.Type != "noul" || !strings.Contains(more.Instructions, "Change an issue.") {
+				t.Errorf("the second call asks %+v; want whether the words ask for one more write beside the change", more)
+			}
+		})
 	}
 }
 
-func TestAWriteTheBarPostsOnAnIssueWeighsTheIssueGroupAndSaysWhy(t *testing.T) {
+func TestAFirstWriteCloseToNoWriteIsNoWrite(t *testing.T) {
 	t.Parallel()
-	answer := func(call int, id string) agentloop.Decision {
-		if call == 1 && id == "rule:agent" {
-			return yes()
-		}
-		return firstThen("agents", picked(messageAgent, 0.8))(call, id)
-	}
-	chosen, calls, err := choose(t, answer, Request{Words: "tell the agent on DEMO-4 to rebase"})
-	if err != nil || !slices.Equal(chosen, []string{messageAgent}) {
-		t.Fatalf("chosen = %v, %v", chosen, err)
-	}
-	route := calls[1].questions["route"]
-	if got := offered(t, route); !same(got, createIssue, changeIssue, messageAgent, noRoute) {
-		t.Errorf("the route offers %v; want the agents' writes and the issues' writes", got)
-	}
-	if !strings.Contains(route.Instructions, "is a message on the issue that the session works on, never a message to the session itself") ||
-		strings.Contains(route.Instructions, "comment on the quote") {
-		t.Errorf("the route says the rules of %q; want the agent rule alone", route.Instructions)
+	for name, tc := range map[string]struct {
+		likelihood, none float64
+		want             []string
+	}{
+		"close to no write":   {0.45, 0.44, nil},
+		"well above no write": {0.7, 0.2, []string{createIssue}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			first := agentloop.Decision{Type: "choice", Choice: createIssue, Probabilities: map[string]float64{createIssue: tc.likelihood, noWrite: tc.none}}
+			chosen, _, err := choose(t, answering(first, false), Request{Words: "export times out"})
+			if err != nil || !slices.Equal(chosen, tc.want) {
+				t.Fatalf("chosen = %v, %v; want %v", chosen, err, tc.want)
+			}
+		})
 	}
 }
 
-func TestTheGroupsTheFirstAnswerWeighsJoinTheRouteChoice(t *testing.T) {
+func TestTheTextOfADocumentIsOneCandidateWhoseWriteCodeChooses(t *testing.T) {
 	t.Parallel()
-	answer := func(call int, id string) agentloop.Decision {
-		if call == 1 && id == "group" {
-			return agentloop.Decision{Choice: "agents", Probabilities: map[string]float64{"agents": 0.6, "issues": 0.1, "asks": 0.09, noWrite: 0.21}}
-		}
-		return firstThen("agents", picked(messageAgent, 0.8))(call, id)
-	}
-	_, calls, err := choose(t, answer, Request{Words: "have the agent on DEMO-4 look at it"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := offered(t, calls[1].questions["route"]); !same(got, createIssue, changeIssue, messageAgent, noRoute) {
-		t.Errorf("the route offers %v; want the chosen group and each other group the answer gives at least 0.1", got)
+	chosen, _, err := choose(t, answering(picked(documentText, 0.7), false), Request{Words: "in the spec, replace weekly with daily", Issue: "DEMO-1"})
+	if err != nil || !slices.Equal(chosen, []string{editByOps}) {
+		t.Fatalf("chosen = %v, %v; want the edit of a document by its ops", chosen, err)
 	}
 }
 
 func TestAChoiceOutsideItsOptionsIsAskedAgainThenFaults(t *testing.T) {
 	t.Parallel()
-	chosen, calls, err := choose(t, firstThen("issues", picked("DELETE /api/v2/issues/{key}", 0.9)), Request{Words: "delete DEMO-1"})
+	outside := func(_ int, id string) agentloop.Decision {
+		if id == "route" {
+			return picked("DELETE /api/v2/issues/{key}", 0.9)
+		}
+		return no()
+	}
+	chosen, calls, err := choose(t, outside, Request{Words: "delete DEMO-1"})
 	var fault ModelFault
 	if !errors.As(err, &fault) || len(chosen) != 0 {
 		t.Fatalf("chosen = %v, %v; want a model fault", chosen, err)
 	}
-	if len(calls) != 1+decisionTries {
-		t.Errorf("%d calls; want the group and %d tries of the route", len(calls), decisionTries)
+	if len(calls) != decisionTries {
+		t.Errorf("%d calls; want %d tries of the choice", len(calls), decisionTries)
 	}
 }
 
 func TestTheStateHoldsTheWholeRequestAndThePageInWords(t *testing.T) {
 	t.Parallel()
-	_, calls, err := choose(t, firstThen(noWrite, picked(noRoute, 0.9)), Request{
+	_, calls, err := choose(t, answering(picked(noWrite, 0.9), false), Request{
 		Words: "and DEMO-2 too", Earlier: []Turn{{Words: "close DEMO-1"}}, Path: "/issues/DEMO-1/artifacts/spec-md", Issue: "DEMO-1", Block: "b7",
 	})
 	if err != nil {
@@ -357,7 +339,7 @@ func TestACatalogueWithNoWriteChoosesNothingWithoutAsking(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls []asked
-	chosen, err := ChooseOperations(t.Context(), judged{answer: firstThen("issues", picked(readIssue, 0.9)), asked: &calls}, Request{Words: "close DEMO-1"}, catalogue)
+	chosen, err := ChooseOperations(t.Context(), judged{answer: answering(picked(readIssue, 0.9), false), asked: &calls}, Request{Words: "close DEMO-1"}, catalogue)
 	if err != nil || len(chosen) != 0 || len(calls) != 0 {
 		t.Fatalf("chosen = %v, %v after %d calls; want nothing and no call", chosen, err, len(calls))
 	}
