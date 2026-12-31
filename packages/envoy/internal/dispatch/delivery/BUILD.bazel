@@ -440,6 +440,7 @@ go_test(
         "window_reviews_test.go",
         "window_rows_test.go",
         "window_slim_body_test.go",
+        "window_snapshot_hooks_test.go",
         "window_snapshot_test.go",
         "window_subjects_test.go",
         "window_sweep_test.go",
@@ -447,6 +448,7 @@ go_test(
         "window_uncomputed_test.go",
         "window_unread_test.go",
         "window_unread_ways_test.go",
+        "window_verdicts_hooks_test.go",
         "xid_window_test.go",
     ],
     args = [
