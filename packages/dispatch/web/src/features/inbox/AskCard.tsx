@@ -36,6 +36,7 @@ import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead
 import type { AskCardHeadFrameComponent } from "./AskCardHeadFrame";
 import type { AskCardHead } from "./AskFrameHead";
 import { keepAnswerPlace } from "./answer-place";
+import { provideAskCard } from "./ask-card-store";
 import type { OwnedAsk } from "./ask-name";
 import { askUploadOwner, takesReply, useUnsentReply } from "./ask-reply-state";
 import { LazyAskThread, LazyAskThreadDisclosure, loadAskThreadViews } from "./ask-thread-part";
@@ -425,3 +426,5 @@ export const AskCard = memo(function AskCard({
     </>
   );
 });
+
+provideAskCard(AskCard);

@@ -9,7 +9,11 @@ import { QueryError } from "../../components/QueryError";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
-import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+} from "../../theme/shell-classes";
 import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
@@ -17,7 +21,7 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { type OfferedDraft, stoppedOfferOf } from "../conversation/useKeptDrafts";
-import { AskCard } from "../inbox/AskCard";
+import { askCardFailed, askCardWaits, retryAskCard, useAskCardCode } from "../inbox/ask-card-code";
 import { MarginReadTogether } from "../refs/reference-reads-together";
 import { CardPlacesHeld } from "./card-stack";
 import { DecisionList } from "./DecisionCard";
@@ -189,6 +193,7 @@ export const MarginAskCard = memo(function MarginAskCard({
   section: "needs-you" | "decided";
   selected: boolean;
 }): ReactNode {
+  const Card = useAskCardCode();
   const client = useQueryClient();
   const recordAnswer = useCallback(
     (id: string) => {
@@ -209,16 +214,24 @@ export const MarginAskCard = memo(function MarginAskCard({
       data-margin-section={section}
     >
       <MarginReadTogether gathered={section === "needs-you"}>
-        <AskCard
-          ask={ask}
-          artifactSlug={artifactSlug}
-          documentLink={false}
-          markRead
-          onAnswered={recordAnswer}
-          owner={owner.kind === "document" ? owner : undefined}
-          showHighUrgency={section === "needs-you"}
-          variant="compact"
-        />
+        {askCardFailed(Card) ? (
+          <QueryError
+            message="Could not load this question's card."
+            onRetry={retryAskCard}
+            retrying={Card === "retrying"}
+          />
+        ) : askCardWaits(Card) ? null : (
+          <Card
+            ask={ask}
+            artifactSlug={artifactSlug}
+            documentLink={false}
+            markRead
+            onAnswered={recordAnswer}
+            owner={owner.kind === "document" ? owner : undefined}
+            showHighUrgency={section === "needs-you"}
+            variant="compact"
+          />
+        )}
       </MarginReadTogether>
     </div>
   );
@@ -268,6 +281,8 @@ export function CommentsTab({
   const decided = commentsError
     ? []
     : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
+  const holdsAsks = needsYou.length + decided.length > 0;
+  const cardsWait = askCardWaits(useAskCardCode(holdsAsks)) && holdsAsks;
   const askRows: ReactNode[] = [];
   if (needsYou.length > 0) {
     askRows.push(
@@ -295,6 +310,13 @@ export function CommentsTab({
     if (section === "needs-you" && asks.length > 0) {
       askRows.push(<hr className={borderDefault} key="needs-you-end" />);
     }
+  }
+  if (cardsWait) {
+    return (
+      <p className={`pt-3 text-sm ${textMutedOnSurface}`} data-margin-cards-waiting="">
+        Loading margin…
+      </p>
+    );
   }
   return (
     <div className="space-y-3 pt-3">

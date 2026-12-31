@@ -743,6 +743,11 @@ html[data-issue-page-drawn]
   border-bottom-color: var(--color-mark-comment-active-line);
 }
 
+.dispatch-doc[data-margin-marks-held] .mark-comment {
+  background-color: transparent;
+  border-bottom-color: transparent;
+}
+
 .dispatch-doc .mark-compose-anchor {
   background-color: color-mix(in oklab, var(--color-mark-comment) 22%, transparent);
   border-bottom: 2px dashed var(--color-mark-compose-line);

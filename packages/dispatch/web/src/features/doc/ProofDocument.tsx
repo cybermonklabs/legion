@@ -68,7 +68,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { AskCard } from "../inbox/AskCard";
+import { askCardWaits, useAskCardCode } from "../inbox/ask-card-code";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -92,6 +92,14 @@ import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
+import {
+  blockHeldUntilCards,
+  CARDS_WAITING_ATTRIBUTE,
+  CardsWaiting,
+  HostedAskCard,
+  MARKS_HELD_ATTRIBUTE,
+  markHeldUntilCards,
+} from "./cards-wait";
 import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
@@ -515,6 +523,9 @@ export function ProofDocument({
     defineRetryKey
   );
   const blocksReadOnly = isClosed || schemaReadOnly;
+  const askCardCode = useAskCardCode();
+  const cardsWait = askCardWaits(askCardCode) && version === undefined && !blocksReadOnly;
+  const marksHeld = page && askCardWaits(askCardCode);
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const servedAsk = useMemo(() => {
     const asks = asksQuery.data ?? [];
@@ -627,15 +638,7 @@ export function ProofDocument({
   );
   const hostedBlockCard = useCallback(
     (ask: Ask): ReactNode => (
-      <AskCard
-        ask={ask}
-        frame="block"
-        markRead
-        onAnswered={blockAnswered}
-        owner={blockOwner}
-        thread="collapsed"
-        variant="compact"
-      />
+      <HostedAskCard ask={ask} onAnswered={blockAnswered} owner={blockOwner} />
     ),
     [blockAnswered, blockOwner]
   );
@@ -698,7 +701,7 @@ export function ProofDocument({
           followedHashRef.current = linkHash;
           window.history.replaceState(null, "", linkHash);
         }
-        return handle.focusBlock(whole, { reveal });
+        return !blockHeldUntilCards(handle.view.dom, whole) && handle.focusBlock(whole, { reveal });
       });
     },
     [focusInEditor]
@@ -927,10 +930,19 @@ export function ProofDocument({
           },
           focusBlock: (blockId) => {
             requestAnimationFrame(() => {
-              if (bound) focusInEditor((reveal) => handle.focusBlock(blockId, { reveal }));
+              if (bound)
+                focusInEditor(
+                  (reveal) =>
+                    !blockHeldUntilCards(handle.view.dom, blockId) &&
+                    handle.focusBlock(blockId, { reveal })
+                );
             });
           },
-          focusMark: (markId) => focusInEditor((reveal) => handle.focusMark(markId, { reveal })),
+          focusMark: (markId) =>
+            focusInEditor(
+              (reveal) =>
+                !markHeldUntilCards(handle.view.dom, markId) && handle.focusMark(markId, { reveal })
+            ),
           removeMark: (markId) => handle.removeMark(markId),
           remarkMark: (markId, kind, quote, placement) =>
             handle.remarkMark(markId, selectionBarKindFor(kind), quote, placement ?? null),
@@ -1417,7 +1429,14 @@ export function ProofDocument({
                     return;
                   }
                   window.location.hash = blockFragment(blockID);
-                  focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
+                  focusInEditor((reveal) => {
+                    const editor = editorRef.current;
+                    return (
+                      editor !== undefined &&
+                      !blockHeldUntilCards(editor.view.dom, blockID) &&
+                      editor.focusBlock(blockID, { reveal })
+                    );
+                  });
                 }}
                 title={tooltips ? (question ?? openDecision.question) : undefined}
               >
@@ -1465,11 +1484,16 @@ export function ProofDocument({
       <article
         aria-label="Document"
         className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
-        {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
+        {...{
+          [CARDS_WAITING_ATTRIBUTE]: cardsWait || undefined,
+          [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined,
+          [MARKS_HELD_ATTRIBUTE]: marksHeld || undefined,
+        }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
       >
         <div ref={root} />
+        {cardsWait ? <CardsWaiting /> : null}
         {anchoredThread === undefined || anchoredHost === undefined
           ? null
           : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
@@ -1532,9 +1556,14 @@ export function ProofDocument({
                         data-block-references={block.id}
                         onClick={() => {
                           marginRef.current.filterToBlock(block.id);
-                          focusInEditor((reveal) =>
-                            editorRef.current?.focusBlock(block.id, { reveal })
-                          );
+                          focusInEditor((reveal) => {
+                            const editor = editorRef.current;
+                            return (
+                              editor !== undefined &&
+                              !blockHeldUntilCards(editor.view.dom, block.id) &&
+                              editor.focusBlock(block.id, { reveal })
+                            );
+                          });
                         }}
                         style={{ top: `${blockPlacements.get(block.id)?.top ?? 0}px` }}
                         type="button"
