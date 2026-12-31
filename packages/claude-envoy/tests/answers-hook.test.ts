@@ -11,7 +11,11 @@ import {
 } from "@legion/envoy-client/session-answers"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { createClaudeHostRecords } from "../src/claude-host-records"
+import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
+import { createCodexHostRecords } from "../src/codex/codex-host-records"
 import { createChannelDelivery } from "../src/envoy-channel-server"
+import { hostFileSteps } from "../src/host-file-records"
 import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
@@ -47,6 +51,7 @@ import {
   test,
 } from "./answers-hook-fixture"
 import { openDelivery, shellQuote } from "./channel-session-harness"
+import { writeRollout } from "./codex-record-fixture"
 import { personPostFrame } from "./dispatch-frames"
 
 answersHookFixture()
@@ -865,6 +870,95 @@ for (const host of ["claude", "codex"] as const) {
       ),
     ).not.toBe("failure")
     expectWithinDeadline(after)
+  })
+}
+
+for (const host of ["claude", "codex"] as const) {
+  test(`${host} answers admit a message that only the session's records show it got, and none once they are lost`, async () => {
+    const dispatch = standinDispatch()
+    const { home, state, config } = await scratch()
+    const pluginData = join(home, "plugin-data")
+    const env = {
+      HOME: home,
+      DISPATCH_STATE_DIR: state,
+      DISPATCH_URL: dispatch.base,
+      DISPATCH_TOKEN,
+      CLAUDE_PLUGIN_DATA: host === "claude" ? pluginData : join(home, "wrong-plugin-data"),
+      CLAUDE_CONFIG_DIR: config,
+      ...(host === "codex" ? { PLUGIN_DATA: pluginData } : {}),
+    }
+    const answered = targetedMessage("answered")
+    const accepted = targetedMessage("accepted")
+    const untargeted = targetedMessage("untargeted", { targeted: false })
+    const items = [answered, accepted, untargeted]
+    dispatch.route = { kind: "list", items }
+    await answersRead(state, dispatch.base, items)
+
+    const binding = { sessionId: SESSION, journalId: SESSION }
+    const transcriptPath = join(config, `${SESSION}.jsonl`)
+    await writeFile(transcriptPath, "")
+    writeRollout(home, { thread: SESSION, made: 1 })
+    const file =
+      host === "claude"
+        ? join(config, `envoy-host-records-${SESSION}.ndjson`)
+        : join(pluginData, "codex-host-records", `${SESSION}.jsonl`)
+    const runtime = createClaudeRecordRuntime({
+      binding,
+      records:
+        host === "claude"
+          ? createClaudeHostRecords({ binding, configDir: config, transcriptPath })
+          : createCodexHostRecords({
+              binding,
+              codexHome: home,
+              stateDirectory: pluginData,
+              steps: hostFileSteps(),
+            }),
+    })
+    const person = (id: string) => ({
+      sessionId: SESSION,
+      source: "dispatch",
+      eventId: `evt-${id}`,
+      person: {
+        resource: "message" as const,
+        id,
+        attempt: 1,
+        mode: "btw" as const,
+        target: `session:${SESSION}`,
+      },
+    })
+    try {
+      await runtime.append([
+        runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
+        runtime.record("acceptance-attempt", { identity: person("accepted"), acceptedAt: 1 }),
+      ])
+      await runtime.complete(person("answered"), {
+        kind: "answered-side-question",
+        shown: true,
+        answer: {
+          kind: "dispatch-answer",
+          resource: "message",
+          id: "answered",
+          attempt: 1,
+          confirmedAt: 1,
+        },
+      })
+    } finally {
+      await runtime.close()
+    }
+
+    const run = await runHook(env, sessionStart("resume", home), { host })
+    expect(
+      allowedOutcome(contextOf(run, "SessionStart"), [answered, untargeted], READ_MISSED),
+    ).not.toBe("failure")
+    expect(run.stderr).not.toContain("could not read message takes")
+    expectWithinDeadline(run)
+
+    await rm(file)
+    const lost = await runHook(env, sessionStart("resume", home), { host })
+    expect(allowedOutcome(contextOf(lost, "SessionStart"), [untargeted], READ_MISSED)).not.toBe(
+      "failure",
+    )
+    expect(lost.stderr).toContain("could not read message takes")
   })
 }
 

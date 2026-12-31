@@ -22,9 +22,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has.",
 		Handler:  (&server{Server: s}).getCommentV2,
 		Resource: "comments", Kind: core.KindItemForAPI, Key: "{id}",
-		Query:    commentReadV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: commentReadV2{}},
-		IDs:      v2CommentIDs(),
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, commentMissingRefusal},
+		Query:       commentReadV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: commentReadV2{}},
+		IDs:         v2CommentIDs(),
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, commentMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

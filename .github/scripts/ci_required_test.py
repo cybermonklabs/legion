@@ -17,6 +17,8 @@ import yaml
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 REPO = SCRIPT.parents[2]
+# The selection step runs this script of the tested checkout.
+SELECT_STEP_SCRIPT = '.github/scripts/ci-steps/select-affected-targets.sh'
 
 
 def load_tests(loader, tests, pattern):
@@ -187,6 +189,11 @@ case "$*" in
         case "$*" in
             *'//scripts:*'*)
                 if [ -f script_tests ]; then printf '\n%s\n' "$(cat script_tests)"; fi
+                ;;
+        esac
+        case "$*" in
+            *'//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'*)
+                printf '\n%s\n' '{"type":"RULE","rule":{"name":"//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test","ruleClass":"sh_test"}}'
                 ;;
         esac
         ;;
@@ -533,6 +540,39 @@ class RequiredTest(RequiredFixture):
                 with self.subTest(start=start):
                     self.git('checkout', '-q', '--detach', end)
                     self.assertEqual({'check_biome_design'}, inputs(start, end)[-1])
+
+    def test_architecture_notes_select_the_front_matter_check(self):
+        note = '.dispatch/architecture/dispatch-events.md'
+        label = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
+        root = 'source file //:BUILD.bazel\n'
+        self.write(note)
+        self.base = self.commit()
+        self.write(note, 'changed')
+        edited = self.commit()
+        (self.root / note).unlink()
+        deleted = self.commit()
+        self.write('.dispatch/architecture/new.md')
+        renamed = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write('.dispatch/architecture/nested/other.md')
+        self.write('.dispatch/architecture/other.txt')
+        self.write('.dispatch/architecture-old/other.md')
+        unrelated = self.commit()
+        self.write('.dispatch/architecture/new.md')
+        added = self.commit()
+        workspace = self.comparison(root)
+        for head in (edited, deleted, renamed, added):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertEqual([label], self.select(head, root).stdout.splitlines())
+                for tree in (workspace, self.root):
+                    self.assertIn(label, (tree / 'query').read_text())
+        self.assertEqual('', self.select(added, root, mode=('larger',)).stdout)
+        self.assertNotIn(label, (self.root / 'query').read_text())
+        self.git('checkout', '-q', '--detach', unrelated)
+        self.assertEqual('', self.select(unrelated, root).stdout)
+        for tree in (workspace, self.root):
+            self.assertNotIn(label, (tree / 'query').read_text())
 
     def test_design_sources_select_only_the_design_check_in_required_ci(self):
         design = '//scripts:check_biome_design'
@@ -1784,7 +1824,10 @@ sh_test rule //pkg/new:moved
     def test_migration_checks_already_selected_by_the_package_run_once(self):
         self.check_migration_selection(change_envoy=True)
 
-    def check_migration_selection(self, *, change_envoy):
+    def test_the_docs_site_checks_run_only_with_the_build_service(self):
+        self.check_migration_selection(change_envoy=False, build_service_secret='')
+
+    def check_migration_selection(self, *, change_envoy, build_service_secret='a secret value'):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
         store = 'packages/envoy/internal/cipher/store'
         migration = f'{store}/migrations/0037_pod_carry_launcher.up.sql'
@@ -1806,16 +1849,26 @@ sh_test rule //pkg/new:moved
         select, = [step for step in steps if step.get('id') == 'affected']
         runner = self.root / 'runner'
         runner.mkdir()
+        self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
+        # GitHub gives a repository secret the workflow does not receive as ''. The step's env must hold a
+        # Boolean, never the secret's value, and GitHub renders a Boolean there as true or false.
+        build_service = github_value(select['env']['LEGION_BUILD_SERVICE'],
+                                     {'secrets': {'BUILD_SERVICE': build_service_secret}})
+        self.assertIsInstance(build_service, bool, select['env']['LEGION_BUILD_SERVICE'])
         result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
                                 env=dict(self.env, LEGION_PACKAGE_TESTS='required', LEGION_PACKAGE_PARTS='',
                                          LEGION_PLAN_RESULT='success', LEGION_PART_RESULT='skipped',
+                                         LEGION_BUILD_SERVICE=str(build_service).lower(),
                                          RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'),
                                          LEGION_BASE_SHA=self.base, TESTED_SHA=head))
         self.assertEqual(0, result.returncode, result.stderr)
         labels = (runner / 'affected-targets.txt').read_text().splitlines()
-        for target in ('//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations',
-                       f'//{store}:store_test'):
-            self.assertEqual(1, labels.count(target), (target, labels))
+        # The change selects no docs package, so only the workflow can list the docs labels.
+        docs = 1 if build_service_secret else 0
+        for target, count in (('//packages/envoy:edited_migrations', 1), ('//packages/envoy:squawk_migrations', 1),
+                              ('//docs/site:typecheck', docs), ('//docs/site:build', docs),
+                              ('//docs/site:build_keeps_no_remote_test', docs), (f'//{store}:store_test', 1)):
+            self.assertEqual(count, labels.count(target), (target, labels))
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
@@ -1833,6 +1886,7 @@ sh_test rule //pkg/new:moved
         self.results(rows)
         runner = self.root / 'runner'
         runner.mkdir()
+        self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
         for status, mode, plan, parts in [('7', 'required', 'success', 'skipped'),
                                           ('0', 'required', 'success', 'skipped'),
                                           ('0', 'required', 'skipped', 'skipped'),
