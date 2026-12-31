@@ -533,7 +533,7 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 	}
 }
 
-func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
+func TestCapabilityDeniesAHiddenCheckWithAnOwedIndex(t *testing.T) {
 	t.Parallel()
 	const blockBound = 20
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockBound})

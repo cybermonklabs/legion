@@ -602,7 +602,7 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 // every viewer that is not a restricted member's.
 // What a broker token that names one project writes, CredentialCovers states: every project's
 // objects that a credential naming no project may write, but for a private project that the token
-// does not name. Each write check of internal/dispatch/api asks it with the visibility of the
+// does not name or that the person it acts for does not see. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
 //
 // Under a context that carries a span (WithSpan), the call is inside it, refused or not.

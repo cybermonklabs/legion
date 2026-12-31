@@ -615,8 +615,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 // credential that names no project, stays under the gate. Each request runs the route's own chain,
 // its handler replaced by a counter (throughChain):
 //   - the unlisted person's token naming the private project is held at the project check when it
-//     renames the private issue and when it comments on the private project's document by id, since
-//     its person reads neither;
+//     comments on the private project's document by id, which its person does not read;
 //   - the owner's token naming the private project comments on that document through to its
 //     handler;
 //   - the same unlisted token's read of the private issue is the gate's 404 of a row nobody holds,
@@ -648,8 +647,6 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 		request     *http.Request
 		ran, status int
 	}{
-		{"the unlisted person's token naming the private project renames its issue", "PATCH /api/v1/issues/{key}",
-			sign(http.MethodPatch, issue, unlisted, rename), 0, http.StatusForbidden},
 		{"the unlisted person's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
 			sign(http.MethodPost, comments, unlisted, note), 0, http.StatusForbidden},
 		{"the owner's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",

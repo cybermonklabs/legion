@@ -245,6 +245,9 @@ func TestATokenWritesNothingIntoAPrivateProjectItsPersonDoesNotSee(t *testing.T)
 	}
 	issue, project := "/api/v1/issues/"+hidden.Issue, "/projects/"+apitest.PrivateTestProject
 	result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
+	const nobodysIssue, nobodysID = apitest.PrivateTestProject + "-9999", "6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+	nobodys := strings.NewReplacer(hidden.Issue, nobodysIssue, "/projects/"+apitest.PrivateTestProject+"/", "/projects/NOBODY/",
+		hidden.Message, nobodysID, hidden.Ask, nobodysID, hidden.Comment, nobodysID, hidden.Result, nobodysID)
 	for _, write := range []struct {
 		route, path string
 		body        any
@@ -268,12 +271,16 @@ func TestATokenWritesNothingIntoAPrivateProjectItsPersonDoesNotSee(t *testing.T)
 		if ran != 0 {
 			t.Errorf("%s: its chain ran the handler %d times, want none", write.route, ran)
 		}
-		if strings.HasPrefix(write.path, "/api/v1/") {
-			refused(write.route+" through its chain", chained, http.StatusForbidden, apicode.ProjectScope)
-			refused(write.route, rig.Send(t, unlisted, method, write.path, write.body), http.StatusForbidden, apicode.ProjectScope)
-		} else if sent := rig.Send(t, unlisted, method, write.path, write.body); sent.Code != http.StatusForbidden || strings.Contains(sent.Body.String(), title) {
-			t.Errorf("%s: %d %s, want 403 without the issue's title", write.route, sent.Code, strings.TrimSpace(sent.Body.String()))
+		if chained.Code != http.StatusForbidden {
+			t.Errorf("%s through its chain: %d %s, want 403", write.route, chained.Code, strings.TrimSpace(chained.Body.String()))
 		}
+		sendTo := func(path string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder { return rig.Send(t, unlisted, method, path, write.body) }
+		}
+		t.Run(write.route, func(t *testing.T) {
+			rig.RefusedAsMissing(t, []string{hidden.Issue, open}, http.StatusForbidden, apicode.ProjectScope.V1Name(), hidden.Issue, nobodysIssue,
+				sendTo(write.path), sendTo(nobodys.Replace(write.path)))
+		})
 	}
 	refused("a repeat of the message it posted while the project was public", keyed(unlisted, http.MethodPost, messages, message, saved),
 		http.StatusForbidden, apicode.ProjectScope)
@@ -309,6 +316,30 @@ func TestATokenWritesNothingIntoAPrivateProjectItsPersonDoesNotSee(t *testing.T)
 	}
 	taken := rig.Send(t, apitest.NamingToken, http.MethodPatch, issue, map[string]any{"title": "Retitled by a member's token"})
 	apitest.RequireTaken(t, "the same write by the token of a person who sees the project", taken, http.StatusOK)
+}
+
+func TestAParentApprovalConfirmsNoHiddenParentToAnUnlistedPersonsToken(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	parent := rig.Issue(t, apitest.PrivateTestProject, "A parent in the private project", nil)
+	child := rig.Issue(t, apitest.BrokerTestProject, "A child in a public project", map[string]any{"parent": parent, "spec": "# Spec\n\nA passage."})
+	apitest.SeedExec(t, rig.Database, "the token's session is the parent's architect", `
+		insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
+		values ($1, 'architect', $2, $3, true)`, parent, apitest.BrokerTestSession, testserver.ClaimTokenOf(parent, "architect"))
+	unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
+	approve := func(what, token string, status int, code apicode.Code) {
+		t.Helper()
+		answer := rig.Send(t, token, http.MethodPost, "/api/v2/issues/"+child+"/parent-approvals",
+			map[string]any{"spec_version": 1, "divides": map[string]string{"block": "dispatch://" + parent + "/spec#b-block"}})
+		if got, _ := testserver.RefusalOf(t, answer); answer.Code != status || got != code.Name() {
+			t.Errorf("%s: %d %s, want %d %s", what, answer.Code, strings.TrimSpace(answer.Body.String()), status, code.Name())
+		}
+	}
+	approve("the unlisted person's token while the parent is public", unlisted, http.StatusConflict, apicode.ParentApprovalNeedsPerson)
+	rig.MakePrivate(t)
+	approve("the unlisted person's token while the parent is private", unlisted, http.StatusForbidden, apicode.ParentApproverRequired)
+	approve("a member's token while the parent is private", apitest.NamingToken, http.StatusConflict, apicode.ParentApprovalNeedsPerson)
 }
 
 func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
