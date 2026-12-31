@@ -23240,9 +23240,20 @@ test("dispatch read --history of a full page ends with the route that reads the 
 });
 
 const OLDER_DISPATCH =
-  "This Dispatch (http://dispatch.test) predates post corrections: it has no route by which an " +
-  "agent edits or deletes a post or reads the bodies one replaced. Until it is deployed with " +
-  "this release's server, leave the post as it is.";
+  "This Dispatch (http://dispatch.test) is older than this dispatch command: it has no route by " +
+  "which the command edits or deletes a post or reads the bodies one replaced. Until it is " +
+  "deployed with this release's server, leave the post as it is.";
+
+const OLDER_THAN_THE_COMMAND = "is older than this dispatch command";
+
+const noRouteAnswer = (method: string, pathname: string): Response =>
+  response(
+    {
+      code: pathname.startsWith("/api/v2/") ? "NO_ROUTE" : "NOT_FOUND",
+      error: `no route for ${method} ${pathname}`,
+    },
+    404
+  );
 
 function olderDispatch(
   tool: string,
@@ -23253,10 +23264,7 @@ function olderDispatch(
     const pathname = new URL(String(url)).pathname;
     const known = answer(pathname);
     if (known !== undefined) return response(known);
-    return response(
-      { code: "NOT_FOUND", error: `no route for ${init?.method ?? "GET"} ${pathname}` },
-      404
-    );
+    return noRouteAnswer(init?.method ?? "GET", pathname);
   };
   return executeDispatchTool({
     tool,
@@ -23272,7 +23280,7 @@ function olderDispatch(
   });
 }
 
-test("dispatch edit-comment against a Dispatch without the route says that server predates corrections", async () => {
+test("dispatch edit-comment against a Dispatch without the route says that server is older than the command", async () => {
   await expect(
     olderDispatch("dispatch_edit_comment", { comment: correctedComment, body: "corrected text" })
   ).rejects.toThrow(OLDER_DISPATCH);
@@ -23284,7 +23292,7 @@ for (const [code, status, refusal] of [
     403,
     "this request's credential does not hold the person scope, which this route requires",
   ],
-  ["INVALID_JSON", 400, 'invalid JSON body: json: unknown field "actors"'],
+  ["INVALID_COMMENT", 400, "comment body is required"],
 ] as const) {
   test(`a comment edit refused ${code} keeps that refusal`, async () => {
     const refused = async (): Promise<Response> => response({ code, error: refusal }, status);
@@ -23300,7 +23308,7 @@ for (const [code, status, refusal] of [
       fetchImpl: refused as unknown as typeof fetch,
     }).catch((thrown: unknown) => thrown);
     expect((error as Error).message).toContain(refusal);
-    expect((error as Error).message).not.toContain("predates post corrections");
+    expect((error as Error).message).not.toContain(OLDER_THAN_THE_COMMAND);
   });
 }
 
@@ -23336,10 +23344,7 @@ for (const [tool, args] of [
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
       requests.push(`${init?.method ?? "GET"} ${pathname}`);
-      return response(
-        { code: "NOT_FOUND", error: `no route for ${init?.method ?? "GET"} ${pathname}` },
-        404
-      );
+      return noRouteAnswer(init?.method ?? "GET", pathname);
     };
     const error: unknown = await executeDispatchTool({
       tool,
@@ -23358,7 +23363,7 @@ for (const [tool, args] of [
     );
 
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).not.toContain("predates post corrections");
+    expect((error as Error).message).not.toContain(OLDER_THAN_THE_COMMAND);
     expect(requests).toEqual([]);
   });
 }
@@ -23369,7 +23374,7 @@ const noRouteFixture = () => {
     const method = init?.method ?? "GET";
     const { pathname } = new URL(String(url));
     requests.push(`${method} ${pathname}`);
-    return response({ code: "NOT_FOUND", error: `no route for ${method} ${pathname}` }, 404);
+    return noRouteAnswer(method, pathname);
   };
   return { requests, fetchImpl };
 };
@@ -23402,9 +23407,9 @@ const postIdArgs = (tool: string, id: string): Record<string, unknown> =>
   tool === "dispatch_delete_message" ? { message: id } : commentIdArgs(tool, id);
 
 const noRouteSentence = {
-  dispatch_edit_comment: "predates post corrections",
-  dispatch_delete_comment: "predates post corrections",
-  dispatch_delete_message: "predates post corrections",
+  dispatch_edit_comment: OLDER_THAN_THE_COMMAND,
+  dispatch_delete_comment: OLDER_THAN_THE_COMMAND,
+  dispatch_delete_message: OLDER_THAN_THE_COMMAND,
   dispatch_resolve_comment: "a new release of Dispatch is in progress",
 } as const;
 
@@ -23464,7 +23469,7 @@ const commentReadFixture =
     ) {
       return response({ code: "NOT_FOUND", error: "not found" }, 404);
     }
-    return response({ code: "NOT_FOUND", error: `no route for ${method} ${pathname}` }, 404);
+    return noRouteAnswer(method, pathname);
   };
 
 for (const [tool, args, method, part] of [
@@ -23524,6 +23529,91 @@ for (const [tool, state] of [
     ]);
   });
 }
+
+const decidedSuggestion = (accepted: boolean, resolved = true) => {
+  const requests: string[] = [];
+  const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const method = init?.method ?? "GET";
+    const { pathname } = new URL(String(url));
+    requests.push(`${method} ${pathname}`);
+    if (pathname === `/api/v2/comments/${correctedComment}/state`) {
+      const error = "suggestion has already been actioned";
+      return response({ status: 409, code: "ALREADY_ACTIONED", error }, 409);
+    }
+    if (method === "GET" && pathname === `/api/v1/comments/${correctedComment}`) {
+      const comment = commentRow({
+        resolved,
+        resolved_by: resolved ? { kind: "user", id: "bob" } : null,
+        resolved_at: resolved ? "2026-11-11T09:00:00Z" : null,
+        suggestion: { replace_with: "better text", accepted },
+      });
+      return response({ comment, replies: [] });
+    }
+    return noRouteAnswer(method, pathname);
+  };
+  return { requests, fetchImpl };
+};
+
+test.each([
+  ["accepted", true],
+  ["rejected", false],
+] as const)(
+  "dispatch_resolve_comment on a suggestion that another writer %s says who closed the thread and how",
+  async (how, accepted) => {
+    const { requests, fetchImpl } = decidedSuggestion(accepted);
+    const result = await executeDispatchTool({
+      tool: "dispatch_resolve_comment",
+      args: { comment: correctedComment },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-42",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(result.text).toBe(
+      `Comment ${correctedComment} on DSP-42 was already resolved by user bob at 2026-11-11T09:00:00Z: its suggestion was ${how}.\nRecipients: nobody.`
+    );
+    expect(requests).toEqual([
+      `PUT /api/v2/comments/${correctedComment}/state`,
+      `GET /api/v1/comments/${correctedComment}`,
+    ]);
+  }
+);
+
+test("dispatch_resolve_comment on a decided suggestion whose thread was opened again meanwhile keeps the refusal", async () => {
+  const { fetchImpl } = decidedSuggestion(true, false);
+  const error = await runWithFixture(
+    "dispatch_resolve_comment",
+    { comment: correctedComment },
+    fetchImpl
+  );
+
+  expect(messageFor(error)).toBe("ALREADY_ACTIONED: suggestion has already been actioned");
+});
+
+for (const tool of ["dispatch_accept_suggestion", "dispatch_reject_suggestion"] as const) {
+  test(`${tool} on a suggestion that another writer decided keeps the refusal`, async () => {
+    const { requests, fetchImpl } = decidedSuggestion(true);
+    const error = await runWithFixture(tool, { comment: correctedComment }, fetchImpl);
+
+    expect(messageFor(error)).toBe("ALREADY_ACTIONED: suggestion has already been actioned");
+    expect(requests).toEqual([`PUT /api/v2/comments/${correctedComment}/state`]);
+  });
+}
+
+test("dispatch_reopen_comment on a reply prints the refusal that names the thread root", async () => {
+  const error = await runWithFixture(
+    "dispatch_reopen_comment",
+    { comment: correctedComment },
+    async () =>
+      response({ status: 400, code: "INVALID_COMMENT", error: "reopen the thread root" }, 400)
+  );
+
+  expect(messageFor(error)).toBe("INVALID_COMMENT: reopen the thread root");
+});
 
 test("accepting a suggestion this session accepted before says the document was not checked", async () => {
   const { result } = await runCorrection(
@@ -23860,7 +23950,7 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
           ? response({ comment: commentRow({ id: post, issue_key: issueKey }), replies: [] })
           : response({ message: messageRow({ id: post, issue_key: issueKey }), replies: [] });
       }
-      return response({ code: "NOT_FOUND", error: `no route for ${method} ${pathname}` }, 404);
+      return noRouteAnswer(method, pathname);
     };
 
   test(`${tool} names what it could not find for ${name}`, async () => {
@@ -23868,14 +23958,14 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain(named);
-    expect((error as Error).message).not.toContain("predates post corrections");
+    expect((error as Error).message).not.toContain(OLDER_THAN_THE_COMMAND);
   });
 
-  test(`${tool} for ${name}, answered no route for the write, says the server predates post corrections`, async () => {
+  test(`${tool} for ${name}, answered no route for the write, says the server is older than the command`, async () => {
     const error = await runWithFixture(tool, args, postFixture("served"));
 
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("predates post corrections");
+    expect((error as Error).message).toContain(OLDER_THAN_THE_COMMAND);
   });
 }
 
@@ -23930,14 +24020,14 @@ for (const [name, args, issueStands, named] of [
   });
 }
 
-test("dispatch edit-message against a Dispatch without the route says that server predates corrections", async () => {
+test("dispatch edit-message against a Dispatch without the route says that server is older than the command", async () => {
   await expect(
     olderDispatch("dispatch_edit_message", { message: correctedMessage, body: "corrected text" })
   ).rejects.toThrow(OLDER_DISPATCH);
 });
 
 // If this test fails because it is brittle, delete it.
-test("dispatch read --history against a Dispatch without the route says that server predates corrections", async () => {
+test("dispatch read --history against a Dispatch without the route says that server is older than the command", async () => {
   await expect(
     olderDispatch(
       "dispatch_read",

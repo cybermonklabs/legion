@@ -1912,11 +1912,11 @@ describe("DispatchClient", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("maps a comment's and a message's blocks reads to the API", async () => {
+  test("maps a message's blocks read to the API", async () => {
     const blocks: ItemBlocks = {
       item: {
-        kind: "comment",
-        id: "comment-1",
+        kind: "message",
+        id: "message-1",
         made_by: null,
         made_at: null,
         changed_by: null,
@@ -1931,8 +1931,7 @@ describe("DispatchClient", () => {
       blocks: [{ id: "b1", type: "paragraph", text: "Alpha.", from: 0, to: 6, embedding: "none" }],
     };
     const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(routeAnswer("GET /api/v2/comments/{id}", { blocks })),
-      jsonResponse({ ...blocks, item: { kind: "message", id: "message-1" } }),
+      jsonResponse(blocks),
       jsonResponse({ ...blocks, item: { kind: "message", id: "message-2" } }),
     ]);
     const client = new DispatchClient(
@@ -1941,13 +1940,11 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    expect(await client.commentBlocks("comment-1")).toEqual(blocks);
-    await client.messageBlocks("message-1");
+    expect(await client.messageBlocks("message-1")).toEqual(blocks);
     await client.messageBlocks("message-2", "s1");
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v2/comments/comment-1?include=blocks",
       "/api/v1/messages/message-1/blocks",
       "/api/v1/messages/message-2/blocks?session=s1",
     ]);

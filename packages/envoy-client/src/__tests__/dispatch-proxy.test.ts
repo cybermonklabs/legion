@@ -2090,6 +2090,7 @@ interface RefusedRequest {
   readonly send: (socket: string) => Promise<Answer>;
   readonly names?: string;
   readonly bodiless?: boolean;
+  readonly says?: string;
 }
 
 function refusedRequests(): readonly RefusedRequest[] {
@@ -2145,6 +2146,7 @@ function refusedRequests(): readonly RefusedRequest[] {
     {
       what: "POST /api/v2/issues/DSP-1/comments/x with an Idempotency-Key",
       send: sent("POST", `${COMMENTS}/x`, keyed(), body),
+      names: "api",
     },
     {
       what: "POST /api/v3/issues/DSP-1/comments with an Idempotency-Key",
@@ -2180,16 +2182,6 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "api",
     },
     {
-      what: "POST /api/v2/issues/DSP-1/messages with an Idempotency-Key",
-      send: sent("POST", "/api/v2/issues/DSP-1/messages", keyed(), body),
-      names: "message",
-    },
-    {
-      what: "POST /api/v2/issues/DSP-1/handoffs with an Idempotency-Key",
-      send: sent("POST", "/api/v2/issues/DSP-1/handoffs", keyed(), body),
-      names: "handoff-write",
-    },
-    {
       what: "POST /api/v1/comments/c-1/resolve with an Idempotency-Key",
       send: sent("POST", "/api/v1/comments/c-1/resolve", keyed(), body),
       names: "resolve-comment",
@@ -2223,6 +2215,17 @@ function refusedRequests(): readonly RefusedRequest[] {
       what: "DELETE /api/v1/messages/m-1",
       send: sent("DELETE", "/api/v1/messages/m-1"),
       names: "delete-message",
+    },
+    {
+      what: "PUT /api/v1/projects/CORE/default-assignee",
+      send: sent("PUT", "/api/v1/projects/CORE/default-assignee", json, body),
+      names: "config",
+    },
+    {
+      what: "PATCH /api/v2/projects/CORE",
+      send: sent("PATCH", "/api/v2/projects/CORE", json, body),
+      names: "config",
+      says: "does not write gated_steps",
     },
     {
       what: "OPTIONS /api/v1/issues",
@@ -2299,7 +2302,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
 
-  for (const { what, send, names, bodiless } of refusedRequests()) {
+  for (const { what, send, names, bodiless, says } of refusedRequests()) {
     const answer = await send(run.socket);
     expect({ what, status: answer.status }).toEqual({ what, status: 405 });
     if (bodiless === true) continue;
@@ -2308,6 +2311,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
     expect(error, what).toContain("/api/");
     expect(error, what).toContain("/metrics");
+    if (says !== undefined) expect(error, what).toContain(says);
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
       error,
@@ -2369,7 +2373,7 @@ const COMMENT_STATE_COMMANDS = [
   "reject-suggestion",
 ];
 
-const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[] | null>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2439,16 +2443,16 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[] | null
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
-  acceptCommentDelivery: null,
+  acceptCommentDelivery: "api",
   nameArtifactVersion: "api",
-  reportWorkflowRun: null,
-  writePersonWait: null,
+  reportWorkflowRun: "api",
+  writePersonWait: "api",
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, or none outside /api/v1, and sends nothing", async () => {
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
@@ -2475,7 +2479,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: command === null ? [] : [command].flat(),
+      commands: [command].flat(),
       methodNamed: true,
     });
   }

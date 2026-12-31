@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { routeOf } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { WRITE_ROUTES, writeRoute } from "../dispatch-commands/api";
 import { DispatchClient } from "../dispatch-http";
@@ -18,8 +17,6 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
-
-const versionOf = (path: string) => path.split("/")[2];
 
 const SOURCES_SYNC = "/api/v1/projects/DSP/architecture-sources/sync";
 
@@ -63,9 +60,8 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     }
     for (const write of writes) {
       const row = writeRoute(write.method, write.path);
-      if (row === undefined || versionOf(row.pattern) !== versionOf(write.path)) {
-        rowless.push(`${name}: ${write.method} ${write.path}`);
-      } else reached.add(`${row.method} ${row.pattern}`);
+      if (row === undefined) rowless.push(`${name}: ${write.method} ${write.path}`);
+      else reached.add(`${row.method} ${row.pattern}`);
     }
   }
   expect(rowless).toEqual([]);
@@ -83,28 +79,8 @@ test("the shared conversation write route offers both authoring commands", () =>
   ]);
 });
 
-test("a write that a command covers names the command at the API version the command does not call", () => {
-  const covered = [
-    ["POST", "/api/v2/issues", ["issue"]],
-    [
-      "PATCH",
-      "/api/v2/issues/CORE-1",
-      ["issue-update", "issue blocker add", "issue blocker remove"],
-    ],
-    ["PUT", "/api/v2/issues/CORE-1/state", ["issue-update"]],
-    ["PUT", "/api/v2/issues/CORE-1/claim", ["claim"]],
-    ["DELETE", "/api/v2/issues/CORE-1/claim", ["claim"]],
-    ["POST", "/api/v2/issues/CORE-1/messages", ["message", "issue-update"]],
-    ["POST", "/api/v2/issues/CORE-1/handoffs", ["handoff-write"]],
-    ["PUT", "/api/v2/asks/a-1/state", ["resolve-ask", "answer"]],
-    ["POST", "/api/v2/messages/m-1/replies", ["message"]],
-    ["POST", "/api/v2/artifacts/d-1/reviews", ["review"]],
-    ["PUT", "/api/v2/results/r-1/state", ["result"]],
-    ["POST", "/api/v2/projects/CORE/related-searches", ["related"]],
-    ["POST", "/api/v2/projects/CORE/architecture-syncs", ["architecture-sync"]],
-    ["POST", "/api/v2/markdown-round-trips", ["artifact"]],
-    ["POST", "/api/v2/markdown-file-round-trips", ["artifact"]],
-    ["PUT", "/api/v2/settings/delivery", ["config"]],
+test("a comment write at its old address names the command that sends it at /api/v2", () => {
+  for (const [method, path, commands] of [
     ["POST", "/api/v1/issues/CORE-1/comments", ["comment", "suggest"]],
     ["PATCH", "/api/v1/comments/c-1", ["edit-comment"]],
     ["DELETE", "/api/v1/comments/c-1", ["delete-comment"]],
@@ -112,28 +88,27 @@ test("a write that a command covers names the command at the API version the com
     ["POST", "/api/v1/comments/c-1/reopen", ["reopen-comment"]],
     ["POST", "/api/v1/comments/c-1/accept", ["accept-suggestion"]],
     ["POST", "/api/v1/comments/c-1/reject", ["reject-suggestion"]],
-  ] as const;
-  for (const [method, path, commands] of covered) {
+  ] as const) {
     const named = writeRoute(method, path)?.commands;
     expect({ method, path, commands: named }).toEqual({ method, path, commands: [...commands] });
-    if (versionOf(path) === "v2") expect(routeOf(method, path), `${method} ${path}`).toBeDefined();
   }
-  expect(writeRoute("POST", "/api/v2/issues/CORE-1/notice-comments")).toBeUndefined();
-  expect(writeRoute("POST", "/api/v3/issues/CORE-1/messages")).toBeUndefined();
 });
 
 test("settings write routes name dispatch config", () => {
-  expect(writeRoute("PUT", "/api/v1/projects/CORE/legion/daemon")?.commands).toContain("config");
-  expect(writeRoute("DELETE", "/api/v1/projects/CORE/legion/daemon")?.commands).toContain("config");
-  expect(writeRoute("PUT", "/api/v1/settings/delivery")?.commands).toContain("config");
+  expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
+  expect(writeRoute("DELETE", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
+  expect(writeRoute("PATCH", "/api/v2/projects/CORE")?.commands).toContain("config");
+  expect(writeRoute("PUT", "/api/v2/settings/delivery")?.commands).toContain("config");
   expect(writeRoute("PUT", "/api/v1/projects/CORE/spec-sources/acme/repo")?.commands).toContain(
     "config"
   );
-  expect(writeRoute("DELETE", "/api/v1/settings/delivery")).toBeUndefined();
+  expect(writeRoute("DELETE", "/api/v2/settings/delivery")).toBeUndefined();
 });
 
 test("config writes are rows in the shared route table", () => {
   const rows = [
+    ["PUT", "/api/v2/projects/CORE/legion/daemon", "/api/v2/projects/{key}/legion/daemon"],
+    ["DELETE", "/api/v2/projects/CORE/legion/daemon", "/api/v2/projects/{key}/legion/daemon"],
     ["PUT", "/api/v1/projects/CORE/legion/daemon", "/api/v1/projects/{key}/legion/daemon"],
     ["DELETE", "/api/v1/projects/CORE/legion/daemon", "/api/v1/projects/{key}/legion/daemon"],
     [
@@ -156,6 +131,16 @@ test("config writes are rows in the shared route table", () => {
     ],
     [
       "PUT",
+      "/api/v2/projects/CORE/architecture-sources/acme/repo",
+      "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+    ],
+    [
+      "DELETE",
+      "/api/v2/projects/CORE/architecture-sources/acme/repo",
+      "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+    ],
+    [
+      "PUT",
       "/api/v1/projects/CORE/spec-sources/acme/repo",
       "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
     ],
@@ -164,6 +149,9 @@ test("config writes are rows in the shared route table", () => {
       "/api/v1/projects/CORE/spec-sources/acme/repo",
       "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
     ],
+    ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
+    ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
+    ["PUT", "/api/v2/settings/delivery", "/api/v2/settings/delivery"],
     ["PUT", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
     ["DELETE", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
     ["PUT", "/api/v1/settings/delivery", "/api/v1/settings/delivery"],
@@ -173,6 +161,13 @@ test("config writes are rows in the shared route table", () => {
     expect(WRITE_ROUTES).toContainEqual(row);
     expect(writeRoute(method, path)).toEqual(row);
   }
+  expect(writeRoute("PATCH", "/api/v2/projects/CORE")).toEqual({
+    method: "PATCH",
+    pattern: "/api/v2/projects/{key}",
+    commands: ["config"],
+    fieldsNoCommandWrites: ["gated_steps"],
+  });
   expect(writeRoute("PUT", "/api/v1/projects/CORE/gated-steps")).toBeUndefined();
-  expect(writeRoute("PUT", "/api/v1/projects/CORE/delivery-rank-order")).toBeUndefined();
+  expect(writeRoute("PUT", "/api/v2/projects/CORE/gated-steps")).toBeUndefined();
+  expect(writeRoute("PUT", "/api/v2/projects/CORE/delivery-rank-order")).toBeUndefined();
 });

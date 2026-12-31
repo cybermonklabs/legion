@@ -1,4 +1,5 @@
 import {
+  type Actor,
   type Advised,
   type Artifact,
   type Comment,
@@ -11,6 +12,7 @@ import {
   type WithWriteRecipients,
   writeUnder,
 } from "@legion/contracts";
+import { actorText } from "../actor-text";
 import { commandLine, commandName } from "../dispatch-command";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import {
@@ -161,15 +163,33 @@ async function writeOnComment<T extends Pick<Comment, "id" | "issue_key" | "arti
   return { comment, ...(await commentOwnerResult(client, comment, document)) };
 }
 
+async function resolveUnlessDecided(client: DispatchClient, id: string, actor: Actor) {
+  try {
+    return { ...(await client.resolveComment(id, actor)), decided: undefined };
+  } catch (error) {
+    if (!dispatchAnswered(error, 409) || error.code !== "ALREADY_ACTIONED") throw error;
+    const { comment } = await client.getComment(id);
+    if (!comment.resolved || comment.suggestion == null) throw error;
+    return {
+      ...comment,
+      decided: comment.suggestion.accepted === true ? "accepted" : "rejected",
+      write_recipients: { known: true, items: [], event_ids: [] },
+    };
+  }
+}
+
 export async function resolveCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { client, actor } = context;
   const { comment, label, details } = await writeOnComment(context, (id) =>
-    client.resolveComment(id, actor)
+    resolveUnlessDecided(client, id, actor)
   );
-  return withWriteRecipients(
-    { text: `Resolved comment ${comment.id} on ${label}.`, details },
-    comment
-  );
+  const by = comment.resolved_by == null ? "" : ` by ${actorText(comment.resolved_by)}`;
+  const at = comment.resolved_at == null ? "" : ` at ${comment.resolved_at}`;
+  const text =
+    comment.decided === undefined
+      ? `Resolved comment ${comment.id} on ${label}.`
+      : `Comment ${comment.id} on ${label} was already resolved${by}${at}: its suggestion was ${comment.decided}.`;
+  return withWriteRecipients({ text, details }, comment);
 }
 
 export async function reopenCommentCommand(context: CommandContext): Promise<DispatchToolResult> {

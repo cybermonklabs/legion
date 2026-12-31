@@ -1,0 +1,16 @@
+# nats-login-length-read-service-renews-late: the read service renews 4 to 6 minutes before the latest end, which leaves a login of the shortest length one minute for further tries.
+# package: ./internal/catchup/
+# must fail: TestTheMomentOfARenewalIsDrawnAtRandomBetweenSixAndEightMinutesBeforeTheEnd
+--- a/packages/envoy/internal/catchup/logins.go
++++ b/packages/envoy/internal/catchup/logins.go
+@@ -21,8 +21,8 @@
+ )
+ 
+ const (
+-	renewEarliest = 8 * time.Minute
+-	renewLatest   = 6 * time.Minute
++	renewEarliest = 6 * time.Minute
++	renewLatest   = 4 * time.Minute
+ 	renewLimit    = 10 * time.Second
+ 	renewAgain    = 5 * time.Second
+ 	overlap       = time.Second

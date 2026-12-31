@@ -2745,16 +2745,6 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
   }
 
-  async commentBlocks(id: string): Promise<ItemBlocks> {
-    const read = await this.#json<{ readonly blocks: ItemBlocks }>(
-      "GET",
-      ["api", "v2", "comments", id],
-      undefined,
-      { include: "blocks" }
-    );
-    return read.blocks;
-  }
-
   async messageBlocks(id: string, session?: string): Promise<ItemBlocks> {
     return this.#json(
       "GET",

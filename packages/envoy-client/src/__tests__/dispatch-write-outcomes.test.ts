@@ -652,7 +652,7 @@ const KINDS: readonly Kind[] = [
     role: "no-route",
     at: "attempt",
     status: 404,
-    respond: () => refused(404, "NOT_FOUND", "no route for POST /api/v2/issues/DSP-1/comments"),
+    respond: () => refused(404, "NO_ROUTE", "no route for POST /api/v2/issues/DSP-1/comments"),
   },
   {
     name: "deadline in flight",

@@ -169,9 +169,9 @@ export async function throughPostCorrections<T>(
       throw post === undefined ? error : refuseMissingPost(error, post);
     }
     throw new Error(
-      `This Dispatch (${url}) predates post corrections: it has no route by which an agent edits ` +
-        "or deletes a post or reads the bodies one replaced. Until it is deployed with this " +
-        "release's server, leave the post as it is."
+      `This Dispatch (${url}) is older than this dispatch command: it has no route by which the ` +
+        "command edits or deletes a post or reads the bodies one replaced. Until it is deployed " +
+        "with this release's server, leave the post as it is."
     );
   }
 }

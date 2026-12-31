@@ -1444,7 +1444,7 @@ describe("DispatchClient's writes", () => {
     const { fetchImpl, sent } = scripted(
       [
         stall,
-        refusal(404, "NOT_FOUND", "no route for POST /api/v2/issues/DSP-1/comments"),
+        refusal(404, "NO_ROUTE", "no route for POST /api/v2/issues/DSP-1/comments"),
         replayed(),
       ],
       { namesNoKey: (request) => !(request !== 2) }
@@ -1464,7 +1464,7 @@ describe("DispatchClient's writes", () => {
   test("a write whose later sends all meet no route after a silent attempt is unsettled", async () => {
     const { retry, stall } = stalling();
     const noRoute = () =>
-      refusal(404, "NOT_FOUND", "no route for POST /api/v2/issues/DSP-1/comments");
+      refusal(404, "NO_ROUTE", "no route for POST /api/v2/issues/DSP-1/comments");
     const { fetchImpl } = scripted([stall, ...Array.from({ length: 10 }, noRoute)], {
       namesNoKey: (request) => !(request === 1),
     });
@@ -1562,7 +1562,7 @@ describe("DispatchClient's writes", () => {
   test("the deadline during a no-route wait after a silent attempt leaves the write unsettled", async () => {
     const { retry, stall } = stalling();
     const { fetchImpl } = scripted(
-      [stall, refusal(404, "NOT_FOUND", "no route for POST /api/v2/issues/DSP-1/comments")],
+      [stall, refusal(404, "NO_ROUTE", "no route for POST /api/v2/issues/DSP-1/comments")],
       { namesNoKey: (request) => !(request === 1) }
     );
 
