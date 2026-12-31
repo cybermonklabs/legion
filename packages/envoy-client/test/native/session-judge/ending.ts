@@ -45,7 +45,7 @@ const isEarly = ({ at, isOut, until }: Ending, now: number): boolean =>
   !isOut && now < (at + until) / 2 && until - now > LAST_CALLS_MS;
 
 /** @internal Whether a receipt or a refusal that can go now has never gone out. A refusal under either number of a message says enough,
- * and none goes before the present reading has shown its number: a live copy from before that reading does not count. */
+ * and none goes before the present reading has shown its number: a copy from before that reading does not count. */
 function isUnsaid(facts: Facts, host: Host, now: number): boolean {
   const { confirmedPlace, had, heard, open, pageThrough, refusing, settled, store, taken } = facts;
   if (facts.isCut || pageThrough === undefined || facts.droppedThrough > 0 || startOwed(facts))
@@ -57,12 +57,14 @@ function isUnsaid(facts: Facts, host: Host, now: number): boolean {
     facts.copies.some(
       (one) => one.store === store && one.copy.message_id === id && sentSeqs.has(one.copy.seq)
     );
+  const isBefore = (id: string, seq: bigint) =>
+    facts.copies.some((one) => one.isBefore && one.copy.message_id === id && one.copy.seq === seq);
   const isRefusalLeft = [...taken].some(
     ([id, one]) =>
       one.store === store &&
       one.link === facts.link &&
       ((one.seq <= pageThrough.seq && one.seq <= had.seq) ||
-        (heard.get(id)?.after ?? 0) >= had.since) &&
+        ((heard.get(id)?.after ?? 0) >= had.since && !isBefore(id, one.seq))) &&
       host.refused.has(id) &&
       !settled.has(id) &&
       !sentSeqs.has(one.seq) &&
