@@ -105,6 +105,8 @@ type LauncherTermination = {
   storedEnd: { launch: Launch; endedAt: string };
 };
 type ProjectAction = { project: string; operator: string; deploymentUID: string; daemonPodUID: string; at: string };
+// The daemon's answer to the operator's project pause or resume request: the pause it started or ended.
+type PauseAnswer = { status: number; body: { pause: { id: number; since: string; endedAt?: string }; released?: number } };
 type ParkedAnswer = {
   issue: string;
   status: "backlog" | "icebox";
@@ -147,8 +149,8 @@ export interface StopResumeEvidence {
   resumed: { launch: LaunchRead; text: string; model: string };
   launches: LaunchHistory;
   pause: {
-    stopped: ProjectAction;
-    resumed: ProjectAction;
+    stopped: ProjectAction & { answer: PauseAnswer };
+    resumed: ProjectAction & { answer: PauseAnswer };
     active: [LaunchRead, LaunchRead, LaunchRead];
     liveIssue: { at: string; body: { key: string; project: string } };
     eligible: PauseCandidate & { beforePause: WorkflowRead };
@@ -440,6 +442,12 @@ export function verifyStagingStopResume(subject: StopResumeSubject, evidence: St
     requireFact(!evidence.launches.running.some((running) => sameLaunch(row.first.launch, running)),
       `The original ${row.first.launch.task} is declared running after its launcher stop`);
   }
+  for (const launch of launches.filter((observed) => time(observed.startedAt) < backlog)) {
+    if ([changed, quiet].some((row) => sameLaunch(launch, row.first.launch))) continue;
+    const ended = rows.get(`${launch.attempt}/${launch.number}`)?.ended_at;
+    requireFact(ended && !evidence.launches.running.some((running) => sameLaunch(launch, running)),
+      `An extra ${launch.task} launch started before Backlog with no recorded end`);
+  }
   requireFact(launches.every((launch) => time(launch.startedAt) < backlog || time(launch.startedAt) > todo),
     "A replacement started during Backlog");
   const next = launches.filter((launch) => time(launch.startedAt) > todo);
@@ -447,9 +455,13 @@ export function verifyStagingStopResume(subject: StopResumeSubject, evidence: St
     "The completed implementation ran again after Todo");
   requireFact(next.some((launch) => launch.task === quiet.first.launch.task && launch.binding !== quiet.first.launch.binding),
     "The unfinished sibling did not resume at its original task");
+  const editedNext = next.filter((launch) => launch.task === original.task);
+  const firstEdited = editedNext.reduce<ObservedLaunch | undefined>((earliest, launch) =>
+    !earliest || time(launch.startedAt) < time(earliest.startedAt) ? launch : earliest, undefined);
   requireFact(resumed.launch.running === true && resumed.launch.launch.session && resumed.launch.launch.task === original.task &&
     resumed.launch.launch.attempt !== original.attempt && resumed.text === subject.edit.text && resumed.model === subject.edit.model &&
-    next.some((launch) => sameLaunch(launch, resumed.launch.launch) && time(launch.startedAt) <= time(resumed.launch.at)),
+    firstEdited && sameLaunch(firstEdited, resumed.launch.launch) && time(firstEdited.startedAt) <= time(resumed.launch.at) &&
+    editedNext.filter((launch) => time(launch.startedAt) === time(firstEdited.startedAt)).length === 1,
     "The edited instructions were missing from the next attempt of the matching task");
   const pause = evidence.pause;
   const [before, during, after] = pause.active;
@@ -470,6 +482,13 @@ export function verifyStagingStopResume(subject: StopResumeSubject, evidence: St
     pause.liveIssue?.body?.key === pauseIssues.live && pause.liveIssue.body.project === project &&
     pausedAt < time(pause.liveIssue.at) && time(pause.liveIssue.at) < unpausedAt,
     "Project pause and resume did not keep the same original live process");
+  const [pauseAnswer, resumeAnswer] = [pause.stopped.answer, pause.resumed.answer];
+  const startedPause = pauseAnswer?.body?.pause;
+  const endedPause = resumeAnswer?.body?.pause;
+  requireFact(pauseAnswer?.status === 200 && Number.isSafeInteger(startedPause?.id) && startedPause.id > 0 && !startedPause.endedAt &&
+    resumeAnswer?.status === 200 && endedPause?.id === startedPause.id && endedPause.since === startedPause.since && endedPause.endedAt &&
+    time(startedPause.since) <= time(endedPause.endedAt) && Number.isSafeInteger(resumeAnswer.body.released) && (resumeAnswer.body.released ?? -1) >= 0,
+    "The project pause and resume requests lack the daemon's accepted answers for one pause");
   assertLaunch(before.launch, pauseIssues.live, workerImage);
   const eligible = readPauseCandidate(subject, pauseIssues.eligible, pause.eligible, pausedAt, unpausedAt);
   const prior = pause.eligible.beforePause;

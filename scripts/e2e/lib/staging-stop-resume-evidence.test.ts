@@ -169,9 +169,10 @@ function trace(): StopResumeEvidence {
     launches: rootHistory,
     pause: {
       stopped: { project: subject.project, operator: subject.operator, deploymentUID: subject.daemonDeploymentUID,
-        daemonPodUID: "daemon-after", at: at(56) },
+        daemonPodUID: "daemon-after", at: at(56), answer: { status: 200, body: { pause: { id: 7, since: at(56) } } } },
       resumed: { project: subject.project, operator: subject.operator, deploymentUID: subject.daemonDeploymentUID,
-        daemonPodUID: "daemon-after", at: at(58) },
+        daemonPodUID: "daemon-after", at: at(58),
+        answer: { status: 200, body: { pause: { id: 7, since: at(56), endedAt: at(58) }, released: 0 } } },
       active: [55, 57, 59].map((n) => ({ at: at(n), launch: { ...pauseWorker }, running: true })) as StopResumeEvidence["pause"]["active"],
       liveIssue: { at: at(57), body: { key: pauseWorker.issue, project: subject.project } },
       eligible: {
@@ -310,13 +311,13 @@ const faults: [string, string, (evidence: StopResumeEvidence) => void][] = [
     e.originals[1].first.activity!.lastTurnStart = e.originals[1].beforeBacklog.activity!.lastTurnStart = at(0);
   }],
   ["both quiet reads report a turn that has started without ending", "former idle limit", (e) => {
-    e.originals[1].first.activity!.lastTurnStart = e.originals[1].beforeBacklog.activity!.lastTurnStart = at(2);
+    e.originals[1].first.activity!.lastTurnStart = e.originals[1].beforeBacklog.activity!.lastTurnStart = e.originals[1].atBacklog.activity!.lastTurnStart = at(2);
   }],
   ["the quiet reads put last activity before the turn ended", "former idle limit", (e) => {
-    e.originals[1].first.activity!.lastActivityAt = e.originals[1].beforeBacklog.activity!.lastActivityAt = at(0);
+    e.originals[1].first.activity!.lastActivityAt = e.originals[1].beforeBacklog.activity!.lastActivityAt = e.originals[1].atBacklog.activity!.lastActivityAt = at(0);
   }],
   ["both quiet reads put their last activity after the first read", "former idle limit", (e) => {
-    e.originals[1].first.activity!.lastActivityAt = e.originals[1].beforeBacklog.activity!.lastActivityAt = at(2);
+    e.originals[1].first.activity!.lastActivityAt = e.originals[1].beforeBacklog.activity!.lastActivityAt = e.originals[1].atBacklog.activity!.lastActivityAt = at(2);
   }],
   ["the first quiet read missing the worker's activity", "former idle limit", (e) => {
     Reflect.deleteProperty(e.originals[1].first, "activity");
@@ -350,6 +351,18 @@ const faults: [string, string, (evidence: StopResumeEvidence) => void][] = [
   }],
   ["edit cancelled the original", "attempt did not survive", (e) => { e.edit.after.running = false; }],
   ["former instruction on the next attempt", "edited instructions", (e) => { e.resumed.model = "old-model"; }],
+  ["a later launch of the edited task named as the resumed one", "edited instructions", (e) => {
+    const earlier = { ...e.resumed.launch.launch, attempt: "attempt-71", binding: "binding-71", session: "session-71", pid: 71, startTicks: 1071 };
+    e.launches.launches.push({ ...earlier, startedAt: at(50, 30) });
+    e.launches.workflow.attempts.push({ id: earlier.attempt, task_key: earlier.task,
+      launches: [{ number: earlier.number, session: earlier.session, binding_id: earlier.binding, role_type: earlier.role }] });
+  }],
+  ["an extra worker started before Backlog with no recorded end", "started before Backlog with no recorded end", (e) => {
+    const extra = { ...e.originals[0].first.launch, task: "extra", attempt: "attempt-72", binding: "binding-72", session: "session-72", pid: 72, startTicks: 1072 };
+    e.launches.launches.push({ ...extra, startedAt: at(20) });
+    e.launches.workflow.attempts.push({ id: extra.attempt, task_key: extra.task,
+      launches: [{ number: extra.number, session: extra.session, binding_id: extra.binding, role_type: extra.role }] });
+  }],
   ["missing completed publication", "implementation publication", (e) => { e.published.attempt = "another-attempt"; }],
   ["a stopped task dropped from the plan", "retained", (e) => { e.planAfterStop.tasks.pop(); }],
   ["replacement during Backlog", "replacement started", (e) => { e.launches.launches[2].startedAt = at(47); }],
@@ -370,6 +383,14 @@ const faults: [string, string, (evidence: StopResumeEvidence) => void][] = [
   ["wrong project in the pause operation", "same original live process", (e) => { e.pause.stopped.project = "DEMO"; }],
   ["pause receipt for a foreign deployment", "same original live process", (e) => { e.pause.stopped.deploymentUID = "foreign-deployment"; }],
   ["resume receipt for a foreign daemon pod", "same original live process", (e) => { e.pause.resumed.daemonPodUID = "foreign-pod"; }],
+  ["a refused pause request", "accepted answers", (e) => { e.pause.stopped.answer.status = 409; }],
+  ["a refused resume request", "accepted answers", (e) => { e.pause.resumed.answer.status = 403; }],
+  ["a resume answer for another pause", "accepted answers", (e) => { e.pause.resumed.answer.body.pause.id = 8; }],
+  ["a resume answer that did not end the pause", "accepted answers", (e) => { Reflect.deleteProperty(e.pause.resumed.answer.body.pause, "endedAt"); }],
+  ["pause and resume requests with no answer", "accepted answers", (e) => {
+    Reflect.deleteProperty(e.pause.stopped, "answer");
+    Reflect.deleteProperty(e.pause.resumed, "answer");
+  }],
   ["pause live issue from another project", "same original live process", (e) => { e.pause.liveIssue.body.project = "DEMO"; }],
   ["a running pause process on another issue", "process identity", (e) => {
     for (const reading of e.pause.active) reading.launch.issue = "TOUR-12";
