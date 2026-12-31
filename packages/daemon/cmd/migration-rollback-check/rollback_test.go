@@ -361,8 +361,6 @@ func TestReplayKeepsHistoricalClaimAssertionsInAnOrderedFixture(t *testing.T) {
 	}
 }
 
-// gitRepository makes a git repository whose commits add the given files, one commit each, and makes
-// it the working directory. Git reads no user or system configuration, so no user hook runs.
 func gitRepository(t *testing.T, commits ...map[string]string) {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -391,7 +389,6 @@ func gitRepository(t *testing.T, commits ...map[string]string) {
 	t.Chdir(dir)
 }
 
-// commitAt is the commit ref names in the working directory's repository.
 func commitAt(t *testing.T, ref string) string {
 	t.Helper()
 	commit, err := git("rev-parse", "--verify", ref)
@@ -401,18 +398,13 @@ func commitAt(t *testing.T, ref string) string {
 	return strings.TrimSpace(string(commit))
 }
 
-// claimsReader is a previous release whose daemon reads the claims table.
 var claimsReader = map[string]string{daemon + "/store/claims.go": "package store\n\nconst read = `select token from claims where token = $1`\n"}
 
-// recordedProbe is the migration the test records name.
 const recordedProbe = daemon + "/internal/store/migrations/20990101000000_probe.up.sql"
 
-// probeSQL draws both kinds of refusal the taskway migration draws: a trigger the check cannot
-// classify, and a foreign key to claims, a table the previous release reads.
 const probeSQL = "create table probe (claim_token text primary key references claims (token) on delete cascade);\n" +
 	"create trigger probe_fence after insert on probe for each row execute function probe_fence();\n"
 
-// acceptedProbeRefusals match each refusal of probeSQL followed by the reason of probeRecord.
 var acceptedProbeRefusals = []*regexp.Regexp{
 	regexp.MustCompile(`(?m)^migration ` + regexp.QuoteMeta(recordedProbe) +
 		`: cannot classify migration statement: create trigger probe_fence .*\naccepted by record: the probe's audit$`),
@@ -420,18 +412,20 @@ var acceptedProbeRefusals = []*regexp.Regexp{
 		`\d+\)\naccepted by record: the probe's audit$`),
 }
 
-// fileSum is the hex SHA-256 of text.
 func fileSum(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-// probeRecord is a record of recordedProbe with the bytes sql, whose audit read the previous commits.
+const probeTriggerFinding = "CREATE TRIGGER probe_fence ON public.probe"
+
+const probeForeignKeyFinding = "FOREIGN KEY public.probe REFERENCES public.claims (token)"
+
 func probeRecord(sql string, previous ...string) acceptedMigration {
-	return acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: previous, reason: "the probe's audit"}
+	return acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: previous,
+		findings: []string{probeTriggerFinding, probeForeignKeyFinding}, reason: "the probe's audit"}
 }
 
-// useRecords makes records the check's compiled-in records until the test ends.
 func useRecords(t *testing.T, records ...acceptedMigration) {
 	t.Helper()
 	shipped := acceptedMigrations
@@ -439,7 +433,6 @@ func useRecords(t *testing.T, records ...acceptedMigration) {
 	acceptedMigrations = records
 }
 
-// assertProbeRefused fails t unless check refused probeSQL as it does without a record.
 func assertProbeRefused(t *testing.T, out string, err error) {
 	t.Helper()
 	for _, want := range []string{"cannot classify migration statement: create trigger probe_fence", "public.probe adds a FOREIGN KEY referencing public.claims"} {
@@ -576,5 +569,107 @@ func TestTheShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 		if sum := fileSum(all[i].SQL); sum != record.fileSHA256 {
 			t.Errorf("record %d holds SHA-256 %s, want %s, the SHA-256 of %s at this commit", record.version, record.fileSHA256, sum, all[i].Name)
 		}
+	}
+}
+
+// TestARecordAcceptsOnlyTheFindingsItLists runs check on candidates whose recorded file has the
+// record's SHA-256 and holds, beside the two findings the record lists, one more refusal: the check
+// still refuses that one.
+func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
+	for _, tc := range []struct{ name, extra, want string }{
+		{"another trigger on the listed table", "create trigger probe_audit after delete on probe for each row execute function probe_fence();\n",
+			"cannot classify migration statement: create trigger probe_audit"},
+		{"the listed trigger name on another table", "create trigger probe_fence after insert on probe_copy for each row execute function probe_fence();\n",
+			"cannot classify migration statement: create trigger probe_fence after insert on probe_copy"},
+		{"the listed trigger a second time", "create trigger probe_fence after insert on probe for each row execute function probe_fence();\n",
+			"cannot classify migration statement: create trigger probe_fence after insert on probe for"},
+		{"a foreign key from another table", "create table probe_copy (claim_token text references claims (token));\n",
+			"public.probe_copy adds a FOREIGN KEY referencing public.claims"},
+		{"a foreign key to another column of the listed table", "create table probe (claim_issue text references claims (issue));\n",
+			"public.probe adds a FOREIGN KEY referencing public.claims"},
+		{"a drop of a column the previous release reads", "alter table claims drop column token;\n", "drops public.claims.token"},
+		{"an index the check refuses", "create index probe_partial on probe (claim_token) where claim_token <> '';\n", "index probe_partial on public.probe has a WHERE predicate"},
+		{"a data write", "delete from claims;\n", "cannot classify migration statement: delete from claims"},
+		{"a parser failure", "create table (;\n", "cannot parse migration SQL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := probeSQL + tc.extra
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
+			useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
+			err := check(io.Discard, "HEAD~1", "HEAD", false)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want the refusal %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce runs check, with -replay, on a candidate that
+// adds the taskway migration as this commit embeds it, with the shipped record and a previous commit
+// whose daemon reads claims. The record accepts the four triggers and the two foreign keys, each on a
+// line of its own, and the check goes on to the replay.
+func TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce(t *testing.T) {
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acceptedMigrations) != 1 {
+		t.Fatalf("compiled-in records = %d, want the one record of 20261230032324_taskway_runs_and_turn_ends", len(acceptedMigrations))
+	}
+	record := acceptedMigrations[0]
+	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
+	if i < 0 {
+		t.Fatalf("record %d names a version this commit does not embed", record.version)
+	}
+	gitRepository(t, claimsReader, map[string]string{record.path: all[i].SQL})
+	record.previous = []string{commitAt(t, "HEAD~1")}
+	useRecords(t, record)
+	t.Setenv("LEGION_TEST_PG_DSN", "")
+	var out strings.Builder
+	err = check(&out, "HEAD~1", "HEAD", true)
+	if replay := "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"; err == nil || err.Error() != replay {
+		t.Errorf("check -replay = %v, want only the replay's own refusal %q", err, replay)
+	}
+	if got := strings.Count(out.String(), "\naccepted by record: "+record.reason+"\n"); got != 6 {
+		t.Errorf("accepted findings = %d, want 6: the four triggers and the two foreign keys, each on a line of its own; output %q", got, out.String())
+	}
+}
+
+// TestARecordDoesNotAcceptItsBytesUnderAnotherName runs check on a candidate that adds the recorded
+// migration and a copy of its bytes under another name: the record accepts only the file it names.
+func TestARecordDoesNotAcceptItsBytesUnderAnotherName(t *testing.T) {
+	const copied = daemon + "/internal/store/migrations/20990101000002_probe_copy.up.sql"
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL, copied: probeSQL})
+	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
+	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	for _, want := range []string{"migration " + copied + ": cannot classify migration statement: create trigger probe_fence", copied + ": public.probe adds a FOREIGN KEY"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("check = %v, want the refusal %q", err, want)
+		}
+	}
+	if err != nil && strings.Contains(err.Error(), recordedProbe) {
+		t.Errorf("check = %v, want no refusal of the recorded migration %s", err, recordedProbe)
+	}
+}
+
+// TestTheRecordsCheckFailsOnlyWhenTheCandidateLacksARecordsFile runs checkRecords, the check the
+// release wrapper runs before it skips a candidate that adds no migration.
+func TestTheRecordsCheckFailsOnlyWhenTheCandidateLacksARecordsFile(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"the recorded file is present", map[string]string{recordedProbe: probeSQL}, ""},
+		{"the recorded file is absent", claimsReader, "record 20990101000000 names " + recordedProbe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, tc.files)
+			useRecords(t, probeRecord(probeSQL))
+			err := checkRecords(io.Discard, "HEAD")
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("checkRecords = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

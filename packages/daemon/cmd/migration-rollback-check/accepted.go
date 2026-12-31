@@ -21,6 +21,7 @@ type acceptedMigration struct {
 	fileSHA256 string
 	// previous are the previous release commits whose code the audit read.
 	previous []string
+	findings []string
 	reason   string
 }
 
@@ -46,6 +47,10 @@ var acceptedMigrations = []acceptedMigration{{
 		"Neither 41.29.0 nor 41.30.0 deletes from claims, truncates it or updates its token. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }}
+
+func checkRecords(out io.Writer, candidateRef string) error {
+	return nil
+}
 
 // recordFor returns the record that accepts the refusals of the new migration at path, whose bytes
 // at the candidate are sql, against the previous commit. When a record names path but does not
