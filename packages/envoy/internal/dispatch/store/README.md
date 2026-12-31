@@ -7,6 +7,7 @@ Give each migration's own `.up.sql` a header that describes it, as `0129_documen
 
 Where two open pull requests each add a migration, T1 below T2, and T2 deploys before T1 merges, a deployed database applies T2 then T1, but a fresh database usually applies T1 then T2.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
+A file that replaces a function of `onePlanFunctions` names both of its settings in its text (`TestNoLaterFileTakesTheSettingsOfAKeyFunction`), because `create or replace` drops the settings that the text leaves out. A file with a lower number than `20261231060000_one_plan` would drop them in production alone: a fresh database runs `one_plan` after it and has them again.
 Where an open pull request already adds the index that you need, carry its migration file with the same name and the same bytes: whichever merges second then adds nothing, and a copy that gives the index another name would build a second index on the same rows.
 
 **A migration that makes a table, a partition or a view gives it a class.**
@@ -90,12 +91,15 @@ The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.dow
 A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
 
 **A cold migration of the whole set stays under 20 s.**
-`//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads, and fails above `coldMigrationBound`; it times nothing, and its result is cached on its inputs.
-The bound is the 20 s figure of a calibration, rounded down to a thousand.
-A calibration is `coldmigration --calibrate`, race-built and run against Bazel's PostgreSQL 18 in three CI jobs, each on an `ubuntu-24.04-arm` runner of its own, by pushing a branch whose name ends in `-cold-migration-calibration` and whose one extra commit copies `cmd/coldmigration/calibration.workflow.yaml` into `.github/workflows/`; the job with the lowest 20 s figure sets the figures.
-The bound stands on the calibration of `44d6183d` ([run 52492620068](https://github.com/cybermonklabs/legion/actions/runs/52492620068), job 162394294075): T 2.826302242 s and B 760,299 blocks for the 74 migrations of the set as built, T_r 14.811826300 s and B_r 917,643 blocks for the whole set's 955 files without its baselines, T_t 5.937797400 s and B_t 363,259 blocks for their newest 300 files, and c 1.634590581 × 10⁻⁵ s a block, the dearer of T_r / B_r and T_t / B_t.
-The n s figure is the lower of B × n / T and B + (n − T) / c: 1,321,521 blocks for 12 s and 1,810,941 for 20 s, so the bound is 1,810,000.
-A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes the target `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
+`//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads; it times nothing, and its result is cached on its inputs.
+It fails above the bound, which is the 20 s figure of the recorded calibration (`cmd/coldmigration/calibration/calibration.json`), rounded down to a thousand.
+It fails too while that calibration measured another baseline than the newest of the set, because a block of a baseline takes less time than a block of the files that it replaces.
+`store_calibration_test` refuses such a set too, because the required check `ci` runs only the small tests of the packages that a change touches, and a new baseline touches this package and not that of `coldmigration_test`.
+`calibration_test` makes the same check for a change of `calibration.json` alone, which touches the package of the calibration and not this one.
+`ci` does not run `coldmigration_test` for a new migration, because a count above the bound would then stop every author of one.
+A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests; the job with the lowest 20 s figure counts.
+The n s figure is the lower of B × n / T and B + (n − T) / c: the set as built takes B blocks in T s, and c is the time that one more block takes, from a replay of the whole set without its baselines, or of its newest 300 files where those cost more.
+A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
 
 A waiver of Squawk's `require-concurrent-index-creation`, `-- squawk-ignore require-concurrent-index-creation` beside a build without `concurrently`, gives in its reason the table's size in production, summed over its partitions for a partitioned table, and a reviewer accepts it for at most 64 MiB (`store.LargeTableBytes`).
@@ -222,8 +226,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 - To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
   Fill the stored rows and apply the narrowing in a later release.
 
-- Raise the block schema's `version` alone, and move no `creatable_since` or `issue_tree_creatable_since` of a stored element.
-  The previous build serves those numbers and closes every open document connection where they change, so whoever types is cut off while the migration runs; the new build holds a creation back by its own `pmdoc/schema/blocks.json` ([Stored documents](../../../../../docs/site/src/content/docs/dispatch/server/processes.md)).
+- A migration that raises the block schema raises `version` alone, by the rule in [`processes.md`](../../../../../docs/site/src/content/docs/dispatch/server/processes.md), under "Stored documents: the block schema".
   Name a migration that writes a block type in `quietTypeMigrations`, so that no running server reads the types while the release rolls out.
 
 - Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store, in a process whose roles include `worker` once it serves, rather than in a migration ([Retired indexes](#retired-indexes)).
@@ -303,7 +306,8 @@ Each process reads every few seconds how many segments each index has.
 After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
 
 One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
-PostgreSQL ends the session of a step that sits idle inside its transaction for 30 seconds (`store.SearchIndexStepIdleTimeout`), so a process that freezes between two statements keeps the lease no longer than that.
+PostgreSQL ends the session of a step that sits idle inside its transaction for 15 seconds, as it does each session of the store (`store.IdleTransactionTimeout`), and a session whose statement still runs is not idle.
+So a process that freezes between two statements of a step keeps the lease for about 15 seconds, and one that freezes while a statement runs keeps it until 15 seconds after that statement ends, up to about 4 minutes and 15 seconds in all.
 `pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
 Add nothing to a step's transaction that writes a row, because the reads that wait for the open transactions of all clients, or count them, pass over a session with that name and that lease (`store.WritingClientBackend`).
 
@@ -311,7 +315,8 @@ A step of more than five seconds logs `dispatch: joined segments of a search ind
 A step that is cut off logs a warning, and its join starts again from the beginning.
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
 A step that gives up on a lock before it joins anything logs an INFO line, and a later poll tries again.
-One that fails otherwise logs an ERROR line, and the process goes on with the other indexes.
+Where an index's segments cannot be counted, or its question or its step fails otherwise, an ERROR line names the index, and the process goes on with the other indexes.
+It leaves the failed index alone for a minute and takes it up again at its next read of the counts, also while other indexes still have segments to join.
 
 PostgreSQL ends an automatic `VACUUM` or `ANALYZE` that blocks another session for longer than `deadlock_timeout` (1 second by default), unless it prevents a transaction ID wraparound, and the next one starts from the beginning.
 A `VACUUM` of `search_items` takes a bm25 index's lock for each round of dead rows and in the clean-up of the index, and an `ANALYZE` takes it in the same clean-up.
@@ -324,7 +329,13 @@ A step can still end an automatic one in two moments, and a later poll then sees
 
 After 30 minutes in which a process has left one index to them, a WARN line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
-A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`); a build within the run's 30-second budget can give up first, and is then recorded as owed.
+A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too.
+The build of an owed index waits with the longest bound that PostgreSQL takes, almost 25 days ([Background index builds](background-index-builds.md)).
+A small build of a migration run waits no longer than what is left of the run's 30-second budget, and is then recorded as owed.
+A meaning graph build waits up to 24 hours for each lock (`meaningGraphLockTimeout`).
+Every other concurrent build gives up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`), and a step normally ends before that, because its join has at most 4 minutes (`store.SearchIndexStepTimeout`).
+But no limit holds for the whole step: the 4 minutes hold for each of its statements alone, 40 seconds for each wait for a lock, and 15 seconds for each gap between two statements.
+So in a rare case a step lasts longer than 5 minutes, and a build that has that limit and waits for the step gives up.
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
 Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
 
@@ -369,7 +380,7 @@ commit;
 
 No server runs a statement as `dispatch_app` yet: each request works on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
 `Open` gives that pool the whole shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so a server that opens a request pool must first give its system pool the smaller part that `divideShared` names.
-That server must then check each size against the part that it bounds: the floor of 3 (`minimumPoolSizes`) against the system part, where the meaning graphs build, and `DISPATCH_MEANING_SLOTS` against the request part, where searches read.
+That server must then check each size against the part that it bounds: the floor of 3 (the shared pool's `Floor` in `role_pools.go`) against the system part, where the meaning graphs build, and `DISPATCH_MEANING_SLOTS` against the request part, where searches read.
 In a system part of fewer than 3 connections, no meaning graph builds.
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
@@ -397,6 +408,11 @@ Declare a function `parallel safe` where it and each function that it calls only
 They run only under an `OwnerRule` that the route declares, and a transaction that they cannot give back to `dispatch_app` is rolled back.
 A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's role and runs a rule without switching to the owner.
 `dispatch_app` cannot execute the raw inheritance traversal, because that returns hidden ancestors; `dispatch_issue_inherited_values` returns only values derived for subjects that the viewer can read.
+It can execute `search_upkeep_issue_classes`, which answers keys of issues and so must keep its caller's rights: as its owner it would answer the keys of hidden issues.
+
+The functions that leave the search upkeep's worker its work after a write run as their owner.
+Those that mark a change leave no mark and raise no error where they do not see the row of `search_upkeep_state`, so with a policy that hid it from the writer, search would keep the old text.
+A request writes the windows of a text through `search_upkeep_slot`, `search_upkeep_touch_slots`, `embedding_windows_enqueue` and `embedding_windows_dequeue`, so it needs no right on `embedding_queue` or `search_upkeep_window_slots`.
 
 Set `security_invoker` on each view, also on one that a later migration replaces, because a view otherwise reads its tables as its owner, past every policy.
 In a migration that makes a `security definer` function, revoke `EXECUTE` from `PUBLIC`, which PostgreSQL grants on each new function, and pin `search_path` to `pg_catalog, public, pg_temp`.
@@ -419,6 +435,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
 - While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
 - An update leaves a row that lacks its source rule to the fill, because its item can be in a transaction that is not committed yet (`leftToFill`).
+- A function that gives a row its keys plans each statement once in a connection (`plan_cache_mode = force_generic_plan`) and searches an index where there is one (`enable_seqscan = off`). PL/pgSQL would otherwise plan a statement anew at each of its first five runs, which costs a connection's first saves more than the statements themselves. The one plan is made without the row's values and kept until a table is analyzed. Made on a table of a few rows it would read the whole table, also when the table has grown, which the second setting prevents. A new function names both settings in its own text and joins `onePlanFunctions`, once `TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart1` or its `Part2` covers it, or it stands with a reason in `withoutOnePlan`. The list of `20261231060000_one_plan` itself (`firstOnePlanFunctions`) stays as it is. It must look no whole key up that another index serves in part (`TestAFunctionWithOnePlanLooksUpNoKeyThatALooserIndexServes`): on a small table both cost the same, and the one plan can take the wrong one. It must write nothing, because the triggers of others would run under its settings, and it must not read a partitioned table, because one plan locks every partition.
 - A table whose trigger needs what a later migration makes gets no trigger before that migration, because the key fill would pass over a row with the keys of an earlier form (`contentStampedLater`).
 - The registry that renders the content stage's files leaves `doc_room_state` and `issue_role_holder_revisions` open, because those files are older than their keys. A later file each has the columns and the trigger, and that of `doc_room_state` passes a document's keys on to it (`contentMigrationRegistry`, `RowSecurityDocumentRoomsSQL`, `RowSecurityRoleHolderRevisionsSQL`).
 - A table that has a column `owner` for something else keeps the owner of a row under another name (`OwnerKey`): `doc_room_state.owner` is the server process that holds the document, and `owner_key` is whose document it is.
@@ -453,7 +470,7 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later process start retires it, since each process retires the listed indexes once, after it starts to serve.
-A test retires a marked build of its own extra migrations with `store.WithRetiredIndexes("schema.table.index")`, beside the list; `store.CheckRetiredIndexes` refuses an entry written otherwise, as that option's open does.
+A test built with `-tags testhooks` retires a marked build of its own extra migrations with `store.WithRetiredIndexes("schema.table.index")`, beside the list; `store.CheckRetiredIndexes` refuses an entry written otherwise, as that option's open does.
 
 <a name="index-retirement-evidence-scope"></a>
 Use this scope for steps 2 and 3 below and step 1 of [Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes).
@@ -738,8 +755,11 @@ Entries that are gone mean that another server has finished the owner, and it co
 An error from PostgreSQL in one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
 A lost connection ends it.
 When the turn of an unfinished or a failed owner ends, its entries go to the end of the queue at once, also when the pass is cancelled during that turn.
-That write has 2 s of its own, also after the end of the pass, and waits up to a second for the entries' rows, because a cancelled batch lets go of them a moment after the cancel, and `skip locked` would leave the owner first.
+That write has 2 s of its own, also after the end of the repair's own pass, and waits up to a second for the entries' rows, because a cancelled batch lets go of them a moment after the cancel, and `skip locked` would leave the owner first.
 They get a new `queued_at` too, because the warning about a stalled repair takes an old one as a sign that an open transaction holds it up.
+No statement of the repair starts after its caller's deadline, which is one interval of the maintenance sweep after the pass began.
+So the turns end at least 4.5 s before that deadline: the last batch can take 2 s, and the write that puts its owner last 2 s more.
+A repair that begins with less time than that starts nothing and leaves the queue to the next pass.
 An owner whose read the end of the pass cuts off keeps its place, so that a later pass has more time for it.
 If the read had half of the pass already, the owner goes last and the pass ends with an error, because an owner whose read never fits into a pass would keep all others out.
 How far a pass reads a long owner depends on what the database has in its cache.

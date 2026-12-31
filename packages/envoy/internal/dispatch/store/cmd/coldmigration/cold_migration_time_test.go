@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -13,28 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
-const coldMigrationBound = 1_810_000
-
-// A cold migration of Dispatch's whole set, on an empty database the command makes from
-// template1, hits or reads at most coldMigrationBound shared-buffer blocks. The count is the
-// migration's work, which a loaded machine leaves about as it is, so the test runs beside others.
-// Its log prints the count of migrations, the blocks and the bound.
-//
-// coldMigrationBound is the 20 s figure of a calibration, rounded down to a thousand
-// (store/README.md). The next cut (baseline cut) is due when the count reaches the 12 s figure: at
-// fe63758e, on 2026-12-30, it was 1,115,883 blocks for 235 migrations. The set adds about 28,130
-// blocks on an ordinary day, and at that rate the count reaches the figure on 2027-01-06. The
-// count decides, not that date: one change can add a week of blocks.
 func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	server := os.Getenv(databaseURLEnv)
 	if server == "" {
 		testdb.SkipOutsideCI(t, "set %s to the server to migrate on, as the target's postgres service does", databaseURLEnv)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run([]string{urlFlag, server, "--bound", strconv.Itoa(coldMigrationBound)}, &stdout, &stderr)
+	code := run([]string{urlFlag, server}, &stdout, &stderr)
 	for _, out := range []*bytes.Buffer{&stdout, &stderr} {
 		for line := range strings.Lines(out.String()) {
 			t.Log(strings.TrimSuffix(line, "\n"))
