@@ -5,7 +5,7 @@ body: |-
   `approve`. Every other caller that holds both gets `404 AGENT_TOKEN_NOT_FOUND`, whatever the id,
   and one that lacks a scope is refused before the id is looked up. Each token now carries
   `revoked_by`, the person whose revoke set `revoked_at` (migration
-  `20261228213218_agent_token_revoked_by`), null for a token revoked before it, and the token
+  `20261231013900_agent_token_revoked_by`), null for a token revoked before it, and the token
   list in Settings shows both.
 time: 2026-12-28T21:41:58Z
 custom:
