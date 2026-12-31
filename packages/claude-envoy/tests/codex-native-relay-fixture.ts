@@ -22,6 +22,7 @@ import {
 } from "@legion/contracts/legion-api"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { sayingRepeat } from "@legion/envoy-client/host/identity"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -474,6 +475,7 @@ async function checkManagedLifecycle(
     variant === "ordinary fallback preserves the observed wait from a returned zero-fence hook"
   const returnedHook = hookWait || hookNoWait || observedHook
   const takesInHook = hookTakeCases.includes(variant)
+  const nativeWords = takesInHook ? sayingRepeat(queuedOrdinary) : queuedOrdinary
   const abandonedHook =
     variant === "ordinary fallback recovers the server-owned item after the losing hook dies"
   const lostHookMove =
@@ -2191,13 +2193,14 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
     }
     const answers = (reply: string) =>
       hub.published.flatMap(({ subject, payload }) => (subject === reply ? [payload] : []))
+    const isNativeCopy = (text: string) => text === queuedOrdinary || text === nativeWords
     const cards = () =>
       managedUserItems(native.frames).filter(({ item }) =>
-        item.content.some(({ text }) => text !== queuedOrdinary && text.includes(queuedOrdinary)),
+        item.content.some(({ text }) => !isNativeCopy(text) && text.includes(queuedOrdinary)),
       )
     const nativeCopies = () =>
       managedUserItems(native.frames).filter(({ item }) =>
-        item.content.some(({ text }) => text === queuedOrdinary),
+        item.content.some(({ text }) => isNativeCopy(text)),
       )
     const queuedCards = async () => {
       const names = (await readdir(receipts)).filter((name) =>
@@ -2670,7 +2673,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         return managedUserItems(native.frames).find(
           (event) =>
             event.threadId === threadId &&
-            event.item.content.some(({ text }) => text === queuedOrdinary),
+            event.item.content.some(({ text }) => text === nativeWords),
         )
       },
     )
@@ -2678,7 +2681,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
       expect(consumed.turnId).not.toBe(earlierTurn)
     }
     await until("the consumed item to reach a pinned provider request", () =>
-      providerRequests.some((users) => users.at(-1) === queuedOrdinary),
+      providerRequests.some((users) => users.at(-1) === nativeWords),
     )
     await until("the actual consumed native item to appear in the rollout", async () => {
       const lines = await readFile(transcript, "utf8")

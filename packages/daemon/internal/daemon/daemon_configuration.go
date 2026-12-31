@@ -120,6 +120,7 @@ type overrides struct {
 	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)
 	taskConfirmedApplied    func(token claim.Token, delivery string, err error)
+	beforeAdmissionMove     func(ctx context.Context, issue, operation string) error
 	holdCatchUp             func(ctx context.Context)
 	launchMarkRefused       func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
 	editSandboxOptions      func(*sandbox.Options)
@@ -190,7 +191,7 @@ type plan struct {
 	stateToken               string
 	secrets                  map[string]string
 	listener                 listenerCredential
-	roleSide                 notify.Roles
+	roleService              *notify.RoleServiceClient
 	nats                     natsConnection
 	instructions             string
 	instructionsCopies       *instructionsCopies
