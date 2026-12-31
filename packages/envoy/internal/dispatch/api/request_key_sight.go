@@ -55,6 +55,8 @@ var keptAnswers = map[string]keptAnswer{
 	"PATCH /me/marks":                          keptNoProject,
 	"PATCH /me/marks/{kind}/{id}":              keptNoProject,
 	"PUT /members/{email}":                     keptNoProject,
+	"POST /members/{email}/passkey-links":      keptNoProject,
+	"DELETE /members/{email}/passkey-set":      keptNoProject,
 	"POST /priorities":                         keptNoProject,
 	"PATCH /priorities/{id}":                   keptNoProject,
 	"DELETE /priorities/{id}":                  keptNoProject,
