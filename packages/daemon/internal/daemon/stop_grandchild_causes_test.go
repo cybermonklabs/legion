@@ -881,7 +881,9 @@ func (b *gcBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error
 	if _, found := b.issues[key]; !found {
 		return dispatch.Issue{}, b.missing(key)
 	}
-	return b.summaryLocked(key).Issue(), nil
+	issue := b.summaryLocked(key).Issue()
+	issue.Project, _, _ = strings.Cut(key, "-")
+	return issue, nil
 }
 
 func (b *gcBoard) WorkflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
