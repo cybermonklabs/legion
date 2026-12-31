@@ -513,6 +513,11 @@ func (s Store) readHeld(ctx context.Context, session string) (State, error) {
 // the last of them where more follow, and "" at the end. It waits up to 2 seconds for each change
 // that has its time and is not committed: a wait that runs out is an error, since a page without
 // that change would lose it.
+//
+// Each page reads all changes since then, by their time, before it puts the sessions in order, and looks up
+// each path by its session. In the order of the names, PostgreSQL could keep a plan from the time when there
+// were few changes, which reads every change and every path that is stored. No path can be changed while a
+// page is read.
 func (s Store) ChangedSince(ctx context.Context, since time.Time, after string, limit int) (page []SessionChange, next string, err error) {
 	if limit < 1 {
 		return nil, "", fmt.Errorf("sessionpath: a page of %d sessions", limit)
@@ -525,13 +530,12 @@ func (s Store) ChangedSince(ctx context.Context, since time.Time, after string, 
 		if _, err := tx.Exec(ctx, `lock table `+changes+` in share mode`); err != nil {
 			return false, fmt.Errorf("sessionpath: wait for open changes: %w", err)
 		}
-		rows, err := tx.Query(ctx, `with changed as (
-				select distinct c.session from `+changes+` c where c.at >= $1 and c.session > $2 order by c.session limit $3
-			)
+		rows, err := tx.Query(ctx, `with recent as materialized (select c.session from `+changes+` c where c.at >= $1),
+			changed as (select distinct recent.session from recent where recent.session > $2 order by recent.session limit $3)
 			select changed.session, coalesce(p.path, ''), `+s.changeColumns()+`
 			from changed
 			cross join lateral (select * from `+changes+` c where c.session = changed.session order by c.place desc limit 1) c
-			left join `+s.table("session_paths")+` p on p.session = changed.session and `+counts+`
+			left join lateral (select p.path from `+s.table("session_paths")+` p where p.session = changed.session and `+counts+` limit 1) p on true
 			order by changed.session`, since, after, limit+1)
 		if err != nil {
 			return false, fmt.Errorf("sessionpath: read the changed sessions: %w", err)
