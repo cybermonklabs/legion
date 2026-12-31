@@ -511,7 +511,6 @@ func (atTheHeadAlone) JoinedTree(context.Context, string, string, []workflowstor
 	return "", nil
 }
 
-// evidence is the merge gate's task evidence of #70 at the head, read as the decision reads it.
 func (r taskVerificationRig) workflow(t *testing.T) *workflowstore.TaskWorkflow {
 	t.Helper()
 	w, err := api.NewVerificationReader(*api.ServerDepsForTest(r.Served)).TaskWorkflow(t.Context(), r.Issue.Key)
@@ -521,6 +520,7 @@ func (r taskVerificationRig) workflow(t *testing.T) *workflowstore.TaskWorkflow 
 	return w
 }
 
+// evidence is the merge gate's task evidence of #70 at the head, read as the decision reads it.
 func (r taskVerificationRig) evidence(t *testing.T) workflowstore.MergeEvidence {
 	t.Helper()
 	evidence, err := r.workflow(t).MergeEvidence(t.Context(), atTheHeadAlone{}, taskVerificationHead, apitest.SettlementRepo, "", apitest.SettlementPull)
