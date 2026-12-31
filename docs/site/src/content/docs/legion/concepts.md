@@ -303,6 +303,7 @@ On the task path, a phase worker's declared wait does not give the issue's slot 
 for another task's declared wait to end.
 Two daemon paths do not keep the R58 rule yet and give the slot back: outside the task path, a phase worker's declared
 wait or a wait on another issue; and a parent that an open child of its own holds in `awaiting_children`.
+When such a declared wait ends, the issue takes a slot again with no free slot needed.
 
 Admission and task readiness read a `blocked_by` link differently: Dispatch's admission check counts a blocker as met
 once its status is `done`, however it closed.
