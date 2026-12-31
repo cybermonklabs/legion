@@ -1,18 +1,25 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -63,12 +70,37 @@ func edgeSend(t *testing.T, rig *edgeRig, token, reader, target, key string) (*h
 	return retry, decodedSendAnswer(t, retry)
 }
 
-// requireHandoffAnswer requires the stored hand-off to recipient as the answer, as a duplicate.
+// requireHandoffAnswer requires the stored hand-off to recipient as the answer, as a duplicate. A
+// hand-off answer names no state (handoffSendResponse), which tells it from the stored copy's
+// answer to a stopped session.
 func requireHandoffAnswer(t *testing.T, what string, retry *httptest.ResponseRecorder, answer listenerwire.SendResponse, recipient string) {
 	t.Helper()
-	if retry.Code != http.StatusOK || answer.Recipient != recipient || answer.RecipientState != session.Gone || !answer.Duplicate {
-		t.Errorf("control: %s answers %d %s; want 200, the stored hand-off to %s, recipient_state gone, as a duplicate",
+	if retry.Code != http.StatusOK || answer.Recipient != recipient || answer.RecipientState != session.Gone || answer.State != "" || !answer.Duplicate {
+		t.Errorf("%s answers %d %s; want 200, the stored hand-off to %s, recipient_state gone and no state, as a duplicate",
 			what, retry.Code, retry.Body.String(), recipient)
+	}
+}
+
+// requireOrdinaryAnswer requires the answer a keyed retry to target gets where the listener answers
+// no stored hand-off: 200, the stored copy as a duplicate, and what an ordinary send reads of target,
+// a live session whose entry names no consumer delivery, so the send probes no relay: recipient_state
+// live and state connected. Why says what any other answer tells the caller.
+func requireOrdinaryAnswer(t *testing.T, what string, retry *httptest.ResponseRecorder, answer listenerwire.SendResponse, target, why string) {
+	t.Helper()
+	if retry.Code != http.StatusOK || !answer.Duplicate || answer.Recipient != target || answer.RecipientState != session.Live || answer.State != sessionStateConnected {
+		t.Errorf("%s answers %d %s; want 200, the stored copy as a duplicate for %s, recipient_state %s and state %s, as an ordinary send reads the live session: %s",
+			what, retry.Code, retry.Body.String(), target, session.Live, sessionStateConnected, why)
+	}
+}
+
+// requireHiddenRecipientAnswer requires the answer a keyed retry gets where the listener does not show
+// hidden, the stored hand-off's recipient: 200, the stored hand-off as a duplicate, recipient "", and
+// no mention of hidden. Why says what any other answer tells the caller.
+func requireHiddenRecipientAnswer(t *testing.T, what string, retry *httptest.ResponseRecorder, answer listenerwire.SendResponse, hidden, why string) {
+	t.Helper()
+	if retry.Code != http.StatusOK || !answer.Duplicate || answer.Recipient != "" || strings.Contains(retry.Body.String(), hidden) {
+		t.Errorf("%s answers %d %s; want 200, the stored hand-off as a duplicate, recipient \"\" and no mention of %s: %s",
+			what, retry.Code, retry.Body.String(), hidden, why)
 	}
 }
 
@@ -84,12 +116,129 @@ func requireNothingStoredAgain(t *testing.T, client *bus.Client, project, recipi
 	}
 }
 
+// requireStoredHandoff requires the first send's one hand-off to recipient, in project, and, with
+// bare, that it carries no project and no role token.
+func requireStoredHandoff(t *testing.T, client *bus.Client, project, recipient string, bare bool) {
+	t.Helper()
+	count, data := projectHandoffs(t, client, project, recipient)
+	if count != 1 {
+		t.Fatalf("UNKNOWN: the stream holds %d hand-offs for %s after the first send; want 1", count, recipient)
+	}
+	if !bare {
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("UNKNOWN: decode the stored hand-off %s: %v", data, err)
+	}
+	for _, field := range []string{"project", "role_token"} {
+		if _, carried := fields[field]; carried {
+			t.Fatalf("UNKNOWN: the stored hand-off %s carries %q; want the form a build stored before hand-offs carried it", data, field)
+		}
+	}
+}
+
+// bareHandoffs stores each hand-off as a build did before hand-offs carried their agent's project and
+// role token: under the same subject and message id, without those two fields. It stands in for
+// legionHandoff.retain.
+func bareHandoffs(client *bus.Client) func(context.Context, string, []byte, string) (bus.StoredAck, error) {
+	return func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error) {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return bus.StoredAck{}, fmt.Errorf("decode the hand-off to store it without its project and role token: %w", err)
+		}
+		delete(fields, "project")
+		delete(fields, "role_token")
+		bare, err := json.Marshal(fields)
+		if err != nil {
+			return bus.StoredAck{}, fmt.Errorf("encode the hand-off without its project and role token: %w", err)
+		}
+		return client.PublishRetained(ctx, subject, bare, msgID)
+	}
+}
+
+// offsetNow is the time offset ahead of the wall clock.
+func offsetNow(offset *atomic.Int64) func() time.Time {
+	return func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+}
+
+// ageListPastStale moves the clock of the listener's copy of the private-project list, which
+// offsetNow(offset) runs, past privateProjectsStale, so the listener no longer knows which projects
+// are private.
+func ageListPastStale(t *testing.T, rig *privateRig, offset *atomic.Int64) {
+	t.Helper()
+	offset.Store(int64(privateProjectsStale + time.Minute))
+	if _, readable := rig.private.current(); readable {
+		t.Fatal("UNKNOWN: the listener still reads the private-project list after its copy aged past privateProjectsStale")
+	}
+}
+
+// wakeWatch counts the agent wake reports a listener's deps publish.
+type wakeWatch struct {
+	reporter *wakeReporter
+	wakes    *natsgo.Subscription
+}
+
+// watchEdgeWakes gives the edge's deps a wake reporter, as main gives every listener one, and watches it.
+func watchEdgeWakes(t *testing.T, rig *edgeRig) wakeWatch {
+	t.Helper()
+	rig.deps.wakes = newRigWakeReporter(t, rig.url)
+	return wakeWatch{reporter: rig.deps.wakes, wakes: subscribeWakes(t, rig.harness.client.Conn)}
+}
+
+// privateWakes watches the wake reporter a private rig's deps hold.
+func privateWakes(rig *privateRig) wakeWatch {
+	return wakeWatch{reporter: rig.deps.wakes, wakes: rig.wakes}
+}
+
+// agentWakes counts the agent wake reports published since the last count: once the reporter has
+// none in flight, it publishes a marker report through the reporter's client and counts the agent
+// reports the watch receives before the marker.
+func (w wakeWatch) agentWakes(t *testing.T) int {
+	t.Helper()
+	awaitNoWakeInFlight(t, w.reporter)
+	marker, eventID := "ses_wake_marker_"+id.New(), id.New()
+	item, ok := wakeReportEnvelope(logging.NewWithWriter("test", io.Discard), wakeReport{Kind: wakeKindAgent, Session: marker, At: contracts.NowMillis()}, eventID, "legion.wake."+eventID)
+	if !ok {
+		t.Fatalf("UNKNOWN: build the marker wake report naming %s", marker)
+	}
+	if err := w.reporter.client.PublishWithin(testwait.Context(t), item); err != nil {
+		t.Fatalf("UNKNOWN: publish the marker wake report naming %s: %v", marker, err)
+	}
+	ctx := testwait.Context(t)
+	count := 0
+	for {
+		msg, err := w.wakes.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("UNKNOWN: no marker wake report naming %s arrived: %v", marker, err)
+		}
+		report := wakeReportIn(t, msg)
+		if wakeNamed(report, wakeKindAgent, marker) {
+			return count
+		}
+		if report.Kind == wakeKindAgent {
+			count++
+		}
+	}
+}
+
+// requireNone requires that what published no agent wake report since the last count. A keyed retry
+// publishes nothing again: the first send handed the message off and raised no wake.
+func (w wakeWatch) requireNone(t *testing.T, what string) {
+	t.Helper()
+	if count := w.agentWakes(t); count != 0 {
+		t.Errorf("%s published %d agent wake reports; want none, since the first send handed the message off and raised none", what, count)
+	}
+}
+
 // An edge listener answers a keyed retry that meets a Legion hand-off, which a shared listener
 // stored under the target's keyed id for another recipient, B, by B's Legion agent as well as by
 // B's session record. B's record lists PRIV, a project the edge serves, since the edge rig's
 // repository stand-in serves PRIV, and its gone state is dropped, so the record alone would show B.
 // The answer names no B where the edge does not show B's agent: a gone agent of INFRA, a project
 // the edge does not serve; the same agent after B registers again in PRIV; and a gone agent of PRIV.
+// Such an answer is 200, the stored hand-off as a duplicate, with recipient "", and the retry
+// publishes no wake.
 //
 // The path is latent in production. The first send must be role-marked under Dispatch's principal
 // with a caller-key source (source agent), and Dispatch's client always sends source dispatch. The
@@ -117,6 +266,7 @@ func TestAnEdgeKeyedRetryNamesNoHiddenAgentOfAStoredHandoff(t *testing.T) {
 			const original, actual, reader = "ses_tester_edge_original", "ses_tester_edge_actual", "ses_tester_edge_reader"
 			const key = "tester-edge-handoff:steer"
 			rig := newEdgeRigServing(t, []string{"PRIV"})
+			watch := watchEdgeWakes(t, rig)
 			entry := agentEntry(actual, row.agentProject, "206", "reviewer")
 			shared := handingOffDeps(t, rig, entry)
 			rig.placeElsewhere(t, original, "PRIV")
@@ -137,9 +287,7 @@ func TestAnEdgeKeyedRetryNamesNoHiddenAgentOfAStoredHandoff(t *testing.T) {
 			if stored := decodedSendAnswer(t, first); first.Code != http.StatusOK || stored.Recipient != actual || stored.Duplicate {
 				t.Fatalf("UNKNOWN: the role-marked first send to %s answers %d %s; want 200, a new hand-off to %s", original, first.Code, first.Body.String(), actual)
 			}
-			if count, _ := projectHandoffs(t, rig.harness.client, entry.LegionProject, actual); count != 1 {
-				t.Fatalf("UNKNOWN: the stream holds %d hand-offs for %s after the first send; want 1", count, actual)
-			}
+			requireStoredHandoff(t, rig.harness.client, entry.LegionProject, actual, false)
 			if row.registersAgain {
 				rig.placeElsewhere(t, actual, "PRIV")
 				if _, state := rig.deps.sessions.Lookup(actual); state != session.Live {
@@ -147,13 +295,16 @@ func TestAnEdgeKeyedRetryNamesNoHiddenAgentOfAStoredHandoff(t *testing.T) {
 				}
 			}
 
+			watch.agentWakes(t)
 			retry, answer := edgeSend(t, rig, token, reader, original, key)
+			what := "the edge reader's keyed retry to " + original
 			if row.control {
-				requireHandoffAnswer(t, "the edge reader's keyed retry to "+original, retry, answer, actual)
-			} else if answer.Recipient == actual || strings.Contains(retry.Body.String(), actual) {
-				t.Errorf("the edge reader's keyed retry to %s answers %d %s: it names %s, %s (issue %s), which the edge does not show",
-					original, retry.Code, retry.Body.String(), actual, row.name, entry.Issue)
+				requireHandoffAnswer(t, what, retry, answer, actual)
+			} else {
+				requireHiddenRecipientAnswer(t, what, retry, answer, actual,
+					fmt.Sprintf("naming %s tells the reader of %s, %s (issue %s), which the edge does not show", actual, actual, row.name, entry.Issue))
 			}
+			watch.requireNone(t, what)
 			requireNothingStoredAgain(t, rig.harness.client, entry.LegionProject, actual, original)
 		})
 	}
@@ -164,8 +315,9 @@ func TestAnEdgeKeyedRetryNamesNoHiddenAgentOfAStoredHandoff(t *testing.T) {
 // again in PRIV, and a reader at the edge, which serves PRIV, sends to S with the key. The retry
 // finds S's entry standing, and the keyed lookup finds the stored hand-off to S itself. When S's
 // agent works for INFRA, the edge does not show it, so the reader is not answered recipient_state
-// gone for the live S, which would tell it that S has such an agent. No Dispatch principal is
-// needed.
+// gone for the live S, which would tell it that S has such an agent: the answer is the ordinary one
+// to the live S, the stored copy as a duplicate, and the retry publishes no wake. No Dispatch
+// principal is needed.
 //
 // Control: S's agent works for PRIV, which the edge shows, and the reader is answered the hand-off.
 func TestAnEdgeKeyedRetryToItsTargetTellsNoHiddenHandoff(t *testing.T) {
@@ -183,6 +335,7 @@ func TestAnEdgeKeyedRetryToItsTargetTellsNoHiddenHandoff(t *testing.T) {
 			const agent, reader = "ses_tester_edge_target", "ses_tester_edge_target_reader"
 			const key = "tester-edge-target:steer"
 			rig := newEdgeRigServing(t, []string{"PRIV"})
+			watch := watchEdgeWakes(t, rig)
 			entry := agentEntry(agent, row.agentProject, "31", "implementer")
 			shared := handingOffDeps(t, rig, entry)
 			token := rig.personToken(reader, "PRIV")
@@ -195,21 +348,22 @@ func TestAnEdgeKeyedRetryToItsTargetTellsNoHiddenHandoff(t *testing.T) {
 			if handed := decodedSendAnswer(t, first); first.Code != http.StatusOK || handed.Recipient != agent || handed.RecipientState != session.Gone || handed.Duplicate {
 				t.Fatalf("UNKNOWN: the first keyed send to the stopped agent %s answers %d %s; want 200, a new hand-off to its daemon", agent, first.Code, first.Body.String())
 			}
-			if count, _ := projectHandoffs(t, rig.harness.client, entry.LegionProject, agent); count != 1 {
-				t.Fatalf("UNKNOWN: the stream holds %d hand-offs for %s after the first send; want 1", count, agent)
-			}
+			requireStoredHandoff(t, rig.harness.client, entry.LegionProject, agent, false)
 			rig.placeElsewhere(t, agent, "PRIV")
 			if _, state := rig.deps.sessions.Lookup(agent); state != session.Live {
 				t.Fatalf("UNKNOWN: %s is %s after it registered again; want live", agent, state)
 			}
 
+			watch.agentWakes(t)
 			retry, answer := edgeSend(t, rig, token, reader, agent, key)
+			what := "the edge reader's keyed retry to the live session " + agent
 			if row.control {
-				requireHandoffAnswer(t, "the edge reader's keyed retry to "+agent, retry, answer, agent)
-			} else if answer.RecipientState == session.Gone {
-				t.Errorf("the edge reader's keyed retry to the live session %s answers %d %s: recipient_state gone (duplicate %t) tells it that %s has a Legion agent of %s, which the edge does not show",
-					agent, retry.Code, retry.Body.String(), answer.Duplicate, agent, entry.Issue)
+				requireHandoffAnswer(t, what, retry, answer, agent)
+			} else {
+				requireOrdinaryAnswer(t, what, retry, answer, agent,
+					fmt.Sprintf("recipient_state gone tells it that %s has a Legion agent of %s, which the edge does not show", agent, entry.Issue))
 			}
+			watch.requireNone(t, what)
 			requireNothingStoredAgain(t, rig.harness.client, entry.LegionProject, agent, agent)
 		})
 	}
@@ -223,21 +377,29 @@ const retryAgent = "ses_tester_handed_then_registered"
 // who knows S and the key sends to S with the key. That caller's token is a named token of INFRA
 // alone, unless sees is set: then it is a person's token that names INFRA and PRIV. With narrowed,
 // the stream stops capturing the keyed lookup's lane before the second send, so the lookup is
-// skipped and the send's publish meets the stored hand-off as a duplicate. With unreadable, the
-// listener's Legion agent registry is unreadable before the second send.
+// skipped and the send's publish meets the stored hand-off as a duplicate. With bare, the listener
+// stores the hand-off without its agent's project and role token, as a build did before hand-offs
+// carried them (bareHandoffs). With listUnread, the listener's copy of the private-project list is
+// past privateProjectsStale before the second send (ageListPastStale).
 type retry struct {
-	agentProject               string
-	narrowed, sees, unreadable bool
+	agentProject                     string
+	narrowed, sees, bare, listUnread bool
 }
 
 func (s retry) run(t *testing.T) (*httptest.ResponseRecorder, listenerwire.SendResponse) {
 	t.Helper()
 	const agent, sender, reader = retryAgent, "ses_tester_priv_sender", "ses_tester_second_caller"
 	const key = "tester-handed-then-registered"
-	rig := newPrivateRigWith(t, privateRigOptions{relay: newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, bus.WithStreamSubjectsRefresh(100*time.Millisecond))})
+	var offset atomic.Int64
+	rig := newPrivateRigWith(t, privateRigOptions{now: offsetNow(&offset),
+		relay: newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, bus.WithStreamSubjectsRefresh(100*time.Millisecond))})
 	entry := agentEntry(agent, s.agentProject, "31", "implementer")
 	stateAnswering(t, withLegionAgent(t, rig.deps, entry), entry.LegionProject, true)
+	if s.bare {
+		rig.deps.handoff.retain = bareHandoffs(rig.deps.client)
+	}
 	rig.makePrivate(t, "PRIV")
+	watch := privateWakes(rig)
 	send := func(token, from string) *httptest.ResponseRecorder {
 		t.Helper()
 		return rig.call(t, http.MethodPost, token, sendRoute,
@@ -248,9 +410,7 @@ func (s retry) run(t *testing.T) (*httptest.ResponseRecorder, listenerwire.SendR
 	if handed := decodedSendAnswer(t, first); first.Code != http.StatusOK || handed.Recipient != agent || handed.RecipientState != session.Gone || handed.Duplicate {
 		t.Fatalf("UNKNOWN: the first keyed send to the stopped agent %s answers %d %s; want 200, a new hand-off to its daemon", agent, first.Code, first.Body.String())
 	}
-	if count, _ := projectHandoffs(t, rig.harness.client, entry.LegionProject, agent); count != 1 {
-		t.Fatalf("UNKNOWN: the stream holds %d hand-offs for %s after the first send; want 1", count, agent)
-	}
+	requireStoredHandoff(t, rig.harness.client, entry.LegionProject, agent, s.bare)
 	rig.placeElsewhere(t, agent, "INFRA")
 	if _, state := rig.deps.sessions.Lookup(agent); state != session.Live {
 		t.Fatalf("UNKNOWN: %s is %s after it registered again; want live", agent, state)
@@ -265,21 +425,17 @@ func (s retry) run(t *testing.T) (*httptest.ResponseRecorder, listenerwire.SendR
 			}
 		}
 	}
-	if s.unreadable {
-		if rig.deps.handoff == nil || rig.deps.handoff.agents != rig.deps.legionAgents {
-			t.Fatal("UNKNOWN: the listener's hand-off reads another Legion agent registry than its routes")
-		}
-		rig.deps.legionAgents.state.Store(&legionAgentState{unavailable: "the test made the Legion agent registry unreadable"})
-		if rig.deps.legionAgents.store() != nil {
-			t.Fatal("UNKNOWN: the Legion agent registry still serves a store")
-		}
+	if s.listUnread {
+		ageListPastStale(t, rig, &offset)
 	}
 
 	token := rig.namedToken(reader, "INFRA")
 	if s.sees {
 		token = rig.personToken(reader, "INFRA", "PRIV")
 	}
+	watch.agentWakes(t)
 	retry := send(token, reader)
+	watch.requireNone(t, "the second caller's keyed send to "+agent)
 	requireNothingStoredAgain(t, rig.harness.client, entry.LegionProject, agent, agent)
 	return retry, decodedSendAnswer(t, retry)
 }
@@ -291,7 +447,8 @@ type retryRow struct {
 }
 
 // runRetryRows runs each row's schedule. A control requires the stored hand-off as the second
-// send's answer; any other row fails when the answer is recipient_state gone, which leak explains.
+// send's answer; any other row requires the ordinary answer to the live session, and leak says what
+// any other answer tells the second caller.
 func runRetryRows(t *testing.T, leak string, rows []retryRow) {
 	t.Helper()
 	for _, row := range rows {
@@ -301,8 +458,88 @@ func runRetryRows(t *testing.T, leak string, rows []retryRow) {
 			what := "the second caller's keyed send to the live session " + retryAgent
 			if row.control {
 				requireHandoffAnswer(t, what, retry, answer, retryAgent)
-			} else if answer.RecipientState == session.Gone {
-				t.Errorf("%s answers %d %s: recipient_state gone (duplicate %t) %s", what, retry.Code, retry.Body.String(), answer.Duplicate, leak)
+			} else {
+				requireOrdinaryAnswer(t, what, retry, answer, retryAgent, leak)
+			}
+		})
+	}
+}
+
+const recipientRetryOriginal, recipientRetryActual = "ses_tester_recipient_original", "ses_tester_recipient_actual"
+
+// recipientRetry is the shared listener's schedule of
+// TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient while PRIV is private. Deps that hand
+// off hand a role-marked keyed send to O, a live session of INFRA, to B, the role's Legion agent of
+// agentProject, which has no session entry and whose known-session record lists INFRA, so B's
+// session shows to a caller of INFRA. A caller whose token is a named token of INFRA alone then sends
+// to O with the key, and the keyed lookup finds the stored hand-off to B. Bare and listUnread are as
+// for retry.
+//
+// The first send is latent in production, as TestAnEdgeKeyedRetryNamesNoHiddenAgentOfAStoredHandoff
+// says: it is role-marked under Dispatch's principal with a caller-key source (source agent).
+type recipientRetry struct {
+	agentProject     string
+	bare, listUnread bool
+}
+
+func (s recipientRetry) run(t *testing.T) (*httptest.ResponseRecorder, listenerwire.SendResponse) {
+	t.Helper()
+	const original, actual, reader = recipientRetryOriginal, recipientRetryActual, "ses_tester_recipient_caller"
+	const key = "tester-stored-recipient:steer"
+	var offset atomic.Int64
+	rig := newPrivateRigWith(t, privateRigOptions{now: offsetNow(&offset)})
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+	entry := agentEntry(actual, s.agentProject, "206", "reviewer")
+	stateAnswering(t, withLegionAgent(t, rig.deps, entry), entry.LegionProject, true)
+	if s.bare {
+		rig.deps.handoff.retain = bareHandoffs(rig.deps.client)
+	}
+	rig.placeElsewhere(t, original, "INFRA")
+	registerScoped(t, rig.deps.known, "named:INFRA:outside@example.com", []string{"INFRA"}, actual)
+	rig.makePrivate(t, "PRIV")
+	watch := privateWakes(rig)
+
+	first := callerKeyPost(t, rig.deps, "send", map[string]any{
+		"target_session": original, "role": entry.RoleToken,
+		"source": "agent", "source_session": "ses_tester_recipient_first_sender",
+		"message": "for the role's recipient", "idempotency_key": key,
+	}, callerKeyCredential{principal: rigDispatchPrincipal})
+	if stored := decodedSendAnswer(t, first); first.Code != http.StatusOK || stored.Recipient != actual || stored.Duplicate {
+		t.Fatalf("UNKNOWN: the role-marked first send to %s answers %d %s; want 200, a new hand-off to %s", original, first.Code, first.Body.String(), actual)
+	}
+	requireStoredHandoff(t, rig.harness.client, entry.LegionProject, actual, s.bare)
+	if s.listUnread {
+		ageListPastStale(t, rig, &offset)
+	}
+
+	watch.agentWakes(t)
+	retry := rig.call(t, http.MethodPost, rig.namedToken(reader, "INFRA"), sendRoute,
+		fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"repeat the addressed key","idempotency_key":%q}`, original, reader, key))
+	watch.requireNone(t, "the caller's keyed send to "+original)
+	requireNothingStoredAgain(t, rig.harness.client, entry.LegionProject, actual, original)
+	return retry, decodedSendAnswer(t, retry)
+}
+
+type recipientRetryRow struct {
+	name     string
+	schedule recipientRetry
+	control  bool
+}
+
+// runRecipientRetryRows runs each row's schedule. A control requires the stored hand-off to B as
+// the answer; any other row requires the stored hand-off with no recipient, and leak says what any
+// other answer tells the caller.
+func runRecipientRetryRows(t *testing.T, leak string, rows []recipientRetryRow) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			retry, answer := row.schedule.run(t)
+			what := "the caller's keyed send to " + recipientRetryOriginal
+			if row.control {
+				requireHandoffAnswer(t, what, retry, answer, recipientRetryActual)
+			} else {
+				requireHiddenRecipientAnswer(t, what, retry, answer, recipientRetryActual, leak)
 			}
 		})
 	}
@@ -311,13 +548,14 @@ func runRetryRows(t *testing.T, leak string, rows []retryRow) {
 // A keyed retry to the same recipient after it registered again finds S's entry standing, and its
 // keyed lookup finds the stored hand-off to S itself. A caller of INFRA alone is not answered
 // recipient_state gone for the live S when S's agent works for PRIV, since that would tell it that S
-// has a Legion agent of PRIV, which it cannot see. No Dispatch principal is needed.
+// has a Legion agent of PRIV, which it cannot see: it gets the ordinary answer to the live S, and the
+// retry publishes no wake. No Dispatch principal is needed.
 //
 // Controls: the same caller of INFRA alone, when S's agent works for INFRA, and a caller whose token
 // names PRIV, when S's agent works for PRIV, are each answered the stored hand-off.
 func TestAKeyedRetryToAnAgentThatRegisteredAgainTellsNoHiddenHandoff(t *testing.T) {
 	t.Parallel()
-	runRetryRows(t, "tells a caller of INFRA alone that the session has a Legion agent of PRIV, which it does not see", []retryRow{
+	runRetryRows(t, "recipient_state gone tells a caller of INFRA alone that the session has a Legion agent of PRIV, which it does not see", []retryRow{
 		{"a caller of INFRA alone and an agent of PRIV", retry{agentProject: "priv"}, false},
 		{"control: a caller of INFRA alone and an agent of INFRA", retry{agentProject: "infra"}, true},
 		{"control: a caller that sees PRIV and an agent of PRIV", retry{agentProject: "priv", sees: true}, true},
@@ -331,24 +569,58 @@ func TestAKeyedRetryToAnAgentThatRegisteredAgainTellsNoHiddenHandoff(t *testing.
 // Controls: as for the lookup, through the same publish.
 func TestAKeyedPublishThatMeetsAStoredHandoffTellsNoHiddenHandoff(t *testing.T) {
 	t.Parallel()
-	runRetryRows(t, "tells a caller of INFRA alone that the session has a Legion agent of PRIV, which it does not see", []retryRow{
+	runRetryRows(t, "recipient_state gone tells a caller of INFRA alone that the session has a Legion agent of PRIV, which it does not see", []retryRow{
 		{"a caller of INFRA alone and an agent of PRIV", retry{agentProject: "priv", narrowed: true}, false},
 		{"control: a caller of INFRA alone and an agent of INFRA", retry{agentProject: "infra", narrowed: true}, true},
 		{"control: a caller that sees PRIV and an agent of PRIV", retry{agentProject: "priv", narrowed: true, sees: true}, true},
 	})
 }
 
-// A failed judgment. The schedule of the lookup's witness, with S's agent working for INFRA, which a
-// caller of INFRA alone may see, and the Legion agent registry unreadable before the second send.
-// With S's entry standing, no step before the keyed lookup reads the registry, so the lookup finds
-// the stored hand-off while the listener cannot judge whether the caller sees S's agent, and the
-// answer is not that hand-off.
+// A failed judgment. A keyed retry meets a stored hand-off while the listener cannot judge whether
+// the caller sees the hand-off's agent, and the answer is not that hand-off: the hand-off's target
+// gets the ordinary answer, another recipient goes unnamed, and the retry publishes no wake. The
+// judgment fails two ways. The stored hand-off carries no project and no role token, as a build
+// stored it before hand-offs carried them (bare), and the hand-off's agent works for INFRA, so that
+// only the missing fields stand between the caller and an answer. Or, on a shared listener, the
+// caller's token does not name the agent's project, and the listener's copy of the private-project
+// list is too old to say whether that project is private (listUnread): PRIV, which is private, or
+// PUB, which is public.
 //
-// Control: the registry readable, and the caller is answered the stored hand-off.
+// The target's schedule is the lookup's witness (retry): S registers again in INFRA, and the second
+// caller's token names INFRA alone. Another recipient's is the shared listener's of
+// TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient (recipientRetry).
+//
+// A target with no session entry. The bare hand-off goes to S, which has no session entry and no
+// record at the retry, on agentReadRetry's schedule with no fault: the retry's own read places S
+// and shows its agent. The ordinary answer to S is the stored copy to a stopped session, state
+// stopped and recipient_state gone, and the retry publishes no wake, though the ordinary send to a
+// stopped agent with no hand-off raises one: a retry publishes nothing again.
+//
+// Controls: the hand-off is whole and the list is read, with an agent of INFRA, which the token
+// names, or of PUB, which is public; the caller is answered the stored hand-off, which names its
+// recipient.
 func TestAKeyedRetryWhoseAgentJudgmentFailsTellsNoHandoff(t *testing.T) {
 	t.Parallel()
-	runRetryRows(t, "answers the stored hand-off although the listener could not read the Legion agent registry to judge whether the caller sees its agent", []retryRow{
-		{"the agent registry unreadable", retry{agentProject: "infra", unreadable: true}, false},
-		{"control: the agent registry readable", retry{agentProject: "infra"}, true},
+	runRetryRows(t, "the listener cannot judge whether the caller sees the session's Legion agent, so the answer is not the stored hand-off", []retryRow{
+		{"a stored hand-off that carries no project or role token", retry{agentProject: "infra", bare: true}, false},
+		{"the private-project list unreadable and an agent of PRIV", retry{agentProject: "priv", listUnread: true}, false},
+		{"the private-project list unreadable and an agent of PUB", retry{agentProject: "pub", listUnread: true}, false},
+		{"control: a whole hand-off and the private-project list read", retry{agentProject: "infra"}, true},
+		{"control: an agent of PUB and the private-project list read", retry{agentProject: "pub"}, true},
+	})
+	runRecipientRetryRows(t, "the listener cannot judge whether the caller sees the recipient's Legion agent, so the answer names no recipient", []recipientRetryRow{
+		{"another recipient and a stored hand-off that carries no project or role token", recipientRetry{agentProject: "infra", bare: true}, false},
+		{"another recipient, the private-project list unreadable and an agent of PRIV", recipientRetry{agentProject: "priv", listUnread: true}, false},
+		{"another recipient, the private-project list unreadable and an agent of PUB", recipientRetry{agentProject: "pub", listUnread: true}, false},
+		{"control: another recipient, a whole hand-off and the private-project list read", recipientRetry{agentProject: "infra"}, true},
+		{"control: another recipient, an agent of PUB and the private-project list read", recipientRetry{agentProject: "pub"}, true},
+	})
+	t.Run("a stored hand-off that carries no project or role token, to a target with no session entry", func(t *testing.T) {
+		t.Parallel()
+		retry, answer := agentReadRetry{agentProject: "infra", bare: true}.run(t)
+		if retry.Code != http.StatusOK || !answer.Duplicate || answer.Recipient != agentReadAgent || answer.State != sessionStateStopped || answer.RecipientState != session.Gone {
+			t.Errorf("the second caller's keyed send to %s answers %d %s; want 200, the stored copy as a duplicate for %s, state %s and recipient_state %s, the ordinary answer to a session with no entry: the listener cannot judge whether the caller sees its Legion agent, so the answer is not the stored hand-off",
+				agentReadAgent, retry.Code, retry.Body.String(), agentReadAgent, sessionStateStopped, session.Gone)
+		}
 	})
 }

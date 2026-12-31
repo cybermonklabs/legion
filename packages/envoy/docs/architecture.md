@@ -583,10 +583,13 @@ Every duplicate sequence,
 whether found by either lookup or returned by a later message publish, goes through the same
 checked read of the stored
 destination; none resumes keep, hand-off or refusal selection.
-A stored hand-off is answered only where its agent shows to the reader, for every recipient, the addressed target included (`storedHandoffRecipient`): an edge listener judges the agent's registry entry by its own agent rule (`edgeScope.showsAgentConfirmed`), and a shared listener by the private-project rule (`legionHandoff.judgedEntry`, `privateHold.agentRefusal`).
+A stored hand-off is answered only where its agent shows to the reader, for every recipient, the addressed target included (`storedHandoffRecipient`), and so is a hand-off that a send or a role send makes for a recipient other than the addressed target.
+The listener judges the agent by the facts the hand-off carries, its `project` and its `role_token`, which the hand-off copied from the agent's registry entry, whose project never changes; it reads the registry no second time, so a read that fails or misses, as one from a replica a write behind does, decides nothing.
+An edge listener judges that agent by its own agent rule (`edgeScope.showsAgentConfirmed`: the issue of the role token among the edge's projects, and the session's registration and stored record in that project), and a shared listener by the private-project rule (`privateHold.agentRefusal`).
+A hand-off whose `role_token` is not one of `project`, or that carries neither, as a hand-off of an older format may, shows its agent to no reader whom a rule can hide an agent from.
 A recipient other than the addressed target must also show by the edge and private-project rules on its session.
-Where the agent or that session is hidden, or the listener cannot judge it, a recipient other than the addressed target is answered `recipient` `""`, and the hand-off to the addressed target itself is answered as a stored copy for that target is, with the state the probe then reads and no `recipient_state` `gone`.
-Neither answer publishes anything again.
+Where the agent or that session is hidden, a recipient other than the addressed target is answered `recipient` `""`, and the hand-off to the addressed target itself is answered as a stored copy for that target is: a target with a registry entry with the state the probe then reads and no `recipient_state` `gone`, and a target with no entry, as any stored copy for it, with `recipient_state` `gone` and the `state` its probe reads, `stopped` where nothing answers.
+Neither answer publishes anything again: a send whose duplicate is a stored hand-off hands nothing off, stores no copy and raises no wake.
 The stream's duplicate window is its
 retention (`streamDuplicateWindow`, 72 hours, which the listener reconciles onto the deployed
 stream), so a retry finds what its key stored for as long as the message can be read.

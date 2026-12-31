@@ -804,7 +804,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 						return
 					}
 				}
-				wakeOwed = true
+				wakeOwed = repeat == nil || repeat.handoff == nil
 				if !sought.recorded && repeat == nil {
 					wake()
 					record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, sought.refusal(d.sessions, targetSession, hold))
@@ -893,6 +893,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					record.accept(w, handoffSendResponse(item, body.ExpectsReply, recipient, duplicate))
 					return
 				}
+				wakeOwed = false
 			}
 			if err == nil && !original.Duplicate && original.Sequence != 0 {
 				originCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)

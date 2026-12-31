@@ -237,7 +237,7 @@ func (h *legionHandoff) handOffSend(ctx context.Context, w http.ResponseWriter, 
 func handedOffSendResponse(ctx context.Context, r *http.Request, d *listenerDeps, item contracts.Envelope, expectsReply json.RawMessage, handed *legionHandedOff, duplicate bool) listenerwire.SendResponse {
 	recipient := handed.TargetSession
 	if recipient != agentSubjectSession(item.Topic) {
-		recipient = shownRecipient(ctx, d, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), recipient)
+		recipient, _ = storedHandoffRecipient(ctx, r, d, item, handed)
 	}
 	return handoffSendResponse(item, expectsReply, recipient, duplicate)
 }
@@ -254,32 +254,48 @@ func handoffSendResponse(item contracts.Envelope, expectsReply json.RawMessage, 
 
 func storedHandoffRecipient(ctx context.Context, r *http.Request, d *listenerDeps, item contracts.Envelope, handed *legionHandedOff) (recipient string, answers bool) {
 	scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
+	if handed.TargetSession != agentSubjectSession(item.Topic) {
+		return shownHandoffRecipient(ctx, d, scope, hold, handed), true
+	}
 	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	recipient = handed.TargetSession
-	target := recipient == agentSubjectSession(item.Topic)
-	shown, err := true, error(nil)
-	if !target {
-		shown, err = sessionShown(readCtx, d, scope, hold, recipient)
+	if !handoffAgentShows(readCtx, d, scope, hold, handed) {
+		return "", false
 	}
-	if err == nil && shown {
-		shown, err = handoffAgentShows(readCtx, d, scope, hold, recipient)
-	}
-	if err == nil && shown {
-		return recipient, true
-	}
-	return "", !target
+	return handed.TargetSession, true
 }
 
-func handoffAgentShows(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
-	if scope == nil {
-		return holdShowsAgent(ctx, d, hold, id)
+func shownHandoffRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, handed *legionHandedOff) string {
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
+	defer cancel()
+	shown, err := sessionShown(readCtx, d, scope, hold, handed.TargetSession)
+	if err != nil || !shown || !handoffAgentShows(readCtx, d, scope, hold, handed) {
+		return ""
 	}
-	read := readLegionEntry(ctx, d.clk(), d.legionAgents, id)
-	if read.entry == nil {
-		return errors.Is(read.err, legionagents.ErrNotFound) || errors.Is(read.err, legionagents.ErrInvalid), nil
+	return handed.TargetSession
+}
+
+func handoffAgentShows(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, handed *legionHandedOff) bool {
+	agent, named := handed.agent()
+	if scope != nil {
+		if !named {
+			return false
+		}
+		shown, err := scope.showsAgentConfirmed(ctx, d.sessions, agent)
+		return err == nil && shown
 	}
-	return scope.showsAgentConfirmed(ctx, d.sessions, *read.entry)
+	if !hold.mayHide() {
+		return true
+	}
+	return named && hold.agentRefusal(agent) == nil
+}
+
+func (h *legionHandedOff) agent() (legionagents.Entry, bool) {
+	project, issue := legionagents.RoleTokenParts(h.RoleToken)
+	if project == "" || project != h.Project {
+		return legionagents.Entry{}, false
+	}
+	return legionagents.Entry{SessionID: h.TargetSession, LegionProject: h.Project, Issue: issue, RoleToken: h.RoleToken}, true
 }
 
 func answerHandedOff(ctx context.Context, reader copyReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope, keyed bool) (repeat *keyedRepeat, duplicate bool, err error) {
