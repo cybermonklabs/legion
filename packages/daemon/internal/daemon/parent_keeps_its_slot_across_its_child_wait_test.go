@@ -316,8 +316,8 @@ func newParentWaitRig(t *testing.T) *parentWaitRig {
 	t.Cleanup(front.Close)
 	board.acceptProofsAt(front.URL)
 	r.cfg.DispatchURL = front.URL
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Parent wait"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]string{"repo": liveRepo}, nil)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": "Parent wait"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project, map[string]string{"default_repository": liveRepo}, nil)
 	r.client = typedPlanDispatchClient(t, r.cfg)
 
 	r.p4 = createBlockersIssue(t, board.base, cfg.Project, "Other parent with its own work", "", nil)
