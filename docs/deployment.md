@@ -39,7 +39,8 @@ The operator-controller secret response retains `roleProfile: rebuilt` for exist
 Existing launch records retain their historical profile; every new launch records `rebuilt`.
 A role an issue's plan defines keeps its own prompt between shared guidance.
 Alerts never reach the controller.
-Set `LEGION_ALERT_TOPIC` to their destination; with the variable unset, the daemon logs each as undelivered.
+Set `LEGION_ALERT_TOPIC` to a Google Pub/Sub topic's full name or `LEGION_ALERT_SNS_TOPIC_ARN` to a standard Amazon Simple Notification Service topic's ARN.
+If both variables are unset, the daemon logs each alert as undelivered.
 
 Each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, where that file exists.
 The file's front matter selects the mode. With `mode: overlay` or no `mode`, the file follows the whole role text.
@@ -2468,6 +2469,10 @@ are set (`GOOGLE_APPLICATION_CREDENTIALS`, else the daemon user's
 `~/.config/gcloud/application_default_credentials.json`), its selected external account's
 `credential_source.file` (including one selected through an impersonated service account's
 `source_credentials`, but not a file the AWS provider or another credential type ignores),
+the AWS files the Simple Notification Service (SNS) alert route selects when `dispatch_url` and
+`LEGION_ALERT_SNS_TOPIC_ARN` are set (`AWS_SHARED_CREDENTIALS_FILE` or `~/.aws/credentials`,
+`AWS_CONFIG_FILE` or `~/.aws/config`, and the selected web identity, container authorization,
+single sign-on or login token file),
 and `/proc/<the daemon's pid>/environ`
 — and refuses the boot naming each one it reads, with the `chmod o-rwx,g-rwx` that puts it right.
 Only a path the daemon has already read as a regular file is asked about, so a secret pasted
