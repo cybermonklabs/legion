@@ -63,6 +63,11 @@ func eventStoreCommand(t *testing.T, children map[string]pulumitest.Registration
 
 func requireEventStoreGrant(t *testing.T, policy, action, arn string, allowed bool) {
 	t.Helper()
+	require.Equal(t, allowed, eventStorePolicyAllows(t, policy, action, arn, ""), "%s %s", action, arn)
+}
+
+func eventStorePolicyAllows(t *testing.T, policy, action, arn, sourceInstance string) bool {
+	t.Helper()
 	var document struct{ Statement []map[string]any }
 	require.NoError(t, json.Unmarshal([]byte(policy), &document))
 	require.NotEmpty(t, document.Statement)
@@ -83,10 +88,19 @@ func requireEventStoreGrant(t *testing.T, policy, action, arn string, allowed bo
 	}
 	got := false
 	for _, statement := range document.Statement {
-		require.NotContains(t, statement, "Condition")
 		require.NotContains(t, statement, "NotAction")
 		require.NotContains(t, statement, "NotResource")
 		if matches(statement["Action"], action) && matches(statement["Resource"], arn) {
+			if raw := statement["Condition"]; raw != nil {
+				condition := raw.(map[string]any)
+				require.Len(t, condition, 1)
+				arnEquals := condition["ArnEquals"].(map[string]any)
+				require.Len(t, arnEquals, 1)
+				require.Contains(t, arnEquals, "ec2:SourceInstanceARN")
+				if arnEquals["ec2:SourceInstanceARN"] != sourceInstance {
+					continue
+				}
+			}
 			if statement["Effect"] == "Deny" {
 				got = false
 				break
@@ -94,7 +108,7 @@ func requireEventStoreGrant(t *testing.T, policy, action, arn string, allowed bo
 			got = got || statement["Effect"] == "Allow"
 		}
 	}
-	require.Equal(t, allowed, got, "%s %s", action, arn)
+	return got
 }
 
 func TestEventStoreSchedulesBackupsToRetainedPrivateS3(t *testing.T) {
@@ -175,8 +189,22 @@ func TestEventStoreLivenessRestartsOnlyTheStalledService(t *testing.T) {
 	write("systemctl", `#!/bin/sh
 case "$1" in
 is-active) exit "$ACTIVE_STATUS" ;;
+show)
+  case "$2" in
+    --property=ActiveEnterTimestamp) printf 'fixture start\n' ;;
+    --property=InvocationID) printf 'service-invocation\n' ;;
+    *) exit 94 ;;
+  esac
+  ;;
 --no-block) printf '%s %s\n' "$2" "$3" >> "$PROBE_TRACE" ;;
 *) exit 93 ;;
+esac
+`)
+	write("date", `#!/bin/sh
+case "$1" in
+--date=*) printf '%s\n' "$STARTED_AT" ;;
++%s) printf '10000\n' ;;
+*) exit 95 ;;
 esac
 `)
 	write("curl", `#!/bin/sh
@@ -195,17 +223,19 @@ exit 92
 		require.Contains(t, files[prefix+name+".service"], "TimeoutStartSec=")
 		require.Contains(t, files[prefix+name+".service"], "/etc/event-store/check-liveness "+unit+" "+strconv.Itoa(port))
 		for _, tc := range []struct {
-			name, active, ping, want string
+			name, active, entered, ping, want string
 		}{
-			{"healthy", "0", "0", "http://127.0.0.1:" + strconv.Itoa(port) + "/ping\n"},
-			{"stalled", "0", "28", "http://127.0.0.1:" + strconv.Itoa(port) + "/ping\ntry-restart " + unit + "\n"},
-			{"operator stopped", "3", "28", ""},
+			{"healthy", "0", "9000", "0", "http://127.0.0.1:" + strconv.Itoa(port) + "/ping\n"},
+			{"stalled", "0", "9000", "28", "http://127.0.0.1:" + strconv.Itoa(port) + "/ping\ntry-restart " + unit + "\n"},
+			{"starting", "0", "9910", "28", ""},
+			{"operator stopped", "3", "9000", "28", ""},
 		} {
 			t.Run(name+"/"+tc.name, func(t *testing.T) {
 				trace := filepath.Join(t.TempDir(), "probe")
 				require.NoError(t, os.WriteFile(trace, nil, 0600))
 				cmd := exec.Command(script, unit, strconv.Itoa(port))
-				cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin", "PROBE_TRACE="+trace, "ACTIVE_STATUS="+tc.active, "PING_STATUS="+tc.ping)
+				cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin", "PROBE_TRACE="+trace, "ACTIVE_STATUS="+tc.active,
+					"STARTED_AT="+tc.entered, "PING_STATUS="+tc.ping)
 				out, err := cmd.CombinedOutput()
 				require.NoError(t, err, "%s", out)
 				got, err := os.ReadFile(trace)
@@ -214,6 +244,174 @@ exit 92
 			})
 		}
 	}
+}
+
+func TestEventStoreSystemdKeepsTheKeeperQuorumGate(t *testing.T) {
+	args := exampleStoreArgs()
+	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
+	require.NoError(t, err)
+	files, _ := eventStoreHostFiles(t, children, "example-store")
+	unit := files["/etc/systemd/system/clickhouse.service"]
+	var gate []string
+	for _, line := range strings.Split(unit, "\n") {
+		if line == "" || strings.HasPrefix(line, "[") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		require.True(t, ok, "systemd would discard the line %q", line)
+		require.Equal(t, strings.TrimSpace(key), key, "a shell line escaped into the unit: %q", line)
+		if key == "ExecStartPre" && strings.Contains(value, "10.0.0.23") {
+			gate = strings.Fields(value)
+		}
+	}
+	require.Len(t, gate, 4, "systemd must run one program with three Keeper addresses")
+	program := files[gate[0]]
+	require.NotEmpty(t, program, "the program systemd runs must be installed on the host")
+	bin := t.TempDir()
+	script := filepath.Join(bin, "quorum")
+	require.NoError(t, os.WriteFile(script, []byte(program), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "timeout"), []byte(`#!/bin/sh
+printf '%s\n' "$6" >> "$QUORUM_TRACE"
+case "$6" in
+10.0.0.23) exit 1 ;;
+10.0.0.24) exit "$QUORUM_STATUS" ;;
+10.0.0.25) exit 1 ;;
+*) exit 91 ;;
+esac
+`), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "sleep"), []byte("#!/bin/sh\nkill -TERM \"$PPID\"\n"), 0700))
+	for _, tc := range []struct {
+		name, status, probes string
+	}{
+		{"no quorum", "1", "10.0.0.23\n10.0.0.24\n10.0.0.25\n"},
+		{"second member in quorum", "0", "10.0.0.23\n10.0.0.24\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trace := filepath.Join(t.TempDir(), "probed-hosts")
+			cmd := exec.Command(script, gate[1:]...)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin", "QUORUM_STATUS="+tc.status, "QUORUM_TRACE="+trace)
+			out, err := cmd.CombinedOutput()
+			if tc.status == "1" {
+				require.Error(t, err, "the quorum gate returned success without a member in quorum: %s", out)
+			} else {
+				require.NoError(t, err, "%s", out)
+			}
+			got, err := os.ReadFile(trace)
+			require.NoError(t, err, "the quorum gate must probe its Keeper members")
+			require.Equal(t, tc.probes, string(got))
+		})
+	}
+}
+
+func TestEventStoreRetriesKeeperFirstInstallWithoutQuorum(t *testing.T) {
+	args := exampleStoreArgs()
+	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
+	require.NoError(t, err)
+	root, run := eventStoreShell(t, eventStoreCommand(t, children, "example-store-keeper-1"))
+	require.Error(t, run("FAIL_START=event-store-keeper.service"))
+	_, err = os.Stat(filepath.Join(root, "etc/event-store/applied-config"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	runUnit := filepath.Join(root, "etc/systemd/system/event-store-keeper.service")
+	require.NoError(t, os.WriteFile(runUnit, []byte("[Service]\n"), 0644),
+		"simulate a prior interrupted install that left a unit file for the first member")
+	require.NoError(t, run(), "the next member cannot start until this association succeeds")
+	require.FileExists(t, filepath.Join(root, "etc/event-store/applied-config"))
+}
+
+func TestEventStoreFailedApplyRestoresRuntime(t *testing.T) {
+	children, _ := mustRunStore(t, exampleStoreArgs())
+	root, run := eventStoreShell(t, eventStoreCommand(t, children, "example-store"))
+	const old = "[Service]\n# existing unit\n"
+	systemDir := filepath.Join(root, "etc/systemd/system")
+	active := []string{"event-store-data.service", "clickhouse.service", "event-store-access-sync.service",
+		"event-store-reader.service", "event-store-liveness-clickhouse.timer"}
+	for _, unit := range active {
+		require.NoError(t, os.WriteFile(filepath.Join(systemDir, unit), []byte(old), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(root, unit+".active"), nil, 0600))
+	}
+	const stopped = "event-store-backup.timer"
+	require.NoError(t, os.WriteFile(filepath.Join(systemDir, stopped), []byte(old), 0644))
+	revision := filepath.Join(root, "etc/event-store/applied-config")
+	require.NoError(t, os.WriteFile(revision, []byte("old revision\n"), 0644))
+
+	require.Error(t, run("FAIL_STAGE=1"))
+	require.NoFileExists(t, filepath.Join(root, "stopped-units"), "staging errors must leave the running services untouched")
+
+	require.Error(t, run("FAIL_PROBE=1"))
+	for _, unit := range active {
+		require.FileExists(t, filepath.Join(root, unit+".active"))
+		contents, err := os.ReadFile(filepath.Join(systemDir, unit))
+		require.NoError(t, err)
+		require.Equal(t, old, string(contents), unit)
+	}
+	require.NoFileExists(t, filepath.Join(root, stopped+".active"))
+	require.NoFileExists(t, filepath.Join(systemDir, "event-store-liveness-event-store-reader.timer"))
+	contents, err := os.ReadFile(revision)
+	require.NoError(t, err)
+	require.Equal(t, "old revision\n", string(contents))
+}
+
+func eventStoreShell(t *testing.T, script string) (string, func(...string) error) {
+	t.Helper()
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	systemDir := filepath.Join(root, "etc/systemd/system")
+	hostDir := filepath.Join(root, "etc/event-store")
+	lockDir := filepath.Join(root, "run/lock")
+	for _, dir := range []string{bin, systemDir, hostDir, lockDir} {
+		require.NoError(t, os.MkdirAll(dir, 0700))
+	}
+	script = strings.NewReplacer("/etc/systemd/system", systemDir, "/etc/event-store", hostDir, "/run/lock", lockDir).Replace(script)
+	for name, contents := range map[string]string{
+		"apply":   script,
+		"docker":  "#!/bin/sh\nexit 0\n",
+		"sleep":   "#!/bin/sh\nexit 0\n",
+		"timeout": "#!/bin/sh\nexit 1\n",
+		"curl":    "#!/bin/sh\nexit \"${FAIL_PROBE:-0}\"\n",
+		"cp":      "#!/bin/sh\n[ \"${FAIL_STAGE:-0}\" = 0 ] || exit 43\nexec /usr/bin/cp \"$@\"\n",
+		"systemctl": `#!/bin/sh
+set -eu
+operation=$1; shift
+case "$operation" in
+  daemon-reload|enable|disable) exit 0 ;;
+  is-enabled) printf 'disabled\n'; exit 1 ;;
+  show)
+    case "$1" in
+      --property=LoadState)
+        if [ -f "$SYSTEM_DIR/$3" ]; then printf 'loaded\n'; else printf 'not-found\n'; fi ;;
+      --property=ActiveState)
+        if [ -f "$FIXTURE/$3.active" ]; then printf 'active\n'; else printf 'inactive\n'; fi ;;
+      *) exit 94 ;;
+    esac
+    exit 0 ;;
+  is-active) shift; test -f "$FIXTURE/$1.active"; exit ;;
+esac
+for unit do
+  case "$operation" in
+    start|restart)
+      [ "$unit" != "${FAIL_START:-}" ] || exit 42
+      test -f "$SYSTEM_DIR/$unit"
+      touch "$FIXTURE/$unit.active" ;;
+    stop)
+      printf '%s\n' "$unit" >> "$FIXTURE/stopped-units"
+      rm -f "$FIXTURE/$unit.active" ;;
+    *) exit 91 ;;
+  esac
+done
+`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(contents), 0700))
+	}
+	run := func(env ...string) error {
+		cmd := exec.Command(filepath.Join(bin, "apply"))
+		cmd.Env = append(append(os.Environ(), "FIXTURE="+root, "SYSTEM_DIR="+systemDir, "PATH="+bin+":/usr/sbin:/usr/bin:/bin"), env...)
+		out, err := cmd.CombinedOutput()
+		t.Logf("host apply: %s", out)
+		return err
+	}
+	return root, run
 }
 
 func TestEventStorePlacesItsReplicaAndKeeperInThreeZones(t *testing.T) {
@@ -256,12 +454,45 @@ func TestEventStorePlacesItsReplicaAndKeeperInThreeZones(t *testing.T) {
 	require.NotContains(t, strings.Fields(enabled), "event-store-backup.timer")
 }
 
+func TestEventStoreStandbyCanReadButCannotOverwriteBackups(t *testing.T) {
+	args := exampleStoreArgs()
+	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
+	require.NoError(t, err)
+	primary := inputsOf(t, children, "example-store-instance")["iamInstanceProfile"]
+	replica := inputsOf(t, children, "example-store-replica-instance")["iamInstanceProfile"]
+	require.NotEqual(t, primary, replica, "a standby with the primary's profile can overwrite its backups")
+	role := inputsOf(t, children, "example-store-replica-instance-profile")["role"]
+	const archive = "arn:aws:s3:::example-event-archives/events/fixture.tar"
+	var readArchive bool
+	for _, resource := range children {
+		if resource.Type != rolePolicyType || resource.Inputs["role"].StringValue() != role {
+			continue
+		}
+		policy := resource.Inputs["policy"].StringValue()
+		allowed := eventStorePolicyAllows(t, policy, "s3:GetObject", archive, "")
+		readArchive = readArchive || allowed
+		requireEventStoreGrant(t, policy, "s3:PutObject", archive, false)
+		requireEventStoreGrant(t, policy, "s3:DeleteObject", archive+".lock", false)
+	}
+	require.True(t, readArchive, "a standby can read the primary's archive for recovery")
+}
+
 func TestEventStoreChangesRuntimeOnTheSameHost(t *testing.T) {
 	args := exampleStoreArgs()
 	before, _ := mustRunStore(t, args)
 	args.Image = "example.registry/clickhouse-next@sha256:" + strings.Repeat("3", 64)
 	args.ReaderImage = "example.registry/reader-next@sha256:" + strings.Repeat("4", 64)
-	after, _ := mustRunStore(t, args)
+	m := newStoreMocks()
+	computed := m.Computed
+	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		if args.TypeToken == "aws:ssm/document:Document" {
+			return "", resource.PropertyMap{"latestVersion": resource.NewProperty("23")}
+		}
+		return computed(args)
+	}
+	after, _, err := runStoreOn(t, m, args)
+	require.NoError(t, err)
 	for _, name := range []string{"example-store-instance", "example-store-data", "example-store-eni", "example-store-data-attachment"} {
 		require.Equal(t, inputsOf(t, before, name), inputsOf(t, after, name), name)
 	}
@@ -269,7 +500,9 @@ func TestEventStoreChangesRuntimeOnTheSameHost(t *testing.T) {
 		"the first upgrade inherits the instance's previously applied launch data")
 	association := inputsOf(t, after, "example-store-config-apply")
 	require.Equal(t, []any{map[string]any{"key": "InstanceIds", "values": []any{"example-store-instance-id"}}}, association["targets"])
-	require.Equal(t, "7", association["documentVersion"], "the association uses the provider's concrete document version")
+	require.Equal(t, "7", inputsOf(t, before, "example-store-config-apply")["documentVersion"])
+	require.Equal(t, "23", association["documentVersion"], "the association must follow the newly published version")
+	require.Contains(t, after["example-store-config-apply"].RPC.GetReplaceOnChanges(), "documentVersion")
 	require.NotEmpty(t, association["waitForSuccessTimeoutSeconds"])
 	require.NotEqual(t, inputsOf(t, before, "example-store-config")["content"], inputsOf(t, after, "example-store-config")["content"])
 	files, _ := eventStoreHostFiles(t, after, "example-store")
@@ -319,7 +552,11 @@ func TestEventStoreRefusesReplicaSubnetsInOneZone(t *testing.T) {
 	args := exampleStoreArgs()
 	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("other-subnet-b")}
 	_, _, err := runStoreOn(t, zonedStoreMocks(), args)
-	require.ErrorContains(t, err, "subnetId and replicaSubnetIds must be in vpcId and three distinct availability zones")
+	require.Error(t, err)
+	args.ReplicaSubnetIds[1] = pulumi.String("example-subnet-c")
+	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
+	require.NoError(t, err)
+	require.Contains(t, children, "example-store-replica-instance")
 }
 
 func zonedStoreMocks() *pulumitest.Mocks {

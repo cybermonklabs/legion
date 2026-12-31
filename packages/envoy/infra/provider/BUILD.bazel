@@ -56,7 +56,9 @@ go_test(
         "@com_github_pulumi_pulumi_go_provider//infer",
         "@com_github_pulumi_pulumi_go_provider//integration",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_stretchr_testify//require",
     ],
 )

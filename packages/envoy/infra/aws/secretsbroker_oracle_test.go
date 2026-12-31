@@ -1,8 +1,6 @@
 package aws_test
 
 import (
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
@@ -196,9 +194,15 @@ func brokerChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Reg
 	return children
 }
 
-// If this test fails because it is brittle, delete it.
 func TestSecretsBrokerConstructTakesEveryInputFromAnotherResource(t *testing.T) {
 	want := readOracleRegistrationNames(t, "oracle/secrets-broker.registrations.json")
+	require.NotEmpty(t, want, "the released broker capture contains registrations")
+	want = append(want,
+		"agent-secrets-unservable-secrets",
+		"agent-secrets-refusal-rate",
+		"agent-secrets-stale-policy",
+		"agent-secrets-broker-unavailable",
+	)
 	for _, row := range []struct {
 		name   string
 		dryRun bool
@@ -214,14 +218,10 @@ func TestSecretsBrokerConstructTakesEveryInputFromAnotherResource(t *testing.T) 
 					"command": {Urn: "urn:pulumi:s::p::pulumi:providers:command::example-command", ID: "example-command-id"},
 				})
 			require.NoError(t, err)
-			got := []string{}
-			for _, r := range m.Registrations() {
-				if r.RPC != nil && strings.HasSuffix(r.RPC.GetParent(), "::agent-secrets") {
-					if r.Type == "aws:cloudwatch/metricAlarm:MetricAlarm" && !slices.Contains(want, r.Name) {
-						continue
-					}
-					got = append(got, r.Name)
-				}
+			children := brokerConstructChildren(t, m)
+			got := make([]string, 0, len(children))
+			for name := range children {
+				got = append(got, name)
 			}
 			require.ElementsMatch(t, want, got)
 		})

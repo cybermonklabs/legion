@@ -23,12 +23,19 @@ func googleBrokerTLSConfig(ctx *pulumi.Context, comp *SecretsBroker, s googleBro
 	if s.CertificateIssuer != "" {
 		meta := objectMeta(s.physical("certificate"), s.Namespace)
 		meta.Annotations = pulumi.StringMap{"pulumi.com/waitFor": pulumi.String("condition=Ready")}
+		spec := pulumi.Map{
+			"secretName": pulumi.String(s.TLSSecretName), "dnsNames": pulumi.ToStringArray([]string{s.Hostname}),
+			"issuerRef": pulumi.StringMap{"name": pulumi.String(s.CertificateIssuer), "kind": pulumi.String(s.CertificateIssuerKind)},
+		}
+		if s.CertificatePrivateKeyRotationPolicy != "" {
+			spec["privateKey"] = pulumi.StringMap{"rotationPolicy": pulumi.String(s.CertificatePrivateKeyRotationPolicy)}
+		}
+		if count := s.CertificateRevisionHistoryLimit; count != nil {
+			spec["revisionHistoryLimit"] = pulumi.Int(*count)
+		}
 		cert, err := apiextensions.NewCustomResource(ctx, s.logical("certificate"), &apiextensions.CustomResourceArgs{
 			ApiVersion: pulumi.String("cert-manager.io/v1"), Kind: pulumi.String("Certificate"), Metadata: meta,
-			OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{
-				"secretName": pulumi.String(s.TLSSecretName), "dnsNames": pulumi.ToStringArray([]string{s.Hostname}),
-				"issuerRef": pulumi.StringMap{"name": pulumi.String(s.CertificateIssuer), "kind": pulumi.String("ClusterIssuer")},
-			}},
+			OtherFields: kubernetes.UntypedArgs{"spec": spec},
 		}, s.options(comp, "certificate", pulumi.DependsOn(ns), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}))...)
 		if err != nil {
 			return result, err
@@ -52,6 +59,9 @@ func googleBrokerTLSConfig(ctx *pulumi.Context, comp *SecretsBroker, s googleBro
 		&corev1.VolumeArgs{Name: pulumi.String("tls-config"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{Name: pulumi.String(configName)}},
 	}
 	ports := corev1.ContainerPortArray{&corev1.ContainerPortArgs{Name: pulumi.String("https"), ContainerPort: pulumi.Int(googleBrokerTLS)}}
+	if s.TrustedProxy != nil {
+		ports = append(ports, &corev1.ContainerPortArgs{Name: pulumi.String("https-proxied"), ContainerPort: pulumi.Int(googleBrokerTrustedTLS)})
+	}
 	if s.Airlock != nil && len(s.PodTLSProxyProtocolCIDRs) != 0 {
 		ports = append(ports, &corev1.ContainerPortArgs{Name: pulumi.String("airlock"), ContainerPort: pulumi.Int(googleBrokerProxy)})
 	}
@@ -114,6 +124,9 @@ func googleBrokerNginxConfig(s googleBrokerSettings) string {
 	config.WriteString(googleBrokerNginx)
 	fmt.Fprintf(&config, googleBrokerNginxHTTPS, googleBrokerTLS, protocol, trusted.String(), googleBrokerAPI,
 		"            proxy_set_header X-Forwarded-For $remote_addr;\n")
+	if s.TrustedProxy != nil {
+		fmt.Fprintf(&config, googleBrokerNginxHTTPS, googleBrokerTrustedTLS, "", "", googleBrokerAPI, "")
+	}
 	if s.Edge != nil {
 		for _, cidr := range s.Edge.IngressCIDRs {
 			fmt.Fprintf(&edgeAccess, "        allow %s;\n", cidr)
@@ -168,6 +181,11 @@ func googleBrokerEntrance(ctx *pulumi.Context, comp *SecretsBroker, s googleBrok
 	ports := corev1.ServicePortArray{&corev1.ServicePortArgs{
 		Name: pulumi.String(portName), Port: pulumi.Int(port), TargetPort: pulumi.Int(target),
 	}}
+	if s.TrustedProxy != nil {
+		ports = append(ports, &corev1.ServicePortArgs{
+			Name: pulumi.String("https-proxied"), Port: pulumi.Int(googleBrokerTrustedTLS), TargetPort: pulumi.Int(googleBrokerTrustedTLS),
+		})
+	}
 	if s.Airlock != nil {
 		ports = append(ports, &corev1.ServicePortArgs{Name: pulumi.String("airlock"), Port: pulumi.Int(googleBrokerProxy), TargetPort: pulumi.Int(googleBrokerProxy)})
 	}

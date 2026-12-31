@@ -28,6 +28,7 @@ const (
 	googleBrokerProxy        = 13381
 	googleBrokerMetrics      = 13382
 	googleBrokerTLS          = 8443
+	googleBrokerTrustedTLS   = 8444
 	googleBrokerEdgeTLS      = 13383
 	googleBrokerEdge         = 13384
 	googleBrokerProxyLocal   = 13385
@@ -74,22 +75,30 @@ type SecretsBrokerArgs struct {
 	KMSKeyRingName         string            `pulumi:"kmsKeyRingName,optional"`
 	KMSKeyName             string            `pulumi:"kmsKeyName,optional"`
 
-	IngressClassName         string            `pulumi:"ingressClassName,optional"`
-	IngressNamespace         string            `pulumi:"ingressNamespace,optional"`
-	IngressCIDRs             []string          `pulumi:"ingressCidrs,optional"`
-	IngressAnnotations       map[string]string `pulumi:"ingressAnnotations,optional"`
-	CertificateIssuer        string            `pulumi:"certificateIssuer,optional"`
-	PodTLSImage              string            `pulumi:"podTlsImage,optional"`
-	PodTLSProxyProtocolCIDRs []string          `pulumi:"podTlsProxyProtocolCidrs,optional"`
-	MetricsNamespaces        []string          `pulumi:"metricsNamespaces,optional"`
-	EgressCIDRs              []string          `pulumi:"egressCidrs,optional"`
-	BlockedCIDRs             []string          `pulumi:"blockedCidrs,optional"`
-	ProbeCAConfigMap         string            `pulumi:"probeCaConfigMap,optional"`
+	IngressClassName                    string                        `pulumi:"ingressClassName,optional"`
+	IngressNamespace                    string                        `pulumi:"ingressNamespace,optional"`
+	IngressCIDRs                        []string                      `pulumi:"ingressCidrs,optional"`
+	IngressAnnotations                  map[string]string             `pulumi:"ingressAnnotations,optional"`
+	CertificateIssuer                   string                        `pulumi:"certificateIssuer,optional"`
+	CertificateIssuerKind               string                        `pulumi:"certificateIssuerKind,optional"`
+	CertificatePrivateKeyRotationPolicy string                        `pulumi:"certificatePrivateKeyRotationPolicy,optional"`
+	CertificateRevisionHistoryLimit     *int                          `pulumi:"certificateRevisionHistoryLimit,optional"`
+	PodTLSImage                         string                        `pulumi:"podTlsImage,optional"`
+	PodTLSProxyProtocolCIDRs            []string                      `pulumi:"podTlsProxyProtocolCidrs,optional"`
+	MetricsNamespaces                   []string                      `pulumi:"metricsNamespaces,optional"`
+	EgressCIDRs                         []string                      `pulumi:"egressCidrs,optional"`
+	DNSCIDRs                            []string                      `pulumi:"dnsCidrs,optional"`
+	EgressPeers                         []SecretsBrokerEgressPeerArgs `pulumi:"egressPeers,optional"`
+	BlockedCIDRs                        []string                      `pulumi:"blockedCidrs,optional"`
+	ProbeCAConfigMap                    string                        `pulumi:"probeCaConfigMap,optional"`
 
-	SignIn   *SecretsBrokerSignInArgs  `pulumi:"signIn,optional"`
-	Airlock  *SecretsBrokerAirlockArgs `pulumi:"airlock,optional"`
-	Edge     *SecretsBrokerEdgeArgs    `pulumi:"edge,optional"`
-	Settings *core.BrokerSettings      `pulumi:"settings,optional"`
+	SignIn           *SecretsBrokerSignInArgs           `pulumi:"signIn,optional"`
+	Airlock          *SecretsBrokerAirlockArgs          `pulumi:"airlock,optional"`
+	Edge             *SecretsBrokerEdgeArgs             `pulumi:"edge,optional"`
+	TrustedProxy     *SecretsBrokerPodPeerArgs          `pulumi:"trustedProxy,optional"`
+	NATS             *SecretsBrokerNATSArgs             `pulumi:"nats,optional"`
+	GitHubWriteCheck *SecretsBrokerGitHubWriteCheckArgs `pulumi:"gitHubWriteCheck,optional"`
+	Settings         *core.BrokerSettings               `pulumi:"settings,optional"`
 
 	ExchangeAccountsSecretVersion pulumi.StringInput `pulumi:"exchangeAccountsSecretVersion,optional"`
 
@@ -146,6 +155,46 @@ type SecretsBrokerSignInArgs struct {
 }
 
 func (*SecretsBrokerSignInArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "SecretsBrokerSignIn") }
+
+// SecretsBrokerPodPeerArgs identifies pods by namespace and a conjunction of labels.
+type SecretsBrokerPodPeerArgs struct {
+	Namespace string            `pulumi:"namespace"`
+	PodLabels map[string]string `pulumi:"podLabels"`
+}
+
+func (*SecretsBrokerPodPeerArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "SecretsBrokerPodPeer")
+}
+
+// SecretsBrokerEgressPeerArgs allows TCP connections to selected pods on specific ports.
+type SecretsBrokerEgressPeerArgs struct {
+	Peer  SecretsBrokerPodPeerArgs `pulumi:"peer"`
+	Ports []int                    `pulumi:"ports"`
+}
+
+func (*SecretsBrokerEgressPeerArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "SecretsBrokerEgressPeer")
+}
+
+// SecretsBrokerNATSArgs describes the hub addresses and Secret Manager versions mounted for the callout.
+type SecretsBrokerNATSArgs struct {
+	URLs              []string           `pulumi:"urls"`
+	SeedVersion       pulumi.StringInput `pulumi:"seedVersion"`
+	IssuerSeedVersion pulumi.StringInput `pulumi:"issuerSeedVersion"`
+	XkeySeedVersion   pulumi.StringInput `pulumi:"xkeySeedVersion"`
+}
+
+func (*SecretsBrokerNATSArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "SecretsBrokerNATS") }
+
+// SecretsBrokerGitHubWriteCheckArgs selects a Kubernetes Secret containing the private-name rules.
+type SecretsBrokerGitHubWriteCheckArgs struct {
+	RulesSecretName    string             `pulumi:"rulesSecretName"`
+	RulesSecretVersion pulumi.StringInput `pulumi:"rulesSecretVersion,optional"`
+}
+
+func (*SecretsBrokerGitHubWriteCheckArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "SecretsBrokerGitHubWriteCheck")
+}
 
 // SecretsBrokerAirlockArgs supplies the profiles, proxy address and trust root for Airlock.
 type SecretsBrokerAirlockArgs struct {
@@ -207,6 +256,7 @@ type googleBrokerSettings struct {
 	env                  map[string]string
 	replicas             int
 	backupUTCStartMinute int
+	monitorBackups       bool
 }
 
 var (
@@ -271,8 +321,8 @@ func resolveGoogleBroker(name string, args *SecretsBrokerArgs) (googleBrokerSett
 	if (s.IngressClassName == "") == (s.PodTLSImage == "") {
 		return s, core.InputErrorf("ingressClassName", "choose one TLS entrance: an Ingress class or podTlsImage")
 	}
-	if s.PodTLSImage == "" && (s.ExistingService || len(s.PodTLSProxyProtocolCIDRs) != 0 || s.Edge != nil) {
-		return s, core.InputErrorf("podTlsImage", "existingService, podTlsProxyProtocolCidrs and edge require podTlsImage")
+	if s.PodTLSImage == "" && (s.ExistingService || len(s.PodTLSProxyProtocolCIDRs) != 0 || s.Edge != nil || s.TrustedProxy != nil) {
+		return s, core.InputErrorf("podTlsImage", "existingService, podTlsProxyProtocolCidrs, edge and trustedProxy require podTlsImage")
 	}
 	if s.IngressNamespace == "" && len(s.IngressCIDRs)+len(s.PodTLSProxyProtocolCIDRs) == 0 {
 		return s, core.InputErrorf("ingressNamespace", "name the ingress controller namespace or set ingressCidrs to known front-door sources")
@@ -283,6 +333,9 @@ func resolveGoogleBroker(name string, args *SecretsBrokerArgs) (googleBrokerSett
 		if field.value != "" && !dnsSubdomain(field.value) {
 			return s, core.InputErrorf(field.name, "must be a DNS subdomain")
 		}
+	}
+	if err := s.resolveCertificate(); err != nil {
+		return s, err
 	}
 	if s.ExistingKMSKey != "" && !brokerKeyPathPattern.MatchString(s.ExistingKMSKey) {
 		return s, core.InputErrorf("existingKmsKey", "must be the full resource name of a global Cloud KMS key")
@@ -300,6 +353,9 @@ func resolveGoogleBroker(name string, args *SecretsBrokerArgs) (googleBrokerSett
 		return s, core.InputErrorf("replicas", "must be at least one")
 	}
 	for _, key := range slices.Sorted(maps.Keys(s.Names)) {
+		if !slices.Contains(googleBrokerPhysicalKeys, key) {
+			return s, core.InputErrorf("names", "no broker object uses the physical-name key %q", key)
+		}
 		value := s.Names[key]
 		if !dnsLabel(value) || len(value) > 52 || key == "service" && !dns1035LabelRule.MatchString(value) {
 			return s, core.InputErrorf("names."+key, "must name a Kubernetes object using a DNS label no longer than 52 characters")
@@ -307,6 +363,9 @@ func resolveGoogleBroker(name string, args *SecretsBrokerArgs) (googleBrokerSett
 	}
 	for _, key := range slices.Sorted(maps.Keys(s.Adopt)) {
 		value := s.Adopt[key]
+		if !googleBrokerAdoptionKey(key) {
+			return s, core.InputErrorf("adopt", "no broker child uses the alias key %q", key)
+		}
 		if value == "" || strings.HasPrefix(value, "urn:") && !resource.URN(value).IsValid() || bus.HoldsSeed(value) {
 			return s, core.InputErrorf("adopt."+key, "must be the old logical name or a full Pulumi URN")
 		}
@@ -336,6 +395,13 @@ func (s *googleBrokerSettings) resolveDatabase() error {
 	if d.ExistingInstance && d.PrivateAddress == nil {
 		return core.InputErrorf("database.privateAddress", "supply the private IP address of an existing instance")
 	}
+	if d.ExistingInstance {
+		if address, ok := d.PrivateAddress.(pulumi.String); ok {
+			if _, err := googleBrokerPrivateCIDR(string(address)); err != nil {
+				return err
+			}
+		}
+	}
 	if !d.ExistingInstance && d.Network == nil {
 		return core.InputErrorf("database.network", "supply the private network of a component-owned instance")
 	}
@@ -345,7 +411,8 @@ func (s *googleBrokerSettings) resolveDatabase() error {
 	if d.ExistingURLSecretVersion != nil && d.ExistingURLSecret == "" {
 		return core.InputErrorf("database.existingUrlSecretVersion", "set existingUrlSecret when supplying an external Secret version")
 	}
-	if !d.ExistingInstance {
+	s.monitorBackups = !d.ExistingInstance || d.BackupStartTime != ""
+	if s.monitorBackups {
 		start, err := time.Parse("15:04", cmp.Or(d.BackupStartTime, "03:00"))
 		if err != nil {
 			return core.InputErrorf("database.backupStartTime", "must give the daily backup window's UTC start time (HH:MM)")
@@ -383,6 +450,9 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 		GoogleIssuer: s.GoogleIssuer, GoogleAudience: s.GoogleAudience, MachineLoginURL: s.MachineLoginURL,
 		ProjectAccessURL: s.ProjectAccessURL, EnvoyURL: s.EnvoyURL,
 		ExchangeAccountsFromFile: s.ExchangeAccountsSecretVersion != nil,
+		ListenAddr:               fmt.Sprintf("0.0.0.0:%d", googleBrokerAPI),
+		MetricsListenAddr:        fmt.Sprintf("0.0.0.0:%d", googleBrokerMetrics),
+		PublicURL:                s.origin, DrainSeconds: 15,
 	}
 	if s.ProjectAccessAudience != "" {
 		runtime.ProjectAccessTokenFile = googleBrokerTokenPath + "/project-access"
@@ -390,7 +460,7 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 	if s.EnvoyAudience != "" {
 		runtime.EnvoyTokenFile = googleBrokerTokenPath + "/envoy"
 	}
-	networks := map[string][]string{"ingressCidrs": s.IngressCIDRs, "egressCidrs": s.EgressCIDRs, "blockedCidrs": s.BlockedCIDRs}
+	networks := map[string][]string{"ingressCidrs": s.IngressCIDRs, "egressCidrs": s.EgressCIDRs, "blockedCidrs": s.BlockedCIDRs, "dnsCidrs": s.DNSCIDRs}
 	networks["podTlsProxyProtocolCidrs"] = s.PodTLSProxyProtocolCIDRs
 	if s.Edge != nil {
 		networks["edge.ingressCidrs"] = s.Edge.IngressCIDRs
@@ -411,6 +481,11 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 				return core.InputErrorf("airlock.clientNamespaces", "each entry must be a Kubernetes namespace name")
 			}
 		}
+		if certificate, ok := a.CACertificate.(pulumi.String); ok {
+			if _, err := googleBrokerCertificateBundle(string(certificate)); err != nil {
+				return err
+			}
+		}
 		networks["airlock.clusterRanges"], networks["airlock.clientCidrs"] = a.ClusterRanges, a.ClientCIDRs
 		runtime.ProfilesFile, runtime.AirlockProxyURL = googleBrokerProfilesPath, a.ProxyURL
 		runtime.AirlockListenAddr = fmt.Sprintf("0.0.0.0:%d", googleBrokerProxy)
@@ -427,15 +502,16 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 			}
 		}
 	}
-	if s.SignIn != nil {
-		issuer, err := url.Parse(s.SignIn.Issuer)
-		if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || s.SignIn.ClientID == "" || !dnsSubdomain(s.SignIn.Domain) || s.SignIn.SecretVersion == nil {
-			return core.InputErrorf("signIn", "supply the HTTPS issuer, client ID, domain and pinned Secret Manager version")
-		}
+	if err := s.resolveRuntimeFiles(&runtime); err != nil {
+		return err
 	}
 	settings := core.BrokerSettings{}
 	if s.Settings != nil {
 		settings = *s.Settings
+	}
+	runtime.ProviderEnvironment = map[string]string{}
+	if err := s.addLegacyRuntimeSettings(runtime.ProviderEnvironment); err != nil {
+		return err
 	}
 	env, err := settings.Environment(runtime)
 	if err != nil {
@@ -444,20 +520,7 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 	if s.Airlock != nil {
 		env["BROKER_AIRLOCK_CLUSTER_RANGES"] = strings.Join(s.Airlock.ClusterRanges, ",")
 	}
-	if s.SignIn == nil {
-		env["BROKER_SIGNIN"] = "off"
-	} else {
-		env["BROKER_SIGNIN_ISSUER"] = s.SignIn.Issuer
-		env["BROKER_SIGNIN_CLIENT_ID"] = s.SignIn.ClientID
-		env["BROKER_SIGNIN_DOMAIN"] = s.SignIn.Domain
-		env["BROKER_SIGNIN_CLIENT_SECRET_FILE"] = googleBrokerSignInPath + "/client-secret"
-	}
-	maps.Copy(env, map[string]string{
-		"BROKER_LISTEN_ADDR":         fmt.Sprintf("0.0.0.0:%d", googleBrokerAPI),
-		"BROKER_METRICS_LISTEN_ADDR": fmt.Sprintf("0.0.0.0:%d", googleBrokerMetrics),
-		"BROKER_SECRETS_STORE":       "gcp-secret-manager", "BROKER_SECRETS_PREFIX": s.prefix,
-		"BROKER_PUBLIC_URL": s.origin, "BROKER_DRAIN_SECONDS": "15",
-	})
+	env["BROKER_SECRETS_STORE"], env["BROKER_SECRETS_PREFIX"] = "gcp-secret-manager", s.prefix
 	if s.PodTLSImage != "" {
 		env[googleBrokerProxyHeader] = "X-Forwarded-For"
 	}
@@ -478,41 +541,33 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 		env["BROKER_EDGE_MACHINE_LOGIN_URL"] = edge.MachineLoginURL
 		env["BROKER_EDGE_LISTEN_ADDR"] = fmt.Sprintf("127.0.0.1:%d", googleBrokerEdge)
 	}
-	for _, key := range slices.Sorted(maps.Keys(s.RuntimeEnvironment)) {
-		value := s.RuntimeEnvironment[key]
-		if bus.HoldsSeed(key) || bus.HoldsSeed(value) {
-			return core.SeedRefusal("runtimeEnvironment")
+	if len(s.RuntimeEnvironment) != 0 {
+		if err := s.validateLegacyRuntimeSettings(env); err != nil {
+			return err
 		}
-		if !s.allowsRuntimeSetting(key) {
-			return core.InputErrorf("runtimeEnvironment", "runtimeEnvironment cannot set %q", key)
-		}
-		env[key] = value
 	}
-	mountNames := map[string]bool{"signin": true, "profiles": true, "airlock-ca": true, "tls": true, "tls-config": true, "broker-tokens": true}
-	if s.ExchangeAccountsSecretVersion != nil {
-		mountNames["exchange-accounts"] = true
-	}
-	for _, mount := range s.SecretMounts {
-		if mountNames[mount.Name] || !dnsLabel(mount.Name) || !dnsSubdomain(mount.SecretName) || !strings.HasPrefix(mount.Path, "/var/run/secrets/") {
-			return core.InputErrorf("secretMounts", "use a unique volume name, an existing Secret, and an absolute path under /var/run/secrets/")
-		}
-		mountNames[mount.Name] = true
+	if err := s.checkSecretMounts(); err != nil {
+		return err
 	}
 	s.env = env
 	return nil
 }
 
-func (s googleBrokerSettings) allowsRuntimeSetting(key string) bool {
-	switch key {
-	case "BROKER_SIGNIN_DEVICE_AUDIENCE", "BROKER_SIGNIN_SESSION_SECONDS", "BROKER_SIGNIN_WORKSPACE_DOMAINS":
-		return s.SignIn != nil
-	case googleBrokerProxyHeader:
-		return s.IngressClassName != ""
-	case "BROKER_SECRETS_SECOND_PREFIX":
-		return true
-	default:
-		return false
-	}
+var googleBrokerPhysicalKeys = []string{
+	"serviceAccount", "deployment", "service", "ingress", "ingressPolicy", "egressPolicy", "availabilityBudget",
+	"certificate", "tlsConfig", "databaseSecret", "signInClass", "exchangeAccountsClass", "natsClass",
+	"airlockProfiles", "airlockCA", "airlockPublicCA", "probe", "podMonitoring",
+	"backupFailures", "backupSuccesses", "httpsProbeFailures", "httpsProbeRuns",
+}
+
+func googleBrokerAdoptionKey(key string) bool {
+	return slices.Contains(googleBrokerPhysicalKeys, key) || slices.Contains([]string{
+		"namespace", "databaseInstance", "database", "databaseUser", "databasePassword", "keyRing", "key",
+		"secretManagerAgent", "secretManagerKeyGrant", "secretViewer", "secretAccessor", "signInGrant", "exchangeAccountsGrant",
+		"natsSeedGrant", "natsIssuerSeedGrant", "natsXkeySeedGrant", "sqlClient",
+		"alert-unservable", "alert-refusals", "alert-pending", "alert-serverErrors", "alert-policyAge",
+		"alert-backup", "alert-backup-missing", "alert-downtime", "alert-probeMissing",
+	}, key)
 }
 
 func (s googleBrokerSettings) logical(key string) string {

@@ -17,7 +17,7 @@ import (
 	policyv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/policy/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
 func newGoogleBroker(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings) error {
@@ -25,7 +25,7 @@ func newGoogleBroker(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSet
 	if !s.ExistingNamespace {
 		ns, err := corev1.NewNamespace(ctx, s.logical("namespace"), &corev1.NamespaceArgs{
 			Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(s.Namespace)},
-		}, s.options(comp, "namespace")...)
+		}, s.options(comp, "namespace", pulumi.Protect(true), pulumi.RetainOnDelete(true))...)
 		if err != nil {
 			return err
 		}
@@ -90,7 +90,7 @@ func newGoogleBroker(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSet
 	}
 	if _, err := policyv1.NewPodDisruptionBudget(ctx, s.logical("availabilityBudget"), &policyv1.PodDisruptionBudgetArgs{
 		Metadata: objectMeta(s.physical("availabilityBudget"), s.Namespace),
-		Spec:     &policyv1.PodDisruptionBudgetSpecArgs{MinAvailable: pulumi.Int(max(1, s.replicas-1)), Selector: selector},
+		Spec:     &policyv1.PodDisruptionBudgetSpecArgs{MaxUnavailable: pulumi.Int(1), Selector: selector},
 	}, s.options(comp, "availabilityBudget", pulumi.DependsOn(namespace))...); err != nil {
 		return err
 	}
@@ -115,6 +115,7 @@ func newGoogleBroker(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSet
 type googleBrokerMountedFiles struct {
 	volumes                   corev1.VolumeArray
 	mounts                    corev1.VolumeMountArray
+	init                      corev1.ContainerArray
 	annotations               pulumi.StringMap
 	waits                     []pulumi.Resource
 	proxyURL, caConfigMapName string
@@ -130,23 +131,33 @@ func googleBrokerFiles(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerS
 	f := googleBrokerMountedFiles{annotations: pulumi.StringMap{}, caCertificate: pulumi.String("").ToStringOutput()}
 	for _, mount := range s.secretManagerMounts() {
 		className := s.physical(mount.class)
-		version := mount.version.ToStringOutput()
-		selection := version.ApplyT(func(value string) (string, error) {
-			if !brokerVersionResourcePattern.MatchString(value) {
-				return "", core.InputErrorf(mount.field, "must identify a numbered Secret Manager version")
+		selections := make([]any, 0, len(mount.files))
+		for _, file := range mount.files {
+			version := file.version.ToStringOutput()
+			selection := version.ApplyT(func(value string) (string, error) {
+				if _, err := file.secretResourceName(value); err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("- resourceName: %q\n  path: %s\n", value, file.filename), nil
+			}).(pulumi.StringOutput)
+			selections = append(selections, selection)
+			annotation := "envoy-infra/" + mount.volume + "-version"
+			if len(mount.files) > 1 {
+				annotation = "envoy-infra/" + mount.volume + "-" + file.filename + "-version"
 			}
-			return fmt.Sprintf("- resourceName: %q\n  path: %s\n", value, mount.filename), nil
-		}).(pulumi.StringOutput)
+			f.annotations[annotation] = version
+		}
 		class, err := apiextensions.NewCustomResource(ctx, s.logical(mount.class), &apiextensions.CustomResourceArgs{
 			ApiVersion: pulumi.String("secrets-store.csi.x-k8s.io/v1"), Kind: pulumi.String("SecretProviderClass"),
-			Metadata:    objectMeta(className, s.Namespace),
-			OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{"provider": pulumi.String("gke"), "parameters": pulumi.Map{"secrets": selection}}},
+			Metadata: objectMeta(className, s.Namespace),
+			OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{
+				"provider": pulumi.String("gke"), "parameters": pulumi.Map{"secrets": pulumi.Sprintf(strings.Repeat("%s", len(selections)), selections...)},
+			}},
 		}, s.options(comp, mount.class, pulumi.DependsOn(ns))...)
 		if err != nil {
 			return f, err
 		}
 		f.waits = append(f.waits, class)
-		f.annotations["envoy-infra/"+mount.volume+"-version"] = version
 		f.add(&corev1.VolumeArgs{Name: pulumi.String(mount.volume), Csi: &corev1.CSIVolumeSourceArgs{
 			Driver: pulumi.String("secrets-store-gke.csi.k8s.io"), ReadOnly: pulumi.Bool(true),
 			VolumeAttributes: pulumi.StringMap{"secretProviderClass": pulumi.String(className)},
@@ -168,6 +179,17 @@ func googleBrokerFiles(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerS
 	if len(tokens) != 0 {
 		f.add(&corev1.VolumeArgs{Name: pulumi.String("broker-tokens"), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: tokens}}, "broker-tokens", googleBrokerTokenPath)
 	}
+	if s.env["BROKER_AZURE_LOGIN_SECRET"] != "" {
+		const volume = "azure-identity-token"
+		f.add(&corev1.VolumeArgs{Name: pulumi.String(volume), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: corev1.VolumeProjectionArray{
+			&corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{
+				Audience: pulumi.String("api://AzureADTokenExchange"), Path: pulumi.String(volume), ExpirationSeconds: pulumi.Int(3600),
+			}},
+		}}}, volume, strings.TrimSuffix(secrets.DefaultAzureTokenFile, "/"+volume))
+	}
+	if check := s.GitHubWriteCheck; check != nil {
+		googleBrokerGitHubFiles(&f, s.Image, check)
+	}
 	for _, mount := range s.SecretMounts {
 		f.add(googleBrokerSecretVolume(mount.Name, mount.SecretName), mount.Name, mount.Path)
 	}
@@ -183,7 +205,8 @@ func googleBrokerAirlockFiles(ctx *pulumi.Context, comp *SecretsBroker, s google
 		return err
 	}
 	f.waits = append(f.waits, profiles)
-	certificate := pulumi.Unsecret(a.CACertificate.ToStringOutput()).(pulumi.StringOutput)
+	checked := a.CACertificate.ToStringOutput().ApplyT(googleBrokerCertificateBundle).(pulumi.StringOutput)
+	certificate := pulumi.Unsecret(checked).(pulumi.StringOutput)
 	if a.CAPrivateKey != nil {
 		ca, err := corev1.NewSecret(ctx, s.logical("airlockCA"), &corev1.SecretArgs{
 			Metadata: objectMeta(caName, s.Namespace), Type: pulumi.String("kubernetes.io/tls"),
@@ -209,6 +232,27 @@ func googleBrokerAirlockFiles(ctx *pulumi.Context, comp *SecretsBroker, s google
 	f.add(&corev1.VolumeArgs{Name: pulumi.String("profiles"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{Name: pulumi.String(profilesName)}}, "profiles", "/etc/broker/profiles")
 	f.add(googleBrokerSecretVolume("airlock-ca", caName), "airlock-ca", googleBrokerCAPath)
 	return nil
+}
+
+func googleBrokerGitHubFiles(f *googleBrokerMountedFiles, image string, check *SecretsBrokerGitHubWriteCheckArgs) {
+	const input, rules = "github-write-check-input", "github-write-check-rules"
+	f.volumes = append(f.volumes, &corev1.VolumeArgs{Name: pulumi.String(input), Secret: &corev1.SecretVolumeSourceArgs{
+		SecretName: pulumi.String(check.RulesSecretName),
+		Items:      corev1.KeyToPathArray{&corev1.KeyToPathArgs{Key: pulumi.String("gitleaks.toml"), Path: pulumi.String("gitleaks.toml")}},
+	}})
+	f.add(&corev1.VolumeArgs{Name: pulumi.String(rules), EmptyDir: &corev1.EmptyDirVolumeSourceArgs{Medium: pulumi.String("Memory")}}, rules, googleBrokerGitHubRulesPath)
+	f.init = append(f.init, &corev1.ContainerArgs{
+		Name: pulumi.String("stage-github-write-check"), Image: pulumi.String(image),
+		Command:         pulumi.ToStringArray([]string{"/bin/sh", "-ec", "install -m 0400 /input/gitleaks.toml /rules/gitleaks.toml"}),
+		SecurityContext: googleBrokerContainerSecurity(65532), Resources: googleBrokerResources("100m", "32Mi"),
+		VolumeMounts: corev1.VolumeMountArray{
+			&corev1.VolumeMountArgs{Name: pulumi.String(input), MountPath: pulumi.String("/input"), ReadOnly: pulumi.Bool(true)},
+			&corev1.VolumeMountArgs{Name: pulumi.String(rules), MountPath: pulumi.String("/rules")},
+		},
+	})
+	if check.RulesSecretVersion != nil {
+		f.annotations["envoy-infra/github-write-check-rules-version"] = check.RulesSecretVersion
+	}
 }
 
 func googleBrokerDigest(input pulumi.StringInput) pulumi.StringOutput {
@@ -273,6 +317,7 @@ func googleBrokerPod(s googleBrokerSettings, key pulumi.StringOutput, db googleB
 	if tls.container != nil {
 		init = append(init, tls.container)
 	}
+	init = append(init, f.init...)
 	pod := &corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(s.physical("serviceAccount")), AutomountServiceAccountToken: pulumi.Bool(false),
 		SecurityContext:               &corev1.PodSecurityContextArgs{SeccompProfile: &corev1.SeccompProfileArgs{Type: pulumi.String("RuntimeDefault")}},
@@ -316,10 +361,16 @@ func googleBrokerPolicies(ctx *pulumi.Context, comp *SecretsBroker, s googleBrok
 		api = googleBrokerTLS
 	}
 	ingress := networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(api, peers), ingressFrom(googleBrokerMetrics, namespacePeers(s.MetricsNamespaces))}
+	if s.TrustedProxy != nil {
+		ingress = append(ingress, ingressFrom(googleBrokerTrustedTLS, networkingv1.NetworkPolicyPeerArray{googleBrokerPodPeer(*s.TrustedProxy)}))
+	}
 	if s.Airlock != nil {
 		proxyPeers := ipBlockPeers(s.PodTLSProxyProtocolCIDRs)
 		if len(proxyPeers) == 0 {
 			proxyPeers = append(namespacePeers(s.Airlock.ClientNamespaces), ipBlockPeers(s.Airlock.ClientCIDRs)...)
+			if s.TrustedProxy != nil {
+				proxyPeers = append(proxyPeers, googleBrokerPodPeer(*s.TrustedProxy))
+			}
 		}
 		if len(proxyPeers) != 0 {
 			ingress = append(ingress, ingressFrom(googleBrokerProxy, proxyPeers))
@@ -343,7 +394,7 @@ func googleBrokerPolicies(ctx *pulumi.Context, comp *SecretsBroker, s googleBrok
 		IpBlock: &networkingv1.IPBlockArgs{Cidr: pulumi.String("0.0.0.0/0"), Except: pulumi.ToStringArray(blocked)},
 	}}
 	database := networkingv1.NetworkPolicyPeerArray{&networkingv1.NetworkPolicyPeerArgs{IpBlock: &networkingv1.IPBlockArgs{Cidr: privateCIDR}}}
-	dns := namespacePeers([]string{"kube-system"})
+	dns := append(namespacePeers([]string{"kube-system"}), ipBlockPeers(s.DNSCIDRs)...)
 	egress := networkingv1.NetworkPolicyEgressRuleArray{
 		googleBrokerEgress(dns, "UDP", 53), googleBrokerEgress(dns, "TCP", 53),
 		googleBrokerEgress(ipBlockPeers([]string{"169.254.169.254/32"}), "TCP", 80),
@@ -353,6 +404,15 @@ func googleBrokerPolicies(ctx *pulumi.Context, comp *SecretsBroker, s googleBrok
 	if len(s.EgressCIDRs) != 0 {
 		egress = append(egress, networkingv1.NetworkPolicyEgressRuleArgs{To: ipBlockPeers(s.EgressCIDRs)})
 	}
+	for _, peer := range s.EgressPeers {
+		ports := make(networkingv1.NetworkPolicyPortArray, 0, len(peer.Ports))
+		for _, port := range peer.Ports {
+			ports = append(ports, &networkingv1.NetworkPolicyPortArgs{Protocol: pulumi.String("TCP"), Port: pulumi.Int(port)})
+		}
+		egress = append(egress, networkingv1.NetworkPolicyEgressRuleArgs{
+			To: networkingv1.NetworkPolicyPeerArray{googleBrokerPodPeer(peer.Peer)}, Ports: ports,
+		})
+	}
 	out, err := networkingv1.NewNetworkPolicy(ctx, s.logical("egressPolicy"), &networkingv1.NetworkPolicyArgs{
 		Metadata: objectMeta(s.physical("egressPolicy"), s.Namespace),
 		Spec:     &networkingv1.NetworkPolicySpecArgs{PodSelector: selector, PolicyTypes: pulumi.ToStringArray([]string{"Egress"}), Egress: egress},
@@ -361,6 +421,13 @@ func googleBrokerPolicies(ctx *pulumi.Context, comp *SecretsBroker, s googleBrok
 		return nil, err
 	}
 	return []pulumi.Resource{in, out}, nil
+}
+
+func googleBrokerPodPeer(peer SecretsBrokerPodPeerArgs) *networkingv1.NetworkPolicyPeerArgs {
+	return &networkingv1.NetworkPolicyPeerArgs{
+		NamespaceSelector: &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"kubernetes.io/metadata.name": pulumi.String(peer.Namespace)}},
+		PodSelector:       &metav1.LabelSelectorArgs{MatchLabels: pulumi.ToStringMap(peer.PodLabels)},
+	}
 }
 
 func googleBrokerEgress(peers networkingv1.NetworkPolicyPeerArray, protocol string, port int) networkingv1.NetworkPolicyEgressRuleArgs {

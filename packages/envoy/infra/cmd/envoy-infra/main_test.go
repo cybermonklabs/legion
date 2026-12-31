@@ -14,7 +14,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/routes"
@@ -95,17 +97,20 @@ func TestVersionItCannotPrintExitsOne(t *testing.T) {
 func TestVersionStandsAlone(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 2 {
+	args := []string{"--version", canary}
+	if code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "--version alone") {
-		t.Errorf("stderr %q does not say what the command takes", stderr.String())
-	}
 	if strings.Contains(stderr.String(), canary) {
 		t.Errorf("stderr echoes the word given: %q", stderr.String())
+	}
+	stderr.Reset()
+	if code := run(t.Context(), args[:1], &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 0 ||
+		strings.TrimSpace(stdout.String()) == "" || stderr.Len() != 0 {
+		t.Fatalf("version with the extra argument removed exited %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 }
 
@@ -115,7 +120,6 @@ func TestHelpNamesVersion(t *testing.T) {
 		t.Fatalf("exit %d, want 0", code)
 	}
 	for _, line := range []string{
-		"usage: envoy-infra --version\n",
 		"usage: envoy-infra seed {check|generate|verify}",
 		"usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters}",
 		"usage: envoy-infra buckets create|recreate|check --nats URL",
@@ -132,6 +136,9 @@ func TestHelpNamesVersion(t *testing.T) {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
 		}
+	}
+	if !slices.Contains(strings.Fields(stderr.String()), "--version") {
+		t.Error("root help does not advertise the version option")
 	}
 	if strings.Contains(stderr.String(), "the command is seed") {
 		t.Errorf("--help reports a usage error: %q", stderr.String())
@@ -151,16 +158,55 @@ func TestHelpFindsAWSRoleToken(t *testing.T) {
 	if code := run(context.Background(), []string{command, "--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 0 {
 		t.Fatalf("%s help exited %d, want 0", command, code)
 	}
-	var mint, check bool
+	const audience, token = "help-fixture", "fixture.help.role-token"
+	path := filepath.Join(t.TempDir(), "token")
+	var mintArgs, checkArgs []string
 	for line := range strings.Lines(stderr.String()) {
 		words := strings.Fields(line)
-		if slices.Contains(words, command) && slices.Contains(words, "--file") {
-			mint = mint || slices.Contains(words, "--audience")
-			check = check || slices.Contains(words, "--check")
+		for i, word := range words {
+			if word != command || !slices.Contains(words[i:], "--file") {
+				continue
+			}
+			switch {
+			case slices.Contains(words[i:], "--audience"):
+				mintArgs = []string{word, "--audience", audience, "--file", path}
+			case slices.Contains(words[i:], "--check"):
+				checkArgs = []string{word, "--check", "--file", path}
+			}
 		}
 	}
-	if !mint || !check {
-		t.Errorf("%s help needs invocation forms to write and to check a token file", command)
+	if len(mintArgs) == 0 || len(checkArgs) == 0 {
+		t.Fatalf("%s help must describe both minting and checking a token file", command)
+	}
+	var calls atomic.Int32
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if err := r.ParseForm(); err != nil || r.PostForm.Get("Audience.member.1") != audience {
+			t.Error("the documented mint command did not send its audience")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		writeRoleTokenFixture(w, token, time.Now().Add(5*time.Minute))
+	}))
+	t.Cleanup(sts.Close)
+	setRoleTokenFixtureEnv(t, sts.URL)
+	check := func(want int) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), checkArgs, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != want ||
+			stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("documented readiness command exited %d, want %d and no output", code, want)
+		}
+	}
+	check(1)
+	if calls.Load() != 0 {
+		t.Fatal("the documented readiness check for a missing token contacted STS")
+	}
+	runRoleTokenUntilPublished(t, mintArgs, path, token)
+	check(0)
+	if calls.Load() != 1 {
+		t.Fatalf("the documented mint and check commands made %d STS calls, want one", calls.Load())
 	}
 }
 

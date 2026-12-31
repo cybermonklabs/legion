@@ -1,7 +1,6 @@
 package aws
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -442,13 +441,10 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 	if args.SignInClientSecretArn != nil {
 		inputs["signin"] = args.SignInClientSecretArn
 	}
-	if args.EksOidcIssuerUrl != nil {
-		inputs["oidc"] = args.EksOidcIssuerUrl
-	}
 	if args.Tailnet != nil {
 		inputs["tailnet"] = args.Tailnet.ClientSecretArn
 	}
-	files := args.runtimeFiles()
+	files := args.checkedRuntimeFiles()
 	b.runtimeInputs(inputs, files)
 	return inputs.ToStringMapOutput().ApplyT(func(v map[string]string) (string, error) {
 		var missing []string
@@ -460,34 +456,42 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 			return value
 		}
 		group, region := str("logGroup"), str("region")
-		env := []core.Object{
-			environment("AWS_REGION", region),
-			environment("BROKER_LISTEN_ADDR", "0.0.0.0:"+strconv.Itoa(brokerPort)),
-			environment("BROKER_PUBLIC_URL", s.publicURL),
-			environment("BROKER_SECRETS_PREFIX", s.secretsPrefix),
-			environment("BROKER_SECRETS_KMS_KEY_ARN", str("key")),
-			environment("BROKER_METRICS_LISTEN_ADDR", "127.0.0.1:"+strconv.Itoa(brokerMetricsPort)),
-			environment("BROKER_DRAIN_SECONDS", strconv.Itoa(brokerDrainSeconds)),
-		}
 		settings, err := b.runtimeEnvironment(v, files)
 		if err != nil {
 			return "", err
+		}
+		setting := func(name string) core.Object {
+			value := settings[name]
+			delete(settings, name)
+			return environment(name, value)
+		}
+		env := []core.Object{
+			environment("AWS_REGION", region),
+			setting("BROKER_LISTEN_ADDR"),
+			setting("BROKER_PUBLIC_URL"),
+			environment("BROKER_SECRETS_PREFIX", s.secretsPrefix),
+			environment("BROKER_SECRETS_KMS_KEY_ARN", str("key")),
+			setting("BROKER_METRICS_LISTEN_ADDR"),
+			setting("BROKER_DRAIN_SECONDS"),
+		}
+		var signIn []core.Object
+		if args.SignInClientSecretArn != nil {
+			signIn = []core.Object{
+				setting("BROKER_SIGNIN_ISSUER"), setting("BROKER_SIGNIN_CLIENT_ID"),
+				setting("BROKER_SIGNIN_CLIENT_SECRET_FILE"), setting("BROKER_SIGNIN_DOMAIN"),
+			}
+		} else {
+			signIn = []core.Object{setting("BROKER_SIGNIN")}
 		}
 		for _, name := range slices.Sorted(maps.Keys(settings)) {
 			env = append(env, environment(name, settings[name]))
 		}
 		command, secrets := brokerStart, []core.Object{}
 		if args.SignInClientSecretArn != nil {
-			env = append(env,
-				environment("BROKER_SIGNIN_ISSUER", cmp.Or(args.SignInIssuer, googleIssuer)),
-				environment("BROKER_SIGNIN_CLIENT_ID", args.SignInClientId),
-				environment("BROKER_SIGNIN_CLIENT_SECRET_FILE", brokerSignInSecretFile),
-				environment("BROKER_SIGNIN_DOMAIN", args.SignInDomain))
 			command = brokerStartWithSignIn
 			secrets = append(secrets, secretFrom(brokerSignInSecretVariable, str("signin")))
-		} else {
-			env = append(env, environment("BROKER_SIGNIN", "off"))
 		}
+		env = append(env, signIn...)
 		env = append(env, environment("BROKER_TRUSTED_PROXY_HEADER", "X-Forwarded-For"))
 		env = append(env, environment("BROKER_DATABASE_URL", "postgres://"+brokerDatabaseUser+"@"+str("database")+":5432/"+brokerDatabaseName+
 			"?sslmode=verify-full&sslrootcert="+brokerRDSCABundle))
@@ -516,7 +520,10 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 			container = append(container, core.Field{Key: "user", Value: "envoy:" + brokerFilesGroup})
 		}
 		if len(mounts) != 0 {
-			container = append(container, core.Field{Key: "mountPoints", Value: mounts}, core.Field{Key: "dependsOn", Value: dependencies})
+			container = append(container, core.Field{Key: "mountPoints", Value: mounts})
+		}
+		if len(dependencies) != 0 {
+			container = append(container, core.Field{Key: "dependsOn", Value: dependencies})
 		}
 		containers := append([]core.Object{container}, helpers...)
 		containers = append(containers, b.metricsContainer(group, region))
@@ -655,7 +662,7 @@ func (b *brokerBuild) newBackup() error {
 		signIn := []core.Object{environment("PGHOST", host), environment("PGPORT", "5432"), environment("PGUSER", brokerBackupDatabaseUser)}
 		return core.PyJSON([]core.Object{
 			container(token, awsCliImage, brokerTokenScript, append([]core.Object{environment("AWS_REGION", region)}, signIn...), false, "", false),
-			container(dump, s.databaseClientImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
+			container(dump, brokerPostgresImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
 				environment("PGDATABASE", brokerDatabaseName), environment("PGSSLMODE", "verify-full"), environment("PGSSLROOTCERT", rdsCABundleFile)),
 				false, token, false),
 			container(upload, awsCliImage, brokerUploadScript, []core.Object{

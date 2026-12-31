@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,11 +53,6 @@ type fileSettingCase struct {
 
 var taggedFileSettingCases = map[string]fileSettingCase{}
 
-// Each File: true row and each *_FILE row in settings follows the one blank rule: any of them
-// (including the bare names of File: true rows) set in the environment to nothing but whitespace
-// stops startup with "<NAME> is set but empty", before any mode branch and without opening any
-// file; in-mode File: true rows read the file ahead of the bare value and refuse unreadable or
-// empty files naming both variables and fileerr.Class, never the path or content.
 func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 	t.Parallel()
 	seedA, _ := testnats.User(t)
@@ -147,8 +145,7 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 					"DISPATCH_BROKER_CA_FILE":   brokerCA,
 				}, o))
 			},
-			outOfMode:               signInEnvironment,
-			outOfModeMissingRefusal: "requires DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE",
+			outOfMode: signInEnvironment,
 		},
 		"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE": {
 			inMode: func(o map[string]string) map[string]string {
@@ -265,28 +262,28 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 		}
 		t.Run(row.Name, func(t *testing.T) {
 			t.Parallel()
-			for _, blank := range []string{"", " \t"} {
-				_, err := resolveBootConfig(envGetter(tc.inMode(map[string]string{fileVar: blank})))
-				want := fileVar + " is set but empty"
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("in-mode %s=%q: err = %v, want %q", fileVar, blank, err, want)
+			validFile := brokerCA
+			if row.Name != "DISPATCH_BROKER_CA_FILE" {
+				value := tc.validFileValue
+				if value == "" {
+					value = "file-fixture"
 				}
+				validFile = writeFile(t, "valid-secret", "  "+value+"\n")
 			}
-
-			for _, blank := range []string{"", " "} {
-				_, err := resolveBootConfig(envGetter(tc.outOfMode(map[string]string{fileVar: blank})))
-				want := fileVar + " is set but empty"
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("out-of-mode %s=%q: err = %v, want %q", fileVar, blank, err, want)
-				}
-				var stdout, stderr bytes.Buffer
-				if code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{fileVar: blank}), &stdout, &stderr); code == 0 || !strings.Contains(stdout.String(), want) {
-					t.Errorf("redeliver-webhooks %s=%q: exit %d, stdout %q; want non-zero exit and %q", fileVar, blank, code, stdout.String(), want)
-				}
-			}
+			checkBlankFileSetting(t, fileVar, tc.inMode(map[string]string{fileVar: validFile}), []string{"", " \t"})
+			checkBlankFileSetting(t, fileVar, tc.outOfMode(nil), []string{"", " "})
+			checkRedeliveryBlankFileSetting(t, fileVar)
 			missing := filepath.Join(t.TempDir(), "missing-out-of-mode")
 			_, err := resolveBootConfig(envGetter(tc.outOfMode(map[string]string{fileVar: missing})))
 			switch {
+			case row.Name == dispatchAWSTokenSetting:
+				if err == nil || strings.Contains(err.Error(), missing) {
+					t.Fatalf("an AWS token path without an Airlock must refuse boot without exposing the path: %v", err)
+				}
+				boot, err := resolveBootConfig(envGetter(tc.inMode(map[string]string{fileVar: missing})))
+				if err != nil || boot.MergeBotBroker.AWSTokenFile != missing {
+					t.Fatalf("the same path with an Airlock must configure the token reader before the file exists: %v", err)
+				}
 			case tc.alwaysRead:
 			case tc.outOfModeMissingRefusal == "":
 				if err != nil {
@@ -304,19 +301,9 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				return
 			}
 
-			for _, blank := range []string{"", " "} {
-				want := row.Name + " is set but empty"
-				if _, err := resolveBootConfig(envGetter(tc.inMode(map[string]string{row.Name: blank}))); err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("in-mode %s=%q: err = %v, want %q", row.Name, blank, err, want)
-				}
-				if _, err := resolveBootConfig(envGetter(tc.outOfMode(map[string]string{row.Name: blank}))); err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("out-of-mode %s=%q: err = %v, want %q", row.Name, blank, err, want)
-				}
-				var stdout, stderr bytes.Buffer
-				if code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{row.Name: blank}), &stdout, &stderr); code == 0 || !strings.Contains(stdout.String(), want) {
-					t.Errorf("redeliver-webhooks %s=%q: exit %d, stdout %q; want non-zero exit and %q", row.Name, blank, code, stdout.String(), want)
-				}
-			}
+			checkBlankFileSetting(t, row.Name, tc.inMode(map[string]string{row.Name: tc.validBareValue}), []string{"", " "})
+			checkBlankFileSetting(t, row.Name, tc.outOfMode(nil), []string{"", " "})
+			checkRedeliveryBlankFileSetting(t, row.Name)
 
 			dirPath := t.TempDir()
 			missingInMode := filepath.Join(t.TempDir(), "missing-secret")
@@ -352,7 +339,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				})
 			}
 
-			validFile := writeFile(t, "valid-secret", "  "+tc.validFileValue+"\n")
 			boot, err := resolveBootConfig(envGetter(tc.inMode(map[string]string{
 				fileVar:  validFile,
 				row.Name: tc.validBareValue,
@@ -368,6 +354,61 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				tc.checkNeitherSet(t, boot, err)
 			}
 		})
+	}
+}
+
+func checkBlankFileSetting(t *testing.T, name string, repaired map[string]string, blanks []string) {
+	t.Helper()
+	for _, blank := range blanks {
+		env := withOverrides(repaired, map[string]string{name: blank})
+		boot, err := resolveBootConfig(envGetter(env))
+		var problem *settingFileError
+		if !errors.As(err, &problem) || problem.name != name || problem.class != "empty" || boot.DatabaseURL != "" {
+			t.Errorf("%s=%q did not stop boot on the empty setting: %v", name, blank, err)
+		}
+	}
+	boot, err := resolveBootConfig(envGetter(repaired))
+	if err != nil || boot.DatabaseURL != repaired["DATABASE_URL"] {
+		t.Fatalf("repairing %s did not resolve the boot configuration: %v", name, err)
+	}
+}
+
+func checkRedeliveryBlankFileSetting(t *testing.T, name string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	var connections atomic.Int32
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			connections.Add(1)
+			conn.Close()
+		}
+	}()
+	env := map[string]string{"DATABASE_URL": "postgres://fixture@" + listener.Addr().String() + "/dispatch?sslmode=disable"}
+	run := func() int {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		var stdout, stderr bytes.Buffer
+		return runSubcommand(ctx, []string{"redeliver-webhooks", "--since", "1h"}, envGetter(env), &stdout, &stderr)
+	}
+	for _, blank := range []string{"", " "} {
+		env[name] = blank
+		if code := run(); code != 2 || connections.Load() != 0 {
+			t.Errorf("redeliver-webhooks with %s=%q exited %d after %d database connections, want a usage refusal before connecting",
+				name, blank, code, connections.Load())
+		}
+	}
+	delete(env, name)
+	if code := run(); code != 1 || connections.Load() == 0 {
+		t.Fatalf("redeliver-webhooks with %s unset exited %d after %d database connections, want the database error from the test socket",
+			name, code, connections.Load())
 	}
 }
 

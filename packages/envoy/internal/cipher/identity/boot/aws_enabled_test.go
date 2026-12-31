@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 )
 
+const awsAccountsCompiled = true
+
 func TestBuildWithAWSRegistersIAMRoles(t *testing.T) {
 	const role = "arn:aws:iam::111122223333:role/workloads/example"
 	account, err := config.ParseAccount("BROKER_API_ACCOUNTS", "listener="+role, role)

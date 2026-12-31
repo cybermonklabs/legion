@@ -20,38 +20,55 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-var brokerVersionResourcePattern = regexp.MustCompile(`^projects/([a-z0-9-]+)/secrets/([A-Za-z0-9_-]{1,255})/versions/([1-9][0-9]*)$`)
+var brokerVersionResourcePattern = regexp.MustCompile(`^projects/([a-z0-9-]+)/secrets/([A-Za-z0-9_-]{1,255})/versions/([1-9][0-9]*|latest)$`)
 
 type googleBrokerSecretManagerMount struct {
-	field, class, grant, volume, dir, filename string
-	version                                    pulumi.StringInput
+	class, volume, dir string
+	files              []googleBrokerSecretManagerFile
+}
+
+type googleBrokerSecretManagerFile struct {
+	field, grant, filename string
+	version                pulumi.StringInput
+	allowLatest            bool
 }
 
 func (s googleBrokerSettings) secretManagerMounts() []googleBrokerSecretManagerMount {
 	var mounts []googleBrokerSecretManagerMount
 	if s.SignIn != nil {
 		mounts = append(mounts, googleBrokerSecretManagerMount{
-			field: "signIn.secretVersion", class: "signInClass", grant: "signInGrant", volume: "signin",
-			dir: googleBrokerSignInPath, filename: "client-secret", version: s.SignIn.SecretVersion,
+			class: "signInClass", volume: "signin", dir: googleBrokerSignInPath,
+			files: []googleBrokerSecretManagerFile{{field: "signIn.secretVersion", grant: "signInGrant", filename: "client-secret", version: s.SignIn.SecretVersion}},
 		})
 	}
 	if s.ExchangeAccountsSecretVersion != nil {
 		mounts = append(mounts, googleBrokerSecretManagerMount{
-			field: "exchangeAccountsSecretVersion", class: "exchangeAccountsClass", grant: "exchangeAccountsGrant",
-			volume: "exchange-accounts", dir: googleBrokerExchangeDir, filename: googleBrokerExchangeFile, version: s.ExchangeAccountsSecretVersion,
+			class: "exchangeAccountsClass", volume: "exchange-accounts", dir: googleBrokerExchangeDir,
+			files: []googleBrokerSecretManagerFile{{field: "exchangeAccountsSecretVersion", grant: "exchangeAccountsGrant", filename: googleBrokerExchangeFile, version: s.ExchangeAccountsSecretVersion}},
+		})
+	}
+	if n := s.NATS; n != nil {
+		mounts = append(mounts, googleBrokerSecretManagerMount{class: "natsClass", volume: "nats-auth-seeds", dir: googleBrokerNATSPath,
+			files: []googleBrokerSecretManagerFile{
+				{field: "nats.seedVersion", grant: "natsSeedGrant", filename: "seed", version: n.SeedVersion, allowLatest: true},
+				{field: "nats.issuerSeedVersion", grant: "natsIssuerSeedGrant", filename: "issuer-seed", version: n.IssuerSeedVersion, allowLatest: true},
+				{field: "nats.xkeySeedVersion", grant: "natsXkeySeedGrant", filename: "xkey-seed", version: n.XkeySeedVersion, allowLatest: true},
+			},
 		})
 	}
 	return mounts
 }
 
-func (m googleBrokerSecretManagerMount) secretResource() pulumi.StringOutput {
-	return m.version.ToStringOutput().ApplyT(func(version string) (string, error) {
-		if !brokerVersionResourcePattern.MatchString(version) {
-			return "", core.InputErrorf(m.field, "must identify a numbered Secret Manager version")
-		}
-		secret, _, _ := strings.Cut(version, "/versions/")
-		return secret, nil
-	}).(pulumi.StringOutput)
+func (f googleBrokerSecretManagerFile) secretResourceName(version string) (string, error) {
+	parts := brokerVersionResourcePattern.FindStringSubmatch(version)
+	if parts == nil || (!brokerProjectPattern.MatchString(parts[1]) && !brokerProjectNumberPattern.MatchString(parts[1])) || (!f.allowLatest && parts[3] == "latest") {
+		return "", core.InputErrorf(f.field, "must identify a Secret Manager secret and a supported version")
+	}
+	return "projects/" + parts[1] + "/secrets/" + parts[2], nil
+}
+
+func (f googleBrokerSecretManagerFile) secretResource() pulumi.StringOutput {
+	return f.version.ToStringOutput().ApplyT(f.secretResourceName).(pulumi.StringOutput)
 }
 
 func (s googleBrokerSettings) principal(sa *corev1.ServiceAccount) pulumi.StringOutput {
@@ -87,7 +104,7 @@ func registerGoogleBrokerKey(ctx *pulumi.Context, comp *SecretsBroker, s googleB
 	}
 	grant, err := kms.NewCryptoKeyIAMMember(ctx, s.logical("secretManagerKeyGrant"), &kms.CryptoKeyIAMMemberArgs{
 		CryptoKeyId: key.ID(), Role: pulumi.String("roles/cloudkms.cryptoKeyEncrypterDecrypter"), Member: agent.Member,
-	}, s.options(comp, "secretManagerKeyGrant")...)
+	}, s.options(comp, "secretManagerKeyGrant", pulumi.Protect(true), pulumi.RetainOnDelete(true))...)
 	if err != nil {
 		return pulumi.StringOutput{}, nil, err
 	}
@@ -128,13 +145,15 @@ func registerGoogleBrokerGrants(ctx *pulumi.Context, comp *SecretsBroker, s goog
 		grants = append(grants, grant)
 	}
 	for _, mount := range s.secretManagerMounts() {
-		grant, err := secretmanager.NewSecretIamMember(ctx, s.logical(mount.grant), &secretmanager.SecretIamMemberArgs{
-			SecretId: mount.secretResource(), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal,
-		}, s.options(comp, mount.grant)...)
-		if err != nil {
-			return nil, err
+		for _, file := range mount.files {
+			grant, err := secretmanager.NewSecretIamMember(ctx, s.logical(file.grant), &secretmanager.SecretIamMemberArgs{
+				SecretId: file.secretResource(), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal,
+			}, s.options(comp, file.grant)...)
+			if err != nil {
+				return nil, err
+			}
+			grants = append(grants, grant)
 		}
-		grants = append(grants, grant)
 	}
 	return grants, nil
 }
@@ -162,13 +181,7 @@ func registerGoogleBrokerDatabase(ctx *pulumi.Context, comp *SecretsBroker, s go
 		result.instance, result.connection = instance.Name, instance.ConnectionName
 		address = instance.PrivateIpAddress
 	}
-	result.privateCIDR = address.ToStringOutput().ApplyT(func(raw string) (string, error) {
-		ip, err := netip.ParseAddr(raw)
-		if err != nil || !ip.Is4() || ip.IsUnspecified() {
-			return "", core.InputErrorf("database.privateAddress", "must be the Cloud SQL instance's private IPv4 address")
-		}
-		return netip.PrefixFrom(ip, 32).String(), nil
-	}).(pulumi.StringOutput)
+	result.privateCIDR = address.ToStringOutput().ApplyT(googleBrokerPrivateCIDR).(pulumi.StringOutput)
 	if d.ExistingURLSecret != "" {
 		return result, nil
 	}
@@ -198,7 +211,7 @@ func registerGoogleBrokerDatabase(ctx *pulumi.Context, comp *SecretsBroker, s go
 	}
 	databaseURL := pulumi.ToSecret(password.Result).ApplyT(func(value string) string {
 		u := url.URL{Scheme: "postgres", User: url.UserPassword(d.UserName, value), Host: "127.0.0.1:5432", Path: "/" + d.DatabaseName}
-		u.RawQuery = url.Values{"sslmode": {"disable"}, "pool_max_conns": {strconv.Itoa(connections)}}.Encode()
+		u.RawQuery = "sslmode=disable&pool_max_conns=" + strconv.Itoa(connections)
 		return u.String()
 	}).(pulumi.StringOutput)
 	secret, err := corev1.NewSecret(ctx, s.logical("databaseSecret"), &corev1.SecretArgs{
@@ -211,6 +224,14 @@ func registerGoogleBrokerDatabase(ctx *pulumi.Context, comp *SecretsBroker, s go
 	result.urlDigest = googleBrokerDigest(databaseURL)
 	result.waits = []pulumi.Resource{secret}
 	return result, nil
+}
+
+func googleBrokerPrivateCIDR(raw string) (string, error) {
+	ip, err := netip.ParseAddr(raw)
+	if err != nil || !ip.Is4() || ip.IsUnspecified() {
+		return "", core.InputErrorf("database.privateAddress", "must be the Cloud SQL instance's private IPv4 address")
+	}
+	return netip.PrefixFrom(ip, 32).String(), nil
 }
 
 func registerGoogleBrokerInstance(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings) (*sql.DatabaseInstance, error) {

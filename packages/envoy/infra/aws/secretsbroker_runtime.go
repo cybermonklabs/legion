@@ -3,11 +3,10 @@ package aws
 import (
 	"cmp"
 	_ "embed"
-	"encoding/json"
 	"fmt"
-	"net/url"
 	"path"
-	"slices"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -16,11 +15,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/awsoidc"
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityaws "github.com/sjawhar/envoy/internal/cipher/identity/aws"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const (
@@ -53,6 +49,7 @@ type SecretsBrokerAirlockArgs struct {
 	CertificateArn         pulumi.StringInput   `pulumi:"certificateArn"`
 	CaCertificateSecretArn pulumi.StringInput   `pulumi:"caCertificateSecretArn"`
 	CaKeySecretArn         pulumi.StringInput   `pulumi:"caKeySecretArn"`
+	ReleaseRootsSecretArn  pulumi.StringInput   `pulumi:"releaseRootsSecretArn,optional"`
 	ClientSecurityGroupIds []pulumi.StringInput `pulumi:"clientSecurityGroupIds,optional"`
 }
 
@@ -80,17 +77,173 @@ type SecretsBrokerNatsArgs struct {
 func (*SecretsBrokerNatsArgs) Annotate(a infer.Annotator) { a.SetToken("aws", "SecretsBrokerNats") }
 
 func (a *SecretsBrokerArgs) sharedSettings() core.BrokerSettings {
-	return core.BrokerSettings{
+	s := core.BrokerSettings{
 		ApiAccounts: a.ApiAccounts, ApiAccountBindings: a.ApiAccountBindings,
 		Services: a.Services, ServiceBindings: a.ServiceBindings, ServiceLogins: a.ServiceLogins, Exchange: a.Exchange,
 		PodRegistrars: a.PodRegistrars, PodRegistrationAudience: a.PodRegistrationAudience,
 		ServiceEnrollers: a.ServiceEnrollers, DispatchSignIn: a.DispatchSignIn,
 	}
+	if n := a.Nats; n != nil {
+		s.NATS = &core.BrokerNATSArgs{
+			LegionProjects: n.LegionProjects, ListenerMachineIDs: n.ListenerMachineIds, Services: n.Services,
+			KubernetesAudience: n.K8sAudience, GoogleAudience: n.GoogleAudience, AWSAudience: n.AwsAudience,
+			Account: n.Account, ClickHouseIssuer: n.ClickHouseIssuer, StreamsOperatorMade: n.StreamsOperatorMade,
+		}
+	}
+	return s
+}
+
+func (a *SecretsBrokerArgs) browserSignIn() *core.BrokerSignIn {
+	if a.SignInClientSecretArn == nil {
+		return nil
+	}
+	return &core.BrokerSignIn{
+		Issuer: cmp.Or(a.SignInIssuer, googleIssuer), ClientID: a.SignInClientId,
+		Domain: a.SignInDomain, SecretFile: brokerSignInSecretFile,
+	}
+}
+
+func checkPlainString(input pulumi.StringInput, check func(string) error) error {
+	if literal, ok := input.(pulumi.String); ok {
+		return check(string(literal))
+	}
+	return nil
+}
+
+func checkedString(input pulumi.StringInput, check func(string) error) pulumi.StringOutput {
+	return input.ToStringOutput().ApplyT(func(value string) (string, error) {
+		return value, check(value)
+	}).(pulumi.StringOutput)
+}
+
+func kubernetesIssuerURL(value string) string {
+	if value != "" && !strings.Contains(value, "://") && !strings.Contains(value, "=") {
+		return "https://" + value
+	}
+	return value
+}
+
+func (a *SecretsBrokerArgs) checkKubernetesIssuer(value string) error {
+	const field = "eksOidcIssuerUrl"
+	if value == "" {
+		return core.InputErrorf(field, "%s must resolve to the cluster's issuer", field)
+	}
+	return a.sharedSettings().CheckKubernetesIssuer(kubernetesIssuerURL(value))
+}
+
+func checkBrokerAWSIssuer(value string) error {
+	const field = "awsOidcIssuer"
+	if value == "" {
+		return core.InputErrorf(field, "%s must resolve to the account's role issuer", field)
+	}
+	if err := awsoidc.IssuerRefusal(field, value); err != nil {
+		return core.InputErrorf(field, "%v", err)
+	}
+	return nil
+}
+
+func checkBrokerGoogleIssuer(value string) error {
+	const field = "googleOidcIssuer"
+	if err := oidc.IssuerRefusal(field, value); err != nil {
+		return core.InputErrorf(field, "%v", err)
+	}
+	return nil
+}
+
+func checkBrokerOutboundURL(field, value string) error {
+	if !strings.HasPrefix(value, "https://") {
+		return core.InputErrorf(field, "%s must use HTTPS because the broker presents a role token", field)
+	}
+	return core.CheckBrokerURL(field, value)
+}
+
+func (a *SecretsBrokerArgs) machineRoleBindings() (string, error) {
+	roles := make([]string, 0, len(a.AwsMachineRoles))
+	for _, role := range a.AwsMachineRoles {
+		if !peerKeyRe.MatchString(role.Service) || !awsoidc.ValidRoleARN(role.RoleArn) {
+			return "", core.InputErrorf("awsMachineRoles", "awsMachineRoles lists service names and exact IAM role ARNs")
+		}
+		roles = append(roles, role.Service+"="+role.RoleArn)
+	}
+	bindings := strings.Join(roles, " ")
+	_, err := identityaws.ParseServiceBindings(func(key string) string {
+		if key == identityaws.MachineRolesVariable {
+			return bindings
+		}
+		return ""
+	})
+	return bindings, err
+}
+
+type brokerRuntimeInput struct {
+	key   string
+	input pulumi.StringInput
+	check func(string) error
+}
+
+func (a *SecretsBrokerArgs) runtimeStringChecks() []brokerRuntimeInput {
+	return []brokerRuntimeInput{
+		{"oidc", a.EksOidcIssuerUrl, a.checkKubernetesIssuer},
+		{"google-issuer", a.GoogleOidcIssuer, checkBrokerGoogleIssuer},
+		{"aws-issuer", a.AwsOidcIssuer, checkBrokerAWSIssuer},
+		{"project-access", a.ProjectAccessUrl, func(v string) error { return checkBrokerOutboundURL("projectAccessUrl", v) }},
+		{"envoy-url", a.EnvoyUrl, func(v string) error { return checkBrokerOutboundURL("envoyUrl", v) }},
+	}
+}
+
+func checkAirlockSecretPair(field, certificate, key string) error {
+	if certificate == key {
+		return core.InputErrorf(field, "%s must identify a different secret from airlock.caKeySecretArn", field)
+	}
+	return nil
+}
+
+func (a *SecretsBrokerArgs) checkPlainRuntimeValues() error {
+	if err := core.CheckBrokerURL("machineLoginUrl", a.MachineLoginUrl); err != nil {
+		return err
+	}
+	for _, input := range a.runtimeStringChecks() {
+		if err := checkPlainString(input.input, input.check); err != nil {
+			return err
+		}
+	}
+	if _, err := a.machineRoleBindings(); err != nil {
+		return err
+	}
+	for _, file := range a.runtimeFiles() {
+		if err := checkPlainString(file.secret, checkBrokerSecretARN(file.input)); err != nil {
+			return err
+		}
+	}
+	for _, key := range a.FileKmsKeyArns {
+		if err := checkPlainString(key, checkBrokerFileKeyARN); err != nil {
+			return err
+		}
+	}
+	if p := a.Airlock; p != nil {
+		if key, known := p.CaKeySecretArn.(pulumi.String); known {
+			for field, cert := range map[string]pulumi.StringInput{
+				"airlock.caCertificateSecretArn": p.CaCertificateSecretArn,
+				"airlock.releaseRootsSecretArn":  p.ReleaseRootsSecretArn,
+			} {
+				if err := checkPlainString(cert, func(cert string) error { return checkAirlockSecretPair(field, cert, string(key)) }); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
-	if err := a.sharedSettings().CheckAccounts(a.EksOidcIssuerUrl != nil, a.GoogleOidcAudience != "", a.AwsOidcIssuer != nil && a.AwsOidcAudience != ""); err != nil {
+	shared := a.sharedSettings()
+	if err := shared.CheckAccounts(a.EksOidcIssuerUrl != nil, a.GoogleOidcAudience != "", a.AwsOidcIssuer != nil && a.AwsOidcAudience != ""); err != nil {
 		return err
+	}
+	if a.EksOidcIssuerUrl != nil {
+		if err := shared.CheckKubernetesAudiences(cmp.Or(a.PodTokenAudience, "agent-secrets")); err != nil {
+			return err
+		}
 	}
 	for _, pair := range []struct {
 		url, audience string
@@ -152,45 +305,66 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 			missing bool
 		}{
 			{"urls", len(n.Urls) == 0}, {"seedSecretArn", n.SeedSecretArn == nil}, {"issuerSeedSecretArn", n.IssuerSeedSecretArn == nil},
-			{"xkeySeedSecretArn", n.XkeySeedSecretArn == nil}, {"legionProjects", len(n.LegionProjects) == 0}, {"listenerMachineIds", len(n.ListenerMachineIds) == 0},
+			{"xkeySeedSecretArn", n.XkeySeedSecretArn == nil},
 		} {
 			if field.missing {
 				return core.InputErrorf("nats."+field.name, "nats requires %s", field.name)
 			}
 		}
-		if _, err := natsgrant.NewProtectedConsumers(n.LegionProjects, n.ListenerMachineIds); err != nil {
-			return core.InputErrorf("nats", "%v", err)
+		if err := shared.NATS.Check(a.AwsOidcIssuer != nil, a.AwsOidcAudience); err != nil {
+			return err
 		}
-		if n.AwsAudience != "" && (a.AwsOidcIssuer == nil || n.AwsAudience == a.AwsOidcAudience) {
-			return core.InputErrorf("nats.awsAudience", "nats.awsAudience needs the AWS issuer and must differ from awsOidcAudience")
-		}
-		for _, entry := range n.Services {
-			if len(strings.Fields(entry)) != 1 || strings.TrimSpace(entry) != entry {
-				return core.InputErrorf("nats.services", "each nats.services entry must hold one service grant")
+		for _, address := range n.Urls {
+			if err := checkPlainString(address, core.CheckBrokerNATSURL); err != nil {
+				return err
 			}
 		}
 	}
-	return nil
+	return a.checkPlainRuntimeValues()
 }
 
 type brokerTaskFile struct {
-	setting, name string
-	secret        pulumi.StringInput
+	input, setting, name string
+	secret               pulumi.StringInput
 }
+
+const (
+	brokerNATSSeedFilename       = "nats-user.seed"
+	brokerNATSIssuerSeedFilename = "nats-issuer.seed"
+	brokerNATSXkeySeedFilename   = "nats-curve.seed"
+)
 
 func (a *SecretsBrokerArgs) runtimeFiles() []brokerTaskFile {
 	var files []brokerTaskFile
 	if a.ProfilesSecretArn != nil {
-		files = append(files, brokerTaskFile{"BROKER_PROFILES_FILE", "profiles.json", a.ProfilesSecretArn})
+		files = append(files, brokerTaskFile{"profilesSecretArn", "BROKER_PROFILES_FILE", "profiles.json", a.ProfilesSecretArn})
 	}
 	if p := a.Airlock; p != nil {
-		files = append(files, brokerTaskFile{"BROKER_AIRLOCK_CA_CERT_FILE", "ca.pem", p.CaCertificateSecretArn},
-			brokerTaskFile{"BROKER_AIRLOCK_CA_KEY_FILE", "ca.key", p.CaKeySecretArn})
+		files = append(files, brokerTaskFile{"airlock.caCertificateSecretArn", "BROKER_AIRLOCK_CA_CERT_FILE", "ca.pem", p.CaCertificateSecretArn},
+			brokerTaskFile{"airlock.caKeySecretArn", "BROKER_AIRLOCK_CA_KEY_FILE", "ca.key", p.CaKeySecretArn})
+		if p.ReleaseRootsSecretArn != nil {
+			files = append(files, brokerTaskFile{"airlock.releaseRootsSecretArn", "BROKER_PROXY_RELEASE_ROOTS_FILE", "release-roots.pem", p.ReleaseRootsSecretArn})
+		}
 	}
 	if n := a.Nats; n != nil {
-		files = append(files, brokerTaskFile{"BROKER_NATS_SEED_FILE", "nats-user.seed", n.SeedSecretArn},
-			brokerTaskFile{"BROKER_NATS_ISSUER_SEED_FILE", "nats-issuer.seed", n.IssuerSeedSecretArn},
-			brokerTaskFile{"BROKER_NATS_XKEY_SEED_FILE", "nats-curve.seed", n.XkeySeedSecretArn})
+		files = append(files, brokerTaskFile{"nats.seedSecretArn", "BROKER_NATS_SEED_FILE", brokerNATSSeedFilename, n.SeedSecretArn},
+			brokerTaskFile{"nats.issuerSeedSecretArn", "BROKER_NATS_ISSUER_SEED_FILE", brokerNATSIssuerSeedFilename, n.IssuerSeedSecretArn},
+			brokerTaskFile{"nats.xkeySeedSecretArn", "BROKER_NATS_XKEY_SEED_FILE", brokerNATSXkeySeedFilename, n.XkeySeedSecretArn})
+	}
+	return files
+}
+
+func (a *SecretsBrokerArgs) checkedRuntimeFiles() []brokerTaskFile {
+	files := a.runtimeFiles()
+	for i, file := range files {
+		resolved := checkedString(file.secret, checkBrokerSecretARN(file.input))
+		switch file.input {
+		case "airlock.caCertificateSecretArn", "airlock.releaseRootsSecretArn":
+			resolved = pulumi.All(resolved, a.Airlock.CaKeySecretArn).ApplyT(func(v []any) (string, error) {
+				return v[0].(string), checkAirlockSecretPair(file.input, v[0].(string), v[1].(string))
+			}).(pulumi.StringOutput)
+		}
+		files[i].secret = resolved
 	}
 	return files
 }
@@ -220,12 +394,9 @@ func (b *brokerBuild) runtimeVolumes() ecs.TaskDefinitionVolumeArray {
 }
 
 func (b *brokerBuild) runtimeInputs(inputs pulumi.StringMap, files []brokerTaskFile) {
-	for k, value := range map[string]pulumi.StringInput{
-		"google-issuer": b.args.GoogleOidcIssuer, "aws-issuer": b.args.AwsOidcIssuer,
-		"project-access": b.args.ProjectAccessUrl, "envoy-url": b.args.EnvoyUrl,
-	} {
-		if value != nil {
-			inputs[k] = value
+	for _, field := range b.args.runtimeStringChecks() {
+		if field.input != nil {
+			inputs[field.key] = checkedString(field.input, field.check)
 		}
 	}
 	if b.args.Airlock != nil {
@@ -235,14 +406,12 @@ func (b *brokerBuild) runtimeInputs(inputs pulumi.StringMap, files []brokerTaskF
 		inputs[file.setting] = file.secret
 	}
 	if n := b.args.Nats; n != nil {
-		inputs["nats-urls"] = pulumi.StringArray(n.Urls).ToStringArrayOutput().ApplyT(func(urls []string) (string, error) {
-			for i, raw := range urls {
-				u, err := url.Parse(raw)
-				if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(raw, ",") || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "nats" && u.Scheme != "tls") {
-					return "", core.InputErrorf(fmt.Sprintf("nats.urls[%d]", i), "a NATS URL must use nats:// or tls:// and contain no credential or list")
-				}
-			}
-			return strings.Join(urls, ","), nil
+		urls := make(pulumi.StringArray, 0, len(n.Urls))
+		for _, address := range n.Urls {
+			urls = append(urls, checkedString(address, core.CheckBrokerNATSURL))
+		}
+		inputs["nats-urls"] = urls.ToStringArrayOutput().ApplyT(func(urls []string) string {
+			return strings.Join(urls, ",")
 		}).(pulumi.StringOutput)
 	}
 }
@@ -250,28 +419,20 @@ func (b *brokerBuild) runtimeInputs(inputs pulumi.StringMap, files []brokerTaskF
 func (b *brokerBuild) runtimeEnvironment(v map[string]string, files []brokerTaskFile) (map[string]string, error) {
 	a := b.args
 	r := core.BrokerRuntime{
-		KubernetesIssuer: v["oidc"], GoogleIssuer: v["google-issuer"], GoogleAudience: a.GoogleOidcAudience,
+		KubernetesIssuer: kubernetesIssuerURL(v["oidc"]), GoogleIssuer: v["google-issuer"], GoogleAudience: a.GoogleOidcAudience,
 		AWSIssuer: v["aws-issuer"], AWSAudience: a.AwsOidcAudience,
 		ProjectAccessURL: v["project-access"], EnvoyURL: v["envoy-url"], MachineLoginURL: a.MachineLoginUrl,
+		ListenAddr: "0.0.0.0:" + strconv.Itoa(brokerPort), MetricsListenAddr: "127.0.0.1:" + strconv.Itoa(brokerMetricsPort),
+		PublicURL: b.s.publicURL, DrainSeconds: brokerDrainSeconds, SignIn: a.browserSignIn(),
 	}
 	if a.EksOidcIssuerUrl != nil {
-		if r.KubernetesIssuer == "" {
-			return nil, core.InputErrorf("eksOidcIssuerUrl", "eksOidcIssuerUrl must resolve to the cluster's issuer")
-		}
-		if !strings.Contains(r.KubernetesIssuer, "://") && !strings.Contains(r.KubernetesIssuer, "=") {
-			r.KubernetesIssuer = "https://" + r.KubernetesIssuer
-		}
 		r.KubernetesAudience = cmp.Or(a.PodTokenAudience, "agent-secrets")
 	}
-	for _, field := range []struct {
-		name, key string
-		present   bool
-	}{
-		{"projectAccessUrl", "project-access", a.ProjectAccessUrl != nil}, {"envoyUrl", "envoy-url", a.EnvoyUrl != nil},
-	} {
-		if field.present && !strings.HasPrefix(v[field.key], "https://") {
-			return nil, core.InputErrorf(field.name, "%s must use HTTPS because the broker presents a role token", field.name)
-		}
+	if a.Nats != nil {
+		r.NATSURLs = v["nats-urls"]
+		r.NATSSeedFile = path.Join(brokerFilesDir, brokerNATSSeedFilename)
+		r.NATSIssuerSeedFile = path.Join(brokerFilesDir, brokerNATSIssuerSeedFilename)
+		r.NATSXkeySeedFile = path.Join(brokerFilesDir, brokerNATSXkeySeedFilename)
 	}
 	for _, token := range a.roleTokens() {
 		if token.name == "project-access-token" {
@@ -284,75 +445,24 @@ func (b *brokerBuild) runtimeEnvironment(v map[string]string, files []brokerTask
 		r.ProfilesFile = path.Join(brokerFilesDir, "profiles.json")
 	}
 	if a.Airlock != nil {
-		r.AirlockProxyURL, r.AirlockListenAddr = v["airlock-url"], "0.0.0.0:13381"
+		r.AirlockProxyURL, r.AirlockListenAddr = v["airlock-url"], "0.0.0.0:"+strconv.Itoa(brokerProxyPort)
 		r.AirlockCACertFile, r.AirlockCAKeyFile = path.Join(brokerFilesDir, "ca.pem"), path.Join(brokerFilesDir, "ca.key")
-		if v["BROKER_AIRLOCK_CA_CERT_FILE"] == v["BROKER_AIRLOCK_CA_KEY_FILE"] {
-			return nil, core.InputErrorf("airlock.caKeySecretArn", "airlock must use separate secrets for its certificate and private key")
-		}
 	}
 	env, err := a.sharedSettings().Environment(r)
 	if err != nil {
 		return nil, err
 	}
 	for _, file := range files {
-		if !brokerSecretARN(v[file.setting]) {
-			return nil, core.InputErrorf(file.setting, "%s requires the full Secrets Manager ARN of its file", file.setting)
+		if file.input == "airlock.releaseRootsSecretArn" {
+			env[file.setting] = path.Join(brokerFilesDir, file.name)
 		}
-		env[file.setting] = path.Join(brokerFilesDir, file.name)
 	}
 	if len(a.AwsMachineRoles) != 0 {
-		var roles []string
-		for _, role := range a.AwsMachineRoles {
-			if !peerKeyRe.MatchString(role.Service) || !awsoidc.ValidRoleARN(role.RoleArn) {
-				return nil, core.InputErrorf("awsMachineRoles", "awsMachineRoles lists service names and exact IAM role ARNs")
-			}
-			roles = append(roles, role.Service+"="+role.RoleArn)
-		}
-		env[identityaws.MachineRolesVariable] = strings.Join(roles, " ")
-		if _, err := identityaws.ParseServiceBindings(func(key string) string { return env[key] }); err != nil {
-			return nil, err
-		}
-	}
-	if n := a.Nats; n != nil {
-		ids, err := json.Marshal(n.ListenerMachineIds)
+		roles, err := a.machineRoleBindings()
 		if err != nil {
 			return nil, err
 		}
-		for key, value := range map[string]string{
-			"BROKER_NATS_URLS": v["nats-urls"], "BROKER_NATS_LEGION_PROJECTS": strings.Join(n.LegionProjects, " "),
-			"BROKER_NATS_LISTENER_MACHINE_IDS": "json=" + string(ids), "BROKER_NATS_SERVICES": strings.Join(n.Services, " "),
-			"BROKER_NATS_K8S_AUDIENCE": n.K8sAudience, "BROKER_NATS_GOOGLE_AUDIENCE": n.GoogleAudience, identityaws.NATSAudienceVariable: n.AwsAudience,
-			"BROKER_NATS_ACCOUNT": n.Account, "BROKER_NATS_CLICKHOUSE_ISSUER": n.ClickHouseIssuer,
-		} {
-			if value != "" {
-				env[key] = value
-			}
-		}
-		if n.StreamsOperatorMade {
-			env["BROKER_NATS_STREAMS_OPERATOR_MADE"] = "true"
-		}
-		if _, err := config.ParseNATSAccount(n.Account); err != nil {
-			return nil, err
-		}
-		if _, err := config.ParseNATSClickHouseIssuer(n.ClickHouseIssuer); err != nil {
-			return nil, err
-		}
-		identities, err := boot.Load(func(key string) string { return env[key] })
-		if err != nil {
-			return nil, err
-		}
-		grants, err := config.ParseNATSServices(env["BROKER_NATS_SERVICES"], identities)
-		if err != nil {
-			return nil, err
-		}
-		for _, grant := range grants {
-			if grant.MachineID != "" && !slices.Contains(n.ListenerMachineIds, grant.MachineID) {
-				return nil, core.InputErrorf("nats.listenerMachineIds", "nats.listenerMachineIds omits machine %q of a service grant", grant.MachineID)
-			}
-			if err := identities.Serves(grant.Account.Kind, identity.UseNATS, identity.Site{Setting: config.NATSServicesVariable, Entry: grant.Text}); err != nil {
-				return nil, err
-			}
-		}
+		env[identityaws.MachineRolesVariable] = roles
 	}
 	return env, nil
 }
@@ -378,17 +488,63 @@ func (b *brokerBuild) runtimeContainers(group, region string, v map[string]strin
 		mounts = append(mounts, mountAt(brokerFilesVolume, brokerFilesDir, true))
 		waits = append(waits, core.Object{{Key: "containerName", Value: name}, {Key: "condition", Value: "SUCCESS"}})
 	}
+	var tokenMounts []roleTokenMount
 	for _, token := range b.args.roleTokens() {
 		name := b.s.logical(token.name)
 		containers = append(containers, awsRoleTokenSidecar(b.args.Image, region, group, name, token.dir, token.audience))
 		mounts = append(mounts, mountAt(name, token.dir, true))
-		waits = append(waits, core.Object{{Key: "containerName", Value: name}, {Key: "condition", Value: "HEALTHY"}})
+		tokenMounts = append(tokenMounts, roleTokenMount{name, token.dir})
+	}
+	if len(tokenMounts) != 0 {
+		containers = append(containers, awsRoleTokenMonitor(b.args.Image, region, group, b.s.logical("role-token-monitor"),
+			b.s.metricNamespace, b.s.environment, tokenMounts))
 	}
 	return containers, mounts, waits
 }
 
-func brokerSecretARN(s string) bool {
-	parts := strings.SplitN(s, ":", 7)
-	return len(parts) == 7 && parts[0] == "arn" && strings.HasPrefix(parts[1], "aws") && parts[2] == "secretsmanager" &&
-		parts[3] != "" && parts[4] != "" && parts[5] == "secret" && parts[6] != "" && !strings.ContainsAny(parts[6], "*?: ")
+var (
+	awsAccountID     = regexp.MustCompile(`^[0-9]{12}$`)
+	secretResource   = regexp.MustCompile(`^secret:(?:[a-z0-9-]+!)?[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$`)
+	regionalARNShape = regexp.MustCompile(`^(?:us-(?:gov-|iso-|isob-|isof-)?|eu-(?:isoe-)?|(?:ap|sa|ca|me|af|il|mx|cn)-|eusc-de-)[a-z]+-[0-9]+$`)
+)
+
+func awsRegionPartition(region string) string {
+	if !regionalARNShape.MatchString(region) {
+		return ""
+	}
+	for _, pair := range []struct{ prefix, partition string }{
+		{"cn-", "aws-cn"}, {"us-gov-", "aws-us-gov"}, {"eusc-de-", "aws-eusc"}, {"us-iso-", "aws-iso"},
+		{"us-isob-", "aws-iso-b"}, {"eu-isoe-", "aws-iso-e"}, {"us-isof-", "aws-iso-f"},
+	} {
+		if strings.HasPrefix(region, pair.prefix) {
+			return pair.partition
+		}
+	}
+	return "aws"
+}
+
+func checkBrokerSecretARN(field string) func(string) error {
+	return func(value string) error {
+		if !brokerSecretARN(value) {
+			return core.InputErrorf(field, "%s requires a full Secrets Manager ARN", field)
+		}
+		return nil
+	}
+}
+
+func brokerSecretARN(value string) bool {
+	parts := strings.SplitN(value, ":", 6)
+	return len(parts) == 6 && parts[0] == "arn" && parts[2] == "secretsmanager" &&
+		parts[1] != "" && parts[1] == awsRegionPartition(parts[3]) &&
+		awsAccountID.MatchString(parts[4]) && secretResource.MatchString(parts[5])
+}
+
+func checkBrokerFileKeyARN(value string) error {
+	if dispatchAirlockKeyArn.MatchString(value) {
+		parts := strings.SplitN(value, ":", 6)
+		if parts[1] == awsRegionPartition(parts[3]) {
+			return nil
+		}
+	}
+	return core.InputErrorf("fileKmsKeyArns", "fileKmsKeyArns requires full KMS key ARNs")
 }

@@ -12,8 +12,11 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityaws "github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // BrokerSettings describes the callers and exchanges a broker admits.
@@ -28,6 +31,7 @@ type BrokerSettings struct {
 	PodRegistrationAudience string                      `pulumi:"podRegistrationAudience,optional"`
 	ServiceEnrollers        []BrokerServiceEnrollerArgs `pulumi:"serviceEnrollers,optional"`
 	DispatchSignIn          bool                        `pulumi:"dispatchSignIn,optional"`
+	NATS                    *BrokerNATSArgs             `pulumi:"nats,optional"`
 }
 
 func (*BrokerSettings) Annotate(a infer.Annotator) { a.SetToken("core", "BrokerSettings") }
@@ -130,6 +134,12 @@ type BrokerRuntime struct {
 	ProjectAccessURL, ProjectAccessTokenFile string
 	EnvoyURL, EnvoyTokenFile                 string
 	ExchangeAccountsFromFile                 bool
+	ListenAddr, MetricsListenAddr, PublicURL string
+	DrainSeconds                             int
+	SignIn                                   *BrokerSignIn
+	NATSURLs, NATSSeedFile                   string
+	NATSIssuerSeedFile, NATSXkeySeedFile     string
+	ProviderEnvironment                      map[string]string
 }
 
 var brokerServiceName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -252,12 +262,13 @@ func brokerPair(env map[string]string, name string, pairs ...[2]string) error {
 	return nil
 }
 
-func brokerURL(input, value string) error {
+// CheckBrokerURL validates a broker HTTP endpoint while it is still a plain input.
+func CheckBrokerURL(input, value string) error {
 	if value == "" {
 		return nil
 	}
 	u, err := url.Parse(value)
-	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || u.ForceQuery || u.RawQuery != "" || strings.Contains(value, "#") {
 		return InputErrorf(input, "%s needs an absolute HTTP or HTTPS URL without credentials, a query or a fragment", input)
 	}
 	return nil
@@ -265,8 +276,55 @@ func brokerURL(input, value string) error {
 
 // CheckAccounts validates the plain inputs while the cloud's actual issuer URLs may still be unknown.
 func (s BrokerSettings) CheckAccounts(hasKubernetes, hasGoogle, hasAWS bool) error {
-	_, err := s.accountSettings(hasKubernetes, hasGoogle, hasAWS, false)
-	return err
+	accounts, err := s.accountSettings(hasKubernetes, hasGoogle, hasAWS, false)
+	if err != nil {
+		return err
+	}
+	return s.exchangeAndEnrollment(map[string]string{}, accounts)
+}
+
+// CheckKubernetesIssuer validates literally known Kubernetes issuers independently of other providers.
+func (s BrokerSettings) CheckKubernetesIssuer(issuer string) error {
+	named, err := oidc.ParseNamedIssuers("BROKER_K8S_OIDC_ISSUER", issuer)
+	if err != nil {
+		return InputErrorf("kubernetesIssuer", "%v", err)
+	}
+	accounts, err := s.accountSettings(issuer != "", true, true, false)
+	if err != nil {
+		return err
+	}
+	cfg := kubernetes.Config{Issuers: named}
+	return visitBrokerAccountIssuers(accounts, func(account identity.Account, setting, text, names string) ([]string, error) {
+		if account.Kind != kubernetes.Kind {
+			return nil, nil
+		}
+		return cfg.EntryIssuers(setting, text, names)
+	})
+}
+
+// CheckKubernetesAudiences uses the broker's receiver to check plain audience settings before issuer URLs resolve.
+func (s BrokerSettings) CheckKubernetesAudiences(defaultedKubernetesAudience string) error {
+	env := map[string]string{
+		"BROKER_K8S_OIDC_AUDIENCE":         defaultedKubernetesAudience,
+		"BROKER_POD_REGISTRATION_AUDIENCE": s.PodRegistrationAudience,
+	}
+	if s.Exchange != nil {
+		env["BROKER_EXCHANGE_K8S_AUDIENCE"] = s.Exchange.Audience
+	}
+	if s.NATS != nil {
+		env["BROKER_NATS_K8S_AUDIENCE"] = s.NATS.KubernetesAudience
+	}
+	if defaultedKubernetesAudience != "" {
+		size := 0
+		for _, value := range env {
+			size = max(size, len(value))
+		}
+		env["BROKER_K8S_OIDC_ISSUER"] = "https://broker.invalid/" + strings.Repeat("a", size+1)
+	}
+	if _, err := kubernetes.LoadConfig(func(name string) string { return env[name] }); err != nil {
+		return InputErrorf("kubernetesAudience", "%v", err)
+	}
+	return nil
 }
 
 func (s BrokerSettings) accountSettings(hasKubernetes, hasGoogle, hasAWS, exchangeAccountsFromFile bool) (map[string][]string, error) {
@@ -302,6 +360,9 @@ func (s BrokerSettings) Environment(r BrokerRuntime) (map[string]string, error) 
 		return nil, err
 	}
 	env := map[string]string{}
+	if err := r.sharedEnvironment(env); err != nil {
+		return nil, err
+	}
 	for _, group := range []struct {
 		input  string
 		fields [][2]string
@@ -325,7 +386,7 @@ func (s BrokerSettings) Environment(r BrokerRuntime) (map[string]string, error) 
 		{"envoyUrl", "BROKER_ENVOY_URL", r.EnvoyURL},
 		{"airlock", "BROKER_AIRLOCK_PROXY_URL", r.AirlockProxyURL},
 	} {
-		if err := brokerURL(field.input, field.value); err != nil {
+		if err := CheckBrokerURL(field.input, field.value); err != nil {
 			return nil, err
 		}
 		if field.value != "" {
@@ -346,26 +407,38 @@ func (s BrokerSettings) Environment(r BrokerRuntime) (map[string]string, error) 
 		}
 		env["BROKER_DISPATCH_SIGNIN"] = "on"
 	}
-	if err := s.exchangeAndEnrollment(env); err != nil {
+	if err := s.exchangeAndEnrollment(env, accounts); err != nil {
 		return nil, err
 	}
-	issuers, err := boot.Load(func(name string) string { return env[name] })
+	if s.NATS != nil {
+		if err := s.NATS.environment(r, env); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.ProviderEnvironment)) {
+		if _, managed := env[name]; managed {
+			return nil, InputErrorf("runtimeEnvironment", "runtimeEnvironment cannot replace the broker's setting %q", name)
+		}
+		env[name] = r.ProviderEnvironment[name]
+	}
+	issuers, err := boot.Load(func(name string) string {
+		if r.ExchangeAccountsFromFile && name == "BROKER_EXCHANGE_ISSUE_CREATE_PODS" {
+			return ""
+		}
+		return env[name]
+	})
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range slices.Sorted(maps.Keys(accounts)) {
-		entries := accounts[name]
-		for _, entry := range entries {
-			_, subject, _ := strings.Cut(entry, "=")
-			account, names, _ := brokerAccountParts(subject)
-			parsed, err := boot.ParseAccount(name, entry, account)
-			if err != nil {
-				return nil, err
-			}
-			if _, err := issuers.EntryIssuers(parsed, name, entry, names); err != nil {
-				return nil, err
-			}
+	if s.NATS != nil {
+		if err := s.NATS.checkServices(issuers, env["BROKER_NATS_SERVICES"]); err != nil {
+			return nil, err
 		}
+	}
+	if err := visitBrokerAccountIssuers(accounts, issuers.EntryIssuers); err != nil {
+		return nil, err
+	}
+	for name, entries := range accounts {
 		if len(entries) != 0 {
 			env[name] = strings.Join(entries, " ")
 		}
@@ -373,7 +446,25 @@ func (s BrokerSettings) Environment(r BrokerRuntime) (map[string]string, error) 
 	return env, nil
 }
 
-func (s BrokerSettings) exchangeAndEnrollment(env map[string]string) error {
+func visitBrokerAccountIssuers(accounts map[string][]string, check func(identity.Account, string, string, string) ([]string, error)) error {
+	for _, name := range slices.Sorted(maps.Keys(accounts)) {
+		entries := accounts[name]
+		for _, entry := range entries {
+			_, subject, _ := strings.Cut(entry, "=")
+			account, names, _ := brokerAccountParts(subject)
+			parsed, err := boot.ParseAccount(name, entry, account)
+			if err != nil {
+				return err
+			}
+			if _, err := check(parsed, name, entry, names); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s BrokerSettings) exchangeAndEnrollment(env map[string]string, accounts map[string][]string) error {
 	var registrarEntries, enrollerEntries []string
 	for _, entry := range s.PodRegistrars {
 		for _, subject := range []string{entry.Registrar, entry.Pod} {
@@ -383,9 +474,18 @@ func (s BrokerSettings) exchangeAndEnrollment(env map[string]string) error {
 		}
 		registrarEntries = append(registrarEntries, entry.Registrar+"="+entry.Pod)
 	}
+	hasService := func(setting, service string) bool {
+		return slices.ContainsFunc(accounts[setting], func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return name == service
+		})
+	}
 	for _, entry := range s.ServiceEnrollers {
 		if !brokerServiceName.MatchString(entry.Enroller) || !brokerServiceName.MatchString(entry.Service) {
 			return InputErrorf("serviceEnrollers", "serviceEnrollers needs two service names per binding")
+		}
+		if !hasService("BROKER_SERVICE_LOGINS", entry.Enroller) || !hasService("BROKER_SERVICES", entry.Service) {
+			return InputErrorf("serviceEnrollers", "an enroller needs a service login and the pod service needs a bound account")
 		}
 		enrollerEntries = append(enrollerEntries, entry.Enroller+"="+entry.Service)
 	}
@@ -393,9 +493,17 @@ func (s BrokerSettings) exchangeAndEnrollment(env map[string]string) error {
 	if e := s.Exchange; e != nil {
 		env["BROKER_EXCHANGE_K8S_AUDIENCE"] = e.Audience
 		if len(e.Issuers) != 0 {
+			for _, issuer := range e.Issuers {
+				if !brokerServiceName.MatchString(issuer) {
+					return InputErrorf("exchange.issuers", "give valid Kubernetes issuer names")
+				}
+			}
 			env["BROKER_EXCHANGE_K8S_ISSUER"] = strings.Join(e.Issuers, ",")
 		}
-		add := func(name string, issuers []string, session string, required ...string) error {
+		add := func(name string, issuers []string, session, account string, required ...string) error {
+			if _, err := boot.ParsePodAccount(name, account, account); err != nil {
+				return InputErrorf("exchange", "%v", err)
+			}
 			for _, field := range required {
 				if !brokerField(field) {
 					return InputErrorf("exchange", "%s has an account, project, person or service which breaks the entry's field boundaries", name)
@@ -409,7 +517,7 @@ func (s BrokerSettings) exchangeAndEnrollment(env map[string]string) error {
 					return InputErrorf("exchange", "%s has an invalid issuer name", name)
 				}
 			}
-			entry := strings.Join(required, "=")
+			entry := account + "=" + strings.Join(required, "=")
 			if session != "" || len(issuers) != 0 {
 				entry += "=" + session
 			}

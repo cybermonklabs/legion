@@ -6,8 +6,10 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ebs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ssm"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -91,8 +93,8 @@ func (m eventStoreMachine) start(ctx *pulumi.Context, instanceType string, ami p
 	return instance, attachment, err
 }
 
-func newEventStoreAssociation(ctx *pulumi.Context, name string, instance *ec2.Instance, content pulumi.StringInput,
-	tags pulumi.StringMap, child []pulumi.ResourceOption, waits []pulumi.Resource,
+func newEventStoreAssociation(ctx *pulumi.Context, name string, instance *ec2.Instance, role *iam.Role, content pulumi.StringInput,
+	sessions bool, tags pulumi.StringMap, child []pulumi.ResourceOption, waits []pulumi.Resource,
 ) (*ssm.Association, error) {
 	document, err := ssm.NewDocument(ctx, name+"-config", &ssm.DocumentArgs{
 		Content:        content,
@@ -105,6 +107,13 @@ func newEventStoreAssociation(ctx *pulumi.Context, name string, instance *ec2.In
 	if err != nil {
 		return nil, err
 	}
+	permissions := pulumi.All(instance.Arn, document.Name).ApplyT(func(values []any) (string, error) {
+		return eventStoreAgentPolicy(values[0].(string), values[1].(string), sessions)
+	}).(pulumi.StringOutput)
+	grant, err := newInlinePolicy(ctx, name+"-instance-ssm", role.Name, permissions, child)
+	if err != nil {
+		return nil, err
+	}
 	return ssm.NewAssociation(ctx, name+"-config-apply", &ssm.AssociationArgs{
 		Name:            document.Name,
 		DocumentVersion: document.LatestVersion,
@@ -112,8 +121,33 @@ func newEventStoreAssociation(ctx *pulumi.Context, name string, instance *ec2.In
 			ssm.AssociationTargetArgs{Key: pulumi.String("InstanceIds"), Values: pulumi.StringArray{instance.ID()}},
 		},
 		WaitForSuccessTimeoutSeconds: pulumi.Int(3600),
-	}, withOpts(child, pulumi.DependsOn(waits), pulumi.ReplaceOnChanges([]string{"documentVersion"}),
+	}, withOpts(child, pulumi.DependsOn(append(slices.Clone(waits), grant)), pulumi.ReplaceOnChanges([]string{"documentVersion"}),
 		pulumi.DeleteBeforeReplace(true), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "65m"}))...)
+}
+
+func eventStoreAgentPolicy(instanceARN, document string, sessions bool) (string, error) {
+	instance, err := arn.Parse(instanceARN)
+	if err != nil {
+		return "", err
+	}
+	scope := fmt.Sprintf("arn:%s:ssm:%s:%s:", instance.Partition, instance.Region, instance.AccountID)
+	status := allow("ssm:UpdateInstanceAssociationStatus", []string{instanceARN, scope + "association/*"})
+	status = append(status, core.Field{Key: "Condition", Value: core.Object{
+		{Key: "ArnEquals", Value: core.Object{{Key: "ec2:SourceInstanceARN", Value: instanceARN}}},
+	}})
+	statements := []core.Object{
+		allow([]string{"ssm:UpdateInstanceInformation", "ssm:ListInstanceAssociations", "ssm:PutComplianceItems"}, instanceARN),
+		allow("ssm:GetDocument", scope+"document/"+document),
+		status,
+		allow([]string{"ssmmessages:CreateControlChannel", "ssmmessages:OpenControlChannel"}, "*"),
+	}
+	if sessions {
+		statements = append(statements,
+			allow("ssmmessages:CreateDataChannel", "*"),
+			allow("ssmmessages:OpenDataChannel", scope+"session/*"),
+		)
+	}
+	return policyDocument(statements...), nil
 }
 
 type eventStorePlacement struct {
@@ -173,10 +207,6 @@ func newEventStoreEnsemble(ctx *pulumi.Context, name string, args *EventStoreArg
 	ami pulumi.StringInput, s eventStoreSettings, tags pulumi.StringMap, child []pulumi.ResourceOption, invoke pulumi.InvokeOption,
 ) (eventStoreEnsemble, error) {
 	placements := eventStorePlacements(ctx, name, args, vpc, invoke)
-	_, profile, roleWaits, err := newEventStoreManagedHost(ctx, name+"-keeper", args, tags, child)
-	if err != nil {
-		return eventStoreEnsemble{}, err
-	}
 	keeper, waits, err := newTaskSecurityGroup(ctx, name+"-keeper", "ClickHouse Keeper for "+name, vpc, taskIngress{}, tags, child)
 	if err != nil {
 		return eventStoreEnsemble{}, err
@@ -196,7 +226,6 @@ func newEventStoreEnsemble(ctx *pulumi.Context, name string, args *EventStoreArg
 		}
 		waits = append(waits, r)
 	}
-	waits = append(waits, roleWaits...)
 	var machines []eventStoreMachine
 	var addresses pulumi.StringArray
 	for i, placement := range placements {
@@ -215,15 +244,20 @@ func newEventStoreEnsemble(ctx *pulumi.Context, name string, args *EventStoreArg
 		config := pulumi.All(machine.volume.ID(), hosts).ApplyT(func(v []any) (string, error) {
 			return keeperCommandDocument(string(v[0].(pulumi.ID)), args.Image, id, v[1].([]string))
 		}).(pulumi.StringOutput)
-		instance, attachment, err := machine.start(ctx, s.instanceType, ami, profile.Name, args.AmiId == nil, tags, child, waits)
+		role, profile, roleWaits, err := newEventStoreManagedHost(ctx, machine.name, args, tags, child)
 		if err != nil {
 			return eventStoreEnsemble{}, err
 		}
-		dependencies := append(slices.Clone(waits), attachment)
+		hostWaits := append(slices.Clone(waits), roleWaits...)
+		instance, attachment, err := machine.start(ctx, s.instanceType, ami, profile.Name, args.AmiId == nil, tags, child, hostWaits)
+		if err != nil {
+			return eventStoreEnsemble{}, err
+		}
+		dependencies := append(hostWaits, attachment)
 		if previous != nil {
 			dependencies = append(dependencies, previous)
 		}
-		previous, err = newEventStoreAssociation(ctx, machine.name, instance, config, tags, child, dependencies)
+		previous, err = newEventStoreAssociation(ctx, machine.name, instance, role, config, args.SsmSessions, tags, child, dependencies)
 		if err != nil {
 			return eventStoreEnsemble{}, err
 		}
