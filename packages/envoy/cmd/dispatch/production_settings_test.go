@@ -23,14 +23,16 @@ const approvalCheckFile = "testdata/infra-4843-approval-check.env"
 var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
 
 var notGitHubLoopSettings = map[string]string{
-	"DISPATCH_GITHUB_WEB_ORIGIN":         "the GitHub account link's web origin: a person's link request reads it, no loop",
-	"DISPATCH_GITHUB_LINK_CALLBACK_URL":  "the GitHub account link's callback: a person's link request reads it, no loop",
-	"DISPATCH_GITHUB_LINK_CLIENT_SECRET": "the GitHub account link's client secret: a person's link request reads it, no loop",
-	"DISPATCH_DEV_SIGNIN":                "a loopback dev server's sign-in, refused beside production's sign-in",
-	gitHubReadProfileSetting:             "the broker-backed result comparison route alone uses this profile",
-	gitHubReadRepositorySetting:          "the broker-backed result comparison route alone reads this repository",
-	gitHubReadServiceSetting:             "the broker-backed result comparison route alone uses this service identity",
-	"DISPATCH_BROKER_SERVICE_ACCOUNT":    "the secrets broker's writer identity: this release accepts it and reads none of it, no loop",
+	"DISPATCH_GITHUB_WEB_ORIGIN":                     "the GitHub account link's web origin: a person's link request reads it, no loop",
+	"DISPATCH_GITHUB_LINK_CALLBACK_URL":              "the GitHub account link's callback: a person's link request reads it, no loop",
+	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":             "the GitHub account link's client secret: a person's link request reads it, no loop",
+	"DISPATCH_DEV_SIGNIN":                            "a loopback dev server's sign-in, refused beside production's sign-in",
+	gitHubReadProfileSetting:                         "the broker-backed result comparison route alone uses this profile",
+	gitHubReadRepositorySetting:                      "the broker-backed result comparison route alone reads this repository",
+	gitHubReadServiceSetting:                         "the broker-backed result comparison route alone uses this service identity",
+	"DISPATCH_BROKER_SERVICE_ACCOUNT":                "the secrets broker's writer identity: this release accepts it and reads none of it, no loop",
+	codegraphSetting + "AUTHORIZATION_ONLY_SOURCES":  "the CodeGraph operator's authorization-only enrollment reads it: a person's request to the API, no loop",
+	codegraphSetting + "GITHUB_READ_BROKER_PROFILES": "the CodeGraph scheduler reads GitHub with it in the codegraph-bases role, which runs alone: the server's roles, whose loops this file sets, never read it",
 }
 
 var testSuppliedSettings = map[string]string{

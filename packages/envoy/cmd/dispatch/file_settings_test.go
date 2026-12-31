@@ -57,6 +57,12 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 	t.Parallel()
 	seedA, _ := testnats.User(t)
 	seedB, _ := testnats.User(t)
+	scheduler := codegraphGitHubReadSettings(t)
+	for _, name := range []string{"MANAGER_PROJECT", "MANAGER_LOCATION", "MANAGER_CLUSTER"} {
+		delete(scheduler, codegraphSetting+name)
+	}
+	scheduler[codegraphSetting+"MANAGER_KUBECONFIG_FILE"] = writeFile(t, "manager-kubeconfig", "apiVersion: v1\nkind: Config\n")
+	scheduler[codegraphSetting+"MANAGER_CONTEXT"] = "fixture-manager"
 
 	cases := map[string]fileSettingCase{
 		"NATS_NKEY_SEED": {
@@ -205,6 +211,12 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 					t.Fatalf("ClickHouse.Read.Password = %q, want file value to win over bare", boot.ClickHouse.Read.Password)
 				}
 			},
+		},
+		codegraphSetting + "MANAGER_KUBECONFIG_FILE": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(scheduler, o))
+			},
+			outOfMode: signInEnvironment,
 		},
 	}
 

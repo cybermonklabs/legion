@@ -162,6 +162,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_OUTBOX_LANE_WINDOW": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_OUTBOX_LANE_WINDOW", "200")
 		},
+		"DISPATCH_POOL_SIZE_CODEGRAPH_BASES": func(t *testing.T) {
+			startsThenRefusesThePlus(t, stagingBootSettings(), "DISPATCH_POOL_SIZE_CODEGRAPH_BASES", "7")
+		},
 	}
 	for _, pool := range poolSizeFields {
 		cases[pool.setting] = func(t *testing.T) {
