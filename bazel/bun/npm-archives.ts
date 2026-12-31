@@ -3,7 +3,7 @@ import { basename, join } from "node:path";
 
 const CODELOAD = "https://codeload.github.com/";
 const LIMIT_MS = 300_000;
-const ATTEMPT_LIMIT_MS = 60_000;
+const ATTEMPT_LIMIT_MS = 150_000;
 const ATTEMPTS = 5;
 
 type RegistryRow = [string, string, { cpu?: string; libc?: string; os?: string }, string];
