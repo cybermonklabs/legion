@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -110,7 +110,7 @@ func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testi
 	}{
 		{"a name at the bound", maxNoticedRoleBytes, true},
 		{"a name a byte past it", maxNoticedRoleBytes + 1, false},
-		{"a name whose subject is the longest published_destinations takes", model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix), false},
+		{"a name whose subject is the longest published_destinations takes", model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

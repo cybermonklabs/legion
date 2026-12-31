@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -353,12 +354,12 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 		bytes    int
 		recorded bool
 	}{
-		{"a role whose subject is at the bound", model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix), true},
-		{"a role whose subject is a byte past it", model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix) + 1, false},
+		{"a role whose subject is at the bound", model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")), true},
+		{"a role whose subject is a byte past it", model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1, false},
 		{"a role of 3,000 bytes", 3000, false},
 	} {
 		role := apitest.RandText(tc.bytes)
-		subject := contracts.RoleTopicPrefix + role
+		subject := subjectnamestest.RoleTopic(role)
 		rig.routeTo(t, role)
 		event := rig.Comment(t)
 		if reason := recordedReasonOf(t, rig.database, event, model.RecipientKindRole, role); reason != model.RecipientReasonRoute {
@@ -403,7 +404,7 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	rig.routeTo(t, long)
 	persons, agents := rig.Comment(t), rig.childAdded(t)
 	rig.Publish(t, rig.unheld, persons, agents)
-	if reached, _ := rig.Recorded(t, agents, contracts.RoleTopicPrefix+long); !reached {
+	if reached, _ := rig.Recorded(t, agents, subjectnamestest.RoleTopic(long)); !reached {
 		t.Error("the agent's event, which the bounded index does not hold, does not record the role's subject")
 	}
 	rig.expireKeptCopy(t, long, persons)
@@ -430,7 +431,7 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	rig.routeTo(t, other)
 	after := rig.Comment(t)
 	rig.Publish(t, rig.unheld, refused, after)
-	if reached, refused := rig.Recorded(t, refused, contracts.RoleTopicPrefix+unsendable); reached || !refused {
+	if reached, refused := rig.Recorded(t, refused, subjectnamestest.RoleTopic(unsendable)); reached || !refused {
 		t.Errorf("a role no subject can name reads reached: %t and refused: %t, want it refused for good", reached, refused)
 	}
 	if copies := rig.Copies(t, envoybustest.KeptRoleSubject(other), after); len(copies) != 1 {

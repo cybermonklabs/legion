@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -149,7 +150,7 @@ func listedRowsOf(eventType string) []storetest.RecipientRow {
 
 func recipientSubject(row storetest.RecipientRow) string {
 	if row.Kind == "role" {
-		return contracts.RoleTopicPrefix + row.Addressee
+		return subjectnamestest.RoleTopic(row.Addressee)
 	}
 	return contracts.LegacyAgentSubject(row.Addressee)
 }
@@ -409,7 +410,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	}
 	// 2,696 bytes is the largest subject events_person_words_destinations takes uncompressed
 	// (measured on PostgreSQL 18), and a person's comment records its role's subject there.
-	atCap := randRole(2696 - len(contracts.RoleTopicPrefix))
+	atCap := randRole(2696 - len(subjectnamestest.RoleTopic("")))
 	routeIssue("T-2", 2, atCap)
 	routed := personsComment("T-2")
 	overCap := randRole(len(atCap) + 1)
@@ -475,7 +476,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	if row.publishedAt == nil {
 		t.Fatalf("the batch did not publish the edit %d on the issue of the role of %d bytes", edit, len(overCap))
 	}
-	if !slices.Contains(row.destinations, contracts.RoleTopicPrefix+overCap) {
+	if !slices.Contains(row.destinations, subjectnamestest.RoleTopic(overCap)) {
 		t.Errorf("the edit %d records no subject of the role of %d bytes among its destinations", edit, len(overCap))
 	}
 	if rows := rowsInBrief(t, database, edit); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", len(overCap))}) {
@@ -495,8 +496,8 @@ func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	const next, claimant = "session-next-holder", "session-claimant"
-	role := randRole(model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix) + 1)
-	roleSubject, claimantSubject := contracts.RoleTopicPrefix+role, contracts.LegacyAgentSubject(claimant)
+	role := randRole(model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1)
+	roleSubject, claimantSubject := subjectnamestest.RoleTopic(role), contracts.LegacyAgentSubject(claimant)
 	comment := uuid.NewString()
 	seedMentionDelivery(t, database, comment, next, "sent")
 	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
@@ -556,8 +557,8 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	const movedTo = "session-the-route-moved-to"
-	role := randRole(model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix) + 1)
-	roleSubject := contracts.RoleTopicPrefix + role
+	role := randRole(model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1)
+	roleSubject := subjectnamestest.RoleTopic(role)
 	owners := []string{
 		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
 		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
