@@ -137,7 +137,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
 			if err != nil {
 				w.log.Warn("could not settle the child before admitting its listed todo", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(hint)
+				if recorded.StoppedBy != "" {
+					w.taskIssues.deferAdmissionRead(fact.Key)
+				} else {
+					w.taskIssues.deferRead(hint)
+				}
 				continue
 			}
 			if settled {
@@ -145,12 +149,12 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			events, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
 			if err != nil {
-				w.log.Warn("could not read whether the stopped child's todo waits for its own event", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(hint)
+				w.log.Warn("could not read whether the stopped child's todo waits for its own event; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
 				continue
 			}
 			if len(events) > 0 {
-				w.offerListedEvents(ctx, events, hint, func([]intake.IssueHint) { w.taskIssues.deferRead(hint) })
+				w.offerListedEvents(ctx, events, hint, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, hint) })
 				continue
 			}
 		}
