@@ -754,9 +754,24 @@ func TestTheImportsLaunchOfAClaimTheReleaseBeforeFailedIsKnownOnlyUntilItMoves(t
 	for _, tc := range []struct {
 		name, change string
 		withProcess  bool
+		sessionOnly  bool
 		imported     bool
 	}{
 		{name: "the claim the release before failed, in its session", imported: true},
+		{name: "a process-free import identifies the failed claim in its retained source", sessionOnly: true, imported: true},
+		{name: "a process-free import has no retained claim", sessionOnly: true,
+			change: `update task_workflow_imports set legacy = '{}' where issue = 'LEGION-209' and $1 <> ''`},
+		{name: "a process-free import names another claim", sessionOnly: true,
+			change: `update task_workflow_imports set legacy = jsonb_set(legacy, '{claims,0,token}', '"legion-LEGION-209-tester"')
+				where issue = 'LEGION-209' and $1 <> ''`},
+		{name: "a process-free import names another session", sessionOnly: true,
+			change: `update task_workflow_imports set legacy = jsonb_set(legacy, '{claims,0,session}', '"ses_other"')
+				where issue = 'LEGION-209' and $1 <> ''`},
+		{name: "a process-free claim ran again since the import", sessionOnly: true,
+			change: `update claims set generation = generation + 1 where token = $1`},
+		{name: "a process-free import names another launch binding", sessionOnly: true,
+			change: `update task_workflow_imports set payload = jsonb_set(payload, '{attempts,0,launches,0,binding_id}',
+				'"ef054c14-4443-4ce0-8bdd-67cfdac9ecf7"') where issue = 'LEGION-209' and $1 <> ''`},
 		{name: "the claim failed because it never registered",
 			change: `update claims set failure_cause = 'never_registered' where token = $1`, imported: true},
 		{name: "the claim failed during a provider turn",
@@ -791,6 +806,9 @@ func TestTheImportsLaunchOfAClaimTheReleaseBeforeFailedIsKnownOnlyUntilItMoves(t
 			// The release before failed the claim: its launch failed at each try, and no process is left.
 			worker.State, worker.Locator = supervise.StateFailed, nil
 			worker.Failure, worker.FailureCause = "launch failures ran out", supervise.CauseLaunchRefused
+			if tc.sessionOnly {
+				worker.Generation = 1
+			}
 			if _, err := st.PutClaim(ctx, worker); err != nil {
 				t.Fatal(err)
 			}
@@ -810,12 +828,18 @@ func TestTheImportsLaunchOfAClaimTheReleaseBeforeFailedIsKnownOnlyUntilItMoves(t
 			if err := st.RecordTaskSession(ctx, saved, worker.Session); err != nil {
 				t.Fatal(err)
 			}
-			// The import wrote the launch at the generation of the claim the release before failed.
-			exec(`update task_agent_launches set process_generation = $2 where binding_id = $1::uuid`, saved.BindingID, worker.Generation)
+			if !tc.sessionOnly {
+				exec(`update task_agent_launches set process_generation = $2 where binding_id = $1::uuid`, saved.BindingID, worker.Generation)
+			}
 			exec(`insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
-				values ('LEGION-209', 'LEGION', $1::uuid, 1, '[]', '{}', jsonb_build_object('attempts', jsonb_build_array(jsonb_build_object(
-					'id', $2::text, 'current', true, 'launches', jsonb_build_array(jsonb_build_object('number', 1, 'session', $3::text))))), '{}', now())`,
-				uuid.NewString(), attempt, worker.Session)
+				values ('LEGION-209', 'LEGION', $1::uuid, 1, '[]',
+					jsonb_build_object('claims', jsonb_build_array(jsonb_build_object(
+						'token', $4::text, 'session', $3::text, 'generation', $5::bigint, 'state', 'failed',
+						'failure_cause', 'launch_refused', 'ended_generation', 0))),
+					jsonb_build_object('attempts', jsonb_build_array(jsonb_build_object(
+						'id', $2::text, 'team_run', $6::text, 'current', true, 'launches', jsonb_build_array(jsonb_build_object(
+							'number', 1, 'session', $3::text, 'binding_id', $7::text, 'agent', $4::text, 'retired', false))))),
+					'{}', now())`, uuid.NewString(), attempt, worker.Session, worker.Token, worker.Generation, saved.TeamRun, saved.BindingID)
 			if tc.change != "" {
 				args := []any{string(worker.Token)}
 				if tc.withProcess {

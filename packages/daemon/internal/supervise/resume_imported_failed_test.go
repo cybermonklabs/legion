@@ -157,6 +157,16 @@ func TestTheImportedFailedTaskClaimResumesItsKeptSession(t *testing.T) {
 			}
 			h.must(RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation - 1)})
 			h.wantCalls("Resume", 0)
+			if err := h.m.StartTaskProcess(h.ctx, "a second roster pass", func(context.Context, uint64, string) error {
+				return errors.New("the roster tried to bind a new process before the owed resume")
+			}); err != nil {
+				t.Fatalf("the native start must leave the owed resume to its unfinished request: %v", err)
+			}
+			h.wantCalls("Resume", 0)
+			h.wantCalls("Spawn", 0)
+			if current := h.m.Claim(); current.Generation != c.Generation || !current.ResumesKeptSession() {
+				t.Fatalf("a native start changed the owed resume before launch: generation %d, mark %d", current.Generation, current.KeptSessionResume)
+			}
 
 			spawn := RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)}
 			if wait {

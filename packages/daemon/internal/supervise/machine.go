@@ -1201,6 +1201,10 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	if matches != nil && !matches(m.claim) {
 		return nil
 	}
+	if m.claim.ResumesKeptSession() {
+		// The unfinished request owns this start, including after a daemon restart.
+		return nil
+	}
 	if m.claim.State == StateFailed || ClaimOver(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
 	}

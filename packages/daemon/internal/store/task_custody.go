@@ -777,11 +777,9 @@ func (s *Store) bindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
 
 // ImportedLaunchOfAFailedClaim reports whether saved is the launch the task workflow import wrote
 // for a claim the release before failed at its held step, untouched since: the claim is still
-// failed at the generation the import recorded, failed before the import completed, holds no
-// process, and the launch is in its session, not ended, holding no process of its own. The release
-// before sent such a claim its run's entry again, so it went on in its kept session (admit's
-// entryCovered; 20261223231252_obsolete_holds). A claim that failed after the import, or that ran
-// again since, is not such a claim.
+// failed at the generation the import recorded, failed before the import completed, and holds no
+// process. A launch the import wrote without a process can have generation zero, so its generation
+// comes from the failed claim in the retained import source. The launch must still be in its session.
 func (s *Store) ImportedLaunchOfAFailedClaim(ctx context.Context, saved SavedTaskLaunch) (bool, error) {
 	return ReadOnly(ctx, s.pool, "read whether the import's launch is of a claim the release before failed", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var imported bool
@@ -791,11 +789,15 @@ func (s *Store) ImportedLaunchOfAFailedClaim(ctx context.Context, saved SavedTas
 			where l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
 			  and l.task_key = $5 and l.team_run = $6::uuid and l.claim_token = $7
 			  and l.ended_at is null and l.process_locator is null and l.session <> '' and l.session = c.session
-			  and c.state = 'failed' and c.locator is null and l.process_generation = c.generation
+			  and c.state = 'failed' and c.locator is null and c.generation > 0
+			  and (l.process_generation = c.generation or (l.process_generation = 0 and l.launch = c.generation
+			    and m.legacy->'claims' @> jsonb_build_array(jsonb_build_object('token', c.token, 'session', c.session,
+			      'generation', c.generation, 'state', 'failed', 'failure_cause', c.failure_cause))))
 			  and c.failure_cause = any($8::text[])
 			  and m.imported_at is not null and (c.failed_at is null or c.failed_at < m.imported_at)
-			  and m.payload->'attempts' @> jsonb_build_array(jsonb_build_object('id', l.attempt::text,
-			    'launches', jsonb_build_array(jsonb_build_object('number', l.launch)))))`,
+			  and m.payload->'attempts' @> jsonb_build_array(jsonb_build_object('id', l.attempt::text, 'team_run', l.team_run::text,
+			    'current', true, 'launches', jsonb_build_array(jsonb_build_object('number', l.launch, 'session', l.session,
+			      'binding_id', l.binding_id::text, 'agent', l.claim_token, 'retired', false)))))`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Task, saved.TeamRun, saved.Claim,
 			supervise.ImportedFailedLaunchCauses()).Scan(&imported)
 		return imported, err
