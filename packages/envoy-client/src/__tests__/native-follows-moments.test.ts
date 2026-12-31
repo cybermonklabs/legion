@@ -166,12 +166,12 @@ test("rule 13: another log that a heartbeat names leaves the first list of this 
 test("rule 7: a follow that was too long alone, or whose topic the service removed, is not kept apart any more", () => {
   const words2 = [follow("a", "A"), { ...follow("t", "T"), wasFollowed: true as const }];
   let state = answer(signed(words2), "list_too_large");
-  expect(state.split).toEqual([["a"], ["t"]]);
+  expect(state.split.map(({ ids }) => ids)).toEqual([["a"], ["t"]]);
   state = saved(answer(state, "list_too_large"));
-  expect(state.split).toEqual([["t"]]);
+  expect(state.split.map(({ ids }) => ids)).toEqual([["t"]]);
   state = saved(beat(state, 11, off("T")));
   expect(state.changes.size).toBe(0);
-  expect(state.split).toEqual([]);
+  expect(state.split.map(({ ids }) => ids)).toEqual([]);
 });
 
 test("rule 13: each copy and heartbeat of another log asks for one sign-in together, until that is stored", () => {

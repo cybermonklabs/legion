@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -118,7 +119,7 @@ func keptTypesSQL(ctx context.Context, excluded []string, arguments []any) (stri
 	return fmt.Sprintf("not (%s = any($%d))", shown, place), arguments
 }
 
-var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
+var childEventIssueKeyPattern = "^(" + keyshape.ProjectKeyShape + ")-" + keyshape.IssueNumberShape + "$"
 
 // ShownEventTypeSQL is the type that an issue's event list shows the reader of ctx for the event e: contracts.DispatchWithheldEvent for
 // a child event whose child they may not see, and else the event's own.

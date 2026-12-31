@@ -32,7 +32,6 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
   An exit of zero is not a usable reading.
   A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 - [`envoy-infra census readers`](#census-readers): name each reader whose deliveries a store of the hub takes, before a NATS server build refuses such readers.
-- <a name="envoy-infra-fanout"></a>`envoy-infra fanout marks`: end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
