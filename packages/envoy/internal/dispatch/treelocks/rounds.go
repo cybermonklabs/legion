@@ -63,6 +63,20 @@ func (e *TooManyError) Error() string {
 	return fmt.Sprintf("a dependency write reads %d issue trees, more than %d", e.Trees, treeLimit)
 }
 
+// FailedError is a write that failed after a round had counted its trees: at the wait for one of them,
+// at a read under them, or in Again or Walk. Rounds is the round that failed, Trees is the last count,
+// and Err is the failure itself.
+type FailedError struct {
+	Rounds, Trees int
+	Err           error
+}
+
+func (e *FailedError) Error() string {
+	return fmt.Sprintf("round %d of the locks of %d issue trees: %v", e.Rounds, e.Trees, e.Err)
+}
+
+func (e *FailedError) Unwrap() error { return e.Err }
+
 type need struct {
 	mode    advisorystore.Mode
 	newRoot bool
@@ -157,24 +171,32 @@ func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
 	if err := write.walk(ctx, tx, wanted); err != nil {
 		return nil, err
 	}
+	counted, needed := false, 0
 	for round := 1; ; round++ {
 		trees, missed, err := runRound(ctx, tx, write, wanted)
+		if trees != nil {
+			counted, needed = true, trees.Count()
+		}
 		if many, ok := errors.AsType[*TooManyError](err); ok {
-			many.Rounds = round
+			many.Rounds, counted, needed = round, true, many.Trees
 			missed, err = write.countAgain(ctx, tx, many)
+			if err == nil && len(missed.roots) == 0 {
+				return nil, many
+			}
 		}
-		if err != nil {
+		var next map[int32]treeLock
+		if err == nil && len(missed.roots) != 0 && round == RoundLimit {
+			next, _, err = locksOf(ctx, tx, missed.read)
+		}
+		switch {
+		case err != nil && counted:
+			return nil, &FailedError{Rounds: round, Trees: needed, Err: err}
+		case err != nil:
 			return nil, err
-		}
-		if len(missed.roots) == 0 {
+		case len(missed.roots) == 0:
 			trees.tx, trees.Rounds = tx, round
 			return trees, nil
-		}
-		if round == RoundLimit {
-			next, _, err := locksOf(ctx, tx, missed.read)
-			if err != nil {
-				return nil, err
-			}
+		case round == RoundLimit:
 			return nil, &ConflictError{Rounds: round, Trees: missed.trees(), Needed: len(next)}
 		}
 		wanted = missed.read
@@ -195,7 +217,7 @@ func runRound(ctx context.Context, tx pgx.Tx, write Write, wanted needs) (*Trees
 		if undone := savepoint.Rollback(ctx); err == nil {
 			err = undone
 		}
-		return nil, missed, err
+		return trees, missed, err
 	}
 	return trees, missed, savepoint.Commit(ctx)
 }
@@ -226,9 +248,6 @@ func (w Write) countAgain(ctx context.Context, tx pgx.Tx, many *TooManyError) (m
 	changed := misses{read: wanted, roots: map[string]struct{}{}}
 	changed.unshared(locks, many.locks)
 	changed.unshared(many.locks, locks)
-	if len(changed.roots) == 0 {
-		return misses{}, many
-	}
 	return changed, nil
 }
 
@@ -265,7 +284,7 @@ func lockRound(ctx context.Context, tx pgx.Tx, wanted needs) (*Trees, error) {
 	if len(locks) > treeLimit {
 		return nil, &TooManyError{Trees: len(locks), locks: locks}
 	}
-	trees := &Trees{tx: tx, held: make(map[int32]advisorystore.Mode, len(locks)), read: map[string]struct{}{}, absent: map[string]struct{}{}}
+	trees := NoTrees(tx)
 	for issue := range wanted {
 		if _, exists := roots[issue]; !exists {
 			trees.absent[issue] = struct{}{}
@@ -301,8 +320,8 @@ func (m misses) unshared(locks, others map[int32]treeLock) {
 func (m misses) judge(ctx context.Context, trees *Trees, wanted needs) error {
 	m.read.addAll(wanted)
 	unheld, err := trees.unheld(ctx, wanted)
-	for _, at := range unheld {
-		m.roots[at.root] = struct{}{}
+	for _, root := range rootsOf(unheld) {
+		m.roots[root] = struct{}{}
 	}
 	return err
 }

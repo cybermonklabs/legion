@@ -287,22 +287,30 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			w.requireHeld(map[string]string{one: exclusiveLock})
 		},
 		"an issue that becomes a root is locked in its tree and by its own key": func(t *testing.T, g graph) {
-			g.root("LEG-1")
+			g.root("LEG-1", "LEG-4", "LEG-5")
 			g.child("LEG-2", "LEG-1")
 			g.child("LEG-3", "LEG-1")
+			g.child("LEG-6", "LEG-5")
 			w := g.writer()
-			trees := w.lockNow(Write{NewRoots: []string{"LEG-2"}})
-			w.requireHeld(map[string]string{"LEG-1": exclusiveLock, "LEG-2": exclusiveLock})
+			trees := w.lockNow(Write{NewRoots: []string{"LEG-2"}, Shared: []string{"LEG-4"}})
+			w.requireHeld(map[string]string{"LEG-1": exclusiveLock, "LEG-2": exclusiveLock, "LEG-4": sharedLock})
 			for _, later := range []struct {
+				held    *Trees
 				write   Write
 				missing []string
+				needed  int
 			}{
-				{Write{NewRoots: []string{"LEG-2"}}, nil},
-				{Write{Exclusive: []string{"LEG-3"}}, nil},
-				{Write{NewRoots: []string{"LEG-3"}}, []string{"LEG-1"}},
+				{trees, Write{NewRoots: []string{"LEG-2"}}, nil, 0},
+				{trees, Write{Exclusive: []string{"LEG-3"}}, nil, 0},
+				{trees, Write{NewRoots: []string{"LEG-3"}}, []string{"LEG-3"}, 2},
+				{trees, Write{NewRoots: []string{"LEG-6"}}, []string{"LEG-5", "LEG-6"}, 2},
+				{trees, Write{Exclusive: []string{"LEG-3", "LEG-4"}}, []string{"LEG-4"}, 2},
+				{NoTrees(w.tx), Write{Exclusive: []string{"LEG-2", "LEG-3"}}, []string{"LEG-1"}, 1},
+				{NoTrees(w.tx), Write{}, nil, 0},
 			} {
-				if missing, err := trees.Missing(t.Context(), later.write); !slices.Equal(missing, later.missing) || err != nil {
-					t.Errorf("of the trees of %+v the write does not hold %v, %v, want %v", later.write, missing, err, later.missing)
+				if missing, needed, err := later.held.Missing(t.Context(), later.write); !slices.Equal(missing, later.missing) || needed != later.needed || err != nil {
+					t.Errorf("of the trees of %+v the write does not hold %v and needs %d, %v, want %v and %d",
+						later.write, missing, needed, err, later.missing, later.needed)
 				}
 			}
 		},
@@ -441,15 +449,43 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 				g.commit(w.tx)
 			}
 		},
-		"the caller's lock_timeout ends the wait": func(t *testing.T, g graph) {
-			g.root("LEG-1")
+		"the caller's lock_timeout ends the wait, and the error names the round and all its trees": func(t *testing.T, g graph) {
+			g.root("LEG-1", "LEG-2")
 			g.holding("LEG-1")
 			w := g.writer()
 			g.execOn(w.tx, `set local lock_timeout = '1ms'`)
-			w.lock(Write{Exclusive: []string{"LEG-1"}})
+			w.lock(Write{Exclusive: []string{"LEG-1"}, Shared: []string{"LEG-2"}})
 			got := testwait.Receive(t, "the write's answer", w.answered)
 			if ended, ok := errors.AsType[*pgconn.PgError](got.err); !ok || ended.Code != "55P03" {
 				t.Fatalf("answer = %+v, %v, want 55P03", got.trees, got.err)
+			}
+			if failed, ok := errors.AsType[*FailedError](got.err); !ok || failed.Rounds != 1 || failed.Trees != 2 {
+				t.Fatalf("answer = %#v, want a failure of round 1 over 2 trees", got.err)
+			}
+		},
+		"a walk that fails gives its own error, and names the round and its trees once a round has counted them": func(t *testing.T, g graph) {
+			g.root("LEG-1", "LEG-2")
+			broken := errors.New("the walk broke")
+			for _, fails := range []struct{ walk, rounds, trees int }{{1, 0, 0}, {2, 1, 1}, {3, 2, 2}} {
+				w, walks := g.writer(), 0
+				w.lock(Write{Exclusive: []string{"LEG-1"}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
+					switch walks++; walks {
+					case fails.walk:
+						return broken
+					case 1:
+						return nil
+					}
+					return holder.Hold(ctx, []string{"LEG-2"})
+				}})
+				got := testwait.Receive(t, "the write's answer", w.answered)
+				failed, counted := errors.AsType[*FailedError](got.err)
+				if !errors.Is(got.err, broken) || counted != (fails.rounds != 0) {
+					t.Fatalf("walk %d broke: answer = %+v, %#v, want its error, with a count: %t", fails.walk, got.trees, got.err, fails.rounds != 0)
+				}
+				if counted && (failed.Rounds != fails.rounds || failed.Trees != fails.trees) {
+					t.Fatalf("walk %d broke: rounds = %d, trees = %d, want %d and %d", fails.walk, failed.Rounds, failed.Trees, fails.rounds, fails.trees)
+				}
+				w.requireHeld(nil)
 			}
 		},
 		"a later read of a tree that is not held is an error, and does not wait": func(t *testing.T, g graph) {

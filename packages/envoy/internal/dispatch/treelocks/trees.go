@@ -3,7 +3,9 @@ package treelocks
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -21,6 +23,11 @@ type Trees struct {
 	absent map[string]struct{}
 }
 
+// NoTrees are the trees of a transaction that holds none.
+func NoTrees(tx pgx.Tx) *Trees {
+	return &Trees{tx: tx, held: map[int32]advisorystore.Mode{}, read: map[string]struct{}{}, absent: map[string]struct{}{}}
+}
+
 // Count is how many trees the transaction holds.
 func (t *Trees) Count() int { return len(t.held) }
 
@@ -34,9 +41,9 @@ func (t *Trees) Hold(ctx context.Context, issues []string) error {
 	if err != nil {
 		return err
 	}
-	for issue, at := range unheld {
+	for issue, roots := range unheld {
 		if _, created := t.absent[issue]; !created {
-			return fmt.Errorf("dispatch: a dependency check reads %s, and its write does not hold the issue tree of %s", issue, at.root)
+			return fmt.Errorf("dispatch: a dependency check reads %s, and its write does not hold the issue tree of %s", issue, strings.Join(roots, ", "))
 		}
 	}
 	if len(unheld) == 0 {
@@ -52,22 +59,25 @@ func (t *Trees) Created(issue string) { t.read[issue] = struct{}{} }
 // Covers says whether the transaction holds each tree that write names, in the mode that write needs.
 // It runs no Walk.
 func (t *Trees) Covers(ctx context.Context, write Write) (bool, error) {
-	missing, err := t.Missing(ctx, write)
+	missing, _, err := t.Missing(ctx, write)
 	return len(missing) == 0, err
 }
 
 // Missing names, by its root, each tree that write names and that the transaction does not hold in the
-// mode that write needs. It runs no Walk.
-func (t *Trees) Missing(ctx context.Context, write Write) ([]string, error) {
-	unheld, err := t.unheld(ctx, write.named(ctx))
-	return rootsOf(unheld), err
+// mode that write needs. If one is missing, needed is how many trees write names, held or not. It runs
+// no Walk.
+func (t *Trees) Missing(ctx context.Context, write Write) (missing []string, needed int, err error) {
+	wanted := write.named(ctx)
+	unheld, err := t.unheld(ctx, wanted)
+	if err != nil || len(unheld) == 0 {
+		return nil, 0, err
+	}
+	locks, _, err := locksOf(ctx, t.tx, wanted)
+	return rootsOf(unheld), len(locks), err
 }
 
-func rootsOf(issues map[string]treeRoot) []string {
-	roots := make([]string, 0, len(issues))
-	for _, at := range issues {
-		roots = append(roots, at.root)
-	}
+func rootsOf(unheld map[string][]string) []string {
+	roots := slices.Concat(slices.Collect(maps.Values(unheld))...)
 	slices.Sort(roots)
 	return slices.Compact(roots)
 }
@@ -76,7 +86,7 @@ func covers(held, wanted advisorystore.Mode) bool {
 	return held == advisorystore.Exclusive || held == wanted
 }
 
-func (t *Trees) unheld(ctx context.Context, wanted needs) (map[string]treeRoot, error) {
+func (t *Trees) unheld(ctx context.Context, wanted needs) (map[string][]string, error) {
 	unread := make([]string, 0, len(wanted))
 	for issue, need := range wanted {
 		if _, read := t.read[issue]; !read || need.mode != advisorystore.Shared {
@@ -87,22 +97,26 @@ func (t *Trees) unheld(ctx context.Context, wanted needs) (map[string]treeRoot, 
 	if err != nil {
 		return nil, err
 	}
+	unheld := map[string][]string{}
 	for _, issue := range unread {
 		at, exists := roots[issue]
 		if !exists {
 			t.absent[issue] = struct{}{}
 			continue
 		}
-		if _, created := t.absent[issue]; created {
-			continue
-		}
 		need := wanted[issue]
-		if covers(t.held[at.id], need.mode) && (!need.newRoot || covers(t.held[at.ownID], need.mode)) {
+		_, created := t.absent[issue]
+		if created || !covers(t.held[at.id], need.mode) {
+			unheld[issue] = append(unheld[issue], at.root)
+		}
+		if need.newRoot && !covers(t.held[at.ownID], need.mode) {
+			unheld[issue] = append(unheld[issue], issue)
+		}
+		if len(unheld[issue]) == 0 {
 			t.read[issue] = struct{}{}
-			delete(roots, issue)
 		}
 	}
-	return roots, nil
+	return unheld, nil
 }
 
 type treeRoot struct {

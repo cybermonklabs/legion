@@ -84,6 +84,10 @@ func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treel
 		s.countTrees(ctx, conflict.Rounds, conflict.Needed)
 		return nil, s.WriteConflict(ctx, "its issue trees changed in each round", "trees", conflict.Trees, "rounds", conflict.Rounds)
 	}
+	if failed, ok := errors.AsType[*treelocks.FailedError](err); ok {
+		s.countTrees(ctx, failed.Rounds, failed.Trees)
+		return nil, failed.Err
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -118,9 +122,10 @@ func (s *Server) RefuseWriteConflict(ctx context.Context, err error) error {
 }
 
 // RefuseMissedTrees counts a write that starts over: under the locks of its issues it found that it
-// changes trees that it does not hold. It refuses the write that found so as often as treelocks.Lock
-// looks for the trees of one.
-func (s *Server) RefuseMissedTrees(ctx context.Context, rounds int, trees []string) error {
+// changes trees that it does not hold. Trees are those, and needed is how many it changes in all. It
+// refuses the write that found so as often as treelocks.Lock looks for the trees of one.
+func (s *Server) RefuseMissedTrees(ctx context.Context, rounds int, trees []string, needed int) error {
+	s.countTrees(ctx, 1, needed)
 	if rounds == treelocks.RoundLimit {
 		return s.WriteConflict(ctx, "it changes issue trees that it did not hold, in each round", "trees", trees, "rounds", rounds)
 	}

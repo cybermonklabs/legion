@@ -70,6 +70,27 @@ func statusRaces() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{movingTo("P", "done"), childOf("P")},
 		},
 		{
+			name: "an open child that moves under an issue beside its close", commits: atLeastOne,
+			seed: parent(func(roles dependencyRoles) {
+				ruled(roles)
+				roles.plant("child", "R")
+			}),
+			writes: []func(dependencyRoles) *http.Request{movingTo("P", "done"), reparenting("child", "P")},
+		},
+		{
+			name: "a new need of an issue beside the close of that need", seed: apart("A", "W"),
+			writes: []func(dependencyRoles) *http.Request{
+				requesting(http.MethodPatch, "v2", "W", "", func(roles dependencyRoles) map[string]any {
+					return map[string]any{"needs_add": []string{roles.key("A")}}
+				}),
+				movingTo("A", "done"),
+			},
+		},
+		{
+			name: "a plan that needs an issue beside its close", seed: apart("A", "W"),
+			writes: []func(dependencyRoles) *http.Request{planning("W", 1, working("work", "A")), movingTo("A", "done")},
+		},
+		{
 			name: "a create that waits on an issue beside its close", seed: planting("I"),
 			writes: []func(dependencyRoles) *http.Request{
 				creating("v2", func(roles dependencyRoles) map[string]any {

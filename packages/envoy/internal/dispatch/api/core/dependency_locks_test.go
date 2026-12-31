@@ -44,13 +44,16 @@ func TestAWriteThatStartsOverInEachRoundIsRefusedWithTheTreesThatItMissed(t *tes
 	server := &Server{Deps: Deps{Logger: slog.New(slog.NewTextHandler(logged, nil)), TreeLocks: TreeLockSeries{
 		RoundsRepeated: registry.NewFixedCounter("rounds", "The repeated rounds."),
 		Conflicts:      registry.NewFixedCounter("conflicts", "The refused writes."),
+		Trees:          registry.NewFixedHistogram("trees", "The trees of a write.", []float64{1, 1024}),
 	}}}
+	write, ended := MarkDependencyWrites(t.Context())
 	for round := 1; round < treelocks.RoundLimit; round++ {
-		if err := server.RefuseMissedTrees(t.Context(), round, []string{"LEG-1"}); err != nil || logged.Len() != 0 {
+		if err := server.RefuseMissedTrees(write, round, []string{"LEG-1"}, 7); err != nil || logged.Len() != 0 {
 			t.Fatalf("round %d is refused with %v and logs %q, want a further round", round, err, logged)
 		}
 	}
-	err := server.RefuseMissedTrees(t.Context(), treelocks.RoundLimit, []string{"LEG-2", "LEG-3"})
+	err := server.RefuseMissedTrees(write, treelocks.RoundLimit, []string{"LEG-2", "LEG-3"}, 5)
+	ended()
 	if refusal, ok := errors.AsType[*apicode.Refused](err); !ok || refusal.Code != apicode.WriteConflict || refusal.RetryAfter != 1 {
 		t.Errorf("the last round answers %#v, want WRITE_CONFLICT with a Retry-After of 1", err)
 	}
@@ -59,7 +62,7 @@ func TestAWriteThatStartsOverInEachRoundIsRefusedWithTheTreesThatItMissed(t *tes
 			t.Errorf("the log of the refusal does not hold %s: %s", named, logged)
 		}
 	}
-	for series, want := range map[string]string{"rounds": "rounds 2", "conflicts": "conflicts 1"} {
+	for series, want := range map[string]string{"rounds": "rounds 2", "conflicts": "conflicts 1", "trees": "trees_sum 7\ntrees_count 1"} {
 		if got := string(registry.Text(series)); !strings.Contains(got, want) {
 			t.Errorf("the series are\n%s\nwant %s", got, want)
 		}

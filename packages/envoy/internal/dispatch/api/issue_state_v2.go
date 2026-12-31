@@ -152,7 +152,10 @@ type issueStateDiscovery struct {
 	checksChanged bool
 }
 
-type issueStateTreesMissedError struct{ trees []string }
+type issueStateTreesMissedError struct {
+	trees  []string
+	needed int
+}
 
 func (e *issueStateTreesMissedError) Error() string {
 	return "the state write changes issue trees that it does not hold: " + strings.Join(e.trees, ", ")
@@ -189,7 +192,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			continue
 		case errors.As(err, &missed):
 			rounds++
-			if err := run.server.RefuseMissedTrees(ctx, rounds, missed.trees); err != nil {
+			if err := run.server.RefuseMissedTrees(ctx, rounds, missed.trees, missed.needed); err != nil {
 				return core.StatusChangeAnswer{}, err
 			}
 			continue
@@ -307,20 +310,16 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, issueStateReadError(run.key, err)
 	}
-	needed, err := run.dependencyTrees(ctx, tx, preparation, again)
+	write, err := run.dependencyTrees(ctx, tx, preparation, again)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(needed.Exclusive) != 0 {
-		missed := needed.Exclusive
-		if trees != nil {
-			if missed, err = trees.Missing(ctx, needed); err != nil {
-				return nil, nil, err
-			}
-		}
-		if len(missed) != 0 {
-			return nil, nil, &issueStateTreesMissedError{missed}
-		}
+	missed, needed, err := trees.Missing(ctx, write)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(missed) != 0 {
+		return nil, nil, &issueStateTreesMissedError{missed, needed}
 	}
 	keys, chains, err := issueStateLockKeys(ctx, tx, again.Steps(change))
 	if err != nil {
@@ -471,7 +470,7 @@ func (run *issueStateRun) lockDependencies(
 ) (*treelocks.Trees, core.StatusChangeRead, error) {
 	write, err := run.dependencyTrees(ctx, tx, preparation, read)
 	if err != nil || len(write.Exclusive) == 0 {
-		return nil, read, err
+		return treelocks.NoTrees(tx), read, err
 	}
 	write.Again = func(ctx context.Context, tx pgx.Tx) (treelocks.Write, error) {
 		again, err := core.ReadStatusChange(ctx, tx, run.key, run.change)
