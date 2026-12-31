@@ -23,6 +23,7 @@ export interface SessionOutage {
   roleAnswers(role: RoleName): void;
   roleHeld(role: RoleName): void;
   roleGone(role: RoleName): void;
+  roleRefused(role: RoleName): void;
   releaseRole(role: RoleName): void;
   claimRole(role: RoleName): void;
   tellPath(notice: PathNotice): void;
@@ -226,6 +227,10 @@ export function createSessionOutage({
     if (claim !== "released") givenUpRoles.delete(key);
     return typeof claim === "object" ? claim : undefined;
   };
+  const endRole = (key: string): void => {
+    endClaim(key);
+    dropRoleSilence(key);
+  };
   const silence = (
     side: "path" | "presence" | "mail" | "refusal",
     text: string,
@@ -332,9 +337,9 @@ export function createSessionOutage({
     roleGone(role) {
       const key = roleKey(role);
       lostRoles.add(key);
-      endClaim(key);
-      dropRoleSilence(key);
+      endRole(key);
     },
+    roleRefused: (role) => endRole(roleKey(role)),
     releaseRole(role) {
       const key = roleKey(role);
       givenUpRoles.set(key, "released");

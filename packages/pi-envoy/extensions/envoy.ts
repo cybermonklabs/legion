@@ -10839,7 +10839,7 @@ function installSubagentRelays(
           return parentID;
         if (!vars.relay?.subagentDirect) throw new Error(directAddressError);
       } else {
-        await within(native.session.firstList, FIRST_LIST_WITHIN_MS, "Envoy's first answer").catch(
+        await within(native.session.ready, FIRST_LIST_WITHIN_MS, "Envoy's first answer").catch(
           (error: unknown) => {
             throw new Error(directAddressError, { cause: error });
           }

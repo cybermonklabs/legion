@@ -39,10 +39,7 @@ interface NewsWriter {
 const listGapNotice = (gapId: string, at?: ListAt): string =>
   ["list-gap", gapId, at?.listSeq, at?.write].join(":");
 
-export const isToldWithList = ({ noticeIds }: NativeSession, gapId: string): boolean =>
-  [...noticeIds].some((id) => id.startsWith(`list-gap:${gapId}:`));
-
-export const oldPathNotice = (session: string): string => `old-path:${session}`;
+const oldPathNotice = (session: string): string => `old-path:${session}`;
 
 const missingMailNotice = (recordLostAt: number): string => `mail-may-be-missing:${recordLostAt}`;
 
@@ -166,8 +163,10 @@ function noticesOf(
   const add = (text: string, id = newId()): void => {
     notices.push({ id, text });
   };
-  if (news.gap !== undefined)
-    add(wordsOfGap(news.gap), listGapNotice(news.gap.gap_id, news.list?.at));
+  if (news.gap !== undefined) {
+    const { gap_id: gapId } = news.gap;
+    notices.push({ id: listGapNotice(gapId, news.list?.at), text: wordsOfGap(news.gap), gapId });
+  }
   if (news.followsGone === true) add(FOLLOWS_GONE);
   const move = JSON.stringify(news.pathChangeSaved ?? native.pathChangeSaved ?? "");
   const aboutTopic = (topic: string): string => `not-followed:${JSON.stringify(topic)}:${move}:`;

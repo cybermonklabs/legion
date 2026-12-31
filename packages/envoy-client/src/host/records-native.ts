@@ -46,6 +46,7 @@ export type Notice = {
   readonly id: string;
   readonly text: string;
   readonly replaces?: string | undefined;
+  readonly gapId?: string | undefined;
 };
 export type NativeSessionPayload = {
   readonly changes?: readonly TopicChange[] | undefined;
@@ -147,7 +148,11 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
         replaced: z.array(z.object({ session: text, ...answerFields }).passthrough()).optional(),
         projectRecord: z.string().optional(),
         notices: z
-          .array(z.object({ id: text, text, replaces: text.optional() }).passthrough())
+          .array(
+            z
+              .object({ id: text, text, replaces: text.optional(), gapId: text.optional() })
+              .passthrough()
+          )
           .optional(),
         gaps: z.array(text).optional(),
       })
@@ -223,6 +228,7 @@ export function createNativeProjection(): NativeProjection {
     for (const notice of news.notices ?? []) {
       if (noticeIds.has(notice.id)) continue;
       noticeIds.add(notice.id);
+      if (notice.gapId !== undefined) gapIds.add(notice.gapId);
       if (notice.replaces !== undefined) notices.delete(notice.replaces);
       notices.set(notice.id, notice);
     }

@@ -77,6 +77,7 @@ import {
   roleWords,
   sessionWords,
   silentWords,
+  statusWords,
   takenOnWords,
 } from "./session-mail-words";
 
@@ -148,6 +149,18 @@ const DURABLE: readonly Row[] = [
     saves: { list: list("alerts", "deploys"), gap: loss({ followsSlept: true }) },
     reads: [
       `Messages of these topics since ${NOON} may be missing: alerts, deploys. ${LATE_ONES} This session follows them again from now on.`,
+    ],
+  },
+  {
+    what: "topics that slept, without the one that Envoy puts off",
+    seeds: [follows("deploys", "alerts"), native({ wholeList: "asked" })],
+    saves: {
+      changes: [{ id: "put-off", topic: "deploys", kind: "follow" }],
+      list: list("alerts"),
+      gap: loss({ followsSlept: true }),
+    },
+    reads: [
+      `Messages of these topics since ${NOON} may be missing: alerts. ${LATE_ONES} This session follows them again from now on.`,
     ],
   },
   {
@@ -499,13 +512,18 @@ describe("what the agent reads on native", () => {
     ]);
   });
 
-  test("a replaced session on the old path is told once, by a gap and by an answer", async () => {
+  test("each return of a replaced session to the old path is a line, and an answer tells it too", async () => {
     const world = new World(replaced());
     const process = await world.start();
-    await process.handle(gap({ kind: "went_back", session: "old-a" }));
-    await process.mail.host.save(news({ replaced: [{ session: "old-a", answer: "went-back" }] }));
+    const isBack = expect.stringContaining("is on Envoy's old path.");
+    for (const gap_id of ["return-1", "return-2", "return-1"])
+      await process.handle(gap({ gap_id, kind: "went_back", session: "old-a" }));
+    expect(world.read).toEqual([isBack, isBack]);
+    const answer = news({ replaced: [{ session: "old-a", answer: "went-back" }] });
+    await process.mail.host.save(answer);
+    await process.mail.host.save(answer);
     await world.settle();
-    expect(world.read).toEqual([expect.stringContaining("is on Envoy's old path.")]);
+    expect(world.read).toEqual([isBack, isBack, isBack]);
   });
 
   test("a corrected return of a project is one line where the agent has not read the first", async () => {
@@ -636,6 +654,36 @@ describe("what the agent reads on native", () => {
       expect(world.read).toEqual([line, movingWords(), "hello", "and again", line]);
     }
   );
+
+  test("news from before a refusal does not end it, and news that comes after it does", async () => {
+    const world = new World(follows("alerts", "builds", "deploys"));
+    const { host } = (await world.start()).mail;
+    const refusal = { kind: "no-rights" } as const;
+    const removal = (topic: string) => ({ topic, reason: "no_right" });
+    const saving = Promise.withResolvers<void>();
+    world.holdWrite = () => saving.promise;
+    const slow = host.save(news({ takenOff: [removal("alerts")] }));
+    await world.settle();
+    host.tellSession(refusal);
+    await world.settle();
+    expect(world.read).toEqual([statusWords(refusal)]);
+
+    saving.resolve();
+    await slow;
+    await host.save(news({ takenOff: [removal("builds")] }));
+    await world.settle();
+    const read = [
+      statusWords(refusal),
+      refusedWords(removal("alerts")),
+      refusedWords(removal("builds")),
+    ];
+    expect(world.read).toEqual(read);
+
+    await world.pass(MINUTE);
+    await host.save(news({ list: list("deploys") }));
+    await world.settle();
+    expect(world.read).toEqual([...read, movingWords()]);
+  });
 
   test.each([
     [{ kind: "sign-in-refused", differs: "projects" }, "just now, with another list of projects."],
@@ -1160,22 +1208,38 @@ describe("what the agent reads of a role's silence", () => {
   });
 
   test.each([
-    ["was lost", { kind: "lost" }],
-    ["was refused", { kind: "not-allowed" }],
+    ["was lost", { kind: "lost" }, []],
+    ["was refused", { kind: "not-allowed" }, [{ kind: "answers" }]],
   ] as const)(
     "a silence that began after a role %s is not told once the role is claimed again and held",
-    async (_how, end) => {
+    async (_how, end, answers) => {
       const world = new World();
       const { mail, outage } = await world.start();
       mail.host.tell(ROLE, end);
       mail.host.tell(ROLE, { kind: "silent", since: T0 });
       await world.pass(MINUTE);
       outage.claimRole(ROLE);
+      for (const answer of answers) mail.host.tell(ROLE, answer);
       mail.host.tell(ROLE, { kind: "held" });
       await world.pass(2 * MINUTE);
       expect(world.read).toEqual([roleWords(ROLE, end), roleWords(ROLE, { kind: "held" })]);
     }
   );
+
+  test("a silence after a refusal is told although the role is claimed again before that, and so is its end", async () => {
+    const world = new World();
+    const { mail, outage } = await world.start();
+    mail.host.tell(ROLE, { kind: "not-allowed" });
+    mail.host.tell(ROLE, { kind: "silent", since: T0 });
+    await world.pass(MINUTE);
+    outage.claimRole(ROLE);
+    await world.pass(WAIT - MINUTE);
+    const told = [roleWords(ROLE, { kind: "not-allowed" }), silentTo("deployer", NOON)];
+    expect(world.read).toEqual(told);
+    mail.host.tell(ROLE, { kind: "answers" });
+    await world.settle();
+    expect(world.read).toEqual([...told, movingWords(ROLE.role)]);
+  });
 
   test("a silence that still waits when the host closes is not told", async () => {
     const world = new World();
@@ -4563,14 +4627,9 @@ describe("what a start gives back", () => {
           const { mail } = await world.start();
           const made = await handedOn(mail, wishes);
           expect(marked(made)).toEqual([]);
-          let isListed = false;
-          void mail.firstList.then(() => {
-            isListed = true;
-          });
           await mail.host.save(removed());
           await world.settle();
           expect(world.read).toEqual([]);
-          expect(isListed).toBe(false);
           expect(await topicsOf(world)).toEqual(["alerts", "deploys"]);
           const { host, options } = (await world.start()).mail;
           expect(options.changes).toEqual(made);
@@ -5192,15 +5251,7 @@ describe("what a start gives back", () => {
     const again = await world.start({ startsFirst: true });
     expect(again.mail.options.isNew).toBe(true);
     expect(await again.mail.host.wholeList()).toEqual([]);
-    let stands = false;
-    void again.mail.firstList.then(() => {
-      stands = true;
-    });
-    await world.settle();
-    expect(stands).toBe(false);
     await again.mail.host.save(news({ list: list() }));
-    await world.settle();
-    expect(stands).toBe(true);
     expect((await world.start({ startsFirst: true })).mail.options.isNew).toBe(false);
   });
 
@@ -5684,6 +5735,16 @@ describe("a list's answer that names a loss or a move", () => {
     await world.settle();
     expect(world.read).toEqual([SLEPT, SLEPT]);
     expect(await process.handle(gap(LOSS))).toBe("handled-before");
+  });
+
+  test("a page tells no loss that the record names beside another line", async () => {
+    const told = { id: "a line of another form", text: "a loss", gapId: LATER_GAP };
+    const world = new World(native({ notices: [told] }));
+    const process = await world.start();
+    await world.settle();
+    expect(world.read).toEqual([told.text]);
+    expect(await process.handle(gap(LOSS))).toBe("handled-before");
+    expect(world.read).toEqual([told.text]);
   });
 
   test("losses that differ in their names alone are two", async () => {

@@ -48,6 +48,7 @@ export class StandInLibrary implements SessionMail {
   hasEnded = false
   order: TakeOrder = () => undefined
   #claimed: RoleName | undefined
+  readonly ready = Promise.withResolvers<void>().promise
   readonly #life = new AbortController()
   readonly #connections: NatsConnection[] = []
   readonly #seat: RoleSeat | undefined

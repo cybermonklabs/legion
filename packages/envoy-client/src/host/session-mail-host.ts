@@ -85,10 +85,8 @@ import { savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
   changedOnRelay,
-  isToldWithList,
   lostProjectsNotice,
   type NativeStep,
-  oldPathNotice,
   savedListOf,
   stepOfNews,
   stepOfWishes,
@@ -121,6 +119,7 @@ import { isOutageNotice, roleKey, type SessionOutage } from "./session-outage";
 const PERSON_WAIT_MS = 60_000;
 const AGAIN_MS = 5_000;
 const CLAIM_AGAIN_MS = 60_000;
+const NEXT_SAVE_WITHIN_MS = 1_000;
 const STOP_SAVES_WITHIN_MS = AGENT_STREAM_INTERRUPT_ANSWER_MS - 1_000;
 const STOP_LEARNS_WITHIN_MS = STOP_SAVES_WITHIN_MS - 1_500;
 const CLOCK_MARGIN_MS = 5 * 60_000;
@@ -241,7 +240,6 @@ export interface StoppedMessage {
 export interface OpenSessionMail {
   readonly host: SessionMailHost;
   readonly options: SessionMailOptions;
-  readonly firstList: Promise<void>;
   change(
     wanted: readonly Pick<TopicChange, "topic" | "kind">[],
     handOn: (changes: readonly TopicChange[]) => void
@@ -499,7 +497,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const giveUp = (): void => closing.abort(setup.opening.reason);
   if (setup.opening.aborted) giveUp();
   else setup.opening.addEventListener("abort", giveUp, { once: true });
-  const firstList = Promise.withResolvers<void>();
   let lostAt: number | undefined;
   let replacedSessions: readonly string[] = [];
   const earlierHere = setup.earlierHere ?? [];
@@ -1425,11 +1422,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       return { given, gapId, lineId: `gap:${gapId}`, admit, start, followsSlept: false };
     }
     const { gap } = given;
-    const { gap_id: gapId, kind, session } = gap;
+    const { gap_id: gapId } = gap;
     return {
       given,
       gapId,
-      lineId: kind === "went_back" ? oldPathNotice(session) : `gap:${gapId}`,
+      lineId: `gap:${gapId}`,
       admit,
       ...lossOf(gap, given.followsSlept, current),
     };
@@ -1440,12 +1437,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const sessionGapText = (
     gap: SessionMailPageGap,
     losses: readonly Loss[],
-    current: RecordView
+    current: RecordView,
+    topics: readonly string[]
   ): string =>
     gap.kind === "lost"
       ? lossWords(gap.session, losses, {
           sessionId,
-          topics: topicOrder(sessionId, slept),
+          topics: topicOrder(sessionId, topics),
           replacesOthers: current.native.replaced.length > 0,
         })
       : gapWords(gap, sessionId);
@@ -1453,7 +1451,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const [{ given }] = gaps;
     return "role" in given
       ? roleGapWords(given.role, Math.max(...gaps.map(({ start }) => start.since)))
-      : sessionGapText(given.gap, gaps, current);
+      : sessionGapText(given.gap, gaps, current, slept);
   };
 
   const tellGaps = async (told: GapLine, before: Promise<void>): Promise<void> => {
@@ -1498,7 +1496,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const untold = new Map<string, GapLine>();
   const arriving = createTurns();
   const hasGap = ({ gaps, native }: RecordView, { gapId }: Gap): boolean =>
-    gaps.has(gapId) || native.gapIds.has(gapId) || isToldWithList(native, gapId);
+    gaps.has(gapId) || native.gapIds.has(gapId);
   const lineOf = (
     given: GapGiven,
     turn: Promise<void>,
@@ -1705,8 +1703,23 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return true;
   };
 
-  const carry = async (given: RoleGiven | SessionGiven): Promise<void> => {
+  let isNewsOld = false;
+  let nextOldSaveBy = 0;
+  const mailFlows = (): void => {
+    isNewsOld = false;
     outage.mailFlows();
+  };
+  const tellRefusal = (
+    side: "path" | "refusal",
+    notice: Parameters<typeof statusWords>[0]
+  ): void => {
+    isNewsOld = true;
+    nextOldSaveBy = Math.max(nextOldSaveBy, clock.now() + NEXT_SAVE_WITHIN_MS);
+    outage.refused(side, statusWords(notice));
+  };
+
+  const carry = async (given: RoleGiven | SessionGiven): Promise<void> => {
+    mailFlows();
     const before = lane;
     const row = rowOf("role" in given ? given.role : undefined);
     const ahead = new Set([...open].map(({ mail }) => mail));
@@ -1776,7 +1789,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         case "lost":
         case "not-allowed": {
           const wasHeld = heldRoles.delete(key);
-          outage.roleGone(role);
+          if (notice.kind === "lost") outage.roleGone(role);
+          else outage.roleRefused(role);
           putOff((mail) => mail.role !== undefined && roleKey(mail.role) === key);
           const holder = notice.kind === "lost" ? notice.holder : undefined;
           const isToldAlready =
@@ -1816,10 +1830,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         case "mail-silent":
           return outage.silent("mail", notice.since);
         case "presence-answers":
-          outage.mailFlows();
+          mailFlows();
           return outage.answers("presence");
         case "mail-answers":
-          outage.mailFlows();
+          mailFlows();
           return outage.answers("mail");
         case "receipts-silent":
           return log(
@@ -1833,27 +1847,33 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           return note(changesAnsweredWords(notice.topics));
         case "no-rights":
         case "presence-refused":
-          return outage.refused("refusal", statusWords(notice));
+          return tellRefusal("refusal", notice);
         case "sign-in-refused":
-          return outage.refused("path", statusWords(notice));
+          return tellRefusal("path", notice);
         default:
           return note(statusWords(notice));
       }
     },
 
     async save(saved) {
-      outage.mailFlows();
+      if (!isNewsOld || clock.now() > nextOldSaveBy) mailFlows();
+      nextOldSaveBy = Infinity;
       await inOrder(async () => {
         const current = await view();
         if (saved.listWasAsked === true) slept = listGivenBack(current);
         const step = stepOfNews(current, saved, {
           newId,
           wordsOfGap: (gap) =>
-            sessionGapText(gap, [lossOf(gap, gap.followsSlept, current)], current),
+            sessionGapText(
+              gap,
+              [lossOf(gap, gap.followsSlept, current)],
+              current,
+              saved.list?.topics ?? slept
+            ),
         });
         if (step !== undefined) await keep(step);
       });
-      if (saved.list !== undefined) firstList.resolve();
+      nextOldSaveBy = clock.now() + NEXT_SAVE_WITHIN_MS;
     },
 
     wholeList: () =>
@@ -1936,7 +1956,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   return {
     host,
     options,
-    firstList: firstList.promise,
     change: (wanted, handOn) =>
       inOrder(async () => {
         const wishes = wanted.filter(({ topic }) => topic !== "");

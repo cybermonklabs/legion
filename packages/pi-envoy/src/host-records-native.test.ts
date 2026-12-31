@@ -679,12 +679,18 @@ function subagentOf(
 
 describe("task subagents on the native path", () => {
   test(
-    "a subagent has an address of its own once Envoy has answered with the list",
+    "a subagent has an address of its own once Envoy has stored the session's list",
     inRow(async () => {
       const { host, envoy } = await start("subagent-address");
       const { relay, child, mail } = subagentOf(RECORDED_SESSION);
-      const asked = relay.directAddress(child, "ses_child");
+      let hasAddress = false;
+      const asked = relay.directAddress(child, "ses_child").finally(() => {
+        hasAddress = true;
+      });
       await envoy.library.save({ list: FIRST_LIST });
+      await settle();
+      expect(hasAddress).toBe(false);
+      envoy.library.listStored();
       const address = await asked;
       expect(address).not.toBe(RECORDED_SESSION);
       const raw = sessionMail("for the child", { topic: `notifications.agent.${address}` });
@@ -701,7 +707,7 @@ describe("task subagents on the native path", () => {
       const { host, envoy } = await start("subagent-ended");
       const { relay, child, mail } = subagentOf(RECORDED_SESSION);
       const asked = relay.directAddress(child, "ses_child");
-      await envoy.library.save({ list: FIRST_LIST });
+      envoy.library.listStored();
       const topic = `notifications.agent.${await asked}`;
       await relay.detachDirect(child, "ses_child");
       const raw = sessionMail("for the ended child", { topic });
@@ -727,7 +733,7 @@ describe("task subagents on the native path", () => {
       const { host, envoy } = await start("subagent-replaced");
       const { relay, child, mail } = subagentOf(RECORDED_SESSION);
       const asked = relay.directAddress(child, "ses_child");
-      await envoy.library.save({ list: FIRST_LIST });
+      envoy.library.listStored();
       const topic = `notifications.agent.${await asked}`;
       await host.switchTo(new ConfirmedJournal([], NEXT_SESSION), "new");
       await until(
@@ -756,7 +762,7 @@ describe("task subagents on the native path", () => {
       const { host, envoy } = await start("subagent-unfinished");
       const first = subagentOf(RECORDED_SESSION, () => Promise.withResolvers<void>().promise);
       const asked = first.relay.directAddress(first.child, "ses_child");
-      await envoy.library.save({ list: FIRST_LIST });
+      envoy.library.listStored();
       const raw = sessionMail("begun", { topic: `notifications.agent.${await asked}` });
       void envoy.library.give("m-1", raw);
       await until(
@@ -770,7 +776,7 @@ describe("task subagents on the native path", () => {
         marks.push(direct?.mayBeRepeat);
       });
       const askedAgain = again.relay.directAddress(again.child, "ses_child");
-      await later.library.save({ list: FIRST_LIST });
+      later.library.listStored();
       await askedAgain;
       expect(await later.library.give("m-1", raw)).toBe("handled");
       expect(marks).toEqual([true]);

@@ -41,6 +41,7 @@ This package has no `AGENTS.md`.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
   That line has the id of each of them, so a kill before the write shows none twice.
   A line on topics that slept names those of the list that the library had when it asked for its mail, not what the agent changed since.
+  Where the loss comes with a list, the line names the topics of that list, so it leaves out one that Envoy has put off.
   Where a corrected return of a project comes before the agent has read the first one, the host takes that line back.
 
 - For session mail, one place says whether the agent has a message: its row in the conversation, then an answer that is owed, then a saved end, then the records of the sessions that this one replaced.
@@ -90,6 +91,7 @@ This package has no `AGENTS.md`.
   The record names each refusal by its outage and the digest of its words before its line shows, so a program that resumes the session does not tell it again before that end.
   A start looks for those lines in the conversation too, and does not count one that a kill kept out of it.
   Mail or news from Envoy, and a silence that the path controller tells, end that memory: the same refusal is told again after them.
+  News that the library already had when Envoy refused ends nothing: a save that was under way then, and each one that begins within a second of the refusal or of the end of such a save.
   A path or a sign-in that was refused works again once a connection stands; missing rights and a refused session can last on a connection that stands, so only mail or news from Envoy ends them.
   A line that did not reach the conversation does not count as told: it gets no end, and the next source that tells the silence writes it.
   An end waits until its line is known to stand, and the line of the next silence waits for that end, so the agent reads them in order.
@@ -100,6 +102,8 @@ This package has no `AGENTS.md`.
   The path's silence ends as soon as a connection stands, on either path.
   Silent mail that a stopped library leaves behind ends when a relay stands.
   Under a new library it ends after 150 seconds of one unbroken connection, since a library tells silent mail after two minutes; if this one tells it too, only its word ends it.
+
+- A role's silence is in the same memory.
   One outage silences the roles too, and their own requests go out again up to 60 seconds after the connection is back.
   So a role's silence is told only after 90 seconds without an answer in which no silence of the session stood, and those begin again in full once the session's last one has ended.
   A claim that Envoy answered while it does not count the role as free yet is no silence: the agent reads once that it is pending, and then that the session holds the role.
@@ -107,7 +111,8 @@ This package has no `AGENTS.md`.
   The line on a loss is saved before it shows, so what follows it for that role waits until it has shown.
   A role that is lost, refused or given up ends its silence without a further line.
   After a loss that names no holder the agent also reads that the session holds the role again.
-  Once it is claimed again, only a silence that begins after that claim is told.
+  Once a lost role is claimed again, only a silence that begins after that claim is told.
+  After a refusal the library keeps asking for the role and tells its silence once, so a further claim of the agent leaves that silence as it is.
 
 - Transport selection (`src/host/transport-path.ts`): a session gives each connection path-filtered broker token functions.
   A token reaches a connection only when its answer selects that path, with authority on native.
@@ -1006,7 +1011,7 @@ This is what a host does with the words about its list and the losses of it:
 | Word | What the host does with it |
 | --- | --- |
 | `list` | Saves it whole and gives it back unchanged as `savedList` at a start. Its `at` has four parts, `logId`, `listSeq`, `write` and, for a session that has moved, `cameBy`; a list that comes back without one of them is another list |
-| `gap` | Saves it in the write of its list and always tells the agent. With `followsSlept` it names the topics of its record beside the gap, and the same write ends `listWasAsked`; no `listAskIsOver` comes for that recovery |
+| `gap` | Saves it in the write of its list and always tells the agent. With `followsSlept` it names the topics of the `list` beside the gap, and the same write ends `listWasAsked`; no `listAskIsOver` comes for that recovery |
 | `listWasAsked`, `listAskIsOver` | Sets the mark, or ends it, and gives it back at a start |
 | `changes`, `answered` | Adds the changes that the library made, and strikes those that are answered; no `save` does both to one change |
 | `takenOn`, `takenOff`, `refused` | Tells the agent, and brings its record of the topics in line. `takenOn` with the reason `move` names only topics that the saved list lacks |
@@ -1151,7 +1156,9 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   A plugin opens the next host of the session only after that.
   It lasts as long as the store gives no answer, so a program that ends sets its own limit.
 
-- No subagent may send before `firstList` resolves.
+- No subagent may send before the native session's `ready` resolves: Envoy has then stored this session's own list.
+  Each start waits for it once.
+  It rejects once the session has left the native path, since the library's own `ready` stays open then.
 
 - The function that is given to `change` calls the library's `change` before it returns: a wait in it would let the next `save` overtake the changes.
 

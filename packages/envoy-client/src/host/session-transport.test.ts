@@ -4,6 +4,7 @@ import { ENVOY_PRESENCE_PROTOCOL } from "@legion/contracts/envoy-native";
 import { rightsTo } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { NATIVE_CAPABLE, pathToken } from "../../test/native/path-token";
+import { messageFor } from "../errors";
 import type { RoleName } from "../native/host";
 import type { RoleHolder } from "../native/role-mail";
 import type { TopicChange } from "../native/session-news";
@@ -59,6 +60,8 @@ class StandInLibrary implements SessionMail {
   readonly options: SessionMailOpening;
   readonly changes: TopicChange[] = [];
   order: TakeOrder = () => undefined;
+  readonly #stored = Promise.withResolvers<void>();
+  readonly ready = this.#stored.promise;
   readonly #desk: Desk;
   readonly #life = new AbortController();
 
@@ -70,6 +73,10 @@ class StandInLibrary implements SessionMail {
 
   async signIn(): Promise<void> {
     await this.options.signIn(this.#life.signal).catch(() => undefined);
+  }
+
+  listStored(): void {
+    this.#stored.resolve();
   }
 
   change(changes: readonly TopicChange[]): void {
@@ -429,6 +436,33 @@ describe("one owner of a session's transport", () => {
     expect(desk.steps).toEqual(["the library starts"]);
     expect(desk.library.options.presence().capabilities).toEqual(["aside", "steer"]);
     await desk.transport.close();
+  });
+
+  test("the session is ready once the library says so, and not by a list that it saves", async () => {
+    const desk = new Desk(new World());
+    await desk.start();
+    let isReady = false;
+    void desk.transport.native()?.ready.then(() => {
+      isReady = true;
+    });
+    await desk.library.options.host.save(news({ list: list("alerts") }));
+    await desk.world.settle();
+    expect(isReady).toBe(false);
+    desk.library.listStored();
+    await desk.world.settle();
+    expect(isReady).toBe(true);
+    await desk.transport.close();
+  });
+
+  test("whoever waits for the session to be ready stops waiting at its end", async () => {
+    const desk = new Desk(new World());
+    await desk.start();
+    const ended = desk.transport.native()?.ready.then(
+      () => "ready",
+      (error: unknown) => messageFor(error)
+    );
+    await desk.transport.close();
+    expect(await ended).toBe("this session has left Envoy's native path");
   });
 
   test("the connection of the newest sign-in alone says whether the session stands", async () => {

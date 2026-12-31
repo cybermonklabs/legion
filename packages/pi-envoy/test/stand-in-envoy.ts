@@ -35,6 +35,8 @@ export class StandInLibrary implements SessionMail {
   endsAfter: Promise<void> | undefined;
   order: TakeOrder = () => undefined;
   #claimed: RoleName | undefined;
+  readonly #stored = Promise.withResolvers<void>();
+  readonly ready = this.#stored.promise;
   readonly #life = new AbortController();
   readonly #connections: { readonly close: () => Promise<void> }[] = [];
 
@@ -142,6 +144,10 @@ export class StandInLibrary implements SessionMail {
       answer: answered.resolve,
     });
     return answered.promise;
+  }
+
+  listStored(): void {
+    this.#stored.resolve();
   }
 
   save(news: Partial<SessionNews>): Promise<void> {

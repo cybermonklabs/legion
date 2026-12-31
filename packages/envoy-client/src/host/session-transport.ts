@@ -104,7 +104,7 @@ export interface SessionTransportSetup extends NativePath {
 }
 
 export interface NativeSession {
-  readonly firstList: Promise<void>;
+  readonly ready: Promise<void>;
   change(wanted: readonly Pick<TopicChange, "topic" | "kind">[]): ReturnType<MailHost["change"]>;
   stop(): Promise<readonly StoppedMessage[]>;
   wantRole(role: RoleName, previous?: string): void;
@@ -237,8 +237,12 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     };
   };
 
-  const nativeOver = (mail: MailHost, session: SessionMail): NativeSession => ({
-    firstList: mail.firstList,
+  const nativeOver = (
+    mail: MailHost,
+    session: SessionMail,
+    ready: Promise<void>
+  ): NativeSession => ({
+    ready,
     change: (wanted) => mail.change(wanted, (changes) => session.change(changes)),
     stop: () => mail.stop(),
     wantRole(role, previous) {
@@ -343,7 +347,10 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       await mail.close();
       throw error;
     }
-    const opened = { session, mail, native: nativeOver(mail, session) };
+    const stopped = Promise.withResolvers<never>();
+    const ready = Promise.race([session.ready, stopped.promise]);
+    ready.catch(() => undefined);
+    const opened = { session, mail, native: nativeOver(mail, session, ready) };
     open = opened;
     for (const role of unclaimed) opened.native.wantRole(role, claimsFrom);
     unclaimed = [];
@@ -352,6 +359,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     return {
       async close() {
         if (open === opened) open = undefined;
+        stopped.reject(new LoggableError("this session has left Envoy's native path"));
         try {
           await (ending ?? opened.session.close());
         } finally {

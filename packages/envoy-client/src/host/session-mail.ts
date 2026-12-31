@@ -86,6 +86,7 @@ export interface Ended {
 }
 
 export interface SessionMail extends Pick<RoleMail, "want" | "take" | "release" | "holder"> {
+  readonly ready: Promise<void>;
   change(changes: readonly TopicChange[]): void;
   status(): Pick<MailStatus, "listConfirmedAt" | "nothingMissingAt">;
   close(withinMs?: number): Promise<void>;
