@@ -37,9 +37,6 @@ func sightWalkWant(route core.ApiRouteForTest, login string, hiddenPrivate bool)
 		}
 		fallthrough
 	case core.SightPathForTest:
-		if route.ProjectOf == core.ProjectPathSessionForTest {
-			return hiddenPrivate || login == apitest.SightRestricted
-		}
 		return login != apitest.SightControl && (hiddenPrivate || login == apitest.SightRestricted)
 	case core.SightUntilPrivateForTest:
 		return login == apitest.SightRestricted
