@@ -68,6 +68,9 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/schema/blocks"},
 		{"a path below a route", http.MethodGet, "/api/v1/schema/blocks/x"},
 		{"a method no build awaits on an awaited path", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
+		{"the old write of the delivery settings", http.MethodPut, "/api/v1/settings/delivery"},
+		{"the old write of the new-issue settings", http.MethodPut, "/api/v1/settings/new-issue"},
+		{"the old removal of the new-issue settings", http.MethodDelete, "/api/v1/settings/new-issue"},
 	} {
 		response := serveAt(handler, request.method, request.path)
 		body := requireCodedRefusal(t, request.what, response, http.StatusGone, "API_V1_ENDED")

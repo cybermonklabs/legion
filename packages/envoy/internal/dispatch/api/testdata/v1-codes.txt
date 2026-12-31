@@ -97,8 +97,6 @@ DATABASE_UNAVAILABLE 503
 DECISION_BLOCK_IN_BODY 400
 DECISION_CHANGED 409
 DELIVERY_NOT_CONFIGURED 404
-DELIVERY_SETTINGS_ACCESS 409
-DELIVERY_SETTINGS_INPUT 400
 DEPENDENCY_CYCLE 409
 DOCUMENT_LIVE 409
 DOCUMENT_LOADS 409
@@ -423,6 +421,8 @@ WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results an
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 
 # Answered at c8a44f97 and no longer, since a merge on main dropped the refusal.
+# DELIVERY_SETTINGS_ACCESS 409 # INFRA-10470, the delivery settings are written under /api/v2 alone
+# DELIVERY_SETTINGS_INPUT 400 # INFRA-10470, the delivery settings are written under /api/v2 alone
 # INVALID_REPO_PROJECT 400 # #4457, Dispatch writes no repository mapping, and the App's installation read answers INVALID_REPOSITORY
 # PROJECT_UNMAPPED 400 # #4457, every issue create names its project, an import from a repository included
 # REPO_NOT_MAPPED 400 # #3730, an issue's own repository needs no mapping of its project
