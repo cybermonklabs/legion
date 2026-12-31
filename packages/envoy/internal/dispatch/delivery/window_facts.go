@@ -646,9 +646,9 @@ func windowReviewer(login string) string {
 // next, so it works on a transaction too. It reads no pull request's linking issue
 // (WindowPullRequest.linkedFrom) and takes no approval check, so it answers every repository as one
 // in review mode: Attributor.LoadWindowSnapshot reads the same rows with both (readWindow).
-// Raw CI candidates are materialized before freshness checks so malformed historical or
-// unselected payloads cannot fail a current head's read. A second materialization keeps the
-// selected projection and its freshness checks from being produced again during outer rescans.
+// CI evidence is looked up by repository, pull request and head. The selected raw projection is
+// materialized before its freshness check so malformed historical or unselected payloads cannot
+// fail a current head's read.
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
 	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
 }
@@ -968,23 +968,6 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
 	}
 	return `
-		with window_ci_candidates as materialized (
-			select c.repo, c.number, c.head_sha, c.settlement, c.unread, mode.serving as event_source
-			from pull_request_window_checks c cross join ci_lane_serving mode
-			where not mode.serving and c.repo = $1 and exists (
-				select from pull_request_heads h where lower(h.repo) = lower($1) and h.state = 'open'
-					and h.number = c.number and h.head_sha = c.head_sha)
-			union all
-			select c.repo, c.number, c.head_sha, c.settlement, c.unread, mode.serving as event_source
-			from pull_request_event_window_checks c cross join ci_lane_serving mode
-			where mode.serving and c.repo = $1 and exists (
-				select from pull_request_heads h where lower(h.repo) = lower($1) and h.state = 'open'
-					and h.number = c.number and h.head_sha = c.head_sha)
-		), window_ci_checks as materialized (
-			select c.repo, c.number, c.head_sha, c.settlement, c.unread
-			from window_ci_candidates c
-			where case when c.event_source then ci_window_evidence_current(c.repo, c.head_sha, c.settlement) else true end
-		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
@@ -1014,10 +997,24 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 					else f.github_readiness end
 			end
 		from pull_request_heads h
-		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
+		left join lateral (
+			select * from pull_request_window_facts
+			where repo = $1 and number = h.number
+			limit 1
+		) f on true
 		left join merge_window_repositories w on w.repo = f.repo
 		cross join ci_lane_serving mode
-		left join window_ci_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
+		left join lateral (
+			with candidate as materialized (
+				select head_sha, settlement, unread from pull_request_window_checks
+				where not mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
+				union all
+				select head_sha, settlement, unread from pull_request_event_window_checks
+				where mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
+			)
+			select head_sha, settlement, unread from candidate
+			where case when mode.serving then ci_window_evidence_current($1, head_sha, settlement) else true end
+		) c on true
 		left join pull_request_window_check_first_reads first on first.repo = $1 and first.number = h.number and first.head_sha = c.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }
