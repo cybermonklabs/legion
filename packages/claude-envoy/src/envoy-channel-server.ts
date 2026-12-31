@@ -4211,9 +4211,7 @@ function installRoleRecord(
     const left = await readLeft()
     if (vars.shuttingDown) return undefined
     const leaves = roleToLeave(role, askedBy, older?.record)
-    const others = left.filter(
-      (each) => !sameRole(each.role, role) || each.session_id !== identity.id,
-    )
+    const others = left.filter((each) => !sameRole(each.role, role))
     if (leaves !== undefined) {
       await writeLeft([...others.filter((each) => !sameRole(each.role, leaves.role)), leaves])
     } else if (others.length < left.length) await writeLeft(others)
@@ -4340,10 +4338,17 @@ function installRoleRecord(
   let roleMoves: Promise<unknown> = Promise.resolve()
   let running: RoleMove | undefined
 
-  const isOwnOlderClaim = async (role: string, holder: string): Promise<boolean> => {
-    if (running?.sessionID === holder && sameRole(running.role, role)) return true
-    const left = await readLeft()
-    return left.some((each) => each.session_id === holder && sameRole(each.role, role))
+  const giveBackOwnClaim = async (
+    role: string,
+    holder: string,
+    writer?: string,
+  ): Promise<boolean> => {
+    const holding = await options.client.getRole(role)
+    const heldBy = holding.client_instance_id
+    if (holding.holder !== holder || !heldBy) return false
+    if (heldBy !== options.clientInstanceID && heldBy !== writer) return false
+    await giveBack({ role, session_id: holder, left_by: heldBy }, true)
+    return true
   }
 
   const rememberRole = async (role: string, isWanted?: () => boolean): Promise<void> => {
@@ -4535,7 +4540,7 @@ function installRoleRecord(
       const { holder } = claim
       if (holder === sessionID) return "pending"
       if (holder === persisted.session_id) return "settled"
-      const isOwn = await isOwnOlderClaim(persisted.role, holder)
+      const isOwn = await giveBackOwnClaim(persisted.role, holder, persisted.client_instance_id)
       if (isOwn || vars.shuttingDown) return "pending"
       await loseRole(persisted.role, holder, previousFile)
       return "settled"
@@ -4597,7 +4602,7 @@ function installRoleRecord(
     if (vars.shuttingDown) return
     if (!result.claimed) {
       const { holder } = result
-      const isOwn = holder === sessionID || (await isOwnOlderClaim(role, holder))
+      const isOwn = holder === sessionID || (await giveBackOwnClaim(role, holder))
       if (vars.shuttingDown) return
       if (isOwn) await refreshRoleRecord()
       else await loseRole(role, holder, roleStateFile(options.stateDirectory, sessionID))
@@ -5015,8 +5020,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       }
       await serialized(async () => {
         if (vars.shuttingDown) return
+        await transferRole()
         if (handedOffFrom !== undefined) {
-          await transferRole()
           sessionStderr(
             `envoy: session id changed ${handedOffFrom} -> ${identity.id}; re-registered\n`,
           )
@@ -5024,7 +5029,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         if (vars.shuttingDown) return
         await reassertRole(vars.registrationFailed)
         if (vars.shuttingDown) return
-        await transferRole()
         await giveBackLeft()
         await syncRegisteredInterests()
       })

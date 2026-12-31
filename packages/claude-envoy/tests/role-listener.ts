@@ -19,7 +19,7 @@ interface RoleClaim {
 
 export function roleListener(sessionID: string) {
   const claims = new Map<string, RoleClaim>()
-  const registered = new Set<string>()
+  const registered = new Map<string, string>()
   const lapsed = new Set<string>()
   const silent = new Map<string, "unasked" | "answer lost">()
   const calls: string[] = []
@@ -45,11 +45,12 @@ export function roleListener(sessionID: string) {
     ...recordingClient([], {
       subscribe: async (input) => {
         registrations += 1
-        registered.add(input.sessionID)
+        registered.set(input.sessionID, input.clientInstanceID ?? "")
         return noInterest(input.sessionID)
       },
-      unregisterSession: async (input) => {
-        registered.delete(input.sessionID)
+      unregisterSession: async ({ sessionID: session, clientInstanceID: instance }) => {
+        const holding = registered.get(session)
+        if (!holding || !instance || holding === instance) registered.delete(session)
       },
       setRole: async (input) => {
         const { sessionID: session, role, soft, previousSessionID } = input
@@ -59,7 +60,7 @@ export function roleListener(sessionID: string) {
         if (silent.get(role) === "unasked") {
           throw new EnvoyUnansweredError("the listener did not answer")
         }
-        registered.add(session)
+        registered.set(session, registered.get(session) ?? "")
         const key = listenerRoleKey(role)
         const held = claims.get(key)
         if (held !== undefined && !lapsed.has(held.instance)) {
@@ -99,7 +100,13 @@ export function roleListener(sessionID: string) {
           })
         }
         const { session: holder, instance } = held
-        return { role, holder, client_instance_id: instance, last_seen: 1, state: "live" }
+        return {
+          role,
+          holder,
+          ...(instance === "" ? {} : { client_instance_id: instance }),
+          last_seen: 1,
+          state: "live",
+        }
       },
     }),
   }
@@ -110,9 +117,9 @@ export function roleListener(sessionID: string) {
     passes,
     holders: (): Record<string, string> =>
       Object.fromEntries(Array.from(claims, ([role, { instance }]) => [role, instance])),
-    registered: (): readonly string[] => [...registered],
+    registered: (): readonly string[] => [...registered.keys()],
     give: (role: string, claim: RoleClaim): void => {
-      registered.add(claim.session)
+      registered.set(claim.session, claim.instance)
       claims.set(listenerRoleKey(role), claim)
     },
     free: (role: string): void => {

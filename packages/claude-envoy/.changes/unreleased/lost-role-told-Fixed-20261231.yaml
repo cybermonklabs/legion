@@ -3,8 +3,8 @@ body: |-
   When another session takes the role of a Claude Code or Codex session, the
   agent is now told once which session holds it. Until now the session lost the
   role and nobody was told. A role that an older request takes back to the
-  session id from before a `/clear` is no longer lost: the session keeps it, and
-  the older session id is no longer left registered.
+  session id from before a `/clear` is no longer lost: the session keeps it, also
+  where a new process continues the session after a kill.
 time: 2026-12-31T23:10:00Z
 custom:
     Issue: INFRA-8612

@@ -6,10 +6,12 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { heldRoleText, lostRoleText } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
+  EnvoyUnansweredError,
   type Interest,
   LATE_ROLE_CLAIM_MS,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -630,7 +632,7 @@ test("a role granted once the session has changed is given back, and the next se
 const ofArchitect = (notices: readonly string[]): readonly string[] =>
   notices.filter((notice) => notice.includes("architect"))
 
-async function movedWhileAskedAgain() {
+async function movedWhileAskedAgain(isLostBefore = false) {
   const stateDirectory = scratchState()
   const handoff = sessionHandoffFile(stateDirectory, 791)
   await writeSessionHandoff(handoff, "ses_old")
@@ -653,6 +655,12 @@ async function movedWhileAskedAgain() {
   const again = take("architect")
   again.catch(() => undefined)
   await Promise.race([reached, again])
+  if (isLostBefore) {
+    listener.silence("architect")
+    listener.resume()
+    await Promise.allSettled([again])
+    listener.answerAgain()
+  }
   await writeSessionHandoff(handoff, "ses_new")
   const holder = async () => (await listener.client.getRole("architect")).holder
   await waitFor(async () => (await holder()) === "ses_new", "the move of the role")
@@ -744,6 +752,45 @@ test.each([
   },
 )
 
+test("a heartbeat keeps a role that a request takes back late, whose connection was lost before the session id changed", async () => {
+  useRowGuard(30_000)
+  const moved = await movedWhileAskedAgain(true)
+  const { listener, session, notices, again, holder, landLate, end } = moved
+  try {
+    await expect(again).rejects.toThrow("the listener did not answer")
+    landLate()
+    await listener.heartbeats()
+    expect(session.role()).toBe("held")
+    await listener.heartbeats()
+    expect(await holder()).toBe("ses_new")
+    expect(listener.registered()).toEqual(["ses_new"])
+    expect(ofArchitect(notices)).toEqual([])
+  } finally {
+    await end()
+  }
+})
+
+test("the agent is told at the next heartbeat of a role that another terminal took under the session id before", async () => {
+  useRowGuard(30_000)
+  const { listener, session, notices, again, end } = await movedWhileAskedAgain()
+  try {
+    listener.silence("architect")
+    listener.resume()
+    await expect(again).rejects.toThrow("the listener did not answer")
+    listener.answerAgain()
+    listener.give("architect", { session: "ses_old", instance: "other-process" })
+    await listener.heartbeats()
+    expect(ofArchitect(notices)).toEqual([
+      expect.stringContaining(lostRoleText("architect", "ses_old")),
+    ])
+    expect(session.role()).toBe("none")
+    expect(listener.holders()).toEqual({ architect: "other-process" })
+    expect(listener.registered()).toContain("ses_old")
+  } finally {
+    await end()
+  }
+})
+
 test("a request that lands under the session id before leaves no registration of it, however late", async () => {
   const { listener, again, landLate, end } = await movedWhileAskedAgain()
   try {
@@ -760,51 +807,72 @@ test("a request that lands under the session id before leaves no registration of
   }
 })
 
-test("the next process keeps a role that a late request of the killed one took back to the session id before", async () => {
-  const stateDirectory = scratchState()
-  const owed = { role: "architect", session_id: "ses_old", left_by: INSTANCE }
-  await writePersistedRole(roleStateFile(stateDirectory, "ses_new"), {
-    session_id: "ses_new",
-    role: "architect",
-    client_instance_id: INSTANCE,
-  })
-  await writeLeftRoles(leftRolesFile(stateDirectory, "ses_new"), [
-    { ...owed, until: Date.now() + LATE_ROLE_CLAIM_MS },
-  ])
-  const listener = roleListener("ses_new")
-  listener.give("architect", { session: "ses_old", instance: INSTANCE })
-  const { session, notices } = await listener.start(stateDirectory, SUCCESSOR, { heartbeatMs: 25 })
-  try {
-    await listener.heartbeats()
-    expect(session.role()).toBe("held")
-    expect(listener.holders()).toEqual({ architect: SUCCESSOR })
-    expect(ofArchitect(notices)).toEqual([])
-  } finally {
-    await session.shutdown()
-  }
-})
+test.each([
+  ["names its holder", false],
+  ["does not name its holder at first", true],
+] as const)(
+  "the next process keeps a role that a late request of the killed one took back to the session id before, where the listener %s",
+  async (_, isSilentAtFirst) => {
+    useRowGuard(30_000)
+    const stateDirectory = scratchState()
+    await writePersistedRole(roleStateFile(stateDirectory, "ses_new"), {
+      session_id: "ses_new",
+      role: "architect",
+      client_instance_id: INSTANCE,
+    })
+    const listener = roleListener("ses_new")
+    listener.give("architect", { session: "ses_old", instance: INSTANCE })
+    let isSilent = isSilentAtFirst
+    const { session, notices } = await listener.start(stateDirectory, SUCCESSOR, {
+      heartbeatMs: 25,
+      client: {
+        ...listener.client,
+        getRole: async (role) => {
+          if (!isSilent) return await listener.client.getRole(role)
+          isSilent = false
+          throw new EnvoyUnansweredError("the listener did not answer")
+        },
+      },
+    })
+    try {
+      await listener.heartbeats()
+      await listener.heartbeats()
+      expect(session.role()).toBe("held")
+      expect(listener.holders()).toEqual({ architect: SUCCESSOR })
+      expect(ofArchitect(notices)).toEqual([])
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
 
 const LOST = expect.stringContaining(lostRoleText("architect", "ses_other"))
 
-test("the agent is told once of a role that another session took between two heartbeats", async () => {
-  const stateDirectory = scratchState()
-  const listener = roleListener("ses_current")
-  const { session, notices, take } = await listener.start(stateDirectory, INSTANCE, {
-    heartbeatMs: 25,
-  })
-  try {
-    await take("architect")
-    listener.give("architect", { session: "ses_other", instance: "other-process" })
-    await listener.heartbeats()
-    expect(ofArchitect(notices)).toEqual([LOST])
-    await listener.heartbeats()
-    expect(ofArchitect(notices)).toEqual([LOST])
-    expect(session.role()).toBe("none")
-    expect(await readPersistedRole(roleStateFile(stateDirectory, "ses_current"))).toBeUndefined()
-  } finally {
-    await session.shutdown()
-  }
-})
+test.each([
+  ["an instance id", "other-process"],
+  ["no instance id", ""],
+] as const)(
+  "the agent is told once of a role that another session took between two heartbeats with %s",
+  async (_, instance) => {
+    const stateDirectory = scratchState()
+    const listener = roleListener("ses_current")
+    const { session, notices, take } = await listener.start(stateDirectory, INSTANCE, {
+      heartbeatMs: 25,
+    })
+    try {
+      await take("architect")
+      listener.give("architect", { session: "ses_other", instance })
+      await listener.heartbeats()
+      expect(ofArchitect(notices)).toEqual([LOST])
+      await listener.heartbeats()
+      expect(ofArchitect(notices)).toEqual([LOST])
+      expect(session.role()).toBe("none")
+      expect(await readPersistedRole(roleStateFile(stateDirectory, "ses_current"))).toBeUndefined()
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
 
 test("the agent is told once of a role that another session took before the process started", async () => {
   const stateDirectory = scratchState()
@@ -852,6 +920,41 @@ test("the agent is told once of a role that another session took as the session 
     await listener.heartbeats()
     expect(ofArchitect(notices)).toEqual([LOST])
     expect(session.role()).toBe("none")
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("the agent is told once of a role that another session took while the next session id could not register", async () => {
+  useRowGuard(30_000)
+  const stateDirectory = scratchState()
+  const handoff = sessionHandoffFile(stateDirectory, 793)
+  await writeSessionHandoff(handoff, "ses_old")
+  const listener = roleListener("ses_old")
+  let isRefused = false
+  const { session, notices, take } = await listener.start(stateDirectory, INSTANCE, {
+    heartbeatMs: 25,
+    handoffPid: 793,
+    client: {
+      ...listener.client,
+      subscribe: async (input) => {
+        if (!isRefused && input.sessionID === "ses_new") {
+          isRefused = true
+          listener.give("architect", { session: "ses_other", instance: "other-process" })
+          throw new EnvoyUnansweredError("the listener did not answer")
+        }
+        return await listener.client.subscribe(input)
+      },
+    },
+  })
+  try {
+    await take("architect")
+    await writeSessionHandoff(handoff, "ses_new")
+    await waitFor(async () => ofArchitect(notices).length > 0, "a line on the role")
+    await listener.heartbeats()
+    expect(ofArchitect(notices)).toEqual([LOST])
+    expect(session.role()).toBe("none")
+    expect(await readPersistedRole(roleStateFile(stateDirectory, "ses_old"))).toBeUndefined()
   } finally {
     await session.shutdown()
   }
