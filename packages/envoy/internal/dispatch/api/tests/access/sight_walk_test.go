@@ -40,15 +40,20 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
-	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
-	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
-	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
-	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
-	"GET /api/v1/people":                                       "everyone who has signed in, no project's row",
-	"GET /api/v1/users":                                        "everyone who has signed in, no project's row",
-	"GET /api/v2/users":                                        "everyone who has signed in, no project's row",
+	"GET /api/v2/merge-bot/groups": "the merge bot's queue of pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-bot/shadow": "the merge bot's shadow queue of pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-bot/staging": "the merge bot's stagings of pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-bot/journal": "the merge bot's journal of the units it landed, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-bot/tree-checks": "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-window/labels": "the merge window's writes of its held label on pull requests, no project's row",
+	"GET /api/v1/people":              "everyone who has signed in, no project's row",
+	"GET /api/v1/users":               "everyone who has signed in, no project's row",
+	"GET /api/v2/users":               "everyone who has signed in, no project's row",
 	"GET /api/v1/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
 		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
 	"GET /api/v2/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
@@ -84,6 +89,22 @@ var sightBlindExempt = map[string]string{
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/ci-reconcile/passes": "the CI reconcile passes, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/ci-reconcile-passes": "the CI reconcile passes, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": "the merge queue's entries past its cap, by number, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/merge-window/decisions": "the merge window's decisions on pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {

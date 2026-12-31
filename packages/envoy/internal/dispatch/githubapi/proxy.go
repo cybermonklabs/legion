@@ -109,10 +109,9 @@ type kind struct {
 	// which GitHub reads case-insensitively. A head's check runs and workflow runs keep their
 	// spelling: a changed check-runs answer stales the workflow runs of its own spelling only.
 	sharesSpellings bool
-	// sight is reader's Sight of what a path of the kind names, and missing GitHub's answer where that
-	// does not exist.
-	sight   func(r *http.Request, reader Reader, repository string, match []string) (Sight, error)
-	missing func(match []string) proxyResponse
+	sight           func(r *http.Request, reader Reader, repository string, match []string) (Sight, error)
+	answeredSight   func(ctx context.Context, reader Reader, repository string, answer proxyResponse) (Sight, error)
+	missing         func(match []string) proxyResponse
 }
 
 var headPermissions = []string{"checks", "actions"}
@@ -125,6 +124,7 @@ var kinds = []kind{
 		permissions:     []string{"pull_requests"},
 		sharesSpellings: true,
 		sight:           sightOfNumber,
+		answeredSight:   answeredSightOfNumber,
 		missing:         missingNumber,
 	},
 	{
@@ -137,6 +137,7 @@ var kinds = []kind{
 		sight: func(r *http.Request, reader Reader, repository string, match []string) (Sight, error) {
 			return reader.Commit(r.Context(), repository, match[checksGroup])
 		},
+		answeredSight: answerNamesNoTitle,
 		missing: func(match []string) proxyResponse {
 			return gitHubRefusal(http.StatusUnprocessableEntity, "No commit found for SHA: "+match[checksGroup], "checks/runs#list-check-runs-for-a-git-reference")
 		},
@@ -150,6 +151,7 @@ var kinds = []kind{
 		sight: func(r *http.Request, reader Reader, repository string, _ []string) (Sight, error) {
 			return reader.Commit(r.Context(), repository, r.URL.Query().Get(workflowRunsCommit))
 		},
+		answeredSight: answerNamesNoTitle,
 		missing: func([]string) proxyResponse {
 			return proxyResponse{status: http.StatusOK, contentType: "application/json", body: []byte(`{"total_count":0,"workflow_runs":[]}` + "\n")}
 		},
@@ -352,15 +354,15 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if answeredFailure(w, r, target, answer, err) {
 		return
 	}
-	if reader != nil && answer.status == http.StatusOK && match[referenceGroup] != "" {
+	if reader != nil && answer.status == http.StatusOK {
 		unseen := func(answer proxyResponse) bool {
-			sight, err := answeredSight(r.Context(), reader, name, answer)
+			sight, err := read.answeredSight(r.Context(), reader, name, answer)
 			return answeredUnseen(w, r, read, name, match, sight, err)
 		}
 		if unseen(answer.proxyResponse) {
 			return
 		}
-		if answersPullAsIssue(answer.proxyResponse) {
+		if match[referenceGroup] != "" && answersPullAsIssue(answer.proxyResponse) {
 			target := "/repos/" + name + "/pulls/" + numberNamed(match)
 			pull, err := ask(target)
 			if answeredFailure(w, r, target, pull, err) {
@@ -378,10 +380,16 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	answer.write(w)
 }
 
+func (p proxyRead) write(w http.ResponseWriter) {
+	if p.failedStatus != 0 || p.failedErr != nil {
+		w.Header().Set("Age", strconv.FormatInt(int64(p.keptAge/time.Second), 10))
+	}
+	p.proxyResponse.write(w)
+}
+
 func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answer proxyRead, err error) bool {
 	if answer.failedStatus != 0 || answer.failedErr != nil {
 		seconds := int64(answer.keptAge / time.Second)
-		w.Header().Set("Age", strconv.FormatInt(seconds, 10))
 		const kept = "dispatch: GitHub proxy served a kept answer"
 		if answer.failedErr != nil {
 			slog.Warn(kept, append([]any{"path", target, "age_seconds", seconds}, apirefusal.LogFields(answer.failedErr)...)...)

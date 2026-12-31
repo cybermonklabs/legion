@@ -40,7 +40,6 @@ func answeredHidden(w http.ResponseWriter, r *http.Request, reader Reader, read 
 	return answeredUnseen(w, r, read, repository, match, sight, err)
 }
 
-// answersPullAsIssue reports whether GitHub answered a pull request as an issue, which leaves its branch out.
 func answersPullAsIssue(answer proxyResponse) bool {
 	var issue struct {
 		PullRequest *struct{} `json:"pull_request"`
@@ -48,10 +47,7 @@ func answersPullAsIssue(answer proxyResponse) bool {
 	return json.Unmarshal(answer.body, &issue) == nil && issue.PullRequest != nil
 }
 
-// answeredSight is reader's Sight of the pull request or the issue that GitHub answers for one of
-// repository. GitHub answers the old name of a renamed repository, and the old number of a transferred
-// issue, with what stands under the new one, so the answer's own name and number count too.
-func answeredSight(ctx context.Context, reader Reader, repository string, answer proxyResponse) (Sight, error) {
+func answeredSightOfNumber(ctx context.Context, reader Reader, repository string, answer proxyResponse) (Sight, error) {
 	var named struct {
 		Number        int    `json:"number"`
 		Title         string `json:"title"`
@@ -78,6 +74,10 @@ func answeredSight(ctx context.Context, reader Reader, repository string, answer
 		}
 	}
 	return reader.Titled(ctx, named.Title, named.Head.Ref)
+}
+
+func answerNamesNoTitle(context.Context, Reader, string, proxyResponse) (Sight, error) {
+	return Seen, nil
 }
 
 func answeredUnseen(w http.ResponseWriter, r *http.Request, read kind, repository string, match []string, sight Sight, err error) bool {
