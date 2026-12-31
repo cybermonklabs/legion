@@ -386,6 +386,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			continue
 		}
 		b.moved = append(b.moved, link.target)
+		b.dropped = append(b.dropped, link.blockPair)
 		fromKind, address := link.from(b.refKey)
 		if !graphstore.AddressFits(address) || !graphstore.AddressFits(link.target.ID) {
 			continue
@@ -584,12 +585,44 @@ func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graph
 	}
 }
 
+func pairColumns(pairs []blockPair) (blockIDs, kinds, toKinds, toIDs []string) {
+	blockIDs = make([]string, len(pairs))
+	kinds = make([]string, len(pairs))
+	toKinds = make([]string, len(pairs))
+	toIDs = make([]string, len(pairs))
+	for i, pair := range pairs {
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
+	}
+	return blockIDs, kinds, toKinds, toIDs
+}
+
+func namedLinks(arrays, columns string) string {
+	return `with p as materialized (
+			select $1::uuid as owner_id, named.*
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[]` + arrays + `) as named (block_id, kind, to_kind, to_id` + columns + `)
+		)`
+}
+
+const isLinkOfItsBlock = `r.block_id = p.block_id
+		  and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
+		  and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)
+		  and (r.to_id || '') = p.to_id`
+
+const isNamedLink = `r.artifact_id = p.owner_id and ` + isLinkOfItsBlock
+
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+	if len(b.dropped) > 0 {
+		blockIDs, kinds, toKinds, toIDs := pairColumns(b.dropped)
+		batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
+			`+namedLinks("", "")+`
+			delete from block_refs r using p where `+isNamedLink+`
+		`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
+	}
 	pairs := b.pairs
-	blockIDs := make([]string, len(pairs))
-	kinds := make([]string, len(pairs))
-	toKinds := make([]string, len(pairs))
-	toIDs := make([]string, len(pairs))
+	if len(pairs) == 0 {
+		return
+	}
+	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
 	toTypes := make([]*string, len(pairs))
 	nodeKinds := make([]*string, len(pairs))
 	nodeAddresses := make([]*string, len(pairs))
@@ -602,7 +635,6 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		}
 	}
 	for i, pair := range pairs {
-		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
 		if len(pair.toTypes) > 0 {
 			joined := strings.Join(pair.toTypes, " ")
 			toTypes[i] = &joined
@@ -610,20 +642,6 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		if pair.nodeKind != "" {
 			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
 		}
-	}
-	var scopeKinds, scopeBlocks []string
-	if b.scope != nil {
-		scopeKinds, scopeBlocks = b.scope.kinds, b.scope.blocks
-	}
-	batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
-		delete from block_refs r
-		where r.artifact_id = $1 and not exists (
-			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
-		  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
-	if len(pairs) == 0 {
-		return
 	}
 	batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
 		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types, created_version, created_at, source_seq)
@@ -648,12 +666,11 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		return
 	}
 	batch.Queue(fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
+		`+namedLinks(", $9::text[], $10::text[]", ", node_kind, node_address")+`
 		update block_refs r
 		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $10::text[])
-		     as p (block_id, kind, to_kind, to_id, node_kind, node_address)
-		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
-		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.node_kind is null
+		from p
+		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
 		  and octet_length(r.to_id) <= $8
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
@@ -673,11 +690,10 @@ func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
 		sourceSeqs[i] = *link.sourceSeq
 	}
 	batch.Queue(fmt.Sprintf("copy published block mention positions of %s", b.artifactID), `
+		`+namedLinks(", $6::bigint[]", ", source_seq")+`
 		update block_refs r set source_seq = p.source_seq
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[])
-		     as p (block_id, kind, to_kind, to_id, source_seq)
-		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
-		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.source_seq is null
+		from p
+		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
 }
 
@@ -699,12 +715,10 @@ func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
 		}
 	}
 	batch.Queue(fmt.Sprintf("move the block mentions of version %d of %s to the node each hangs on now", b.version, b.artifactID), `
+		`+namedLinks(", $6::text[], $7::text[]", ", node_kind, node_address")+`
 		update block_refs r
 		set node_kind = p.node_kind, node_address = p.node_address
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
-		     as p (block_id, kind, to_kind, to_id, node_kind, node_address)
-		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
-		  and r.to_kind = p.to_kind and r.to_id = p.to_id
+		from p where `+isNamedLink+`
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses)
 }
 

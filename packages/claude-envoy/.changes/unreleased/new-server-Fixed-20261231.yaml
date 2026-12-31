@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When the plugin's server was started again while a person's message waited for a running turn, the
+  agent could read that message twice: as a note, and in a prompt that quoted the note. After more
+  than a minute it came as a card, although it had waited only for the turn. The message now enters
+  the turn once, in the person's own words.
+time: 2026-12-31T18:00:00Z
+custom:
+  Issue: INFRA-8612

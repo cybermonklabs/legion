@@ -11,9 +11,9 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:      core.SightUntilPrivateForAPI,
+		Sight:      core.SightOpenOnlyForAPI,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsCIReconcilePasses},
-		Read:       s.DeclaredRead("GET /api/v1/ci-reconcile/passes"),
+		Read:       core.ReadNoHistory,
 		Description: "The CI reconcile passes that started within from and to, RFC3339, from inclusive and to " +
 			"exclusive, newest first; from defaults to 24 hours before to, or before now where to is absent, and an " +
 			"absent to sets no end, so a request naming neither reads every pass from 24 hours ago on, and a from not " +
