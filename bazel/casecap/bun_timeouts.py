@@ -942,6 +942,23 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             if target not in new_targets and new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
+        # A new target has no earlier limit of its own: an existing row keeps the highest limit that a
+        # target of the base gave its file.
+        given = {}
+        reused = {
+            path for target, directory, words, *_, members in effective if target in new_targets
+            for path in members & before_ids.keys() if applies(path, directory, words)
+        }
+        for target, (directory, words) in old_commands.items():
+            ran = {path for path in reused if applies(path, directory, words)}
+            if ran:
+                limit = inherited_default(
+                    words, command_timeout(words, enforce=False), preload_paths(directory, words, old, old_exports),
+                    before_ids, scanned, problems, historical=True,
+                )
+                held = previous_graph.sources(previous_graph.deps([target]))
+                for path in ran & {label[2:].replace(":", "/", 1).lstrip("/") for label in held}:
+                    given[path] = max(given.get(path, 0), limit)
         deleted = {path: scanned[key] for path, key in before_ids.items() if path not in head_files}
         checked = after_ids if scope is None else {
             path: key for path, key in after_ids.items() if path in scope
@@ -976,7 +993,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             for target, directory, words, old_dir, old_words, before, after, members in effective:
                 if path not in members and target not in maps:
                     continue
-                comparison = (target, before, after)
+                comparison = (target, given.get(path, before) if target in new_targets else before, after)
                 if target in maps or (applies(path, directory, words) and applies(path, old_dir, old_words)):
                     direct.add(comparison)
                 elif not re.search(r"[._](?:test|spec)\.[cm]?[jt]sx?$", path):
