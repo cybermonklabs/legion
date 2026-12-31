@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,10 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const (
-	wantStartName     = "legion-start"
-	wantClaudeCodePin = "/opt/legion/claude-code"
-)
+const wantStartName = "legion-start"
 
 func testPlugins() *runtime.PluginInstall {
 	return &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
@@ -153,11 +152,37 @@ func TestAnOhMyPiLaunchRendersNoClaudeCodeInstall(t *testing.T) {
 	if agent[0] != "/bin/sh" {
 		t.Fatalf("the installing Oh My Pi launch is not wrapped: %q", agent)
 	}
-	for _, never := range []string{"legion-claude-code", "npm", wantClaudeCodePin, "@anthropic-ai/claude-code-", "uname"} {
+	nevers := []string{"legion-claude-code", "npm", "@anthropic-ai/claude-code-", "uname"}
+	for _, source := range claudeCodePinSources(t) {
+		nevers = append(nevers, filepath.Dir(source))
+	}
+	for _, never := range nevers {
 		if strings.Contains(agent[2], never) {
 			t.Errorf("an Oh My Pi launch's start script names %q:\n%s", never, agent[2])
 		}
 	}
+}
+
+func claudeCodePinSources(t *testing.T) []string {
+	t.Helper()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := launcherCommand(launchOf(t, r, claudeWorkerSpec(t)), r)
+	agent := start.Argv[slices.Index(start.Argv, "--")+1:]
+	if len(agent) < 3 || agent[0] != "/bin/sh" || agent[1] != "-c" {
+		t.Fatalf("a Claude launch's agent command is %q, want /bin/sh -c <script> ...", agent)
+	}
+	copied := regexp.MustCompile(`\{ cp -- ((?:'[^']*' )+)\. `).FindStringSubmatch(agent[2])
+	if copied == nil {
+		t.Fatalf("a Claude launch's start script copies no Claude Code pin into its install directory:\n%s", agent[2])
+	}
+	var sources []string
+	for _, word := range regexp.MustCompile(`'([^']*)'`).FindAllStringSubmatch(copied[1], -1) {
+		sources = append(sources, word[1])
+	}
+	return sources
 }
 
 type capturedStream struct {
