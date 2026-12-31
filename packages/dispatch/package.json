@@ -6,7 +6,7 @@
   "private": true,
   "scripts": {
     "dev": "bun --bun vite --config web/vite.config.ts",
-    "build:web": "bun --bun vite build --config web/vite.config.ts",
+    "build:web": "vite_package=$(bun -e 'console.log(require.resolve(\"vite/package.json\"))') && bun --cpu-prof-md --cpu-prof-name=vite-build-profile --cpu-prof-dir=\"$TEST_UNDECLARED_OUTPUTS_DIR\" \"${vite_package%/*}/bin/vite.js\" build --config web/vite.config.ts && test -s \"$TEST_UNDECLARED_OUTPUTS_DIR/vite-build-profile\" && sed -n '1,100p' \"$TEST_UNDECLARED_OUTPUTS_DIR/vite-build-profile\"",
     "build:web:test": "DISPATCH_TEST_HOOKS=1 bun run build:web",
     "check:bundle-budget": "bun web/scripts/bundle-budget.ts dist",
     "measure:page-weight": "bun web/scripts/page-weight.ts",
