@@ -260,7 +260,7 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 			held.Unlock()
 		}
 		read, err := earlier.Get(t.Context(), "Read what the harbour held", path)
-		if err != nil || !slices.ContainsFunc(secrets, func(word string) bool { return strings.Contains(string(read.Body), word) }) {
+		if err != nil || !slices.ContainsFunc(slices.Concat(secrets, names), func(word string) bool { return strings.Contains(string(read.Body), word) }) {
 			t.Fatalf("control: an earlier run of bob's, while he is on the list of VAULT, reads %s as %q, %v: %s", path, read.Unread, err, read.Body)
 		}
 		held.Lock()
@@ -655,6 +655,33 @@ func TestAnOpenReadOfOnePageGivesNoTotalThatCountsARowItsPersonMayNotSee(t *test
 					t.Errorf("bob is given the session of private VAULT at %s: %s", path, read.Body)
 				}
 			}
+		})
+	}
+}
+
+func TestAnOpenListCutAtTheBodyLimitGivesNoRowPrivateOnlyThroughItsSession(t *testing.T) {
+	t.Parallel()
+	// The list's fourth row is private only through its session, of VAULT, and names no issue key.
+	// Enough rows of FERRY follow it to pass the limit, so the body the agent is answered is cut.
+	rows := make([]string, 0, 1200)
+	for range 3 {
+		rows = append(rows, fmt.Sprintf(`{"session_id":%q,"title":%q}`, publicRow.session, publicRow.words))
+	}
+	rows = append(rows, fmt.Sprintf(`{"session_id":%q,"title":%q}`, privateRow.session, privateRow.words))
+	padding := strings.Repeat(" winter", 150)
+	for len(rows) < cap(rows) {
+		rows = append(rows, fmt.Sprintf(`{"session_id":%q,"title":%q}`, publicRow.session, publicRow.words+padding))
+	}
+	body := fmt.Sprintf(`{"items":[%s],"total":%d,"limit":%d,"offset":0}`, strings.Join(rows, ","), len(rows), len(rows))
+	if len(body) <= agentwire.CallBodyLimit {
+		t.Fatalf("the list is %d bytes, which the body limit of %d does not cut", len(body), agentwire.CallBodyLimit)
+	}
+	const path = "/api/v2/agents"
+	var reached atomic.Int32
+	for _, asker := range openRowsAskers {
+		t.Run(asker.name, func(t *testing.T) {
+			t.Parallel()
+			requireNoPrivateRowReaches(t, path+", cut at the body limit", asker, path, body, path, body, false, &reached)
 		})
 	}
 }

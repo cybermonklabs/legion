@@ -46,7 +46,8 @@ func TestARealAnswerThatNamesOneHiddenRecordKeepsEveryOtherRowForItsPerson(t *te
 				t.Parallel()
 				w := testserver.NewCommandWitness(t)
 				testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, ferryWords)
-				testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry tickets for the spring")
+				apitest.RequireCommandStatus(t, "file FERRY-2", apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues",
+					map[string]string{"project": apitest.CommandWitnessProject, "title": "Ferry tickets for the spring"}, ""), http.StatusCreated)
 				testserver.CreateTestIssue(t, w.Alice, "VAULT", vaultWords)
 				read.seed(t, w)
 				w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)

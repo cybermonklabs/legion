@@ -31,11 +31,8 @@ func TestTheToolRefusesAReadOfVersionOneAsACallAndAsASavedRead(t *testing.T) {
 			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, publicRow.words)
 			call := w.Claimed(t, w.Bob, "which issues are open")
 			read, err := call.Get(t.Context(), "Read the issues", tc.path)
-			if err != nil {
-				t.Fatalf("read %s: %v", tc.path, err)
-			}
-			if refused := read.Unread != "" || read.Status != http.StatusOK; refused != tc.refused {
-				t.Errorf("a call of GET %s is refused: %t, want %t (%d %q): %s", tc.path, refused, tc.refused, read.Status, read.Unread, read.Body)
+			if refused := err != nil || read.Unread != "" || read.Status != http.StatusOK; refused != tc.refused {
+				t.Errorf("a call of GET %s is refused: %t, want %t (%d %q %v): %s", tc.path, refused, tc.refused, read.Status, read.Unread, err, read.Body)
 			}
 			// A saved read: a run saves an answer of GET /api/v2/issues, and a server before saved it as
 			// a read of the path. A new agent that picks the run up again reads each saved read again.
