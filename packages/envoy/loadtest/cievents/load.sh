@@ -236,9 +236,9 @@ done
 
 : > "$OUT/samples.jsonl"
 sample() {
-  local phase=$1 ts metrics consumer stream live=null
+  local phase=$1 ts consumer stream live=null
   ts=$(date -u +%FT%T.%NZ)
-  metrics=$(curl -fsS --max-time 10 "$DISPATCH_URL/metrics") || return 1
+  curl -fsS --max-time 10 -o "$DATA/metrics.txt" "$DISPATCH_URL/metrics" || return 1
   consumer=$(nats consumer info ENVOY_CI_COPIES dispatch-ci --json) || return 1
   stream=$(nats stream info ENVOY_CI_COPIES --json | jq -c '.state | {messages, bytes, first_seq, last_seq, consumer_count}') || return 1
   if [ "$phase" = live ] && [ -s "$OUT/live-sent.jsonl" ]; then
@@ -273,7 +273,7 @@ SQL
       live=$(printf '%s\n' "$live" | jq -sc 'map(select(type == "object")) | if length == 1 then .[0] else error("no live snapshot") end') || return 1
     fi
   fi
-  jq -cn --arg time "$ts" --arg phase "$phase" --arg metrics "$metrics" --argjson consumer "$consumer" --argjson stream "$stream" --argjson live "$live" \
+  jq -cn --arg time "$ts" --arg phase "$phase" --rawfile metrics "$DATA/metrics.txt" --argjson consumer "$consumer" --argjson stream "$stream" --argjson live "$live" \
     '{time: $time, phase: $phase, metrics: $metrics, consumer: $consumer, stream: $stream, live: $live}' >> "$OUT/samples.jsonl"
 }
 PHASE_FILE=$DATA/phase
