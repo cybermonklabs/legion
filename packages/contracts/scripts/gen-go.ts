@@ -261,6 +261,7 @@ import {
   dispatchIssueSubject,
   dispatchProjectSubject,
   dispatchRecordSubject,
+  GITHUB_CI_KIND,
   GITHUB_CI_REPAIR,
   githubCIRepairSubject,
   githubFilter,
@@ -444,10 +445,9 @@ const keptRoleSubjectText = goConcat(
 );
 const ownerSentinel = "zzownerzz";
 const repoSentinel = "zzrepozz";
-const [, , githubCIRepairEnd] = splitAtSentinels(
-  githubCIRepairSubject(ownerSentinel, repoSentinel),
-  ownerSentinel,
-  repoSentinel
+const githubCIRepairSubjectText = goConcat(
+  splitAtSentinels(githubCIRepairSubject(ownerSentinel, repoSentinel), ownerSentinel, repoSentinel),
+  ["SanitizeSubjectSegment(owner)", "SanitizeSubjectSegment(repo)"]
 );
 const legionWakeSubjectText = goConcat(
   splitAtSentinels(legionWakeSubject(projectSentinel), projectSentinel),
@@ -1640,12 +1640,20 @@ func GithubSubject(owner string, repo string, kind string) string {
 	return GithubRepositoryPrefix(owner, repo) + "." + kind
 }
 
+// GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
+// sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
+// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
+// other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
+// is also published as job.<run_id>.completed.
+const GithubCIKind = ${JSON.stringify(GITHUB_CI_KIND)}
+
 // GithubCIRepair is the last token of GithubCIRepairSubject.
 const GithubCIRepair = ${JSON.stringify(GITHUB_CI_REPAIR)}
 
 // GithubCIRepairSubject names the lane of the repair messages of one repository's CI events.
 func GithubCIRepairSubject(owner, repo string) string {
-	return GithubRepositoryPrefix(owner, repo) + ${JSON.stringify(githubCIRepairEnd)}
+	return ${githubCIRepairSubjectText}
 }
 
 func SlackSubject(team string, channel string, kind string) string {

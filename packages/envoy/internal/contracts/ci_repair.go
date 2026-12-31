@@ -15,15 +15,13 @@ const GithubCheckRun = "check_run"
 
 const GithubCheckSuite = "check_suite"
 
-const githubCIToken = "ci"
-
 var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
 
 // DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
 // notification stream (bus.DispatchCIDurableConfig): its CI deliveries, receipts, and repair answers.
 // Each call returns a fresh slice.
 func DispatchCIFilterSubjects() []string {
-	prefix := GithubTopicPrefix + "*.*." + githubCIToken + "."
+	prefix := GithubTopicPrefix + "*.*." + GithubCIKind + "."
 	filters := make([]string, 0, len(dispatchCIEvents)+2)
 	for _, event := range dispatchCIEvents {
 		filters = append(filters, prefix+event+".>")
