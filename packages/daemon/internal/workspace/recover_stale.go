@@ -665,9 +665,9 @@ func (copy staleWorkspace) restoreEditsFrom(jj *os.File, pending pendingStaleUpd
 			return nil
 		}
 		applied, err := copy.replayPatch(jj, pending, before, kept, body, paths)
-		var syncErr replaySyncError
-		if errors.As(err, &syncErr) {
-			return err
+		var incomplete incompleteReplayError
+		if errors.As(err, &incomplete) {
+			return errors.Join(err, copy.pinRecoveryCommit(kept))
 		}
 		if err == nil && applied {
 			return nil

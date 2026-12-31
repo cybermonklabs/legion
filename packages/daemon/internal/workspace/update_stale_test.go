@@ -895,6 +895,57 @@ func TestRestoreEditsKeepsIndependentFileBesideConflict(t *testing.T) {
 	}
 }
 
+func TestRestoreEditsKeepsIndependentPathBesideSymlinkAncestor(t *testing.T) {
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	pin := fixturegit.PinnedJJ(t)
+	run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", pin)
+	working, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, working.Dir, map[string]string{"a/nested/child": "old child\n"})
+	runSetup(t, working.Dir, pin, "commit", "-m", "base before recovery")
+	before := commitOf(t, working.Dir, "@-")
+	snapshot := filepath.Join(t.TempDir(), "recovery-snapshot")
+	runSetup(t, working.Dir, pin, "workspace", "add", "--name", "recovery-snapshot", "-r", before, snapshot)
+	if err := os.RemoveAll(filepath.Join(snapshot, "a")); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, snapshot, map[string]string{"a": "recovered replacement\n", "safe.txt": "independent unpublished file\n"})
+	runSetup(t, snapshot, pin, "commit", "-m", "save the replacement and independent file")
+	kept := commitOf(t, snapshot, "@-")
+	outside := t.TempDir()
+	writeFiles(t, outside, map[string]string{"nested/child": "unrelated symlink target\n"})
+	if err := os.RemoveAll(filepath.Join(working.Dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(working.Dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	jj, err := openJJ(working.Dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jj.Close()
+	copy := staleWorkspace{t.Context(), run, working}
+	if err := copy.restoreEdits(jj, pendingStaleUpdate{nonce: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}, before, kept); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(working.Dir, "safe.txt")); err != nil || string(got) != "independent unpublished file\n" {
+		t.Errorf("independent safe.txt on disk = %q (%v)", got, err)
+	}
+	if link, err := os.Readlink(filepath.Join(working.Dir, "a")); err != nil || link != outside {
+		t.Errorf("the conflicting symlink was replaced: %q (%v)", link, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(outside, "nested/child")); err != nil || string(got) != "unrelated symlink target\n" {
+		t.Errorf("the symlink target changed: %q (%v)", got, err)
+	}
+	if notices, err := RecoveryNotices(working.Dir, req.Issue); err != nil || len(notices) != 1 || !strings.Contains(notices[0], kept) {
+		t.Errorf("the blocked replacement has no notice for %s: %q (%v)", kept, notices, err)
+	}
+}
+
 func TestRestoreEditsReplacesDirectoryWithoutDroppingLaterFiles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
