@@ -49,10 +49,12 @@ import { standsFailed } from "../../refs/reference-target";
 import {
   buildReferencePath,
   type PagedReferenceRoute,
+  pagedRoute,
   parseNodeReference,
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { focusIsLoose } from "../../shell/roving";
+import { treeItemOf, useAddressActed, useAddressLanding } from "../address-landing";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
@@ -104,7 +106,6 @@ import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
-import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
 import { statementWordsAt } from "./pressed-words";
 import {
@@ -805,7 +806,7 @@ function Quote({ decision }: { decision: SpecDecision }): ReactNode {
 function routeOf(decision: SpecDecision | undefined): PagedReferenceRoute | undefined {
   const route =
     decision?.reference === undefined ? undefined : parseNodeReference(decision.reference);
-  return route?.kind === "person" ? undefined : route;
+  return route === undefined ? undefined : pagedRoute(route);
 }
 
 interface LinePart {

@@ -93,20 +93,26 @@ func takesThePlaceOf(holder, stored string) bool {
 const ReplacesLimit = 16
 
 // TokenRequest is one token request of a session: what its program can run, nil where the request
-// says nothing, and the sessions that it replaces, the newest first.
+// says nothing, and the sessions that it replaces, the newest first. AwayFromHub is one whose token the
+// hub will not take, since its entry in BROKER_EXCHANGE_INTROSPECTORS names other readers alone. A
+// session without a path then starts on Legacy, as if its program could not run Native, or nobody would
+// give it mail. It changes nothing for an actor.
 type TokenRequest struct {
 	Session, Holder string
 	Programs        []Path
 	Replaces        []string
 	Actor           bool
+	AwayFromHub     bool
 }
 
-// Login is one sign-in of a session at the hub, by what its token says.
+// Login is one sign-in of a session at the hub, by what its token says. Refused is one that the hub turns
+// away before it asks for the path, so that a listener's word stores no first path for it (Store.Serves).
 type Login struct {
 	Session, Holder string
 	Told            Told
 	Programs        []Path
 	Actor           bool
+	Refused         bool
 }
 
 // LoginOf is the login by a token that is introspected as answer.
@@ -128,6 +134,13 @@ func (l Login) programs() []Path {
 		return known
 	}
 	return []Path{Legacy}
+}
+
+func (l Login) firstPath() Path {
+	if l.Told.Path == "" {
+		return Legacy
+	}
+	return l.Told.Path
 }
 
 func canRun(actor bool, programs []Path) []Path {
@@ -169,6 +182,11 @@ func (r Rules) judge(l Login, stored Path) judgement {
 		return judgement{refused: RefusedGetNewToken}
 	}
 	return judgement{problem: problem}
+}
+
+func (r Rules) standing(l Login, stored Path, place *int64) Standing {
+	judged := r.judge(l, stored)
+	return Standing{Path: word(stored), Place: place, Problem: judged.problem, Refused: judged.refused != ""}
 }
 
 // Admission is an admitted login's stored path and the id of that path, 64 lower-case hex
@@ -213,7 +231,8 @@ type ChangeRequest struct {
 // LoginLasts is the longest life of a session's login at the hub, from the hub's request on.
 const LoginLasts = 10 * time.Minute
 
-const reserveAfterALogin = 2 * time.Minute
+// ReserveAfterALogin is how much longer than a login can last what was decided for it is kept.
+const ReserveAfterALogin = 2 * time.Minute
 
 var fromPathLastsBuild string
 
@@ -221,7 +240,7 @@ var fromPathLasts = spanAfterAChange(fromPathLastsBuild)
 
 func spanAfterAChange(build string) time.Duration {
 	if build == "" {
-		return LoginLasts + reserveAfterALogin
+		return LoginLasts + ReserveAfterALogin
 	}
 	span, err := time.ParseDuration(build)
 	if err != nil || span <= 0 {

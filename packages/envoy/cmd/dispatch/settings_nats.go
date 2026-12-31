@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-var _ = declareSettingGroup(settingGroup{
+var natsSettings = declareSettingGroup(settingGroup{
 	Order: 40,
 	Settings: []setting{
 		{Name: "NATS_URLS", Default: "`envoy.natsUrls` from `envoy.json`", Required: "no",
@@ -28,13 +28,15 @@ var _ = declareSettingGroup(settingGroup{
 				"running process. When `redeliver-webhooks`, `ci-backfill` or `ci-lane` connects to NATS, it reads the seed once for that run. Dispatch reads the variable itself only when the seed file " +
 				"variable is unset."},
 		{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",
-			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a token of an issuer the auth service trusts, such as a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
+			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a token of an issuer the auth service trusts, such as a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect." +
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
-				"The NATS user expires with the token. " +
-				fmt.Sprintf("Dispatch starts trying to reconnect with a later token %g minutes before expiry. ", natscred.ServiceRenewBefore.Minutes()) +
-				"Dispatch refuses any other NATS credential variable set with this file and names both variables."},
+				fmt.Sprintf("The hub ends each NATS login at most %g minutes after it began, and no later than the token's expiry; a hub that draws the length of each login can end one as soon as %g minutes after it began, or sooner on a token with less than %g minutes left. ",
+					natscred.LoginLife.Minutes(), natscred.ShortestCalloutLife(natscred.LoginLife).Minutes(), natscred.LoginLife.Minutes()) +
+				fmt.Sprintf("Dispatch starts to log in again at a moment that it draws for each login, %g minutes before that shortest end at the latest. From then it rereads the file until the file holds a token that the hub admits and that expires no sooner than the token it logged in with; a read that begins %g minutes or less before that token expires takes only a later token. Dispatch then reconnects, and the reconnect reads the file again. ",
+					natscred.ServiceLoginRenewBefore.Minutes(), natscred.ServiceRenewBefore.Minutes()) +
+				"Dispatch refuses any other NATS credential variable set with this file and names both variables; this variable or a seed variable set to nothing but whitespace refuses startup naming only itself (`<NAME> is set but empty`)."},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Required: "no",
-			Description: "Audience of the Google identity token this VM's metadata server mints, which Dispatch presents to a NATS hub whose connections the auth service admits, as `NATS_SERVICE_TOKEN_FILE` presents a file's. Set beside another credential variable, it refuses startup naming both."},
+			Description: "Audience of the Google identity token this VM's metadata server mints, which Dispatch presents to a NATS hub whose connections the auth service admits, as `NATS_SERVICE_TOKEN_FILE` presents a file's. Set beside another credential variable, it refuses startup naming both; a seed variable or `NATS_SERVICE_TOKEN_FILE` set to nothing but whitespace refuses startup naming only itself (`<NAME> is set but empty`)."},
 		{Name: "ENVOY_NATS_SOCKS5_PROXY", Required: "no",
 			Description: "SOCKS5 proxy, as `host:port`, that every NATS connection Dispatch makes goes through, each server's host name handed to the proxy unresolved; unset, Dispatch dials NATS directly. A set proxy needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy chooses the server. A deployment that reaches NATS through a tailnet sidecar's SOCKS5 server (tailscaled's `TS_SOCKS5_SERVER`) sets it." +
 				" At startup, Dispatch rejects a malformed proxy address or an address that contains an nkey seed. " +

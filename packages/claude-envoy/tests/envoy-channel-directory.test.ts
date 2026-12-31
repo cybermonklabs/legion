@@ -10,6 +10,7 @@ import { SessionIdentity } from "../src/session-identity"
 const session: ChannelSession = {
   delivery: { enqueue: async () => true, inbox: () => [] },
   topics: () => [],
+  role: () => "none",
   follow: async () => ({ added: [], warnings: [] }),
   unfollow: async () => ({ removed: [] }),
   rememberRole: async () => undefined,

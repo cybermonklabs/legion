@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -109,7 +110,9 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	sessions, err := s.ResolveBroadcastSessions(r.Context(), requested)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			core.WriteError(w, r, apicode.EnvoyUnavailable, err.Error())
+			s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+			core.WriteError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again")
 			return
 		}
 		s.WriteHandlerError(w, r, err)
@@ -273,15 +276,15 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err := core.HoldRequestKeyUntilBound(ctx, tx); err != nil {
+		return broadcastRead{}, nil, err
+	}
 	sent := broadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
 		insert into broadcasts (author, body, delivery)
 		values ($1, $2, $3)
 		returning id::text, created_at
 	`, author, body, delivery).Scan(&sent.ID, &sent.CreatedAt); err != nil {
-		return broadcastRead{}, nil, err
-	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return broadcastRead{}, nil, err
 	}
 	events := make([]model.Event, 0, len(recipients))
@@ -319,7 +322,7 @@ func (s *server) writeBroadcast(
 		var event model.Event
 		var attempt model.MessageDelivery
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			if err := s.Deps.Events.QueueAppend(b, core.MessageEvent(message, "message.created", actor, payload), func(written model.Event) {
+			if err := s.Deps.Events.QueueAppend(b, core.MessageEvent(message, model.MessageCreated, actor, payload), func(written model.Event) {
 				event = written
 			}); err != nil {
 				return err
@@ -356,6 +359,9 @@ func (s *server) writeBroadcast(
 		sent.Recipients = append(sent.Recipients, broadcastRecipient{
 			SessionID: recipient.sessionID, Message: core.NewShapedMessage(message, false), Replies: []core.ShapedMessage{},
 		})
+	}
+	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
+		return broadcastRead{}, nil, err
 	}
 	if s.BeforeDeliveryCommit != nil {
 		if err := s.BeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{

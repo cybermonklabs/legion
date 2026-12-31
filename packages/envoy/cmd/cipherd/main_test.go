@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -42,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -181,6 +183,7 @@ func airlockTestSettings() []struct {
 		{"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL", func(c *config.Config) { c.AirlockTestGoogleTokenURL = "http://127.0.0.1:18081/token" }, "http://127.0.0.1:18081/token", nil},
 		{"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", func(c *config.Config) { c.AirlockTestAnthropicTokenURL = "http://127.0.0.1:18082/v1/oauth/token" }, "http://127.0.0.1:18082/v1/oauth/token", nil},
 		{"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL", func(c *config.Config) { c.AirlockTestIAMCredentialsURL = "http://127.0.0.1:18083" }, "http://127.0.0.1:18083", nil},
+		{"BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL", func(c *config.Config) { c.AirlockTestTailscaleTokenURL = "http://127.0.0.1:18086/token" }, "http://127.0.0.1:18086/token", nil},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", func(c *config.Config) { c.AirlockTestKubernetesAddress = "127.0.0.1:18085" }, "127.0.0.1:18085", nil},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE", func(c *config.Config) { c.AirlockTestKubernetesTokenFile = "/run/stack/kubernetes/token" }, "/run/stack/kubernetes/token", nil},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE", func(c *config.Config) { c.AirlockTestKubernetesCAFile = "/run/stack/kubernetes/ca.crt" }, "/run/stack/kubernetes/ca.crt", nil},
@@ -539,8 +542,21 @@ func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
 	}), giveUpLine(t)
 }
 
+func brokerGiveUp(t *testing.T) clock.Deadline {
+	end, bounded := testwait.GiveUpAt(t)
+	return clock.DeadlineAt(end.Add(wire.OAuthDeadline), bounded)
+}
+
 func giveUpLine(t *testing.T) string {
-	return "BROKER_TEST_GIVE_UP=" + clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	return "BROKER_TEST_GIVE_UP=" + brokerGiveUp(t).String()
+}
+
+func TestATokenRequestAtTheTestsGiveUpHasItsWholeTimeInTheBroker(t *testing.T) {
+	t.Parallel()
+	end, _ := testwait.GiveUpAt(t)
+	if left, bounded := brokerGiveUp(t).Within(clocktest.New(end), wire.OAuthDeadline); bounded && left < wire.OAuthDeadline {
+		t.Errorf("a token request at the test's give-up has %s in the broker, want the %s that it has in production", left, wire.OAuthDeadline)
+	}
 }
 
 func refusedBrokerEnv(t *testing.T, env []string) []string {
@@ -741,11 +757,27 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 		case <-p.Exited:
 		case <-time.After(stopWait(t)):
 		}
+		if !t.Failed() {
+			return
+		}
+		if said := p.loggedErrors(); said != "" {
+			t.Logf("the errors that the broker at %s logged:\n%s", p.Addr, said)
+		}
 	})
 	if !options.NoWaitForListening {
 		p.AwaitListening(t)
 	}
 	return p
+}
+
+func (p *brokerProcess) loggedErrors() string {
+	var said strings.Builder
+	for line := range strings.Lines(p.Log()) {
+		if record, ok := logRecord(line); ok && record["severity"] == "ERROR" {
+			said.WriteString(line)
+		}
+	}
+	return said.String()
 }
 
 func (p *brokerProcess) Log() string {

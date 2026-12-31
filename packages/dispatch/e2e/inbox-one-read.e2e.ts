@@ -11,6 +11,8 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
+import { resizeTo } from "./frames";
+import { readingView } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -232,13 +234,19 @@ test("the rows and the six Type views are the page's own, the mention and the cl
     await expect(rowOf(page, seeded.bobs)).toHaveCount(0);
     await expect(rowOf(page, seeded.carols)).toHaveCount(0);
 
+    const threads = [
+      replyRowId(seeded.closedThread),
+      replyRowId(seeded.mention),
+      agentRowId(seeded.agent),
+    ];
+    const notThreads = [seeded.question, replyRowId(seeded.answeredThread)];
     const views: readonly [string, readonly string[], readonly string[]][] = [
       ["question", [seeded.question, replyRowId(seeded.answeredThread)], [seeded.decision]],
       ["decision", [seeded.decision], [seeded.question]],
       ["approval", [seeded.approval], [seeded.question]],
-      ["comment", [replyRowId(seeded.closedThread), replyRowId(seeded.mention)], [seeded.question]],
-      ["message", [], [seeded.question, replyRowId(seeded.closedThread)]],
-      ["agent", [agentRowId(seeded.agent)], [seeded.question]],
+      ["comment", threads, notThreads],
+      ["message", threads, notThreads],
+      ["agent", threads, notThreads],
     ];
     for (const [type, listed, unlisted] of views) {
       await page.goto(`/?type=${type}`);
@@ -337,16 +345,122 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
       for (let step = 0; step < 20 && !page.url().includes(`item=${seeded.question}`); step++) {
         await expectLoadSettled(traffic);
         traffic.reset();
+        const before = page.url();
         await page.keyboard.press("j");
+        await expect.poll(() => page.url()).not.toBe(before);
       }
       expect(page.url()).toContain(`item=${seeded.question}`);
     }
     const card = page.getByTestId(`ask-${seeded.question}`);
-    await expect(card.getByText("Which rollout flag?")).toBeVisible();
+    await expect(card.getByText("Which rollout flag?", { exact: true })).toBeVisible();
     await expect(card.getByText(seeded.questionReply)).toBeVisible();
     await expectLoadSettled(traffic);
     expect(traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))).toEqual([]);
   } finally {
     await context.close();
+  }
+});
+
+const FOLDING_PHONE = {
+  folded: { height: 844, width: 390 },
+  unfolded: { height: 1000, width: 820 },
+} as const;
+const LATE_LOSS_MS = 1_500;
+
+// SLOW(>=2s): an open item that is lost late shows only after a pause, once for each size it opens at.
+test("on a folding phone the Inbox opens with the one read unfolded and folded, and folding or unfolding keeps the opened item with no failed read @phone", async ({
+  browser,
+}) => {
+  const seeded = await seed();
+  const phone = test.info().project.name === "iphone";
+  const sizes = phone ? (["folded", "unfolded"] as const) : (["unfolded", "folded"] as const);
+  for (const [opened, moved] of [sizes, [sizes[1], sizes[0]]] as const) {
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const failed: string[] = [];
+      page.on("response", (response) => {
+        if (new URL(response.url()).pathname.startsWith("/api/") && response.status() >= 400) {
+          failed.push(`${response.status()} ${response.url()}`);
+        }
+      });
+      page.on("requestfailed", (request) => {
+        if (new URL(request.url()).pathname.startsWith("/api/")) {
+          failed.push(`${request.failure()?.errorText} ${request.url()}`);
+        }
+      });
+      await page.setViewportSize(FOLDING_PHONE[opened]);
+      await holdReadMarks(page);
+      const traffic = watchTraffic(page);
+      await page.goto("/");
+      const row = rowOf(page, seeded.question);
+      await expect(row, `${opened}: the list`).toBeVisible();
+      await expect(page.locator("[data-inbox-phone-bar] h1"), `${opened}: the number`).toHaveText(
+        "Inbox 7"
+      );
+      await expectLoadSettled(traffic);
+      expect(
+        traffic.gets.filter((path) => ONE_READ.test(path)),
+        `${opened}: the cold load's reads of the Inbox`
+      ).toEqual([expect.not.stringMatching(/shape=counts/)]);
+      expect(
+        traffic.gets.filter((path) => REPLACED.some((replaced) => replaced.test(path)))
+      ).toEqual([]);
+
+      const age = row.locator("time").first();
+      await (phone ? age.tap() : age.click());
+      const card = page.getByTestId(`ask-${seeded.question}`);
+      await expect(card.getByText("Which rollout flag?", { exact: true })).toBeVisible();
+      await expectLoadSettled(traffic);
+      traffic.reset();
+      let loads = 0;
+      page.on("load", () => {
+        loads += 1;
+      });
+      for (const size of [opened, moved, opened]) {
+        await resizeTo(page, FOLDING_PHONE[size]);
+        await expect(readingView(page), `${size}: the opened item`).toHaveAttribute(
+          "data-inbox-reading-row",
+          seeded.question
+        );
+        await expect(
+          card.getByText("Which rollout flag?", { exact: true }),
+          `${size}: the opened item's question`
+        ).toBeVisible();
+        await expect(
+          card.getByText(seeded.questionReply),
+          `${size}: the opened item's reply`
+        ).toBeVisible();
+        await expect
+          .poll(() => new URL(page.url()).searchParams.get("item"), {
+            message: `${size}: the address`,
+          })
+          .toBe(seeded.question);
+      }
+      const after = `${opened}, then ${moved} and back`;
+      await page.waitForTimeout(LATE_LOSS_MS);
+      await expect(readingView(page), `${after}, a moment later: the opened item`).toHaveAttribute(
+        "data-inbox-reading-row",
+        seeded.question
+      );
+      await expect(
+        card.getByText(seeded.questionReply),
+        `${after}, a moment later: the opened item's reply`
+      ).toBeVisible();
+      await expectLoadSettled(traffic);
+      expect(failed, `${after}: the failed reads`).toEqual([]);
+      expect(loads, `${after}: the page's loads since the item opened`).toBe(0);
+      expect(
+        traffic.gets.filter((path) => ONE_READ.test(path)),
+        `${after}: the reads of the Inbox since the item opened`
+      ).toEqual([]);
+      await page.getByRole("button", { name: "Back to the Inbox list" }).click();
+      await expect(
+        page.locator("[data-inbox-phone-bar] h1"),
+        `${after}: the number back on the list`
+      ).toHaveText("Inbox 7");
+    } finally {
+      await context.close();
+    }
   }
 });

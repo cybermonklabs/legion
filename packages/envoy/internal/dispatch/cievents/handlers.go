@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -182,12 +183,7 @@ const ReplayBatchSize = 100
 // poison with the last one's error (D6, ledger row 22).
 const MaxReplayAttempts = 24
 
-func replayBackoff(attempts int) time.Duration {
-	if attempts >= 6 {
-		return time.Hour
-	}
-	return min(time.Minute<<attempts, time.Hour)
-}
+var replayBackoff = retry.Backoff{Base: time.Minute, Cap: time.Hour}
 
 // Replayer replays the parked no_handler and lock_conflict rows of the kinds its registry handles
 // (D6, "Projection versions, and replay at every bind"), whatever version parked them: in
@@ -402,7 +398,7 @@ func (r *Replayer) retry(ctx context.Context, tx pgx.Tx, row parkedRow, now time
 	outcome.Retried++
 	_, err := tx.Exec(ctx, `update ci_event_parked set attempts = attempts + 1, not_before = $3, error = $4
 		where stream_epoch = $1 and stream_seq = $2`,
-		row.key.epoch, int64(row.key.seq), now.Add(replayBackoff(row.attempts)), storable(cause.Error()))
+		row.key.epoch, int64(row.key.seq), now.Add(replayBackoff.Ceiling(row.attempts+1)), storable(cause.Error()))
 	return true, err
 }
 

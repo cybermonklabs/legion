@@ -43,7 +43,7 @@ func TestBeforeTheFirstReadNamesGitHub(t *testing.T) {
 		s.DefaultBranch, s.BaseSHA, s.Unread = "", "", "GitHub not read yet"
 		s.PullRequests[0].StackKnown = known
 		v := mergewindow.Evaluate(s, nil).Heads
-		if len(v) != 1 || v[0].Title != "Not judged: GitHub not read yet" {
+		if len(v) != 1 || v[0].Title != "Not judged: #1 waits for a complete read of GitHub" {
 			t.Fatalf("before first read, stack known %t = %+v", known, v)
 		}
 	}

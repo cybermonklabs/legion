@@ -50,6 +50,7 @@ load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
+    "bubblewrap": struct(path = ["@bubblewrap//:bwrap"], files = {"LEGION_TEST_BWRAP": "@bubblewrap//:bwrap"}),
     "bun": struct(path = ["@bun//:bun"], data = ["@bun//:bunx"]),
     "bun_checkout": struct(
         path = ["@tar//:tar"],
@@ -125,11 +126,6 @@ TOOLS = {
         data = ["//:go_work"],
         env = {"LEGION_GO_RELEASE_CACHE": "1"},
     ),
-    "go_module_graph": struct(
-        path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
-        data = ["//:go_work"],
-    ),
     "go_stdlib": struct(
         path = ["//bazel/tools:go"],
         files = {
@@ -145,6 +141,13 @@ TOOLS = {
             "LEGION_ZIG_CACHE": "//bazel/tools:go_cgo_stdlib_zig_cache",
         },
         requires = ["cc", "go"],
+    ),
+    "go_stdlib_trimpath": struct(
+        path = ["//bazel/tools:go"],
+        files = {
+            "LEGION_GO_SEEDCACHE": "//bazel/go/internal/seedcache",
+            "LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache_trimpath",
+        },
     ),
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),

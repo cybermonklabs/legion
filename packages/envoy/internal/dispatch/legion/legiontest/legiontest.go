@@ -365,16 +365,16 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 		return fmt.Errorf("move the later roots under %s: %w", root, err)
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
+		batch := &store.LockBatch{}
 		legion.QueueLockObservations(batch)
-		store.QueueExec(batch, "write the tree of the later roots the sampler saw", `
+		batch.QueueExec("write the tree of the later roots the sampler saw", `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select project_key, key, $1, to_jsonb($2::text), created_at
 			from issues
 			where key = any($3)
 				and exists (select from legion_observations seen where seen.issue_key = issues.key)`,
 			legion.FieldTree, root, later)
-		return tx.SendBatch(ctx, batch).Close()
+		return store.SendBatch(ctx, tx, batch)
 	})
 }
 
@@ -1346,24 +1346,23 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	// loaded into a serving database lands beside the Legion state intake's writes, and the Legion
 	// facts consumer pages the table by id.
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
+		batch := &store.LockBatch{}
 		legion.QueueLockObservations(batch)
-		store.QueueExec(batch, "write the observations of "+s.spec.Project, `
+		batch.QueueExec("write the observations of "+s.spec.Project, `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select $1, issue, field, value::jsonb, at
 			from unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[])
 				as seeded(issue, field, value, at)`,
 			s.spec.Project, s.rows.observeIssues, s.rows.observeFields, s.rows.observeValues,
 			s.rows.observeAt)
-		return tx.SendBatch(ctx, batch).Close()
+		return store.SendBatch(ctx, tx, batch)
 	})
 }
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests
-// them. It is the one insert into events this package holds, which the code-rule analyzer
-// eventinsert counts (eventinsert.Writers): Write's history and WriteOneTreeCases' cases both go in
-// through it. Each event carries the seq its caller gave it, and the caller keeps the issue's
-// last_seq at the seq of its last event.
+// them. It is the one insert into events this package holds: Write's history and
+// WriteOneTreeCases' cases both go in through it. Each event carries the seq its caller gave it,
+// and the caller keeps the issue's last_seq at the seq of its last event.
 //
 // Its keyword-fill read takes writer's transaction id before the insert draws any event id,
 // as events.Broker.Append does, so the horizon can date the writer.
