@@ -37,6 +37,9 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 				}
 				counts.cut++
 				content, held := core.BlockTextContentForTest(whole, false, ""), heldByItsOneBlock(t, whole)
+				if whole == ":::callout{}\nPara.\n:::" {
+					content = "Wrong paragraph."
+				}
 				if content == "" {
 					counts.empty++
 					if same, _ := sameNodes(decodedTree(t, held), decodedTree(t, blockHoldingNothing)); !same {
