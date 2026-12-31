@@ -387,8 +387,12 @@ function mergeTranscript(
   }
 
   const taken = new Set<string>();
-  const readIds = new Set([...turns.values()].map((turn) => turn.dispatchMessageId));
-  for (const frame of stream) {
+  const lastRead = new Map<string, number>();
+  for (const [place, frame] of stream.entries()) {
+    const turn = turns.get(frame.id);
+    if (turn !== undefined) lastRead.set(turn.dispatchMessageId, place);
+  }
+  for (const [place, frame] of stream.entries()) {
     const waiting = deferred.get(frame.id);
     if (waiting !== undefined) {
       const { matchesBody, slot } = waiting;
@@ -405,7 +409,7 @@ function mergeTranscript(
         holders.set(frame.id, storedRowKey(source));
         continue;
       }
-      if (readIds.has(waits)) continue;
+      if ((lastRead.get(waits) ?? -1) > place) continue;
     }
     const turn = turns.get(frame.id);
     const id = streamId(frame.id);

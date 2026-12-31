@@ -4243,6 +4243,30 @@ test.each(SEND_STATES)(
   }
 );
 
+test("corrected words that a stop dropped show with that line, under the first words that the agent read", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const id = "corrected-comment";
+  const corrected = userFrame(2, at + 9_000, "Stop at ten.", id);
+  const state = { at: at + 9_500, name: "dropped" as const };
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      userFrame(1, at, "Stop at tne.", id),
+      { ...corrected, message: { ...corrected.message, state } },
+    ],
+  });
+  await screen.findByText("Stop at tne.");
+  expect(screen.getByText("Stop at ten.")).toBeInTheDocument();
+  expect(screen.getAllByText(GOES_AGAIN)).toHaveLength(1);
+
+  view.frame(userFrame(3, at + 20_000, "Stop at ten.", id));
+  await waitFor(() => expect(screen.queryByText(GOES_AGAIN)).toBeNull());
+  expect(screen.getAllByText("Stop at ten.")).toHaveLength(1);
+  expect(screen.getByText("Stop at tne.")).toBeInTheDocument();
+});
+
 const OTHER_AUTHORS = [
   ["another person's", { author: { id: "alice", kind: "user" } }, "alice", false],
   ["another session's", { author: ARCHITECT, issue_key: "CORE-1" }, "Architect · CORE-1", true],
