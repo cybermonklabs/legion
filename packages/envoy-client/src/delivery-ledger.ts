@@ -314,6 +314,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       unwritten = [];
     },
     leave() {
+      if (process.env["LEGION_CONTROL"] === "leave-saves-nothing") return;
       if (writeSession() !== undefined) void save();
     },
   };
