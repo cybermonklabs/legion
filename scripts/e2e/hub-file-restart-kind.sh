@@ -114,7 +114,7 @@ plugin=$(find "$work/plugin" -name pulumi-resource-kubernetes -type f)
   cd "$root/packages/envoy/infra/gcp"
   ENVOY_INFRA_KUBERNETES_PLUGIN=$plugin HUB_KIND_KUBECONFIG=$kind_kubeconfig HUB_KIND_NATS_IMAGE=$nats_image \
     HUB_KIND_RELOADER_IMAGE=$reloader_image HUB_KIND_EXPORTER_IMAGE=$exporter_image \
-    "$work/hub.test" -test.run '^TestHubFileOnKubernetes$' -test.v -test.timeout 60m
+    "$work/hub.test" -test.run '^TestScratchInterruptedDeploy$' -test.v -test.timeout 60m
 )
 pass
 

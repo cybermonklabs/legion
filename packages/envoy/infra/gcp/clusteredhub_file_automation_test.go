@@ -277,6 +277,11 @@ func (h *hubStack) partitioned(_ context.Context, args *pulumi.ResourceTransform
 	return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
 }
 
+var (
+	scratchAwait   bool
+	scratchTimeout string
+)
+
 func withoutAwait(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 	metadata, ok := args.Props["metadata"].(pulumi.Map)
 	if !ok || args.Type != "kubernetes:apps/v1:StatefulSet" && args.Type != "kubernetes:core/v1:Service" && args.Type != "kubernetes:policy/v1:PodDisruptionBudget" {
@@ -287,7 +292,14 @@ func withoutAwait(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi
 	if given, ok := metadata["annotations"].(pulumi.Map); ok {
 		annotations = maps.Clone(given)
 	}
-	annotations["pulumi.com/skipAwait"] = pulumi.String("true")
+	if args.Type == "kubernetes:apps/v1:StatefulSet" && scratchAwait {
+		if scratchTimeout == "" {
+			return nil
+		}
+		annotations["pulumi.com/timeoutSeconds"] = pulumi.String(scratchTimeout)
+	} else {
+		annotations["pulumi.com/skipAwait"] = pulumi.String("true")
+	}
 	metadata["annotations"], props["metadata"] = annotations, metadata
 	return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
 }
