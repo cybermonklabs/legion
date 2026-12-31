@@ -135,7 +135,7 @@ func processRig(t *testing.T, prefix []string, grace time.Duration, ack shimwire
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append(slices.Clone(prefix), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=1", "GORACE="+os.Getenv("GORACE"),
+	args := append(slices.Clone(prefix), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=2", "GORACE="+os.Getenv("GORACE"),
 		namespaceHelperEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(), "LEGION_LAUNCHER_TEST_TOKEN="+token,
 		"LEGION_LAUNCHER_TEST_PRIVATE="+g.private, "LEGION_LAUNCHER_TEST_ROOT="+g.root, "LEGION_LAUNCHER_TEST_GRACE="+grace.String(), namespaceBesideEnv+"="+map[bool]string{true: "1"}[beside], self)
 	args = append(args, reentry(t, "TestLauncherPIDOneHelper")...)

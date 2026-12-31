@@ -16,8 +16,7 @@ import (
 // (PullRequest.ReadOwedSince).
 // Before any complete read, GiveWayUnreadSince uses persistent merge_window_passes.watched_at.
 // The first evaluator pass sets it. Pre-existing rows use the migration's time.
-// Each head the window would hold gets a success saying it could not judge and why.
-// Holds can apply again once a read renews read_at.
+// Pull-request heads without a known queued pull request get action_required until a fresh read.
 // Within the bound, a repository never read completely is Not judged.
 // Startup then posts no success to withdraw at its first complete read.
 const GitHubReadBound = 15 * time.Minute

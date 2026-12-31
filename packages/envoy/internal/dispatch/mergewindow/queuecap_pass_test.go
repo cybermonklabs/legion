@@ -61,12 +61,12 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	setting("o/r=1")
 	h.Pass()
 	unread := func(n int) string { return fmt.Sprintf("Not judged: #%d waits for the merge queue of o/r", n) }
-	w.require(t, "before a read of the queue", create(heads[1], "failure", unread(1)), create(heads[2], "failure", unread(2)), create(heads[3], "failure", unread(3)))
+	w.require(t, "before a read of the queue", create(heads[1], "action_required", unread(1)), create(heads[2], "action_required", unread(2)), create(heads[3], "action_required", unread(3)))
 
 	h.Reconcile()
 	h.Pass()
 	w.require(t, "an empty queue at a cap of 1", create(heads[2], "success", freeTitle(2)),
-		retitle(heads[1], capTitle(1, 1)), retitle(heads[3], capTitle(3, 1)))
+		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
 
 	group := h.Enqueue(2)
 	h.Pass()
@@ -139,8 +139,13 @@ func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
 	w.require(t, "#2 in the queue, the half full", create(group, "success", mergeGroupTitle))
 	readNow := func() {
 		t.Helper()
-		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
-			t.Fatal(err)
+		if n := h.Exec(`
+			with read_repository as (
+				update merge_window_repositories set read_at = $2 where repo = $1 returning repo
+			)
+			update merge_window_queues q set read_at = $2 from read_repository r where q.repo = r.repo`,
+			mergewindowtest.Repo, h.Clock.Now()).RowsAffected(); n != 1 {
+			t.Fatalf("advanced the observation time of %d recorded queues, want one", n)
 		}
 	}
 	h.Clock.Advance(59 * time.Minute)
@@ -548,7 +553,7 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 	}
 	h.Pass()
 	w.require(t, "#3 pushed before a readiness observation of its new head",
-		create(pushed, "failure", "Not judged: #3 waits for its GitHub facts at its current head and base"))
+		create(pushed, "action_required", "Not judged: #3 waits for its GitHub facts at its current head and base"))
 	h.ReadGitHub(3)
 	h.Pass()
 	w.require(t, "#3 observed at its new head before a read of the queue")
