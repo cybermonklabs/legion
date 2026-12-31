@@ -54,7 +54,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -67,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -158,7 +158,7 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
 			allowed[name] = true
 		}
-		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", docs.ListenerApplicationPrefix+id)
+		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", tags[i]+"/dispatch-event-wakes", docs.ListenerApplicationPrefix+id)
 		if setting.set&workerRole != 0 {
 			required = append(required, tags[i]+"/dispatch-relay")
 		}
@@ -214,7 +214,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -247,6 +247,8 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-registry"
 		case "event horizon":
 			name = "dispatch-horizon"
+		case "event wakes":
+			name = "dispatch-event-wakes"
 		case "rooms":
 			name = "dispatch-rooms"
 		case "document checks":
@@ -280,8 +282,6 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			continue
 		case "listener: event relay":
 			name = store.RelayListenerApplicationName
-		case "listener: delivery hub":
-			name = store.DeliveryHubListenerApplicationName
 		case "listener: outbox LISTEN":
 			name = store.OutboxListenerApplicationName
 		default:
@@ -731,6 +731,8 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 			continue
 		case "textTrees":
 			label = "text-trees"
+		case "eventWakes":
+			label = "event-wakes"
 		case "githubGraphQLBulk":
 			lanes["github-graphql-bulk"] = size
 			continue
@@ -1557,7 +1559,7 @@ func (r *workerTakeoverRig) fillHeld(row workerTakeover, tag string) bool {
 		where a.application_name = $1 || '/dispatch-leases' and a.datname = current_database()
 		  and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $3::int::oid and l.objid = hashtext($2)::oid
-	)`, tag, row.name, duty.LeaseNamespace)
+	)`, tag, row.name, advisorystore.LeaseNamespace)
 }
 
 func (r *workerTakeoverRig) waitForFillLock(row workerTakeover, tag string) {
@@ -2064,6 +2066,10 @@ var workerAloneWork = []workerAloneRow{
 		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
 		"TestMeaningVectorIndexesWaitForFillAndRepairLeftovers",
 	}},
+	{job: jobMeaningVectorPrewarm, unitTests: []string{
+		"TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff",
+		"TestAPrewarmReadsTheRowsAWalkReads",
+	}},
 	{job: jobSearchItemsWorker, wait: time.Second, after: (*workerAloneRig).seedLiveSearch, check: (*workerAloneRig).checkLiveSearch},
 	{job: jobFileTextExtractor, seed: (*workerAloneRig).seedFileText, check: workerAloneSQL(`select exists (
 		select from file_text f join artifacts a on a.id = f.artifact_id
@@ -2153,6 +2159,7 @@ var workerAloneWork = []workerAloneRow{
 		"TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
 	}},
 	{job: jobLegionFacts, wait: 2 * time.Second, seed: (*workerAloneRig).seedFacts, check: (*workerAloneRig).checkFacts},
+	{job: jobDeliveryChangesAge, check: (*workerAloneRig).checkDeliveryChangesAge},
 	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
 		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
 		and not exists (select from dpop_proofs where jti = 'worker-alone-expired')`)},
@@ -3066,10 +3073,8 @@ func (r *workerAloneRig) openEventGap() {
 	}
 	r.t.Cleanup(func() { rollback(r.lowTx) })
 	appendEvent := func(tx pgx.Tx, issue string) int64 {
-		event, err := events.NewBroker().Append(ctx, tx, model.Event{
-			IssueKey: &issue, Type: "test.concurrent", Actor: model.Actor{Kind: "session", ID: "worker-alone"},
-			Payload: map[string]any{},
-		})
+		event, err := events.NewBroker().Append(ctx, tx, model.PlanRecorded.New(
+			model.Event{IssueKey: &issue}, model.Actor{Kind: "session", ID: "worker-alone"}, model.PlanRecordedEventPayload{}))
 		if err != nil {
 			r.t.Fatalf("append an event on %s: %v", issue, err)
 		}
@@ -3148,6 +3153,12 @@ func (r *workerAloneRig) checkFacts() {
 		(select count(*) from issue_facts where project_key = $1 and issue_key = any($2::text[])) = cardinality($2::text[])
 		and exists (select from issue_facts_computed where project_key = $1 and computed_build = $3)`,
 		r.facts.Project, r.facts.PhaseWork, workerAloneBuild)
+}
+
+func (r *workerAloneRig) checkDeliveryChangesAge() {
+	r.waitFor("/metrics to hold the age of the oldest waiting delivery change", func() bool {
+		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_delivery_changes_waiting_oldest_seconds ")
+	})
 }
 
 const workerAloneBuild = "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"
@@ -3816,7 +3827,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = resumeGate.Close(context.Background()) })
 	var gated bool
-	if err := resumeGate.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, conversations.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
+	if err := resumeGate.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, conversations.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
 		t.Fatalf("hold %s until the owed work is planted: taken %v, %v", conversations.DeliveryResumeLease, gated, err)
 	}
 	c := startTaggedRole(t, pair.database, tagC, "worker", workers)
@@ -4001,7 +4012,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		p.waitHealthy(t)
 		roleProcessID(t, p)
 	}
-	if err := resumeGate.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, conversations.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
+	if err := resumeGate.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, conversations.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
 		t.Fatalf("release %s: held %v, %v", conversations.DeliveryResumeLease, gated, err)
 	}
 	pair.a, pair.b = c, d
@@ -4370,7 +4381,7 @@ func roleSweepLeaseHolder(t *testing.T, ctx context.Context, database *store.Sto
 		select a.application_name, a.query_start from pg_locks l join pg_stat_activity a using (pid)
 		where a.datname = current_database() and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $2::int::oid and l.objid = hashtext($1)::oid
-	`, lease, duty.LeaseNamespace).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	`, lease, advisorystore.LeaseNamespace).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read the backend holding %s: %v", lease, err)
 	}
 	return tag, periodRead
@@ -4864,7 +4875,7 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = leaseConn.Close(context.Background()) }()
-	if _, err := leaseConn.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, api.BM25CountsFillLease); err != nil {
+	if _, err := leaseConn.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, api.BM25CountsFillLease); err != nil {
 		t.Fatal(err)
 	}
 	p := startTaggedRole(t, database, "fill-slow-answers", "all", dispatchOptions{
@@ -4905,7 +4916,7 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 	testwait.Span(t, slowAnswersRead+300*time.Millisecond, "The child process's pause sampler uses wall time. The backend must have waited beyond slowAnswersRead and the one-second sample cache before new fill work is released.")
 	requireFillSignal(t, database, false)
 	ids := writeKeywordFillComments(t, database, 4)
-	if _, err := leaseConn.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, api.BM25CountsFillLease); err != nil {
+	if _, err := leaseConn.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, api.BM25CountsFillLease); err != nil {
 		t.Fatal(err)
 	}
 	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "both fills to write while the answers read is still slow", func() bool {
