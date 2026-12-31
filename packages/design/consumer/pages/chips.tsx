@@ -18,12 +18,15 @@ const PALETTE = `[data-palette="sample"] {
   --color-border-strong: var(--color-border-choice);
   --color-text-muted: var(--color-danger);
   --color-primary: var(--color-text);
+  --color-surface-muted-strong: var(--color-surface-recessed);
   --color-on-primary: var(--color-bg);
 }`;
 
 const CHOICES = ["All", "Failing", "Passing"] as const;
 
-function PageChips({ name }: { readonly name: string }) {
+const LONG_NAME = "Nightly release pipeline on the shared build cluster";
+
+function PageChips({ name, onPress }: { readonly name: string; readonly onPress: () => void }) {
   const [choice, setChoice] = useState<string>("Failing");
   return (
     <section aria-label={name} className="flex flex-col gap-6">
@@ -39,6 +42,14 @@ function PageChips({ name }: { readonly name: string }) {
             value={index === 0 ? undefined : index}
           />
         ))}
+      </div>
+      <div className={CONTROL_WRAP} data-row="stated">
+        <Chip label="3 new replies" onClick={onPress} size="page" />
+        <Chip label="Owner" onClick={onPress} size="page" value="Ada" wrap />
+      </div>
+      <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
+        <Chip label="Owner" onClick={onPress} size="page" value={LONG_NAME} wrap />
+        <Chip label={LONG_NAME} onClick={onPress} size="page" title={LONG_NAME} />
       </div>
     </section>
   );
@@ -102,9 +113,9 @@ export function Page() {
         </section>
       ))}
       <style>{PALETTE}</style>
-      <PageChips name="page" />
+      <PageChips name="page" onPress={press} />
       <PaletteScope name="sample">
-        <PageChips name="page palette" />
+        <PageChips name="page palette" onPress={press} />
       </PaletteScope>
       <fieldset disabled>
         <legend className="font-semibold">Disabled group</legend>
