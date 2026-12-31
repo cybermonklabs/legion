@@ -780,6 +780,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role with `ANTHROPIC_API_KEY` uses Claude Code's native host-managed environment route.
   For `model_key_command`, the bridge gives Claude Code a per-process settings file with the native helper, the host proxy and the host's TLS trust or system defaults.
   For a role in `acp_roles`, the launcher writes that file into the private directory of the generation and names it in the request that opens the conversation.
+  The launcher never holds the key: it checks the command as the role, where what the command prints stays, and it sees only the exit status and one of two fixed sentences.
   The helper runs inside the role and Claude Code refreshes its output without putting it in the process environment.
   Claude Code still reads the role's other settings and the repository's hooks.
   Repository code runs as the role and can read what the role can.

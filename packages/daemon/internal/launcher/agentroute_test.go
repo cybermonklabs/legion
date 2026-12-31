@@ -101,6 +101,9 @@ func TestAnAgentProgramTakesItsModelKeyFromTheCommand(t *testing.T) {
 				t.Fatalf("the start with a key command: %s; the launcher's log:\n%s", result.Error, a.log.String())
 			}
 			a.conversation(t)
+			if runs, err := os.ReadFile(filepath.Join(seen, "runs")); err != nil || !strings.HasPrefix(string(runs), "run\n") {
+				t.Errorf("the command did not run in the role before the program started: %q (%v)", runs, err)
+			}
 
 			var path string
 			if raw := metaOfTheConversation(t, seen).Claude.Options.Settings; json.Unmarshal(raw, &path) != nil || filepath.Dir(path) != generationDir(a.roleView, generation) {
@@ -141,9 +144,6 @@ func TestAnAgentProgramTakesItsModelKeyFromTheCommand(t *testing.T) {
 			}
 			if shimwire.EnvValue(lines, runtime.ClaudeModelKeyCommandFileVariable) != "" {
 				t.Error("the program's environment still names the file of the command")
-			}
-			if runs, err := os.ReadFile(filepath.Join(seen, "runs")); err != nil || !strings.HasPrefix(string(runs), "run\n") {
-				t.Errorf("the command did not run in the role before the program started: %q (%v)", runs, err)
 			}
 			for where, text := range map[string]string{
 				"the program's environment": string(env), "the settings file": string(content), "the launcher's log": a.log.String(),

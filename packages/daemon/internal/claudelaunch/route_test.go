@@ -1,9 +1,11 @@
 package claudelaunch
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,7 +18,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -184,7 +188,7 @@ func TestTheRepositorysSettingsDoNotMoveARolesModelCalls(t *testing.T) {
 				writeJSON(t, filepath.Join(r.checkout, ".claude", tc.file), map[string]any{"env": tc.route(r.elsewhere.URL)})
 				env := r.environment("ANTHROPIC_API_KEY=" + key)
 				if held {
-					env = HoldModelRoute(env)
+					env = holdModelRoute(env)
 				}
 				r.takesOneTurn(t, env)
 
@@ -216,9 +220,66 @@ func TestARoleWhoseOwnSettingsPrintItsKeyStillSignsIn(t *testing.T) {
 	t.Parallel()
 	r := newRole(t)
 	writeJSON(t, filepath.Join(r.configDir, "settings.json"), map[string]string{"apiKeyHelper": "echo the-roles-own-key"})
-	r.takesOneTurn(t, HoldModelRoute(r.environment()))
+	r.takesOneTurn(t, holdModelRoute(r.environment()))
 	if keys, _ := r.gateway.received(); !slices.Contains(keys, "the-roles-own-key") {
 		t.Errorf("the deployment's address got the keys %q, want the one the role's own settings print", keys)
+	}
+}
+
+func TestTheRefusalNamesAModelKeyCommandThatOutlivedItsEnd(t *testing.T) {
+	t.Parallel()
+	left := errors.New("the role's command still ran after the launcher ended it")
+	for name, tc := range map[string]struct{ err, want error }{
+		"the command ended":     {fmt.Errorf("%w: ", context.Canceled), nil},
+		"the command still ran": {left, left},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			err := CheckModelKeyCommand(ctx, "/private/command", nil, func(context.Context, []string, []string) error {
+				cancel()
+				return tc.err
+			})
+			const start = "model_key_command did not finish: context canceled"
+			if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), start) || tc.want == nil && err.Error() != start {
+				t.Errorf("the refusal says %q, want one that starts with %q", err, start)
+			}
+			if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Errorf("the refusal says %q, and not that %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheBridgeLeavesNothingOfAModelKeyCommandThatItEnds(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	alive, command := filepath.Join(dir, "alive"), filepath.Join(dir, "command")
+	if err := syscall.Mkfifo(alive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeText(t, command, "trap '' HUP INT TERM\nexec 3>"+shellprefix.Literal(alive)+"\nsleep 3600 &\necho up >&3\nwait")
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() {
+		pipe, err := os.Open(alive)
+		if err == nil {
+			defer func() { _ = pipe.Close() }()
+			_, err = io.ReadFull(pipe, make([]byte, len("up\n")))
+		}
+		cancel()
+		if err == nil {
+			_, err = io.Copy(io.Discard, pipe)
+		}
+		ended <- err
+	}()
+	_, _, err := PrepareModelRoute(ctx, []string{"PATH=/usr/bin:/bin", runtime.ClaudeConfigDirVariable + "=" + dir, runtime.ClaudeModelKeyCommandFileVariable + "=" + command})
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "model_key_command did not finish") {
+		t.Errorf("the preparation answered %v, want that the command did not finish", err)
+	}
+	if err := testwait.ReceiveWithin(t, 10*time.Second, "the end of the command and of its job", "the preparation returned, so neither may still run", ended); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -249,7 +310,7 @@ func TestClaudeModelKeyCommandKeepsHostTrustWithoutSystemCAPaths(t *testing.T) {
 			}
 
 			missing := []string{filepath.Join(r.root, "no-system-ca")}
-			settings, env, err := prepareModelRoute(testwait.Context(t), env, r.root, checkModelKeyCommand, missing, missing)
+			settings, env, err := prepareModelRoute(testwait.Context(t), env, r.root, runInBridge, missing, missing)
 			if err != nil {
 				t.Fatal(err)
 			}
