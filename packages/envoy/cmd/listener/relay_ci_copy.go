@@ -57,9 +57,12 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 	}
 	var copied contracts.Envelope
 	// A sequence can be reused after the copy stream is recreated.
-	stored := err == nil && raw.Subject == subject && raw.Sequence == reference.RawSequence && !raw.Time.After(msg.StoredAt) &&
-		json.Unmarshal(raw.Data, &copied) == nil && copied.Source == "github" && copied.Topic == subject &&
-		copied.SourceEventID == reference.DeliveryGUID && copied.DedupeKey == contracts.GithubCICopyDedupeKey(reference.DeliveryGUID)
+	stored := err == nil && raw.Subject == subject && raw.Sequence == reference.RawSequence && !raw.Time.After(msg.StoredAt)
+	if stored {
+		copied, err = roleframe.DecodeEnvelope(raw.Data)
+		stored = err == nil && copied.Source == "github" && copied.Topic == subject &&
+			copied.SourceEventID == reference.DeliveryGUID && copied.DedupeKey == contracts.GithubCICopyDedupeKey(reference.DeliveryGUID)
+	}
 	if !stored {
 		if m.receiptStands(run, streamID, contracts.GitHubCICopyReceiptSubject(canonical), msg.StreamSeq) {
 			return msg, false, nil

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/heard_errors.go
++++ b/packages/envoy/internal/bus/heard_errors.go
+@@ -85,7 +85,7 @@
+ func (h *heardErrors) reconnected(conn *nats.Conn) {
+ 	h.mu.Lock()
+ 	defer h.mu.Unlock()
+-	h.handledLocked(conn, func(handled *handledErrors) { handled.reconnects++ })
++	h.handledLocked(conn, func(handled *handledErrors) { handled.reconnects = reconnectsOf(conn) })
+ 	reconnects := h.handled[conn].reconnects
+ 	for watch := range h.watches {
+ 		if watch.conn == conn && watch.behind && watch.before == nil && reconnects >= watch.reconnects {
