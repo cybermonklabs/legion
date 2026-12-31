@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "sessionlist",
-    srcs = [
-        "looks.go",
-        "sessionlist.go",
-    ],
+    srcs = ["sessionlist.go"],
     importpath = "github.com/sjawhar/envoy/internal/cipher/sessionlist",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -20,15 +17,11 @@ go_library(
 go_test(
     name = "sessionlist_test",
     size = "small",
-    srcs = [
-        "looks_test.go",
-        "sessionlist_test.go",
-    ],
+    srcs = ["sessionlist_test.go"],
     data = glob(["testdata/**"]),
     embed = [":sessionlist"],
     services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testpool",

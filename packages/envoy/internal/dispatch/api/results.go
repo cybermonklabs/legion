@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -74,7 +75,7 @@ type checkResultDryRun struct {
 type resultRequest struct {
 	issueKey       string
 	input          core.ResultWrite
-	callerProject  string
+	callerProject  core.ProjectTie
 	actor          model.Actor
 	check          resolvedCheck
 	repo           *string
@@ -117,6 +118,33 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
 	})
+}
+
+// authorizeStoredResult holds the repeat of a result to the project of its check, which can be another
+// than that of the issue in the path.
+func (s *server) authorizeStoredResult(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	var answer struct {
+		Result struct {
+			CheckIssueKey string `json:"check_issue_key"`
+			CheckBlockID  string `json:"check_block_id"`
+		} `json:"result"`
+	}
+	err := json.Unmarshal(stored, &answer)
+	if err == nil {
+		r, _, _, err = s.RequestViewerOf(r)
+	}
+	var tie core.ProjectTie
+	if err == nil {
+		tie, err = s.CallerProject(r)
+	}
+	if err == nil {
+		err = refuseHiddenResultCheck(r.Context(), s.Deps.Store.Pool, tie, answer.Result.CheckIssueKey, answer.Result.CheckBlockID)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
 }
 
 func (s *server) answerRole(issueKey, named string, stored core.IssueActorRole, session string) (notice, notTaken string) {
@@ -246,7 +274,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	callerProject, _, err := s.CallerProject(r)
+	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		return refused(err)
 	}
@@ -304,8 +332,8 @@ func (s *server) resultCheckRepository(ctx context.Context, q core.Queryer, chec
 }
 
 // refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
-func refuseUncoveredCheck(ctx context.Context, q core.Queryer, caller, checkIssue, check string) error {
-	if caller == "" {
+func refuseUncoveredCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue, check string) error {
+	if !caller.Tied() {
 		return nil
 	}
 	project, private, err := core.CheckIssueProject(ctx, q, caller, checkIssue)
@@ -326,7 +354,7 @@ func freshResultViewer(ctx context.Context, q core.Queryer) (context.Context, er
 	return readCtx, err
 }
 
-func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller, project string, private bool, value string) error {
+func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller core.ProjectTie, project string, private bool, value string) error {
 	readCtx, err := freshResultViewer(ctx, q)
 	if err != nil {
 		return err
@@ -337,7 +365,7 @@ func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller, proj
 	return nil
 }
 
-func refuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller, checkIssue, value string) error {
+func refuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue, value string) error {
 	project, private, err := core.IssueProject(ctx, q, checkIssue)
 	if err != nil {
 		return err
@@ -460,7 +488,7 @@ func (s *server) refreshResultPin(ctx context.Context, request *resultRequest, p
 }
 
 func (s *server) recordResultUnderOwnerLocks(
-	ctx context.Context, issueKey, callerProject string, check checkBlockRef, resolved checkResolution,
+	ctx context.Context, issueKey string, callerProject core.ProjectTie, check checkBlockRef, resolved checkResolution,
 	input core.ResultWrite, actor model.Actor,
 ) (recordedCheckResult, error) {
 	tx, err := s.Begin(ctx)
