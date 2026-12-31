@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type {
   EngineInterface,
@@ -61,7 +62,10 @@ async function whileWaitsBreakOff<Result>(
 }
 
 test("a message that waits when the session is switched never shows its words in the next session, and ends only the turn it starts itself", async () => {
-  const { aborted, directory, engine, hooks, run, server, submits } = await startMod()
+  let session = STARTED_SESSION
+  const { aborted, directory, engine, hooks, run, server, submits } = await startMod({
+    sessionId: () => session,
+  })
   const waits = async () => {
     const answer = await settled(
       "the mod's answer to a message during a turn",
@@ -95,6 +99,7 @@ test("a message that waits when the session is switched never shows its words in
   await waits()
   await waits()
   await ends("old")
+  session = "after-the-clear"
   await run("session.end", { reason: "clear" })
 
   await run("turn.start", { text: "typed at once", turnId: "typed" })
@@ -1407,4 +1412,175 @@ test("a message is handed back only while its session is the one that Claude Cod
   expect(submits).toEqual([])
   await leaveFor(STARTED_SESSION)
   expect(await send(STARTED_SESSION)).toBe("written")
+})
+
+const textsOf = (submits: readonly { readonly text: string }[]): readonly string[] =>
+  submits.map(({ text }) => text)
+
+function sends(server: ModLink, text: string, sessionId: string): void {
+  void server
+    .request("session.message", {
+      content: [{ type: "text", text }],
+      message: { kind: "person", messageId: text, text },
+      eventId: text,
+      sessionId,
+    })
+    .catch(() => undefined)
+}
+
+async function goesOnLate(
+  { engine, handoffFile, run }: WatchedMod,
+  reason: "clear" | "resume",
+  [left, next]: readonly [string, string],
+  lateMs: number,
+): Promise<void> {
+  const at = Date.now()
+  let isReadable = lateMs > 0
+  engine.session.id = async () => {
+    if (!isReadable) {
+      isReadable = true
+      throw new Error("the id cannot be read")
+    }
+    return Date.now() < at + lateMs ? left : next
+  }
+  await writeSessionHandoff(handoffFile, next)
+  await run("session.end", { reason, sessionId: left })
+}
+
+test.each([
+  ["clear", "cannot be read once", 0],
+  ["clear", "comes after 6 seconds", 6_000],
+  ["clear", "comes after 12 seconds", 12_000],
+  ["resume", "cannot be read once", 0],
+  ["resume", "comes after 6 seconds", 6_000],
+  ["resume", "comes after 8 seconds", 8_000],
+  ["resume", "comes after 12 seconds", 12_000],
+] as const)(
+  "a message right after a /%s shows once, and the server hears of the session that opens, where the id of that session %s",
+  async (reason, _, lateMs) => {
+    useRowGuard(30_000)
+    const mod = await startWatched()
+    const { passes, server, starts, submits, switches } = mod
+    await starts()
+    if (reason === "resume") await switches("clear")
+    const left = reason === "clear" ? STARTED_SESSION : NEXT_SESSION
+    const next = reason === "clear" ? NEXT_SESSION : STARTED_SESSION
+    await until("the session before at the server", () => server.sessionId() === left)
+    await goesOnLate(mod, reason, [left, next], lateMs)
+    sends(server, WORDS, next)
+    await comesWithinAMinute(passes, () => submits.length > 0 && server.sessionId() === next)
+    expect({ session: server.sessionId(), shown: textsOf(submits) }).toEqual({
+      session: next,
+      shown: [WORDS],
+    })
+  },
+)
+
+test.each([
+  ["stays the same", async (): Promise<string> => STARTED_SESSION],
+  ["is asked for and never comes", (): Promise<string> => Promise.withResolvers<string>().promise],
+] as const)(
+  "a message for the session that a /resume opens again shows after 5 seconds, where the id %s",
+  async (_, id) => {
+    useRowGuard(30_000)
+    const { engine, passes, run, server, starts, submits } = await startWatched()
+    await starts()
+    await until("the start of the session", () => server.sessionId() === STARTED_SESSION)
+    engine.session.id = id
+    const at = Date.now()
+    await run("session.end", { reason: "resume", sessionId: STARTED_SESSION })
+    sends(server, WORDS, STARTED_SESSION)
+    while (Date.now() < at + 6_000) {
+      passes(100)
+      await loopTurns()
+    }
+    await until("the message at the prompt", () => submits.length > 0)
+    expect({ isInTime: Date.now() < at + 7_000, shown: textsOf(submits) }).toEqual({
+      isInTime: true,
+      shown: [WORDS],
+    })
+  },
+)
+
+test("a message for the session that a /resume opens again shows, where the mod had not read that session's id since the /clear", async () => {
+  useRowGuard(30_000)
+  const { engine, handoffFile, passes, run, server, starts, submits } = await startWatched()
+  await starts()
+  await until("the start of the session", () => server.sessionId() === STARTED_SESSION)
+  let open = STARTED_SESSION
+  engine.session.id = async () => open
+  await writeSessionHandoff(handoffFile, NEXT_SESSION)
+  await run("session.end", { reason: "clear", sessionId: STARTED_SESSION })
+  await run("session.end", { reason: "resume", sessionId: NEXT_SESSION })
+  open = NEXT_SESSION
+  sends(server, WORDS, NEXT_SESSION)
+  await comesWithinAMinute(passes, () => submits.length > 0 && server.sessionId() === NEXT_SESSION)
+  expect({ session: server.sessionId(), shown: textsOf(submits) }).toEqual({
+    session: NEXT_SESSION,
+    shown: [WORDS],
+  })
+})
+
+test("a mod asks for the id of its next session about once a second after the first 5 seconds", async () => {
+  useRowGuard(30_000)
+  const { engine, passes, run, server, starts } = await startWatched()
+  await starts()
+  await until("the start of the session", () => server.sessionId() === STARTED_SESSION)
+  let asks = 0
+  engine.session.id = async () => {
+    asks += 1
+    return STARTED_SESSION
+  }
+  const at = Date.now()
+  await run("session.end", { reason: "resume", sessionId: STARTED_SESSION })
+  await until("the first 5 seconds", () => Date.now() >= at + 5_000)
+  await loopTurns()
+  const before = asks
+  for (let second = 0; second < 10; second += 1) {
+    passes(A_SECOND_MS)
+    await loopTurns()
+  }
+  expect(asks - before).toBe(10)
+})
+
+test("a mod whose waits all end at once rests between its questions for the id of its next session", async () => {
+  useRowGuard(30_000)
+  const { engine, minuteWithoutServer, run, starts } = await startWatched()
+  await starts()
+  await minuteWithoutServer()
+  let asks = 0
+  engine.session.id = async () => {
+    asks += 1
+    return STARTED_SESSION
+  }
+  engine.http.fetch = async () => {
+    await new Promise((resolve) => setImmediate(resolve))
+    throw new Error("no server is there")
+  }
+  engine.clock.sleep = rejects
+  await run("session.end", { reason: "resume", sessionId: STARTED_SESSION })
+  for (let round = 0; round < 3; round += 1) await loopTurns()
+  const before = asks
+  for (let round = 0; round < 3; round += 1) await loopTurns()
+  expect({ hasAsked: before > 0, asks: asks - before }).toEqual({ hasAsked: true, asks: 0 })
+})
+
+test("a mod whose session changes twice before it could read the first new id ends in the last session", async () => {
+  useRowGuard(30_000)
+  const { engine, passes, run, server, starts } = await startWatched()
+  await starts()
+  await until("the start of the session", () => server.sessionId() === STARTED_SESSION)
+  const last = "the-session-after-the-next"
+  let open = NEXT_SESSION
+  let isAsked = false
+  engine.session.id = async () => {
+    isAsked = true
+    return open
+  }
+  await run("session.end", { reason: "clear", sessionId: STARTED_SESSION })
+  await run("session.end", { reason: "clear", sessionId: NEXT_SESSION })
+  await until("a question for the id", () => isAsked)
+  open = last
+  await comesWithinAMinute(passes, () => server.sessionId() === last)
+  expect(server.sessionId()).toBe(last)
 })

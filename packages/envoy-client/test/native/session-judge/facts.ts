@@ -69,7 +69,9 @@ export interface Slept {
   readonly from: number | undefined;
   /** @internal A page of a read from after `from` has come. */
   readonly isShown: boolean;
-  readonly gaps: ReadonlyMap<string, "may" | "has to" | "told">;
+  /** @internal Whether the item of each such gap says that they slept. `if given` is a gap that the library may drop with its page, up to
+   * the next page that brings it. */
+  readonly gaps: ReadonlyMap<string, "may" | "if given" | "has to" | "told">;
 }
 
 export interface Sent {
@@ -172,15 +174,21 @@ export interface Facts {
   readonly taken: ReadonlyMap<string, Taken>;
   readonly highestById: ReadonlyMap<string, NumberedCopy>;
   readonly dropped: ReadonlyMap<string, Dropped>;
+  /** @internal The highest number under which a live copy has shown each message while another mailbox was the present one. */
+  readonly shownAway: ReadonlyMap<string, NumberedCopy>;
   readonly passed: ReadonlySet<string>;
   readonly had: Had;
   readonly putOff: ReadonlyMap<string, number>;
+  /** @internal The copies that the host had put off at that time, and that a page from the start has left out since. */
+  readonly leftOut: readonly { readonly id: string; readonly seq: bigint; readonly at: number }[];
   /** @internal The call after the last one from before the reading began anew for a put-off copy, or 0 once its page has come. */
   readonly droppedThrough: number;
   /** @internal The call after the last one whose copies the library has dropped. They stay so once the reading is over. */
   readonly forgottenThrough: number;
   /** @internal The gaps that the host has saved, and whether a receipt of each has been confirmed since a page last named it. */
   readonly gaps: ReadonlyMap<string, boolean>;
+  /** @internal The gaps that a receipt of this program has named, whatever has become of that receipt. */
+  readonly namedGaps: ReadonlySet<string>;
   /** @internal The gaps that a page of a full record has brought and that no answered receipt has named, while its mailbox stands. */
   readonly fullGaps: ReadonlySet<string>;
   /** @internal The connection of the newest page, where that came from a full record. Until a normal one comes, a read is owed. */
@@ -207,11 +215,15 @@ export interface Facts {
   readonly question: "open" | "answered" | undefined;
   readonly place: { readonly store: string; readonly seq: bigint };
   readonly isSilent: boolean;
+  /** @internal The same for the receipts and the refusals. */
+  readonly isReceiptSilent: boolean;
   readonly stands: Stands;
   /** @internal Since when the reads can stand still for a library that still knows each message of the pages since then. */
   readonly mayStandSince: number | undefined;
   /** @internal Since when a sign-in is owed. The mail waits for a list from then on, and for no change of a topic. */
   readonly owedAt: number | undefined;
+  /** @internal Since when this connection owes the service a place. */
+  readonly receiptOwedAt: number | undefined;
   /** @internal When the last sign-in was stored: until then the list holds the reads. */
   readonly signedAt: number;
   readonly burst: { readonly at: number; readonly calls: number };

@@ -19,16 +19,17 @@ func TestTheHostIsToldOfTheWholeHolder(t *testing.T) {
 	gone.HandedBack = true
 	for _, run := range []struct {
 		name   string
+		word   nativeclient.WordKind
 		holder native.RoleLeaseHolder
 		answer func(q request) []byte
 	}{
-		{"by the answer to a claim", gone, func(q request) []byte {
+		{"by the answer to a claim", nativeclient.WordPending, gone, func(q request) []byte {
 			if q.Verb != native.RoleCallVerbClaim {
 				return nil
 			}
 			return claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: &gone})
 		}},
-		{"by the answer to a read", holder, func(q request) []byte {
+		{"by the answer to a read", nativeclient.WordLost, holder, func(q request) []byte {
 			if q.Verb != native.RoleCallVerbRead {
 				return nil
 			}
@@ -47,8 +48,8 @@ func TestTheHostIsToldOfTheWholeHolder(t *testing.T) {
 				}
 				after(time.Second)
 				words := wordsOf(r, reviewer)
-				if len(words) == 0 || words[len(words)-1].Kind != nativeclient.WordLost {
-					t.Fatalf("the words are %+v, want %q at last", words, nativeclient.WordLost)
+				if len(words) == 0 || words[len(words)-1].Kind != run.word {
+					t.Fatalf("the words are %+v, want %q at last", words, run.word)
 				}
 				if got := words[len(words)-1].Holder; !reflect.DeepEqual(got, &run.holder) {
 					t.Errorf("the host is told of the holder %+v, want %+v", got, run.holder)

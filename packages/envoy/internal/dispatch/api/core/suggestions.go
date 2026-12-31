@@ -735,7 +735,7 @@ func (s *Server) relatedKeywordSearch(
 	ctx context.Context, project, text, title string, exclusion relatedExclusion, excluded []string, trees bool,
 	pick *relatedPick,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, relatedTermReadOptions)
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
@@ -1132,9 +1132,9 @@ func (s *Server) retryRecord(request context.Context, err error, write func(cont
 }
 
 // ExecRecord runs one statement that records what a request did, in a transaction of its own
-// without the caller's step before the commit. The fence's step of a daemon's write still runs.
+// aside from the request (store.AsideFromRequest). The fence's step of a daemon's write still runs.
 func (s *Server) ExecRecord(ctx context.Context, statement string, args ...any) error {
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return err
 	}
@@ -1146,7 +1146,7 @@ func (s *Server) ExecRecord(ctx context.Context, statement string, args ...any) 
 }
 
 func (s *Server) insertRelatedChecks(ctx context.Context, checks []asks.RelatedCheck) error {
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the related_checks rows: %w", err)
 	}
@@ -1183,7 +1183,7 @@ func (s *Server) persistSuggestions(ctx context.Context, source suggestionSource
 	}
 	batch := &pgx.Batch{}
 	asks.QueueSuggestions(batch, storedSource(source), offered)
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		slog.Warn("dispatch: write suggestion not recorded", "error", err)
 		return
