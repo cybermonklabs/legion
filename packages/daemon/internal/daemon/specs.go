@@ -85,6 +85,13 @@ func (s specs) ownersOf(app appauth.AppRole) []string {
 	return s.appOwners(app)
 }
 
+func (s specs) currentRepositoryOf(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository {
+	if s.currentRepository == nil {
+		return ghrepo.Repository{}
+	}
+	return s.currentRepository(ctx, repo)
+}
+
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	kept, err := s.codexIssues.checkClaim(ctx, c)
 	if err != nil {
@@ -216,7 +223,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			if err != nil {
 				return runtime.SpawnSpec{}, err
 			}
-			spec.Repository, spec.CurrentRepository = repo, ghrepo.Repository{}
+			// Dispatch knows nothing of the daemon's configured renames, so a task's placement may still name a
+			// moved repository's old name; the launch's telemetry names GitHub's current one, as an issue's does.
+			spec.Repository, spec.CurrentRepository = repo, s.currentRepositoryOf(ctx, repo)
 		}
 		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
 			worktree := task.taskWorktree(c.Issue)

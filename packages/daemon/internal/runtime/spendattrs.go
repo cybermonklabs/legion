@@ -56,12 +56,15 @@ func SpendResourceAttributes(operator string, spec SpawnSpec) string {
 	if spec.Role != "" {
 		spendMember(&b, SpendRoleAttribute, role)
 	}
+	// The repository of the launch's task, or the issue's for a launch without a task, by GitHub's current name. It is
+	// written in lower case: an issue's record holds GitHub's capitals and a task's placement Dispatch's lower case,
+	// and one repository must be one value to whoever groups calls by it.
 	repository := spec.Repository
 	if !spec.CurrentRepository.IsZero() {
 		repository = spec.CurrentRepository
 	}
 	if !repository.IsZero() {
-		spendMember(&b, SpendRepositoryAttribute, spendEncode(repository.String()))
+		spendMember(&b, SpendRepositoryAttribute, spendEncode(strings.ToLower(repository.String())))
 	}
 	if len(spec.Variants) > 0 {
 		spendMember(&b, SpendArmsAttribute, spendEncode(SpendArmsValue(spec.Variants)))
@@ -110,7 +113,7 @@ func SpendAttributesRefusal(value string) string {
 			return fmt.Sprintf("its member %q names %s, which the runtime writes into every launch itself", trimmed, decodedKey)
 		}
 		if decodedKey == SpendRepositoryAttribute {
-			return fmt.Sprintf("its member %q names %s, which the runtime writes into every launch that works in an issue's repository", trimmed, decodedKey)
+			return fmt.Sprintf("its member %q names %s, which the runtime writes into every launch that works in a repository", trimmed, decodedKey)
 		}
 		if decodedKey == SpendArmsAttribute {
 			return fmt.Sprintf("its member %q names %s, which the runtime writes into every launch that runs in an experiment's arm", trimmed, decodedKey)

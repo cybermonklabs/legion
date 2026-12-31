@@ -554,7 +554,8 @@ runtime:
         CLAUDE_CODE_USE_FOUNDRY: "0"
         # Your own OpenTelemetry resource attributes, the ones this deployment's spend is
         # billed under: Legion keeps them and appends the launch's legion.issue,
-        # legion.role and, for an issue's role, legion.repository (the issue's owner/name), so
+        # legion.role and, for an issue's role, legion.repository (the owner/name of the launch's
+        # task's repository, or the issue's for a launch without a task, in lower case), so
         # a pod's attributes name the issue it serves and its repository (the controller's pod,
         # which serves no issue, carries the role alone). A deployment's spend collector may
         # keep a fixed list of attributes: include legion.issue, legion.role, legion.repository

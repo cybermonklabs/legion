@@ -537,8 +537,9 @@ each issue's pod (every role of it alike) and the image probe's.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life, whatever the file says later.
 
 - **Which repository each model call worked in.**
-  A launch of an issue's role carries `legion.repository` in `OTEL_RESOURCE_ATTRIBUTES` after its role: the repository the issue works in, as `owner/name` (`legion.repository=acme/widgets` once decoded).
-  After a configured rename (`repository_renames`), the rename pass leaves an issue's record on the old name while the runtime keeps its pod or volume, and the launch still works the checkout under that name.
+  A launch of an issue's role carries `legion.repository` in `OTEL_RESOURCE_ATTRIBUTES` after its role: the repository of the launch's task, or the issue's for a launch without a task, as `owner/name` (`legion.repository=acme/widgets` once decoded).
+  The value is in lower case, whatever case GitHub gives the name: an issue's record holds GitHub's spelling and a task's placement Dispatch's lower case, and one repository is one value.
+  After a configured rename (`repository_renames`), the rename pass leaves an issue's record on the old name while the runtime keeps its pod or volume, and the launch still works the checkout under that name; a task's placement names the old name for as long as Dispatch does.
   The value names the new one once the rename pass's own reading confirms that GitHub serves the repository under it; until then it names the old one.
 
 - **Which arm each model call ran in.**

@@ -646,9 +646,9 @@ type SpawnSpec struct {
 	Prompt          PromptParts
 	Repository      ghrepo.Repository
 	DefaultBranch   string
-	// CurrentRepository is GitHub's current name for Repository when the issue's record still holds a renamed
-	// repository's old name, as it does while the runtime keeps the issue's checkout under that name. Telemetry
-	// names this one; the workspace stays under Repository.
+	// CurrentRepository is GitHub's current name for Repository when Repository is a configured rename's old name:
+	// an issue's record holds it while the runtime keeps the issue's checkout under that name, and a task's placement
+	// holds it while Dispatch still names it. Telemetry names this one; the workspace stays under Repository.
 	CurrentRepository  ghrepo.Repository
 	ResumeSessionFile  string
 	ResumeSessionID    string

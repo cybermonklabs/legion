@@ -1786,8 +1786,9 @@ A name in no row of this table is the pane's as the daemon holds it.
   The operator sets the attributes this deployment's spend is billed
   under, and each pane carries them with its own `legion.issue` and `legion.role` after them,
   so a pane's own attributes name the issue it serves. A pane of an issue carries
-  `legion.repository` after its role: the repository the issue works in, as `owner/name`
-  (`legion.repository=acme/widgets` once decoded). A pane of a unit drawn into arms of the
+  `legion.repository` after its role: the repository of the launch's task, or the issue's for a
+  launch without a task, as `owner/name` in lower case (`legion.repository=acme/widgets` once
+  decoded), under GitHub's current name where a configured rename moved it. A pane of a unit drawn into arms of the
   project's experiments carries `legion.arms` after those, one `<experiment>:<variant>` for each
   arm it runs in (`legion.arms=memory:memory` once decoded), so each model call says which arm's
   files it ran with. The agent keeps the last value a key is
