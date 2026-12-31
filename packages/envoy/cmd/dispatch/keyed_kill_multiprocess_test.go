@@ -6,10 +6,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,6 +105,104 @@ func TestAKeyedWriteAProcessDiedRunningIsTakenOverOnceItsLeaseLapses(t *testing.
 	if comments != 1 {
 		t.Fatalf("the issue holds %d comments, want the one process B made", comments)
 	}
+}
+
+func TestARevokeAProcessDiedAfterSendingIsNamedWithNoStatus(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	const grant = "33333333-3333-4333-8333-333333333333"
+	var revokes atomic.Int64
+	revoked := make(chan struct{})
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/grants/"+grant+"/revoke-by-approver" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		if revokes.Add(1) == 1 {
+			close(revoked)
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"state":"revoked"}`)
+	}))
+	t.Cleanup(broker.Close)
+	pair := startPair(t, map[string]string{
+		"DISPATCH_SERVER_URL":                       multiprocessServerURL,
+		"DISPATCH_AGENT_SECRETS_URL":                broker.URL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "dispatch-account-token", "the account's token"),
+	})
+	const invocation, step = "killed-revoke-invocation", "killed-revoke"
+	path := "/api/v2/credential-grants/" + grant
+	header := func(key string) http.Header {
+		named := asKeyed(dispatchTestLogin, key)
+		named.Set(contracts.DispatchInvocationIDHeader, invocation)
+		named.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("7", 64))
+		return named
+	}
+	refusals := 0
+	requireStep := func(when, state string, status *int) {
+		t.Helper()
+		refusals++
+		refused := pair.b.send(t, http.MethodDelete, "/api/v2/comments/44444444-4444-4444-8444-444444444444", "",
+			header(fmt.Sprintf("refused-%d", refusals)))
+		if refused.status != http.StatusNotFound {
+			t.Fatalf("%s: the later step: %v, want 404", when, refused)
+		}
+		read := pair.b.send(t, http.MethodGet, "/api/v2/me/invocations/"+invocation, "", asUser(dispatchTestLogin))
+		if read.status != http.StatusOK {
+			t.Fatalf("%s: the invocation's read: %v, want 200", when, read)
+		}
+		for where, answer := range map[string]httpAnswer{"a later refusal": refused, "the invocation's read": read} {
+			type namedStep struct {
+				Key    string `json:"key"`
+				State  string `json:"state"`
+				Status *int   `json:"status"`
+			}
+			var body struct {
+				Steps   []namedStep `json:"steps"`
+				Refused []namedStep `json:"invocation_steps"`
+			}
+			if err := json.Unmarshal(answer.body, &body); err != nil {
+				t.Fatalf("%s: decode %s: %v: %s", when, where, err, answer.body)
+			}
+			body.Steps = slices.DeleteFunc(append(body.Steps, body.Refused...), func(named namedStep) bool { return named.Key != step })
+			if want := []namedStep{{Key: step, State: state, Status: status}}; !reflect.DeepEqual(body.Steps, want) {
+				t.Errorf("%s: %s does not name the revoke once as %s with the status it has: %s", when, where, state, answer.body)
+			}
+		}
+	}
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := pair.a.trySend(http.MethodDelete, path, "", header(step))
+		first <- err
+	}()
+	testwait.Receive(t, "the broker to revoke the grant and hold its answer", revoked)
+	pair.a.kill(t)
+	if err := testwait.Receive(t, "the interrupted client's result", first); err == nil {
+		t.Fatal("the held revoke's client saw no failure when its process died")
+	}
+	requireStep("inside the dead process's lease", "in_flight", nil)
+
+	var physical string
+	if err := pair.database.Pool.QueryRow(testwait.Context(t), `
+		select physical_key from request_invocation_steps where step_key = $1
+	`, step).Scan(&physical); err != nil {
+		t.Fatalf("read the revoke's stored key: %v", err)
+	}
+	setKeyLeaseAge(t, pair.database, physical, contracts.IdempotencyLease+time.Second)
+	requireStep("after the dead process's lease", "recovered", nil)
+
+	if answer := pair.b.send(t, http.MethodDelete, path, "", header(step)); answer.status != http.StatusNoContent {
+		t.Fatalf("B's repeat of the revoke: %v, want 204", answer)
+	}
+	if got := revokes.Load(); got != 2 {
+		t.Fatalf("the broker took %d revokes, want the dead process's and B's", got)
+	}
+	status := http.StatusNoContent
+	requireStep("after B's repeat", "answered", &status)
 }
 
 func TestIssueStateReasonSurvivesAProcessKilledBeforeItsAnswer(t *testing.T) {
