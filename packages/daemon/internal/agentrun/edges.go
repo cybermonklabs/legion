@@ -314,7 +314,8 @@ const StoppedNote = "The stop ended your background "
 // Message the one that the program gives it when it sends the conversation again. A program can write several
 // messages into one row. Blocks is the size of the row, counted as Size counts, or 0 when nobody can tell which
 // blocks are whose. After gives the IDs of the messages that follow this one in the row, in their order. Read says
-// that a request to the model came after it, so the model had it.
+// that the model answered a request that had it. The answer to a request that was sent before is none, and neither are
+// the summary of a compaction, the row of a failure and a person's stop.
 type Shown struct {
 	ID      string
 	Message string

@@ -82,6 +82,19 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 }
 
+func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	text := settings.RoleText
+	settings.RoleText += ".link"
+	if err := os.Symlink(text, settings.RoleText); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claudecode.Prepare(settings); err == nil || !strings.Contains(err.Error(), settings.RoleText+" is a symlink") {
+		t.Errorf("Prepare with a symlink at the text of the role = %v, want a refusal that names it", err)
+	}
+}
+
 func TestOpenAsksForTheConversation(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -133,7 +146,7 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				t.Fatal(err)
 			}
 			options := opened.Meta.Claude.Options
-			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || opened.Meta.SystemPrompt.Append != "You are the implementer." ||
+			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || !strings.HasPrefix(opened.Meta.SystemPrompt.Append, "You are the implementer.\n\nWhen a person stops your work, ") ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
 				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" {
 				t.Fatalf("the program got %s", requests[1].Params)
@@ -158,8 +171,6 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 	}
 }
 
-// passesOn is the adapter's rule for Claude Code's own messages: one of the asked ones has the same type, and
-// the same subtype when it names one.
 func passesOn(t *testing.T, asked []map[string]string, message string) bool {
 	t.Helper()
 	var said struct{ Type, Subtype string }
@@ -227,8 +238,6 @@ func TestOpenOfAnUnknownConversationHasItsOwnError(t *testing.T) {
 	}
 }
 
-// requesting is what Claude Code sends right before each request of the agent to the model. The end of a job is in
-// the next one after it.
 const requesting = `{"type":"system","subtype":"status","status":"requesting"}`
 
 func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
@@ -252,7 +261,7 @@ func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
 		{command, []string{"Sleep (btcmzsq2v)"}},
 	} {
 		list(tc.tasks)
-		raw(claude, requesting) // The model hears of the jobs that ended.
+		raw(claude, requesting)
 		var got []string
 		for _, job := range claude.Background() {
 			got = append(got, job.Name)
@@ -347,7 +356,7 @@ func TestTheIdleOfAnEarlierResultEndsNoLaterTurn(t *testing.T) {
 	)
 	for name, tc := range map[string]struct {
 		messages []string
-		ends     []bool // for each idle, whether it ends the turn that runs
+		ends     []bool
 	}{
 		"in its time":                              {[]string{result, idle}, []bool{true}},
 		"in the next turn":                         {[]string{result, output, idle, output, result, idle}, []bool{false, true}},
@@ -654,7 +663,40 @@ func TestConversationShowsAPromptUnderItsID(t *testing.T) {
 	want("one with such a text, alone in its row", agentrun.Shown{ID: "7553f632-499a-4075-8899-3270941d8efe", Message: "7553f632-499a-4075-8899-3270941d8efe", Blocks: 2, After: []string{}},
 		"7553f632-499a-4075-8899-3270941d8efe")
 	keep(t, settings, cancelled)
-	want("one after which a person stopped the request", agentrun.Shown{ID: last, Message: last, Blocks: 2, After: []string{}, Read: true}, last)
+	want("one after which a person stopped the request", agentrun.Shown{ID: last, Message: last, Blocks: 2, After: []string{}}, last)
+}
+
+func TestOnlyAnAnswerToARequestAfterItReadsAMessage(t *testing.T) {
+	t.Parallel()
+	const message = `{"type":"attachment","uuid":"d3a7c1f0-0000-4000-8000-000000000001","attachment":{"type":"queued_command","prompt":"Use main.","source_uuid":"b87bdde4-0c8a-4d45-bf5c-fef89b10a88b","origin":{"kind":"human"}}}`
+	answer := func(id, more string) string {
+		return `{"type":"assistant","message":{"id":"` + id + `","role":"assistant","content":[]}` + more + `}`
+	}
+	for name, tc := range map[string]struct {
+		rows []string
+		want bool
+	}{
+		"nothing after it":                        {[]string{answer("msg_1", ""), message}, false},
+		"an answer after it":                      {[]string{answer("msg_1", ""), message, answer("msg_2", "")}, true},
+		"the rest of an answer from before it":    {[]string{answer("msg_1", ""), message, answer("msg_1", "")}, false},
+		"that rest, and then an answer":           {[]string{answer("msg_1", ""), message, answer("msg_1", ""), answer("msg_2", "")}, true},
+		"the row of a failed request":             {[]string{message, answer("msg_2", `,"isApiErrorMessage":true`)}, false},
+		"a row that Claude Code wrote by itself":  {[]string{message, strings.Replace(answer("msg_2", ""), `"role"`, `"model":"<synthetic>","role"`, 1)}, false},
+		"an answer to a subagent":                 {[]string{message, answer("msg_2", `,"isSidechain":true`)}, false},
+		"a person stopped the request":            {[]string{message, `{"type":"user","uuid":"d3a7c1f0-0000-4000-8000-000000000002","interruptedByCancel":true,"message":{"role":"user","content":"[Request interrupted by user]"}}`}, false},
+		"another message with an answer, then it": {[]string{strings.ReplaceAll(message, "b87bdde4", "c87bdde4"), answer("msg_1", ""), message}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, settings := prepare(t)
+			keep(t, settings, tc.rows...)
+			const id = "b87bdde4-0c8a-4d45-bf5c-fef89b10a88b"
+			shown, err := claude.Shows(conversation, []string{id})
+			if shown.ID != id || shown.Read != tc.want || err != nil {
+				t.Errorf("shown as %+v (%v), want it read: %t", shown, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestPlaceOfAMessage(t *testing.T) {

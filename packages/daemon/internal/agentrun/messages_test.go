@@ -1103,6 +1103,7 @@ func TestTheMessageOfATurnIsSavedWhenASteeredOneIsShownFirst(t *testing.T) {
 				r := commanded(t)
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.ShowSteered(<-turn.Steers())
+					turn.ShowAnswer()
 					time.Sleep(time.Minute)
 					if turn.Text() != "/compact" {
 						turn.Show()

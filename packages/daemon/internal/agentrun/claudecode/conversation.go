@@ -23,7 +23,8 @@ type conversation struct {
 	path    string
 	read    int64
 	prompts map[string]agentrun.Shown
-	unread  []string // the prompts after which the model gave no answer yet
+	unread  []string
+	answer  string
 }
 
 type row struct {
@@ -35,10 +36,10 @@ type row struct {
 	Hidden    bool      `json:"isMeta"`
 	Sidechain bool      `json:"isSidechain"`
 	Failed    bool      `json:"isApiErrorMessage"`
-	Stopped   bool      `json:"interruptedByCancel"`
 	Origin    origin    `json:"origin"`
 	Cost      float64   `json:"totalCostUSD"`
 	Message   struct {
+		ID      string          `json:"id"`
 		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
@@ -71,13 +72,16 @@ func (c *Claude) Shows(id string, sent []string) (agentrun.Shown, error) {
 		c.kept = conversation{path: path, prompts: make(map[string]agentrun.Shown)}
 	}
 	c.kept.read, err = rows.Read(path, c.kept.read, answers, func(line row) bool {
-		if line.seen() {
-			for _, prompt := range c.kept.unread {
-				shown := c.kept.prompts[prompt]
-				shown.Read = true
-				c.kept.prompts[prompt] = shown
+		if line.answers() {
+			if line.Message.ID == "" || line.Message.ID != c.kept.answer {
+				for _, prompt := range c.kept.unread {
+					shown := c.kept.prompts[prompt]
+					shown.Read = true
+					c.kept.prompts[prompt] = shown
+				}
+				c.kept.unread = nil
 			}
-			c.kept.unread = nil
+			c.kept.answer = line.Message.ID
 		}
 		last := line.prompt()
 		if last == "" {
@@ -104,16 +108,10 @@ func (c *Claude) Shows(id string, sent []string) (agentrun.Shown, error) {
 	return agentrun.Shown{}, nil
 }
 
-// seen says whether the model had each message before this row: it gave an answer after it, or a person stopped the
-// request. Claude Code writes rows of an assistant by itself too, when a request failed and when it loads a
-// conversation after a death, with the model "<synthetic>".
-func (r row) seen() bool {
-	return r.Type == "assistant" && !r.Sidechain && !r.Failed && r.Message.Model != "<synthetic>" || r.Stopped
+func (r row) answers() bool {
+	return r.Type == "assistant" && !r.Sidechain && !r.Failed && r.Message.Model != "<synthetic>"
 }
 
-// loads counts the blocks of the row that a load of the conversation sends: all but the content of a PDF. A load also
-// leaves out some texts. In a row of one message they count, as in Size: it has the lines to the end of its row. When
-// several messages share a row with such a text, nobody can tell where each of them begins, and loads gives 0.
 func (r row) loads() int {
 	count := 0
 	for _, block := range r.content() {
@@ -130,7 +128,6 @@ func (r row) loads() int {
 	return count
 }
 
-// unspoken finds a text that a load can leave out: a blank one, or one that begins with a tag of Claude Code's own.
 var unspoken = regexp.MustCompile(`^[\s\v\p{Z}\x{feff}]*($|<(command-|local-command-|system-reminder>|task-notification>))`)
 
 // Size counts the blocks of a message as loads does. The adapter makes two of a file, a link and its content, and a
@@ -234,14 +231,12 @@ func (r row) is(sought agentrun.Sought) bool {
 	return false
 }
 
-// same says whether a block of a row is this block of a message, or the text in the place of its picture.
 func same(held, want any) bool {
 	block, _ := held.(map[string]any)
 	words, _ := block["text"].(string)
 	return reflect.DeepEqual(held, want) || reflect.DeepEqual(want, picture) && strings.HasPrefix(words, lostPicture)
 }
 
-// beforeAnother gives the message as it is in a row that another one follows in.
 func beforeAnother(message []any) []any {
 	last, _ := message[len(message)-1].(map[string]any)
 	words, ends := last["text"].(string)
@@ -281,7 +276,6 @@ func (r row) content() []any {
 
 var picture any = map[string]any{"type": "image"}
 
-// lostPicture begins the text that Claude Code 2.1.355 writes in the place of a picture that it cannot use.
 const lostPicture = "[Image could not be processed: "
 
 func text(text string) any { return map[string]any{"type": "text", "text": text} }

@@ -2,6 +2,9 @@ package agentrun
 
 import (
 	"cmp"
+	"context"
+	"fmt"
+	"slices"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
@@ -9,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
-// find looks for a message in the conversation under the ID of each of its tries, and proves it when it is there.
-// t is the turn that this launcher started for it, or nil.
 func (r *runner) find(id string, t *turn) (shown, read bool) {
 	message := r.journal.Message(id)
 	place, there, read := r.shows(id, message.Conversation, message.Sent)
@@ -23,21 +24,29 @@ func (r *runner) find(id string, t *turn) (shown, read bool) {
 	return shown, shown
 }
 
+func (r *runner) findEarlier() {
+	for _, id := range r.journal.Unfound() {
+		r.find(id, nil)
+	}
+}
+
 func (r *runner) shows(id, conversation string, sent []string) (shown Shown, there, read bool) {
 	if len(sent) == 0 {
 		return Shown{}, false, true
 	}
+	r.mu.Lock()
+	steps, compacts := r.steps, r.turn != nil && r.turn.kind == journal.KindCompact
+	r.mu.Unlock()
 	shown, err := r.program.Shows(conversation, sent)
+	r.mu.Lock()
+	shown.Read = shown.Read && !compacts && r.steps == steps
+	r.mu.Unlock()
 	if err != nil {
 		r.log.Error("look for a message in the conversation", "message", id, "error", err)
 	}
 	return shown, shown.ID != "", err == nil
 }
 
-// partOf gives the blocks of its row that a message is. It counts them from the end, because a text for the model
-// can stand before the message, and also before a later one in the row (Journal.Noted). The journal knows the size of
-// each message but the end of a job that went into a turn: blocks are those of such a one. Without the size of a
-// message nobody can tell, and the answer names none.
 func (r *runner) partOf(shown Shown, blocks []acp.ContentBlock) written {
 	size, end := cmp.Or(r.journal.Blocks(shown.ID), r.program.Size(blocks)), shown.Blocks
 	for _, after := range shown.After {
@@ -60,8 +69,6 @@ func (r *runner) partOf(shown Shown, blocks []acp.ContentBlock) written {
 	return line
 }
 
-// prove saves that the conversation shows a message, and which part of it that is. t is the turn that this launcher
-// started for it, or nil. The runner holds r.mu.
 func (r *runner) prove(id string, t *turn, line written) bool {
 	before := r.journal.Message(id)
 	first := before.State != journal.MessageStarted
@@ -88,57 +95,84 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 	delete(r.unshown, id)
 	if first {
 		r.hub.MessageState(id, legionacp.MessageSaved)
-		if r.journal.Message(id).Unread {
-			r.watchers.Go(func() { r.untilRead(id) })
-		}
 	}
 	r.notify()
 	return true
 }
 
-// untilRead waits until the model has a message that is in the conversation, and starts one turn when it does not come
-// to that. So it does after a bad end too, because the launcher does not owe a turn after each of them. But after a
-// person's stop, a full context or a refusal of the model no turn starts by itself, and a new try has the message too.
-// A compaction asks the model only for a summary, so that is no answer, and the turn comes after it.
-func (r *runner) untilRead(id string) {
-	message := r.journal.Message(id)
-	for wait, late := firstLook, 0; late < missedLooks || !r.readsNow(id, message); wait = min(2*wait, slowestLook) {
-		if open, _ := r.journal.OpenTurn(); open.Kind == journal.KindCompact {
-			late = 0
-		} else if shown, _, read := r.shows(id, message.Conversation, message.Sent); shown.Read {
-			if err := r.failure(r.journal.Seen(id)); err != nil {
-				r.log.Error("the journal does not say that the model read a message", "message", id, "error", err)
-			}
-			return
-		} else if read && open.ID != message.Turn {
-			late++
+func (r *runner) completeProofs() error {
+	for id := range r.saved {
+		message := r.journal.Message(id)
+		if message.Turn == "" || message.State == journal.MessageStarted {
+			continue
 		}
-		if backoff.Sleep(r.life, wait) != nil {
+		if err := r.failure(r.journal.Shown(message.Turn, id)); err != nil {
+			return fmt.Errorf("save the proof of the message %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+func (r *runner) readUnread(ctx context.Context) {
+	steps, count := 0, 0
+	for wait, late := firstLook, 0; ; {
+		r.mu.Lock()
+		changed, now := r.changed, r.steps
+		r.mu.Unlock()
+		unread, read := r.unanswered()
+		if now != steps || unread != count {
+			steps, count, wait, late = now, unread, firstLook, 0
+		}
+		late++
+		if unread > 0 && (!read || late <= missedLooks || !r.pointToUnread(now)) {
+			if backoff.Sleep(ctx, wait) != nil {
+				return
+			}
+			wait = min(2*wait, slowestLook)
+			continue
+		}
+		select {
+		case <-ctx.Done():
 			return
+		case <-changed:
 		}
 	}
 }
 
-// readsNow starts the turn for an unread message, when one is due. While a compaction runs or a message is taken back,
-// it says no.
-func (r *runner) readsNow(id string, message journal.Message) bool {
+func (r *runner) unanswered() (unread int, read bool) {
+	messages, _ := r.journal.Unread()
+	read = true
+	for _, id := range messages {
+		message := r.journal.Message(id)
+		shown, _, looked := r.shows(id, message.Conversation, message.Sent)
+		if shown.Read {
+			err := r.failure(r.journal.Seen(id))
+			if err == nil {
+				continue
+			}
+			r.log.Error("the journal does not say that the model read a message", "message", id, "error", err)
+			looked = false
+		}
+		unread, read = unread+1, read && looked
+	}
+	return unread, read
+}
+
+func (r *runner) pointToUnread(steps int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.rewinding || r.turn != nil && r.turn.kind == journal.KindCompact {
-		return false
-	}
-	end, _ := r.journal.LastEnd()
-	if !r.journal.Message(id).Unread || end.Conversation != message.Conversation || end.Holds() || !r.free() || r.owes() || r.triesAgain() {
+	_, due := r.journal.Unread()
+	if !due || r.session == nil || r.closing || r.steps != steps || !r.free() || r.owes() || r.triesAgain() {
 		return true
 	}
-	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {
-		r.log.Error("the turn for a message that the model did not read did not start", "message", id, "turn", message.Turn, "error", err)
+	if slices.ContainsFunc(r.items, func(it *item) bool { return it.soon }) {
+		return false
 	}
-	return true
+	err := r.begin(journal.KindPointing, "", []acp.ContentBlock{acp.TextBlock(unreadNote)})
+	if err != nil {
+		r.log.Error("the turn for the unread messages did not start", "error", err)
+	}
+	return err == nil
 }
 
-func (r *runner) watchUnread() {
-	for _, id := range r.journal.Unread() {
-		r.watchers.Go(func() { r.untilRead(id) })
-	}
-}
+const unreadNote = "What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on."

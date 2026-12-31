@@ -120,7 +120,6 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				pass(time.Second)
 				b.steer("m-2", "Use main.", legionacp.OutcomeInjected)
 				if tc.together {
-					// Nobody knows how long the text of the program is, so the message before it has no writer.
 					want = append(want, message("", "Use main.\n", "", 0), message("", "By nobody.\n", "", 0))
 				} else {
 					went("m-2", "Use main.", ben)

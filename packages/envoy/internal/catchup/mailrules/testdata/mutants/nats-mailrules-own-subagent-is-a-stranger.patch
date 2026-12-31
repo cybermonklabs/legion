@@ -1,0 +1,14 @@
+# nats-mailrules-own-subagent-is-a-stranger: the session's id is looked for in the plain form, which no program writes into a subagent's name.
+# package: ./internal/catchup/mailrules/
+# must fail: TestRefusedTopics
+--- a/packages/envoy/internal/catchup/mailrules/topics.go
++++ b/packages/envoy/internal/catchup/mailrules/topics.go
+@@ -41,7 +41,7 @@
+ 	}
+ 	parts := strings.Split(topic, ".")
+ 	if subset(topic, "notifications.agent.>") {
+-		own := parts[len(parts)-1] == f.Session || f.OwnSubagent
++		own := parts[len(parts)-1] == f.Session || strings.HasPrefix(parts[len(parts)-1], "subagent~"+f.Session+"~")
+ 		if own && len(parts) == 3 && !strings.ContainsAny(topic, "*>") {
+ 			out.Omit = true
+ 		} else {

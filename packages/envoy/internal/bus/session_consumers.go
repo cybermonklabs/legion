@@ -120,6 +120,7 @@ type SessionConsumers struct {
 	inactiveThreshold          time.Duration
 	maxAckPending              int
 	pullExpires, pullHeartbeat time.Duration
+	pullStall                  time.Duration
 	pullClock                  clock.Clock
 	logger                     *slog.Logger
 	pendingMu                  sync.Mutex
@@ -249,6 +250,8 @@ func (s *SessionConsumers) SetPullObserver(observer PullObserver) {
 func (s *SessionConsumers) PullExpires() time.Duration { return s.pullExpires }
 
 func (s *SessionConsumers) SetAckWait(wait time.Duration) { s.ackWait = wait }
+
+func (s *SessionConsumers) SetPullStall(stall time.Duration) { s.pullStall = stall }
 
 func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
 	s.pendingMu.Lock()
@@ -1638,18 +1641,10 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 }
 
 // SessionOwnSubjects is every filter subject that carries sessionID's own messages: its agent
-// subject in either form and the four per-session forms under any project or repository. Each form
-// is written from its prefix, since its builder refuses the wildcards a filter holds, and the two
+// subject in either form and the four per-session forms under any project or repository. The two
 // envoy lanes are among them whether or not the deployed stream captures them.
 func SessionOwnSubjects(sessionID string) []string {
-	subjects := make([]string, 0, 6)
-	subjects = append(subjects, contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))...)
-	return append(subjects,
-		native.DispatchAgentPrefix+"*."+sessionID,
-		native.GithubMergeStatePrefix+sessionID+".>",
-		native.BrokerWakePrefix+sessionID,
-		native.NoticePrefix+"*."+sessionID,
-	)
+	return slices.Concat(contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)), native.PerSessionFormFilters(sessionID))
 }
 
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {

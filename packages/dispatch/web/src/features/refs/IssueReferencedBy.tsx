@@ -59,7 +59,7 @@ export function IssueReferencedBy({
             retryRef: nextRetry,
           };
         }
-        const onMore = () => void pressNext(rowAt, list.press);
+        const onMore = () => pressNext(rowAt, list.press);
         if (paged !== undefined) {
           return {
             kind: "details",

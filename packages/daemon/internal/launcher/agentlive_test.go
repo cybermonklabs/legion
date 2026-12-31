@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -44,7 +46,7 @@ func newAgentLive(t *testing.T) *agentLive {
 // newAgentLiveBehindASymlink has the private directory as the image has it, where /var/run is a symlink to /run.
 func newAgentLiveBehindASymlink(t *testing.T) *agentLive {
 	t.Helper()
-	image := shortTempDir(t)
+	image := testtmp.Dir(t, filepath.Join("var-run", RolePrivateDir, shimwire.GenerationDir(999), ompsessions.SocketName))
 	if err := errors.Join(os.MkdirAll(filepath.Join(image, "run", RolePrivateDir), 0o700), os.Symlink("run", filepath.Join(image, "var-run"))); err != nil {
 		t.Fatal(err)
 	}

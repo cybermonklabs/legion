@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -958,6 +959,8 @@ func TestNoTurnStartsUntilTheOutcomeOfATakeBackIsSaved(t *testing.T) {
 func TestNobodyLooksForTheEndOfAJobThatWasTakenBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, s := scripted(t)
+		var looks atomic.Int64
+		s.looks = func() { looks.Add(1) }
 		r.agent.Steering, r.agent.Unshown = true, true
 		r.agent.Steered = func(string) string { return legionacp.OutcomeStartedNewTurn }
 		r.agent.Rewinds = func(string) (string, *acp.RequestError) { return "", nil }
@@ -967,17 +970,17 @@ func TestNobodyLooksForTheEndOfAJobThatWasTakenBack(t *testing.T) {
 		writer.sends("m-1", "m-2")
 		r.jobEnds("job-1", "The job is done.")
 		pass(time.Minute)
-		looked := s.looks.Load()
+		looked := looks.Load()
 		pass(time.Minute)
-		if s.looks.Load() == looked {
+		if looks.Load() == looked {
 			t.Fatal("the runner does not look for the end of the job, so this shows nothing")
 		}
 		asked := writer.takesBack("m-2")
 		pass(time.Minute)
 		writer.gets(asked, rewound)
-		looked = s.looks.Load()
+		looked = looks.Load()
 		pass(time.Hour)
-		if again := s.looks.Load() - looked; again != 0 {
+		if again := looks.Load() - looked; again != 0 {
 			t.Errorf("the runner looked into the conversation %d times for what was taken back", again)
 		}
 		wantPrompts(t, r, "Do m-1.", "Do m-2.")

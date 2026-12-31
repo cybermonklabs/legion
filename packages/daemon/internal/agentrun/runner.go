@@ -8,10 +8,9 @@
 // each end at any moment. What must survive that is in the agent's journal and in the directory of
 // its saved requests, and the runner saves it there before it acts on it.
 //
-// A stop ends the turn that it names and no other, with one exception: ACP's session/cancel names the
-// conversation and not the turn, so when the named turn ends by itself in the same instant and the
-// program then starts a turn of its own, the stop can end that one, which then ends as completed and is
-// not continued.
+// A stop ends the turn that it names, and all that the program had or waited to do at that moment. ACP's
+// session/cancel names the conversation and not the turn, so when the program starts a turn of its own in
+// the same instant, the stop can cut off that one too.
 //
 // The runner knows no pod, no pane and no connection to the daemon: the caller brings a Host and a
 // Daemon. What differs between agent programs is in one Program each, such as package claudecode.
@@ -22,9 +21,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -37,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 const (
@@ -72,7 +72,7 @@ const (
 // replaces the clients'.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
 	return run(ctx, settings, program, host, daemon, func(socket string) (net.Listener, error) {
-		if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := rolefile.Remove(socket); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("remove the old socket: %w", err)
 		}
 		listener, err := net.Listen("unix", socket)
@@ -143,10 +143,14 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 			return fmt.Errorf("save which messages were being taken back: %w", err)
 		}
 	}
-	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
-		r.items = r.heldItems()
+	if err := r.completeProofs(); err != nil {
+		return err
 	}
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
+	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
+		r.findEarlier()
+		r.items = r.heldItems()
+	}
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
 }
@@ -179,7 +183,7 @@ type runner struct {
 	wantsTask    bool
 	closing      bool
 	turn         *turn
-	steps        int // the starts and the ends of turns, plus one
+	steps        int
 	queue        []*turn
 	work         *turn
 	unread       []*turn
@@ -202,13 +206,13 @@ type runner struct {
 	shell        *shellRun
 	serving      context.Context
 	running      []journal.Held
-	listed       []journal.Held // what the program said last of running
+	listed       []journal.Held
 	cut          []journal.Held
 	dead         bool
 	passed       map[string]bool
 	gotAt        map[string]time.Time
-	gave         map[string]*turn // the turn in which each ID of a message went to the program
-	halted       bool             // whether a turn was stopped since the last answer to a prompt that nobody stopped
+	gave         map[string]*turn
+	halted       bool
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -238,6 +242,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
 	work.Go(func() { r.insert(life) })
+	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
 
@@ -426,9 +431,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	if !r.owes() || !r.free() {
 		r.announce()
 	}
-	err = r.goOn()
-	r.watchUnread()
-	return err
+	return r.goOn()
 }
 
 func (r *runner) goOn() error {
