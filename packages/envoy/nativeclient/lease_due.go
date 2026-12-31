@@ -290,7 +290,7 @@ func (l *lease) asksWho() bool { return l.known.who == leaseUnknown && l.isAskin
 
 func (l *lease) isAsking() bool {
 	o := l.ousted
-	return o.order != 0 && o.epoch == l.known.epoch && l.looked.order < o.order && !l.isBarred() && !l.barred.byRead
+	return o.order != 0 && o.epoch == l.known.epoch && l.looked.order < o.order && !l.barred.byRead
 }
 
 func (l *lease) isRenewing() bool {
