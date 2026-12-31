@@ -38,6 +38,11 @@ import (
 
 //nolint:paralleltest // it sets the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *testing.T) {
+	t.Cleanup(func() {
+		if t.Skipped() {
+			t.Error("the stand skipped, so a binary or an input it needs is missing; the stand fails instead of skipping")
+		}
+	})
 	step := func(format string, args ...any) {
 		t.Helper()
 		t.Logf("%s %s", time.Now().UTC().Format(time.RFC3339Nano), fmt.Sprintf(format, args...))
@@ -199,14 +204,15 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 	before := traffic.read()
 	status, _, err := send(wrongHome)
 	wrongSent := traffic.read().since(before)
+	wrongStored, wrongDelivered := stored(), recipient.Frames()
 	if wrongApproval.status != http.StatusForbidden || wrongApproval.code != "CODE_MISMATCH" || !stillPending || !errors.Is(statErr, os.ErrNotExist) ||
-		err == nil || status != 0 || wrongSent != (standCounts{}) || stored() != 0 || recipient.Frames() != 0 {
+		err == nil || status != 0 || wrongSent != (standCounts{}) || wrongStored != 0 || wrongDelivered != 0 {
 		t.Fatalf("the wrong device code: approval HTTP %d %q, redemption still pending %t, login file written %t, send failed %t with HTTP %d, client requests %+v, stored %d, delivered %d; "+
 			"want HTTP 403 CODE_MISMATCH, a pending redemption, no login file, a failed send with no HTTP answer, no token request or send, and nothing stored or delivered",
-			wrongApproval.status, wrongApproval.code, stillPending, !errors.Is(statErr, os.ErrNotExist), err != nil, status, wrongSent, stored(), recipient.Frames())
+			wrongApproval.status, wrongApproval.code, stillPending, !errors.Is(statErr, os.ErrNotExist), err != nil, status, wrongSent, wrongStored, wrongDelivered)
 	}
 	step("the wrong device code: approval HTTP %d %s, redemption pending, no login file, client requests %+v, stored %d, delivered %d",
-		wrongApproval.status, wrongApproval.code, wrongSent, stored(), recipient.Frames())
+		wrongApproval.status, wrongApproval.code, wrongSent, wrongStored, wrongDelivered)
 
 	home, key := t.TempDir(), ciphertest.NewSigningKey(t)
 	login := ui.DeviceLogin(t, key, person, "device-login-stand")
@@ -235,15 +241,16 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 		})
 	}
 	events := deliveredEvents()
-	if err != nil || status != http.StatusOK || event == "" || sent.sends != 1 || stored() != 1 || len(events) != 1 || events[event] == 0 {
+	approvedStored, approvedDelivered := stored(), len(events)
+	if err != nil || status != http.StatusOK || event == "" || sent.sends != 1 || approvedStored != 1 || approvedDelivered != 1 || events[event] == 0 {
 		t.Fatalf("the listener did not take the message once: send failed %t with HTTP %d, event named %t, client sends %d, stored %d, delivered events %d (frames %d); "+
 			"want HTTP 200 for one send, one stored message, and only its event delivered",
-			err != nil, status, event != "", sent.sends, stored(), len(events), recipient.Frames())
+			err != nil, status, event != "", sent.sends, approvedStored, approvedDelivered, recipient.Frames())
 	}
 	if sent.exchanges != 1 || sent.exchangeCredentials != 1 || sent.refreshes != 0 || sent.otherTokenRequests != 0 {
 		t.Fatalf("the approved login's send made client token requests %+v, want one exchange that yields a credential and no refresh", sent)
 	}
-	step("the client's send: HTTP %d, client requests %+v, stored %d, delivered events %d", status, sent, stored(), len(events))
+	step("the client's send: HTTP %d, client requests %+v, stored %d, delivered events %d", status, sent, approvedStored, approvedDelivered)
 
 	revokeStatus, revokeState := logins.revoke(t, approval.credentialID)
 	if revokeStatus != http.StatusOK || revokeState != "revoked" {
@@ -255,13 +262,20 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 	status, _, err = send(home)
 	after := traffic.read().since(before)
 	events = deliveredEvents()
-	if err == nil || status != 0 || !errors.Is(err, cipherclient.ErrDeviceLoginEnded) || !cipherclient.IsFinalRefusal(err) ||
-		after.exchangeCredentials != 0 || after.refreshCredentials != 0 || after.refreshes != 1 || after.sends != 0 || stored() != 1 || len(events) != 1 {
-		t.Fatalf("the trade after the revoke: send failed %t with HTTP %d, ended login %t, final refusal %t, client requests %+v, stored %d, delivered events %d; "+
-			"want the final ended-login refusal after one refused refresh, no credential, no send, and still one message stored and delivered",
-			err != nil, status, errors.Is(err, cipherclient.ErrDeviceLoginEnded), cipherclient.IsFinalRefusal(err), after, stored(), len(events))
+	newStored, newDelivered := stored()-approvedStored, len(events)-approvedDelivered
+	ended, final := errors.Is(err, cipherclient.ErrDeviceLoginEnded), cipherclient.IsFinalRefusal(err)
+	if err == nil || status != 0 || !ended || !final || after.grants() != 0 || after.exchanges+after.refreshes < 1 || after.exchanges > 1 || after.refreshes > 1 ||
+		after.otherTokenRequests != 0 || after.sends != 0 || newStored != 0 || newDelivered != 0 {
+		t.Fatalf("the trade after the revoke: send failed %t with HTTP %d, ended login %t, final refusal %t, client requests %+v, new stored %d, new delivered events %d; "+
+			"want the final ended-login refusal after at most one refused exchange and one refused refresh (at least one of them), no grant, no send, and nothing new stored or delivered",
+			err != nil, status, ended, final, after, newStored, newDelivered)
 	}
-	step("the trade after the revoke: final ended-login refusal, client requests %+v, stored %d, delivered events %d", after, stored(), len(events))
+	step("C_DEVICE_LOGIN_STAND_DONE wrong_code_token_posts=%d wrong_code_grants=%d wrong_code_sends=%d wrong_code_stored=%d wrong_code_delivered=%d "+
+		"approved_token_posts=%d approved_grants=%d approved_sends=%d approved_stored=%d approved_delivered_events=%d "+
+		"revoked_exchanges=%d revoked_refreshes=%d revoked_grants=%d revoked_sends=%d revoked_new_stored=%d revoked_new_delivered_events=%d ended_login=%t final_refusal=%t",
+		wrongSent.tokenPosts(), wrongSent.grants(), wrongSent.sends, wrongStored, wrongDelivered,
+		sent.tokenPosts(), sent.grants(), sent.sends, approvedStored, approvedDelivered,
+		after.exchanges, after.refreshes, after.grants(), after.sends, newStored, newDelivered, ended, final)
 }
 
 type standCounts struct {
@@ -275,6 +289,10 @@ func (c standCounts) since(before standCounts) standCounts {
 		otherTokenRequests: c.otherTokenRequests - before.otherTokenRequests, sends: c.sends - before.sends,
 	}
 }
+
+func (c standCounts) tokenPosts() int { return c.exchanges + c.refreshes + c.otherTokenRequests }
+
+func (c standCounts) grants() int { return c.exchangeCredentials + c.refreshCredentials }
 
 type standTraffic struct {
 	base   http.RoundTripper
