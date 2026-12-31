@@ -22,12 +22,14 @@ go_library(
         "//packages/daemon/internal/acphub",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
+        "@org_golang_x_sys//unix",
     ],
 )
 

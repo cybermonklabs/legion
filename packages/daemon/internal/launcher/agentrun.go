@@ -23,14 +23,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex}
 
 func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
-	if m.runAgent != nil {
-		return m.runAgent
+	if m.cfg.runAgent != nil {
+		return m.cfg.runAgent
 	}
 	return agentrun.Run
 }
@@ -581,8 +582,8 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		kept = append(kept, filepath.Dir(clients))
 	}
 	for _, each := range kept {
-		if err := os.MkdirAll(each, 0o700); err != nil {
-			return agentrun.Settings{}, nil, err
+		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
+			return agentrun.Settings{}, nil, journal.Refusal(fmt.Errorf("make the directory %s: %w", each, err))
 		}
 	}
 	servers := make([]acp.McpServer, 0, len(order.ToolServers))

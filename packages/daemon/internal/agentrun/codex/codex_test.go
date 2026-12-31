@@ -198,6 +198,29 @@ const (
 	compacted    = `{"timestamp":"2026-12-30T05:38:45.708Z","ordinal":21,"type":"compacted","payload":{"message":"Another language model started to solve this problem"}}`
 )
 
+func TestAConversationIsReadWithoutASymlink(t *testing.T) {
+	t.Parallel()
+	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}
+	for at, want := range map[string]string{"nothing": "", "day": "sessions/2026/12/30", "file": "sessions/2026/12/30/" + first} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			keep(t, settings, first, question)
+			if want != "" {
+				path, apart := filepath.Join(settings.Home, want), filepath.Join(t.TempDir(), "apart")
+				if err := errors.Join(os.Rename(path, apart), os.Symlink(apart, path)); err != nil {
+					t.Fatal(err)
+				}
+				want = path + " is a symlink"
+			}
+			found, err := program.Shows(conversation, sought)
+			if want == "" && (!found || err != nil) || want != "" && (found || err == nil || err.Error() != want) {
+				t.Errorf("shown %t (%v), want the error %q", found, err, want)
+			}
+		})
+	}
+}
+
 func TestConversationShowsAMessage(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)

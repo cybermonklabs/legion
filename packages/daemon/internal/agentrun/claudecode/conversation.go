@@ -3,6 +3,7 @@ package claudecode
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 type conversation struct {
@@ -87,11 +90,10 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 }
 
 func (c *Claude) path(id string) (string, error) {
-	found, err := filepath.Glob(filepath.Join(c.settings.ConfigDir, "projects", "*", id+".jsonl"))
-	if err != nil || len(found) == 0 {
-		return "", err
+	if !claudelaunch.IsSessionID(id) {
+		return "", fmt.Errorf("%q is no ID of a Claude Code conversation", id)
 	}
-	return found[0], nil
+	return rolefile.FindBelow(filepath.Join(c.settings.ConfigDir, "projects"), id+".jsonl")
 }
 
 func (c *Claude) took(path, id string) (bool, error) {
