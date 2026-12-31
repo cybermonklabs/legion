@@ -713,6 +713,63 @@ func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
 	}
 }
 
+// The launcher can send the end of a job before the program began the turn of the prompt that the launcher sent. The
+// program then says that no turn runs.
+func TestAResultGoesIntoATurnThatTheProgramBeginsLate(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		idle, asked int64
+		again       bool
+	}{
+		"it says once that no turn runs": {1, 2, false},
+		"it says so four times":          {4, 5, false},
+		"it says so each time":           {100, 6, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := withJobs(t)
+				var asked atomic.Int64
+				r.agent.Steering = true
+				r.agent.Steered = func(string) string {
+					if asked.Add(1) <= tc.idle {
+						return legionacp.OutcomePromptRequired
+					}
+					return legionacp.OutcomeInjected
+				}
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do it." {
+						return turn.Reply("Done.")
+					}
+					turn.Show()
+					time.Sleep(2 * time.Minute)
+					if !tc.again {
+						turn.Write(result)
+						time.Sleep(time.Second)
+					}
+					return agentruntest.Outcome{}
+				}
+				r.turn("m-1", "Do it.").next()
+				r.jobEnds("job:call_1", result)
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.")
+				if got := asked.Load(); got != tc.asked {
+					t.Errorf("the launcher sent the result into the turn %d times, want %d", got, tc.asked)
+				}
+				pass(2 * time.Minute)
+				if tc.again {
+					wantPrompts(t, r, "Do it.", result)
+				} else {
+					wantPrompts(t, r, "Do it.")
+				}
+				wantShown(t, r, result, 1)
+				wantHeld(t, r)
+			})
+		})
+	}
+}
+
 // Codex can write a message into the conversation at the very end of a turn, and ask the model nothing more.
 func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 	t.Parallel()
