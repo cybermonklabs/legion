@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -86,7 +85,7 @@ var runtimeOwned = func() map[string]bool {
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
 		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
-		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
+		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true, claudeRuntimeVariable: true,
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
@@ -104,7 +103,12 @@ var runtimeOwned = func() map[string]bool {
 	}
 	owned[workspace.ReviewHeadEnv] = true
 	owned[workspace.ReviewBaseEnv] = true
+	owned[workspace.ReviewBaseRefEnv] = true
+	owned[workspace.ReviewComparisonEnv] = true
+	owned[workspace.ReviewCheckoutOnlyEnv] = true
 	owned[workspace.ReviewGitExecEnv] = true
+	owned[workspace.TaskRepositoryVariable] = true
+	owned[workspace.TaskDefaultBranchVariable] = true
 	return owned
 }()
 
@@ -257,10 +261,6 @@ type gatewayMark struct {
 	seq  int64
 }
 
-func (l launch) reviewRole() bool {
-	return l.spec.PhaseCommits.Known && plan.ReviewWorker(l.spec.Role, l.spec.PhaseCommits.Commits)
-}
-
 func (l launch) workingDir() string {
 	if l.virtual != nil {
 		return TreeRoot
@@ -269,7 +269,7 @@ func (l launch) workingDir() string {
 }
 
 func (l *launch) keepWorkspace(repo ghrepo.Repository) error {
-	if _, issue := l.kind.(issuePod); !issue {
+	if _, issue := l.kind.(issuePod); !issue || l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
 		return nil
 	}
 	if l.kept.virtual == (l.virtual != nil) && repo == l.spec.Repository {
@@ -449,6 +449,7 @@ type claudeInputs struct {
 	session string
 	resume  bool
 	mcp     string
+	servers map[string]claudelaunch.Server
 }
 
 type ompInputs struct {
@@ -535,6 +536,10 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
+	if spec.AgentProgram != "" && spec.Role != claim.RoleImplementer {
+		return launch{}, refuse("the %s reads no task of its own from Dispatch, and only the %s runs its program through the launcher: order the %s without an agent program",
+			spec.Role, claim.RoleImplementer, spec.Role)
+	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
@@ -570,20 +575,23 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		l.codexArms = codexExperimentArms(spec.Variants)
 	}
 	if l.runsClaude() {
-		if spec.ResumeSession != "" {
+		if spec.ResumeSession != "" && spec.AgentProgram == "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
-		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp)}
+		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp),
+			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, claudeConfigDir(slot))}
 		if spec.ResumeSessionFile != "" {
 			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {
 				return launch{}, refuse("%v", err)
 			}
 			l.claude.session, l.claude.resume = session, true
+		} else if spec.ResumeSession != "" {
+			l.claude.session, l.claude.resume = spec.ResumeSession, true
 		}
 	}
 	if l.runsOMP() && l.trades(r) {
@@ -1215,6 +1223,10 @@ func claudeConfigDir(slot claim.Agent) string {
 	return roleStateHome(slot) + "/claude"
 }
 
+const claudeRuntimeDir = StateDir + "/claude-run"
+
+const claudeRuntimeVariable = "XDG_RUNTIME_DIR"
+
 const (
 	uvPythonRoot = TreeRoot + "/uv/python"
 	uvCacheDir   = TreeRoot + "/uv/cache"
@@ -1312,6 +1324,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 			add(name, value)
 		}
 		add(claudelaunch.SessionVariable, l.claude.session)
+		add(claudeRuntimeVariable, claudeRuntimeDir)
 	}
 	env = append(env, roleEnvironment(slot)...)
 	env = append(env, corev1.EnvVar{Name: "POD_UID", ValueFrom: &corev1.EnvVarSource{

@@ -474,6 +474,18 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	switch {
+	case session.Instance != "":
+		decided.Registration = registrationRecord("pod", session.Instance, decided.Session)
+	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
+		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
+	}
+	switch {
+	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
+		decided.LegionOwner = legionOwner(p.exchange.Registry, session.Principal)
+	case session.Registrar != "":
+		decided.LegionOwner = legionOwner(p.exchange.Registry, p.exchange.Registry.PodPrincipal(session.Registrar))
+	}
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {
@@ -513,6 +525,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
 	}
+	stateAuthority(resp, request, decided)
 	if credentialID != "" {
 		resp.SetExtra(oauthwire.ExtraCredentialID, credentialID)
 		resp.SetExtra(oauthwire.ExtraCredentialExpiresAt, credential.Expires.UTC().Format(time.RFC3339))
@@ -527,7 +540,20 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
 	}
+	if err := p.tellPath(ctx, request, resp, binding.ID != ""); err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+}
+
+func stateAuthority(response oauth2.AccessResponder, request oauth2.Requester, claims oauthwire.Claims) {
+	authority, err := oauthwire.Authority(claims, request.GetGrantedScopes())
+	if err != nil {
+		slog.Error("broker: a token was answered without its authority, so its session can send to no role", "session", claims.Session, "error", err)
+		return
+	}
+	response.SetExtra(oauthwire.ExtraAuthority, authority)
 }
 
 func (p *Provider) approveFlag(form url.Values) (bool, error) {
@@ -743,6 +769,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	}
 	written.Introspectors = p.exchange.introspectorsOf(claims.Principal)
 	written.AccountIssuer, written.AccountSubject, written.CredentialCreatedAt = "", "", 0
+	written.Path, written.PathProblem, written.Programs = "", "", nil
+	written.PersonSignInID, written.Registration, written.BindingID = "", "", ""
+	written.LegionOwner, written.ActorUID, written.Owner, written.BindingGeneration = "", "", "", 0
 	if err := writeProjectScope(request, &written, claims, read); err != nil {
 		return "", err
 	}
@@ -1304,11 +1333,12 @@ func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, se
 	if err != nil {
 		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	createdAt, err := p.store.SignInCreatedAt(ctx, person, thumbprint)
+	signIn, createdAt, err := p.store.SignInRow(ctx, person, thumbprint)
 	if err != nil {
 		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	decided.AccountIssuer, decided.AccountSubject = oidc.CanonicalIssuer(issuer), subject
+	decided.PersonSignInID = signIn
 	recordCredentialCreatedAt(decided, createdAt)
 	return state, nil
 }

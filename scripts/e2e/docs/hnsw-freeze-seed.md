@@ -56,7 +56,7 @@ The completion barrier requires all of these facts:
 - `refs.DocumentsOwedWindows` and `refs.ItemsOwedWindows` find no owner owed embedding windows.
   The item reads cover comments, messages and asks with the window consumer's own predicates.
 
-- `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, and the meaning vector fill is paused, or it is done and every partition's `_hnsw` graph is valid, ready and live.
+- `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, except one that is private or whose privacy preparation stands, which has none; and the meaning vector fill is paused, or it is done and every partition's `_hnsw` graph is valid, ready and live.
   The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graph on its own.
   A graph built while a control runs would add an HNSW heap to the set the control compares.
 
@@ -70,7 +70,7 @@ The completion barrier requires all of these facts:
     That row's immutable instance ID, commit and `StartedAt` identify the server; the database's clock need not match the process clock.
     Registry `StartedAt` is not the facts loop's private `schedule.started`, and neither registration nor private startup is assumed to happen first.
     Warm captures the first complete actual `dispatch: Legion facts pass started` row from that process's own `Process.Logs` once.
-    It parses the `started` field, not the header's `time`, and adds one millisecond because the real text handler floors time values to milliseconds.
+    It parses the `started` field, not the header's `time`, and adds one millisecond because the text log of an older build floors time values to milliseconds.
     It retains the raw field as `facts_pass_started_raw` and the result as `facts_loop_start_upper_bound`; it stops reading the growing log after capture.
     The pass is logged after the loop captures its private start, so the result bounds that private start from above rather than revealing it exactly.
     Until a complete first pass appears, Warm records not-quiet evidence with `facts_loop_start_missing`, no facts snapshot, and every other completion probe, then keeps polling.
@@ -114,6 +114,7 @@ The proof disables ordinary autovacuum only on the HNSW heaps, on the migrated d
 
 The [shared helper](lib/hnsw-freeze.md) builds the two actual server binaries and the unmodified seed command.
 `--base-commit` must name the recorded main commit, not a feature-disabled head binary.
+In a checkout with migration `20261228100954_drop_finished_fill_tables`, that commit must be `legion-envoy-v51.5.9` or later: every earlier release reads tables that the migration drops.
 Only seed-mode server builds use production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` mechanism.
 The head binary is stamped with the checkout's `git rev-parse HEAD` value and is reused unchanged for warm, high and low.
 The separate main binary is stamped with the validated `--base-commit` value.

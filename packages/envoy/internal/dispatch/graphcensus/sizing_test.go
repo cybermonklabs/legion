@@ -314,7 +314,7 @@ const sizedServerURL = "https://dispatch.sizing.invalid"
 // stores and the index reads each block's text out of (markdown[From:To]), and each block of that
 // render under the id this test gives it: a callout's own id, and a paragraph's first word after
 // `p-`, since a version's markdown names no paragraph's id.
-func renderedBlocks(t *testing.T, markdown string) (string, []model.ArtifactBlock) {
+func renderedBlocks(t *testing.T, markdown string) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
@@ -324,13 +324,13 @@ func renderedBlocks(t *testing.T, markdown string) (string, []model.ArtifactBloc
 	if err != nil {
 		t.Fatalf("render %q: %v", markdown, err)
 	}
-	blocks := make([]model.ArtifactBlock, 0, len(offsets))
+	blocks := make([]pmdoc.BlockOffset, 0, len(offsets))
 	for _, offset := range offsets {
 		id := offset.ID
 		if offset.Type == "paragraph" {
 			id = "p-" + strings.TrimRight(strings.Fields(rendered[offset.From:offset.To])[0], ".")
 		}
-		blocks = append(blocks, model.ArtifactBlock{ID: id, Type: offset.Type, From: offset.From, To: offset.To})
+		blocks = append(blocks, pmdoc.BlockOffset{ID: id, Type: offset.Type, From: offset.From, To: offset.To})
 	}
 	return rendered, blocks
 }
@@ -939,8 +939,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
 // (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
-// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the boot step's ask
-// passes (askBackfillDrives), the seed (seedRunDrives), and the drives of the sites whose packages
+// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the seed (seedRunDrives), and the drives of the sites whose packages
 // import this one (ImportedDrives). It holds them to driving every site the
 // register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
 // itself and not a copy of what it writes. It answers how many tuples of each kind each drive
@@ -951,7 +950,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 	t.Helper()
 	ctx := context.Background()
 	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t),
-		commandBarRunDrives(t), askBackfillDrives(t), seedRunDrives(t))
+		commandBarRunDrives(t), seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -1183,7 +1182,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// Five blocks are new at version 1 and one at version 2; version 2 drops one and rewrites
 		// the callout, and version 3 brings the dropped one back, so eight rows of the window hold
 		// a text.
-		"block": {tuples: 5, writes: 6}, "block_restored": {tuples: 4, writes: 1}, "block_gone": {tuples: 1, writes: 1},
+		"block": {tuples: 3, writes: 6}, "block_restored": {tuples: 4, writes: 1}, "block_gone": {tuples: 1, writes: 1},
 		// Version 1 is the document's first indexed version, so it is compared with nothing,
 		// version 2 moved one paragraph out of the callout, and version 3 moved none.
 		movedParents: {tuples: 2, writes: 1, read: 3},
@@ -1277,8 +1276,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	}
 }
 
-// The sizing needs nothing of the store: R4 takes its readings before the branch's first
-// migration, on a database that holds no graph_nodes, no graph_tuples and no node column on any
+// The sizing needs nothing of the store: no graph_nodes, no graph_tuples and no node column on any
 // projection. The test takes the sizing of a seeded history, then takes every object of the store
 // out of the same database and takes it again: the census says the store is absent and reads no
 // kind, the sizing passes, and every term reads what it read with the store there.
@@ -1319,16 +1317,22 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 // owedDocumentsLine is the sizing's count of the documents owed a block index.
 var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_documents=(\d+) `)
 
-// The sizing reads a database the version form's migrations have not reached. It migrates nothing
-// (`census --store --sizing`, cmd/dispatch's README), so it can read the database the release
-// before left: one that holds the block index's mark and none of the columns and functions that
-// give a document version its form, where a statement written for this release's schema fails on
+// The sizing reads a database the version form's migrations have not reached: one that holds the
+// block index's mark and document_block_history (errNoBlockHistory), and none of the columns and
+// functions that give a document version its form, where a statement written for that form fails on
 // a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
 // and writes its two reads of a version for it: the replay of the moved parents, which reads each
 // version's text, and the dates of the backlog, which reads which versions hold document text.
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
 	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)
+	view, err := store.MigrationText(20261228084004)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := before.Pool.Exec(ctx, view); err != nil {
+		t.Fatalf("make document_block_history in the database before the version form: %v", err)
+	}
 	for _, c := range []struct {
 		name     string
 		database *store.Store

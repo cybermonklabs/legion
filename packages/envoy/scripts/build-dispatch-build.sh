@@ -148,7 +148,7 @@ done
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 readonly root
-readonly release_floor=legion-envoy-v51.5.9
+readonly release_floor=legion-envoy-v56.2.3
 source_repo=${repo:-$root}
 readonly source_repo
 
@@ -221,8 +221,13 @@ if [[ -n "$node_modules" ]]; then
 else
   (cd -- "$src" && bun install --frozen-lockfile --ignore-scripts) || fail "bun install --frozen-lockfile --ignore-scripts failed in the archive of $sha."
 fi
-(cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
-  fail "the contracts build (gen:go, build) of $sha failed."
+generation=$(cd -- "$src/packages/contracts" && bun -e '
+  const { scripts } = await Bun.file("package.json").json();
+  process.stdout.write("gen:go:envoy-web" in scripts ? "gen:go:envoy-web" : "gen:go");
+') || fail "could not read the contracts' generation commands of $sha."
+readonly generation
+(cd -- "$src/packages/contracts" && bun run "$generation" && bun run build) ||
+  fail "the contracts build ($generation, build) of $sha failed."
 (cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun --bun run build:web) || fail "the web build (bun --bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"

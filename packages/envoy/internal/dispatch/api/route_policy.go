@@ -5,15 +5,17 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
-func handlerRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
+func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	codes := []apicode.Code{apicode.InternalError}
 	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	if !p.Caller.Kind.facts().noCredential || len(p.Caller.scopes()) > 0 || len(p.Authorities) > 0 {
+	if !core.CallerKindFactsOf(p.Caller.Kind).NoCredential || len(callerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0 {
 		codes = append(codes, CallerCodes()...)
 	}
 	if facts.BodyNamesWriter || facts.ActsAsPerson {
@@ -22,11 +24,19 @@ func handlerRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
 	if facts.BodyNamesWriter && !facts.ActsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
+	return codes
+}
+
+func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
+	var codes []apicode.Code
 	if p.ApproveApprovalAsks {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}
 	if facts.Keyed {
 		codes = append(codes, apicode.KeyInFlight)
+	}
+	if fenceRefuses(p, facts) {
+		codes = append(codes, apicode.StaleEpoch)
 	}
 	if namesControllerRule(p) {
 		codes = append(codes, apicode.OAuthScopeRequired)
@@ -34,32 +44,41 @@ func handlerRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
 	return codes
 }
 
-func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
-	if route.Version != apiV2 || !route.columns {
-		return nil
-	}
-	p, facts := mountedPolicy(route), routeFactsOf(route, false)
-	policy := &apirefusal.RoutePolicy{
-		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerRefusalCodes(p, facts), apicode.DatabaseUnavailable)...),
-		CheckLayer:   route.v2Bound(),
-		Report:       routePolicyReport,
-	}
-	if policy.CheckLayer {
-		policy.LayerCodes = apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
-			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.SlowWriteCutOff,
-			apicode.DatabaseUnavailable,
-		})...)
-	}
-	return policy
+func fenceRefuses(p core.Policy, facts RouteFacts) bool {
+	return facts.Method != http.MethodGet && !callerRuleRaisesFence(p.Caller)
 }
 
-func (route apiRoute) planWritePolicy(policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
-	if policy == nil || !goingWriteRoute(route.Method, route.Pattern) {
+func heldToRefusals(route core.ApiRoute) bool {
+	return route.Version == core.ApiV2 && route.Columns
+}
+
+func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
+	if !heldToRefusals(route) {
+		return nil
+	}
+	p, facts := mountedPolicy(route), routeFactsOf(route)
+	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
+	layerCodes := slices.Concat(operationCodes(p, facts), []apicode.Code{
+		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
+	}, slowWriteLayerCodes())
+	if !route.Decoded() {
+		layerCodes = append(layerCodes, apicode.AsOfNotServed)
+	}
+	return &apirefusal.RoutePolicy{
+		Route:        route.Method + " " + route.Pattern,
+		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable)...),
+		LayerCodes:   apicode.NewSet(layerCodes...),
+		CheckLayer:   true,
+		Report:       routePolicyReport,
+	}
+}
+
+func planWritePolicy(route core.ApiRoute, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
+	if policy == nil || !apigoing.GoingWriteRoute(route.Method, route.Pattern) {
 		return policy
 	}
 	planned := *policy
-	planned.HandlerCodes = policy.HandlerCodes.With(apicode.GoingPlanChanged)
+	planned.HandlerCodes = policy.HandlerCodes.With(apicode.GoingPlanChanged, apicode.IssueChanged, apicode.NotFound)
 	return &planned
 }
 

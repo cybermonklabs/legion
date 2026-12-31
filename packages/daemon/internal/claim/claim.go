@@ -13,6 +13,7 @@ const (
 	RoleTester      Role = "tester"
 	RoleReviewer    Role = "reviewer"
 	RoleMerger      Role = "merger"
+	RoleRetro       Role = "retro"
 )
 
 const RoleSubOwner Role = "sub-owner"

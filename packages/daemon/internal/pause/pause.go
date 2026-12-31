@@ -34,7 +34,7 @@ const HeldRowReleasedMessage = "pause: a held row released"
 
 type Effects interface {
 	Paused(ctx context.Context, pause store.Pause, asked []store.PauseStopClaim)
-	Resumed(ctx context.Context, ended store.Pause)
+	Resumed(ctx context.Context, ended store.Pause, owed []store.PauseLaunch)
 }
 
 type Options struct {
@@ -63,12 +63,17 @@ type Service struct {
 type owedEffects struct {
 	mu      sync.Mutex
 	pauses  []owedPause
-	resumes []store.Pause
+	resumes []owedResume
 }
 
 type owedPause struct {
 	pause store.Pause
 	asked []store.PauseStopClaim
+}
+
+type owedResume struct {
+	ended store.Pause
+	owed  []store.PauseLaunch
 }
 
 func (o *owedEffects) pauseCommitted(pause store.Pause, asked []store.PauseStopClaim) {
@@ -77,10 +82,10 @@ func (o *owedEffects) pauseCommitted(pause store.Pause, asked []store.PauseStopC
 	o.pauses = append(o.pauses, owedPause{pause: pause, asked: asked})
 }
 
-func (o *owedEffects) resumeCommitted(ended store.Pause) {
+func (o *owedEffects) resumeCommitted(ended store.Pause, owed []store.PauseLaunch) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.resumes = append(o.resumes, ended)
+	o.resumes = append(o.resumes, owedResume{ended: ended, owed: owed})
 }
 
 func (o *owedEffects) takePause(id int64) {
@@ -92,10 +97,10 @@ func (o *owedEffects) takePause(id int64) {
 func (o *owedEffects) takeResume(id int64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.resumes = slices.DeleteFunc(o.resumes, func(p store.Pause) bool { return p.ID == id })
+	o.resumes = slices.DeleteFunc(o.resumes, func(r owedResume) bool { return r.ended.ID == id })
 }
 
-func (o *owedEffects) due(open store.Pause, found bool) ([]owedPause, []store.Pause) {
+func (o *owedEffects) due(open store.Pause, found bool) ([]owedPause, []owedResume) {
 	var pauses []owedPause
 	for _, p := range o.pauses {
 		if found && p.pause.ID == open.ID {
@@ -219,7 +224,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		}
 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
 		return err
-	}}
+	}, OwedStart: OwedStartRow}
 	if tell {
 		req.Notice = resumedNotice
 	}
@@ -229,13 +234,17 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err
 		}
-		ended, rows, goals := resumed.Pause, held, dropped
+		ended, rows, goals, owed := resumed.Pause, held, dropped, resumed.Launches
 		pg.OnCommit(ctx, func() {
 			s.logResumed(ended, rows, tell)
 			for _, notice := range goals {
 				s.log.Info(record.GoalNoticeDroppedMessage, "row", notice.Row, "issue", notice.Issue, "opening", notice.Opening)
 			}
-			s.owed.resumeCommitted(ended)
+			for _, launch := range owed {
+				s.log.Info("pause: the resume owes a worker the launch its pause's stop took", "pause", ended.ID, "claim", string(launch.Claim),
+					"issue", launch.Issue, "start_row", launch.Recorded)
+			}
+			s.owed.resumeCommitted(ended, owed)
 		})
 		return nil
 	})
@@ -249,7 +258,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	s.owed.takeResume(ended.ID)
 	s.hold(store.Pause{})
 	if s.effects != nil {
-		s.effects.Resumed(ctx, ended)
+		s.effects.Resumed(ctx, ended, resumed.Launches)
 	}
 	return ended, held, nil
 }
@@ -290,8 +299,8 @@ func (s *Service) Refresh(ctx context.Context) error {
 		return nil
 	}
 	ctx = context.WithoutCancel(ctx)
-	for _, ended := range resumes {
-		s.effects.Resumed(ctx, ended)
+	for _, r := range resumes {
+		s.effects.Resumed(ctx, r.ended, r.owed)
 	}
 	for _, p := range pauses {
 		s.effects.Paused(ctx, p.pause, p.asked)
@@ -356,6 +365,19 @@ func pausedNotice(pause store.Pause) (store.PauseRow, error) {
 func resumedNotice(ended store.Pause) (store.PauseRow, error) {
 	return pauseRow(ended.Project, record.ControllerNotice{Kind: record.ProjectResumedNotice,
 		Pause: &record.ProjectPause{ID: ended.ID, By: actor(ended.EndedBy), At: ended.EndedAt}}, ended.EndedAt)
+}
+
+// OwedStartRow builds the start row owed to a worker whose issue the project records.
+func OwedStartRow(ended store.Pause, owed store.PauseLaunch) (store.PauseRow, error) {
+	project, err := claim.ProjectToken(ended.Project)
+	if err != nil {
+		return store.PauseRow{}, err
+	}
+	named, err := record.SuperviseClaimNamed(project, owed.Issue, owed.Role, owed.Claim)
+	if err != nil {
+		return store.PauseRow{}, fmt.Errorf("the claim %s pause %d owes a launch: %w", owed.Claim, ended.ID, err)
+	}
+	return pauseRow(owed.Issue, record.ReleaseStoppedStart(owed.Tree, owed.Role, named, owed.Generation), ended.EndedAt)
 }
 
 func pauseRow(issue string, payload record.OutboxPayload, at time.Time) (store.PauseRow, error) {

@@ -1,3 +1,4 @@
+import { Field, Input } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -7,13 +8,13 @@ import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   surfaceBg,
@@ -91,6 +92,8 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
   );
 }
 
+const DOCUMENTS_NOT_LOADED = "Could not load documents.";
+
 export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
   const documents = useQuery(projectDocumentsQuery(project));
@@ -98,26 +101,20 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   if (documents.isPending) {
     return <LoadingSkeleton label="Loading project documents" />;
   }
-  if (documents.isError) {
-    return <p className={dangerText}>Could not load documents.</p>;
+  if (documents.data === undefined) {
+    return <p className={dangerText}>{DOCUMENTS_NOT_LOADED}</p>;
   }
 
   return (
     <section aria-label="Project documents" className="space-y-4">
-      <CreateDocument documents={documents.data ?? []} owner={{ project }} />
+      <CreateDocument documents={documents.data} owner={{ project }} />
       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
-        <label
-          className={`block text-sm font-medium ${textSecondaryOnSurface}`}
-          htmlFor="artifact-summary"
-        >
-          Summary (optional)
-          <input
-            className={`mt-1 block w-full rounded-lg px-3 py-2 font-normal outline-none ${inputClasses(true)}`}
-            id="artifact-summary"
+        <Field label="Summary (optional)">
+          <Input
             onChange={(event) => upload.setSummary(event.target.value)}
             value={upload.summary}
           />
-        </label>
+        </Field>
         <ArtifactDropZone upload={upload}>
           <button
             className={`w-full rounded-xl border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
@@ -136,11 +133,18 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>
-      {(documents.data ?? []).length === 0 ? (
+      {documents.isError ? (
+        <QueryError
+          message={DOCUMENTS_NOT_LOADED}
+          onRetry={() => void documents.refetch()}
+          retrying={documents.isFetching}
+        />
+      ) : null}
+      {documents.data.length === 0 ? (
         <EmptyState label="Project documents empty state" message="No documents yet." />
       ) : (
         <ul>
-          {(documents.data ?? []).map((document) => (
+          {documents.data.map((document) => (
             <DocumentRow document={document} key={document.id} />
           ))}
         </ul>

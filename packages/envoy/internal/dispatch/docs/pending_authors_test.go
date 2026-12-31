@@ -152,7 +152,7 @@ func awaitAppendLandedOrQueued(t *testing.T, service *Service, artifactID string
 	ctx := context.Background()
 	waitFor(t, roomWait(t), "the room's update to land or wait for the document lock", func() bool {
 		return !service.hasPendingUpdates(artifactID) &&
-			(!service.hasDurableAppend(artifactID) || lockWaits(t, ctx, service.store, "%pg_advisory_lock(hashtext%") > 0)
+			(!service.hasDurableAppend(artifactID) || lockWaits(t, ctx, service.store, "%pg_advisory_xact_lock(hashtext%") > 0)
 	})
 }
 
@@ -754,6 +754,115 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	uploadOn(t, taskA, artifactID, "First.\n\nSecond, uploaded again on task A.\n", uploader)
 	if owed := pendingAuthorRows(t, database, artifactID); len(owed) != 0 {
 		t.Fatalf("pending authors after the upload that committed = %+v, want none: it was made on the stored document, which holds every append", owed)
+	}
+}
+
+// A settlement writes the block ids it gives into its room before its commit. Where a step refuses
+// that commit, nothing stored holds them, and a write that waits for the document's lock behind the
+// settlement reads the room next. The room must have failed by then, so that write is refused, not
+// stored with the ids. It answers while the refused settlement is held right after its commit
+// (holdFailedSettlement) and the failed room before its eviction (holdFailedEviction). The
+// document's next version reads as its stored updates replay. Where the commit lands, the queued
+// version is stored and reads as they replay.
+func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		refused bool
+	}{
+		{name: "the settlement commits"},
+		{name: "a step refuses the settlement", refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, service, artifactID := seededChecksDocument(t, "Checks\n\n:::check{#c-first "+firstCheck+"}\n"+firstWords+"\n:::\n")
+			service.settle = time.Hour
+			copied, err := pmdoc.Parse("A paragraph with the check's id.\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			copied.Children[0].Attrs.BlockID = pmdoc.Some("c-first")
+			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+				t.Fatalf("load the room: %v", err)
+			}
+			typeInRoom(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children = slices.Concat(copied.Children, tree.Children)
+				return tree
+			})
+			waitForLandedAppends(t, service, artifactID)
+			evicting, reload := holdFailedEviction(t, service, artifactID)
+			failing, releaseSettlement := holdFailedSettlement(t, service, artifactID)
+			saved, head := savedVersion(t, database, artifactID), storedHead(t, database, artifactID)
+
+			hold, atStep, release := holdFirst(t, artifactID)
+			step := func(context.Context, pgx.Tx) error {
+				hold(artifactID)
+				if row.refused {
+					return errors.New("a step refused the transaction")
+				}
+				return nil
+			}
+			state := service.lockState(artifactID)
+			generation := state.roomGeneration
+			service.unlockState(artifactID, state)
+			settled := make(chan settleOutcome, 1)
+			go func() {
+				settled <- service.settleRoomWithin(store.WithFenceStep(ctx, step), artifactID, generation, false)
+			}()
+			testwait.Receive(t, "the settlement to reach its step", atStep)
+			named := make(chan error, 1)
+			go func() {
+				named <- joinedWrite(service, func(ctx context.Context) error {
+					_, err := service.NamedVersion(ctx, artifactID, "behind the settlement", model.Actor{Kind: "session", ID: "versioner"})
+					return err
+				})
+			}()
+			waitForLockWait(t, ctx, database, "%owner_lock%", named)
+			release()
+
+			if row.refused {
+				testwait.Receive(t, "the refused settlement to drop the versions its commit had in flight", failing)
+				if err := testwait.Receive(t, "the version queued behind the refused settlement", named); !errors.Is(err, ErrServiceUnavailable) {
+					t.Fatalf("the version queued behind the refused settlement answered %v, want the failed room's refusal", err)
+				}
+				if service.roomFailure(artifactID) == nil {
+					t.Fatal("the room is not failed once its refused settlement dropped the versions that hold the ids")
+				}
+				if number, stored := savedVersion(t, database, artifactID), storedHead(t, database, artifactID); number != saved || stored != head {
+					t.Fatalf("after the refusal the document is at version %d and update %d, want %d and %d as before it", number, stored, saved, head)
+				}
+				releaseSettlement()
+				if outcome := testwait.Receive(t, "the refused settlement to end", settled); !errors.As(outcome.err, new(*store.BeforeCommitError)) {
+					t.Fatalf("the settlement ended with %v, want the step's refusal", outcome.err)
+				}
+				testwait.Receive(t, "the failed room to start its eviction", evicting)
+				reload()
+				testwait.Until(t, "the failed room to reload", func() (error, bool) {
+					err := service.warmLiveDocument(ctx, artifactID)
+					return err, err == nil
+				})
+				settleCurrentGeneration(t, service, artifactID)
+			} else {
+				if err := testwait.Receive(t, "the version queued behind the settlement", named); err != nil {
+					t.Fatalf("the version queued behind the settlement answered %v, want it stored", err)
+				}
+				outcome := testwait.Receive(t, "the settlement to end", settled)
+				if failure := service.roomFailure(artifactID); outcome.err != nil || failure != nil {
+					t.Fatalf("the settlement ended with %v and the room failed with %v, want it stored and no failure", outcome.err, failure)
+				}
+				if storedHead(t, database, artifactID) == head {
+					t.Fatal("the settlement gave no block an id, so nothing here is tested")
+				}
+			}
+			markdown, through := latestVersionOf(t, database, artifactID)
+			if number, stored := savedVersion(t, database, artifactID), storedHead(t, database, artifactID); number == saved || through != stored {
+				t.Fatalf("the document is at version %d of update %d, want one after version %d at its last update, %d", number, through, saved, stored)
+			}
+			if replay := storedMarkdown(t, database, artifactID); markdown != replay {
+				t.Fatalf("the version of update %d reads\n%s\nwant what the document's updates replay to\n%s", through, markdown, replay)
+			}
+		})
 	}
 }
 

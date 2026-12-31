@@ -12,11 +12,27 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+func TestTheLaneRuleReadsTheHeaderNamesNATSWrites(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ native, nats string }{
+		{native.HeaderNatsMsgID, nats.MsgIdHdr},
+		{native.HeaderNatsStream, nats.JSStream},
+		{native.HeaderNatsSubject, nats.JSSubject},
+		{native.HeaderNatsSequence, nats.JSSequence},
+		{native.HeaderNatsTimeStamp, nats.JSTimeStamp},
+	} {
+		if row.native != row.nats {
+			t.Errorf("native names the header %q, and nats.go %q", row.native, row.nats)
+		}
+	}
+}
 
 func directGetAnswerOnto(t *testing.T, conn *nats.Conn, bucket, key, reply string) {
 	t.Helper()
@@ -147,8 +163,8 @@ func TestALaneMessageWhoseHeaderBlockRunsPastItsEndIsRefused(t *testing.T) {
 			if got := decoded.Get(nats.MsgIdHdr); got != planted {
 				t.Fatalf("UNKNOWN: nats.go's decode of the stored block shows Nats-Msg-Id %q, want the planted %s", got, planted)
 			}
-			if got := LaneMessageRefusal(stored); got != LaneRefusedHeaderBlock {
-				t.Fatalf("LaneMessageRefusal of the answer stored on %s under block %q = %q, want %q", lane, stored.HeaderBlock, got, LaneRefusedHeaderBlock)
+			if got := copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock); got != copyrules.LaneRefusedHeaderBlock {
+				t.Fatalf("LaneMessageRefusal of the answer stored on %s under block %q = %q, want %q", lane, stored.HeaderBlock, got, copyrules.LaneRefusedHeaderBlock)
 			}
 		})
 	}
@@ -202,8 +218,8 @@ func TestALaneWriterIDMustAgreeWithTheServersHeaderSyntax(t *testing.T) {
 			if err != nil || ack.Duplicate != duplicate {
 				t.Fatalf("the server's duplicate probe for %s = %+v (%v), want duplicate %t", probeID, ack, err, duplicate)
 			}
-			if got := LaneMessageRefusal(stored); got != LaneRefusedHeaderBlock {
-				t.Fatalf("LaneMessageRefusal of raw HPUB %q = %q, want %q", stored.HeaderBlock, got, LaneRefusedHeaderBlock)
+			if got := copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock); got != copyrules.LaneRefusedHeaderBlock {
+				t.Fatalf("LaneMessageRefusal of raw HPUB %q = %q, want %q", stored.HeaderBlock, got, copyrules.LaneRefusedHeaderBlock)
 			}
 		})
 	}
@@ -249,7 +265,7 @@ func TestALaneIDTheServersSearchMissesIsRefusedOnEveryStoredCopy(t *testing.T) {
 							t.Fatalf("the server took the clean copy under %s for a duplicate: %+v", writerID, ack)
 						}
 						stored := storedOnFrom(t, client, lane, ack.Sequence)
-						if got := LaneMessageRefusal(stored); got != "" {
+						if got := copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock); got != "" {
 							t.Fatalf("LaneMessageRefusal of the clean copy %q = %q, want it applied", stored.HeaderBlock, got)
 						}
 						next, cleanSent = ack.Sequence+1, true
@@ -260,8 +276,8 @@ func TestALaneIDTheServersSearchMissesIsRefusedOnEveryStoredCopy(t *testing.T) {
 					if !bytes.Equal(stored.HeaderBlock, hidden) {
 						t.Fatalf("UNKNOWN: the stream holds %q at %d on %s, want the hidden copy %q", stored.HeaderBlock, stored.Sequence, lane, hidden)
 					}
-					if got := LaneMessageRefusal(stored); got != LaneRefusedHeaderBlock {
-						t.Fatalf("LaneMessageRefusal of the hidden copy %q stored at %d = %q, want %q", stored.HeaderBlock, stored.Sequence, got, LaneRefusedHeaderBlock)
+					if got := copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock); got != copyrules.LaneRefusedHeaderBlock {
+						t.Fatalf("LaneMessageRefusal of the hidden copy %q stored at %d = %q, want %q", stored.HeaderBlock, stored.Sequence, got, copyrules.LaneRefusedHeaderBlock)
 					}
 					next = stored.Sequence + 1
 				}

@@ -18,14 +18,12 @@ import (
 )
 
 type Store struct {
-	pool                    *Pool
-	roleHoldersQueued       atomic.Pointer[func(issue string)]
-	controllerPublish       atomic.Pointer[controllerPublication]
-	leftSessionsQueued      atomic.Pointer[func(issue string)]
-	stateQueued             atomic.Pointer[statePublication]
-	workerEvents            atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
-	afterConfirmationClaims func(ctx context.Context)
-	releasing               sync.Map
+	pool               *Pool
+	roleHoldersQueued  atomic.Pointer[func(issue string)]
+	controllerPublish  atomic.Pointer[controllerPublication]
+	leftSessionsQueued atomic.Pointer[func(issue string)]
+	workerEvents       atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
+	releasing          sync.Map
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
@@ -50,13 +48,41 @@ func (s *Store) Pool() *Pool {
 	return s.pool
 }
 
+const (
+	admissionTimerNoticesDroppedVersion = 20261228153529
+	quietTreeNoticeRecoveryVersion      = 20261229215009
+)
+
 func (s *Store) Migrate(ctx context.Context) (int, error) {
 	all, err := migrations.All()
 	if err != nil {
 		return 0, err
 	}
+	for i := range all {
+		if all[i].Version == admissionTimerNoticesDroppedVersion {
+			all[i].SQL = preserveQuietTreeNoticesBeforeRetirement + all[i].SQL + restoreQuietTreeNoticesAfterRetirement
+			all[i].SatisfiesVersion = quietTreeNoticeRecoveryVersion
+			break
+		}
+	}
 	return s.pool.pg.Migrate(ctx, all)
 }
+
+const preserveQuietTreeNoticesBeforeRetirement = `
+lock table outbox in share row exclusive mode;
+create temporary table preserved_quiet_tree_notices on commit drop as
+  with hidden as (
+    update outbox set payload = payload - 'kind'
+      where kind = 'controller_notice' and payload->>'kind' = 'tree-stalled'
+      returning id
+  )
+  select id from hidden;
+`
+
+const restoreQuietTreeNoticesAfterRetirement = `
+update outbox o set payload = o.payload || '{"kind":"tree-stalled"}'::jsonb
+  from pg_temp.preserved_quiet_tree_notices p where o.id = p.id;
+`
 
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	return ReadOnly(ctx, s.pool, "read schema_version", schemaVersion)

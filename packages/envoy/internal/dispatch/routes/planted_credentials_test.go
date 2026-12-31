@@ -10,12 +10,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger and access output (logtest.SetDefault, accesslog.SetOutput).
 func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 	const canary = "ghs_PLANTED00canary0123456789abcdef"
 	const exchangeText = "issuer rejected the exchange"
@@ -66,6 +67,7 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 			rig := newSignInRig(t, "")
 			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			t.Cleanup(accesslog.SetOutput(&logged))
 			response := row.callback(t, rig)
 			answer := requireCodedRefusal(t, "callback", response, row.status, row.code)
 			if sessionCookie(response) != nil {
@@ -92,11 +94,12 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 		})
 	}
 	t.Run("GitHub link callback and exchange", func(t *testing.T) {
-		github := &linkGitHub{refusal: exchangeText + ": " + canary}
+		github := &linkGitHub{refusal: canary}
 		rig := newLinkCompletionRig(t, github)
 		flow := rig.startAt(t, linkOrigin, rig.cookies)
 		var logged logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		t.Cleanup(accesslog.SetOutput(&logged))
 		for _, refused := range []struct {
 			name     string
 			response *httptest.ResponseRecorder
@@ -116,7 +119,7 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 		} {
 			answer := requireCodedRefusal(t, refused.name, refused.response, refused.status, refused.code)
 			if body := refused.response.Body.String(); strings.Contains(body, canary) || strings.Contains(body, "issuer_only_denial_") ||
-				strings.Contains(body, callbackText) || strings.Contains(body, exchangeText) {
+				strings.Contains(body, callbackText) {
 				t.Errorf("%s did not replace GitHub's message: %q", refused.name, answer.Error)
 			}
 		}
@@ -124,7 +127,7 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 			t.Errorf("GitHub was asked for %d exchanges, want the completion's one", len(exchanges))
 		}
 		if logs := logged.String(); strings.Contains(logs, canary) || strings.Contains(logs, "issuer_only_denial_") ||
-			strings.Contains(logs, callbackText) || strings.Contains(logs, exchangeText) {
+			strings.Contains(logs, callbackText) {
 			t.Errorf("the GitHub link logged GitHub's message: %s", logs)
 		}
 	})

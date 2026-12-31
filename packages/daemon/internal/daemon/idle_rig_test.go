@@ -64,6 +64,7 @@ type idleWakeRig struct {
 	natsURL      string
 	js           jetstream.JetStream
 	board        *liveDispatch
+	tasks        *idleRigTaskWork
 	kube         *issueSandboxAPI
 	second       *issueSandboxAPI
 	kubeconfigs  map[*issueSandboxAPI]string
@@ -100,11 +101,9 @@ type idleRigIssue struct {
 }
 
 type idleRigOptions struct {
-	holdAPIPort              bool
 	idleTick                 time.Duration
 	storeTracer              pgx.QueryTracer
 	orphanSweep              time.Duration
-	entrySweep               time.Duration
 	outboxSweep              time.Duration
 	podLoadSettle            time.Duration
 	noWakeJitter             bool
@@ -215,6 +214,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
 		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
 		streamSocket: streamSocket, apiSocket: apiSocket}
+	rig.tasks = newIdleRigTaskWork(rig)
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -452,6 +452,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		tree, above = parent, &parent
 	}
 	r.board.place(key, "in_progress", parent, root)
+	r.board.mu.Lock()
+	revision := r.board.lastSeq(key)
+	r.board.mu.Unlock()
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -462,7 +465,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
 			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			HandedOver: root, Rank: "U",
+			DispatchStatus: "in_progress", HandedOver: root, Rank: "U", LastDispatchSeq: revision,
 		}, phase.Implementing); err != nil {
 			return err
 		}
@@ -500,6 +503,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 			r.t.Fatalf("record the queued %s of %s: %v", role, key, err)
 		}
 		writePrompt(r.t, r.cfg, token)
+		r.tasks.give(ctx, st, key, role, revision)
 		if seed.plan != nil {
 			r.agents.setPlan(key, string(role), *seed.plan)
 		}
@@ -574,7 +578,7 @@ func (r *idleWakeRig) boot() {
 	o := overrides{
 		listen: heldSocketListen(r.apiSocket, r.cfg.Port), streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime,
 		clock: r.clock, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
-		entrySweep: r.options.entrySweep, outboxSweep: idleRigOutboxSweep,
+		outboxSweep:    idleRigOutboxSweep,
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
 		podStartClock: supervise.RealClock{},
 		podLoadSettle: r.options.podLoadSettle,
@@ -595,7 +599,7 @@ func (r *idleWakeRig) boot() {
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done
 	r.stopMu.Unlock()
-	r.owner().Cleanup(r.stopDaemon)
+	r.owner().Cleanup(r.stopDaemonAtCleanup)
 	if r.options.StageBound == 0 {
 		awaitHealthz(r.t, r.cfg, done)
 	} else {
@@ -646,7 +650,7 @@ func (r *idleWakeRig) awaitBoundedHealthz(done chan error) {
 func (r *idleWakeRig) observeStage(what string, read func(context.Context) (bool, string)) {
 	r.t.Helper()
 	r.t.Logf("image drift: waiting for %s", what)
-	bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin)
+	bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin())
 	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
 	defer cancel()
 	var last string
@@ -744,23 +748,70 @@ func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 }
 
 func (r *idleWakeRig) stopDaemon() {
+	done := r.detachDaemon()
+	if done == nil {
+		return
+	}
+	if r.options.StageBound != 0 {
+		bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin())
+		reportRunError(r.t, testwait.ReceiveWithin(r.t, bound, "image drift: daemon stop", r.diagnose(), done))
+		return
+	}
+	reportRunError(r.t, testwait.Receive(r.t, "the daemon's run to return after its stop", done))
+}
+
+func (r *idleWakeRig) stopDaemonAtCleanup() {
+	if done := r.detachDaemon(); done != nil {
+		awaitStopAtTeardown(r.t, r.options.StageBound, done, r.diagnose)
+	}
+}
+
+func (r *idleWakeRig) detachDaemon() <-chan error {
 	r.stopMu.Lock()
 	stop, done := r.stop, r.done
 	r.stop, r.done = nil, nil
 	r.stopMu.Unlock()
 	if stop == nil {
-		return
+		return nil
 	}
 	stop()
-	if r.options.StageBound != 0 {
-		bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin)
-		if err := testwait.ReceiveWithin(r.t, bound, "image drift: daemon stop", r.diagnose(), done); err != nil {
-			r.t.Errorf("run: %v", err)
-		}
+	return done
+}
+
+func awaitStopAtTeardown(t testing.TB, bound time.Duration, done <-chan error, diagnose func() string) {
+	ctx, cancel := stopAtTeardownContext(t, bound)
+	defer cancel()
+	select {
+	case err := <-done:
+		reportRunError(t, err)
 		return
+	case <-ctx.Done():
 	}
-	if err := testwait.Receive(r.t, "the daemon's run to return after its stop", done); err != nil {
-		r.t.Errorf("run: %v", err)
+	select {
+	case err := <-done:
+		reportRunError(t, err)
+	default:
+		end, _ := ctx.Deadline()
+		t.Errorf("the daemon's run had not returned after its stop by its cleanup deadline %s\n%s", end.UTC().Format(time.RFC3339Nano), diagnose())
+	}
+}
+
+func stopAtTeardownContext(t testing.TB, bound time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := testwait.TeardownContext(t)
+	if bound == 0 {
+		return ctx, cancel
+	}
+	bounded, cancelBound := context.WithTimeout(ctx, bound)
+	return bounded, func() {
+		cancelBound()
+		cancel()
+	}
+}
+
+func reportRunError(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Errorf("run: %v", err)
 	}
 }
 
@@ -770,7 +821,7 @@ func (r *idleWakeRig) restart() {
 	r.boot()
 }
 
-func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
+func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	held func() bool,
 ) (legionruntime.Runtime, error) {
@@ -820,7 +871,6 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
-	_ = tokens
 	if r.options.wrapRuntime != nil {
 		return r.options.wrapRuntime(rt), nil
 	}
@@ -1019,25 +1069,25 @@ func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 	})
 }
 
-func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
-	r.t.Helper()
-	data, err := json.Marshal(map[string]any{
+func idleRigNotification(subject, source, eventID, payload string) ([]byte, error) {
+	return json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
 		"dedupe_key": eventID, "issued_at": time.Now().UnixMilli(), "payload_summary": "idle rig event",
 		"payload": payload, "trace_id": eventID + "-trace",
 	})
+}
+
+func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
+	r.t.Helper()
+	data, err := idleRigNotification(subject, source, eventID, payload)
 	if err != nil {
 		r.t.Fatalf("encode the %s envelope: %v", subject, err)
 	}
-	if _, err := r.js.Publish(context.Background(), subject, data); err != nil {
+	ack, err := r.js.Publish(context.Background(), subject, data)
+	if err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
-}
-
-func (r *idleWakeRig) publishDispatch(subject string, event map[string]any) {
-	r.t.Helper()
-	stored, eventID := r.board.storeNext(event)
-	r.publish(subject, "dispatch", eventID, string(stored))
+	return ack.Sequence
 }
 
 func (r *idleWakeRig) logged(msg string, attributes map[string]string) int {

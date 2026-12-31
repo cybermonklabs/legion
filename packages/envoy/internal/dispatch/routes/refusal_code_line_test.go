@@ -13,15 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 )
 
 // Each refusal the router writes names its code on the one access-log line its request writes,
 // after the four timings, and still sends the bytes its golden row holds
-// (testdata/refusal-bytes.json): a path no route answers, a sign-in the server does not have, a
-// method the GitHub proxy does not serve, an identity's refusal, and a trusted proxy's
-// X-Forwarded-For that proxy could not have written, whose line is the router's own. A success
-// writes a line with no code, and the cookie-origin guard's refusal still writes no line.
+// (testdata/refusal-bytes.json): a path no route answers, a sign-in the server does not have, an
+// identity's refusal, and a trusted proxy's X-Forwarded-For that proxy could not have written,
+// whose line is the router's own. A success writes a line with no code, and the cookie-origin
+// guard's refusal still writes no line.
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
@@ -64,7 +63,6 @@ func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
 	}{
 		{"no-route/api/x", http.MethodGet, "/api/x", "", unmatchedRoute, "NOT_FOUND"},
 		{"auth-start-unconfigured", http.MethodGet, "/auth/start", "", "/auth/start", "SIGNIN_UNCONFIGURED"},
-		{"github-method-not-allowed", http.MethodPost, "/api/github/rest/repos/a/b/pulls/1", "alice@d.example", githubapi.Prefix, "METHOD_NOT_ALLOWED"},
 		{"whoami-no-identity", http.MethodGet, "/auth/whoami", "", "/auth/whoami", "NO_IDENTITY"},
 	} {
 		t.Run(row.golden, func(t *testing.T) {
@@ -78,13 +76,14 @@ func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
 				t.Fatalf("%s %s wrote %d access-log lines, want one:\n%s", row.method, row.path, len(lines), strings.Join(lines, "\n"))
 			}
 			accesslogtest.Timings(t, lines[0])
-			if status := " status=" + strconv.Itoa(golden[row.golden].Status) + " "; !strings.Contains(lines[0], status) {
-				t.Errorf("access-log line %q does not name %q", lines[0], status)
+			carries(t, lines[0], "status="+strconv.Itoa(golden[row.golden].Status), "route="+row.route, "code="+row.code)
+			codes := 0
+			for _, member := range accesslogtest.Members(lines[0]) {
+				if member[0] == "code" {
+					codes++
+				}
 			}
-			if !strings.Contains(lines[0]+" ", " route="+row.route+" ") || !strings.Contains(lines[0]+" ", " code="+row.code+" ") {
-				t.Errorf("access-log line %q does not name route %q and code %q", lines[0], row.route, row.code)
-			}
-			if strings.Count(lines[0], " code=") != 1 {
+			if codes != 1 {
 				t.Errorf("access-log line %q does not hold exactly one code field", lines[0])
 			}
 		})
@@ -100,9 +99,7 @@ func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
 			t.Fatalf("a refused request wrote %d access-log lines, want one:\n%s", len(lines), strings.Join(lines, "\n"))
 		}
 		accesslogtest.Timings(t, lines[0])
-		if !strings.Contains(lines[0]+" ", " route="+accesslog.RefusedRoute+" ") || !strings.Contains(lines[0]+" ", " code=FORWARDED_FOR_INVALID ") {
-			t.Errorf("access-log line %q does not name route %q and code FORWARDED_FOR_INVALID", lines[0], accesslog.RefusedRoute)
-		}
+		carries(t, lines[0], "route="+accesslog.RefusedRoute, "code=FORWARDED_FOR_INVALID")
 	})
 
 	t.Run("a success carries no code", func(t *testing.T) {
@@ -112,8 +109,13 @@ func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /auth/whoami = %d %s", response.Code, response.Body.String())
 		}
-		if len(lines) != 1 || strings.Contains(lines[0], " code=") {
+		if len(lines) != 1 {
 			t.Fatalf("a success wrote access-log lines %q, want one with no code field", lines)
+		}
+		for _, member := range accesslogtest.Members(lines[0]) {
+			if member[0] == "code" {
+				t.Fatalf("a success wrote access-log lines %q, want one with no code field", lines)
+			}
 		}
 	})
 

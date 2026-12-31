@@ -1,0 +1,15 @@
+# nats-session-path-first-side-renews-by-writing-legacy: a listener's word renews a path by writing legacy, whatever the path is by then.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAMoveStandsWhateverAListenerSaysBesideIt/the-word-has-read-the-path
+# must fail: TestAMoveStandsWhateverAListenerSaysBesideIt/the-move-holds-the-row
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -230,7 +230,7 @@
+ 			path = Legacy
+ 			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
+ 		case path == Legacy:
+-			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
++			_, err = s.Pool.Exec(ctx, `update `+s.table("session_paths")+` set path = 'legacy', used_at = clock_timestamp() where session = $1`, l.Session)
+ 		}
+ 		if err != nil {
+ 			return Standing{}, err

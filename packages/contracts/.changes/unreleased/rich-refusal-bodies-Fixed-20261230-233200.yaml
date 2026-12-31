@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The `/api/v2` document states two refusals' own members beside `code` and `error`: `issues` at 409
+  on `POST /api/v2/projects/{key}/legion-outages`, and `changed` at 413 on
+  `PATCH /api/v2/issues/{key}`.
+time: 2026-12-30T23:32:00Z
+custom:
+    Issue: rich-refusal-bodies

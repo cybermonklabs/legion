@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -79,6 +80,9 @@ func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConf
 		return listenerBrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s, %s or %s asks for",
 			EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL, EnvProofOrigins)
 	}
+	if err := cipheraddr.New(config.BrokerURL).RefuseProxiedLocalhost(EnvBrokerURL); err != nil {
+		return listenerBrokerConfig{}, err
+	}
 	if config.AccountTokenFile != "" && config.GoogleAudience != "" {
 		return listenerBrokerConfig{}, fmt.Errorf("%s and %s are two identities to call %s as; set one",
 			EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvBrokerURL)
@@ -125,6 +129,10 @@ type brokerTokens struct {
 	config   listenerBrokerConfig
 	verifier atomic.Pointer[ciphertoken.Verifier]
 	logger   *slog.Logger
+
+	proofs   *spentProofs
+	replicas int
+	options  []spentProofOption
 }
 
 func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
@@ -163,6 +171,30 @@ func spentProofHandle(kv bus.KeyValue, givesBack bool) (bus.KeyValue, error) {
 }
 
 func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) error {
+	kv, err := b.openProofs(ctx, conn, replicas, options...)
+	if err != nil || b == nil {
+		return err
+	}
+	proofs := newSpentProofs(kv)
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL:           b.config.BrokerURL,
+		Account:             b.config.account(),
+		Origins:             b.config.origins(),
+		Replay:              proofs,
+		ServesDelegation:    true,
+		AsksCurrentProjects: true,
+		Address:             listenerSourceAddress,
+		Logger:              b.logger,
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
+	}
+	b.proofs, b.replicas, b.options = proofs, replicas, options
+	b.verifier.Store(verifier)
+	return nil
+}
+
+func (b *brokerTokens) openProofs(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) (bus.KeyValue, error) {
 	opts := spentProofOpts{requestWait: spentProofRequestWait}
 	for _, o := range options {
 		o(&opts)
@@ -170,37 +202,43 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
 	if err != nil {
 		if b == nil {
-			return fmt.Errorf("JetStream for the spent-proof bucket %s: %w", bus.DPoPProofBucket, err)
+			return bus.KeyValue{}, fmt.Errorf("JetStream for the spent-proof bucket %s: %w", bus.DPoPProofBucket, err)
 		}
-		return fmt.Errorf("%s needs JetStream for the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
+		return bus.KeyValue{}, fmt.Errorf("%s needs JetStream for the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
 	kv, err := ensureSpentProofBucket(ctx, conn, js, replicas)
 	if b == nil {
 		if err != nil {
-			return fmt.Errorf("the spent-proof bucket %s, which every listener opens so an edge listener finds it, did not open: %w", bus.DPoPProofBucket, err)
+			return bus.KeyValue{}, fmt.Errorf("the spent-proof bucket %s, which every listener opens so an edge listener finds it, did not open: %w", bus.DPoPProofBucket, err)
 		}
-		return nil
+		return kv, nil
 	}
 	if err != nil {
-		return fmt.Errorf("%s needs the spent-proof bucket %s, which this bus did not open: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
+		return bus.KeyValue{}, fmt.Errorf("%s needs the spent-proof bucket %s, which this bus did not open: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
 	if kv, err = spentProofHandle(kv, opts.givesBack); err != nil {
-		return fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
+		return bus.KeyValue{}, fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
-	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL:        b.config.BrokerURL,
-		Account:          b.config.account(),
-		Origins:          b.config.origins(),
-		Replay:           spentProofs{kv: kv},
-		ServesDelegation: true,
-		Address:          listenerSourceAddress,
-		Logger:           b.logger,
-	})
+	return kv, nil
+}
+
+func (b *brokerTokens) reconnect(ctx context.Context, conn *nats.Conn) error {
+	if b.proofs.handle.Load().Conn() == conn {
+		return nil
+	}
+	kv, err := b.openProofs(ctx, conn, b.replicas, b.options...)
 	if err != nil {
-		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
+		return err
 	}
-	b.verifier.Store(verifier)
+	b.proofs.handle.Store(&kv)
 	return nil
+}
+
+func (b *brokerTokens) follow(ctx context.Context, client *bus.Client, logger *logging.Logger) {
+	if b == nil {
+		return
+	}
+	hookOpenedStore(ctx, client, logger, "spent-proof bucket", b.proofs.handle.Load().Conn(), b.reconnect)
 }
 
 func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, replicas int) (bus.KeyValue, error) {
@@ -262,27 +300,35 @@ func listenerSourceAddress(r *http.Request) string {
 const spentProofRetention = 2*ciphertoken.ProofClockSkew + ciphertoken.ProofLifespan + time.Minute
 
 type spentProofs struct {
-	kv    bus.KeyValue
-	clock clock.Timeouts
+	handle atomic.Pointer[bus.KeyValue]
+	clock  clock.Timeouts
+}
+
+func newSpentProofs(kv bus.KeyValue) *spentProofs {
+	s := &spentProofs{}
+	s.handle.Store(&kv)
+	return s
 }
 
 func spentProofCreateBound() time.Duration { return listenerSendRequestBudget }
 
-func (s spentProofs) clk() clock.Timeouts {
+func (s *spentProofs) clk() clock.Timeouts {
 	if s.clock == nil {
 		return clock.Real()
 	}
 	return s.clock
 }
 
-func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
+func (s *spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
+	kv := *s.handle.Load()
 	sum := sha256.Sum256([]byte(jti + "\x00" + htu))
 	key := hex.EncodeToString(sum[:])
 	ctx, cancel := clock.WithShownTimeout(s.clk(), ctx, spentProofCreateBound())
 	defer cancel()
-	revision, _, err := bus.BoundedOn(ctx, s.kv, func() (uint64, error) {
-		return s.kv.CreateWithin(ctx, key, nil)
+	revision, _, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
+		return kv.CreateWithin(ctx, key, nil)
 	})
+	err = kv.ExpectedEmptyRefusal(key, err)
 	if bus.IsCASConflict(err) {
 		return true, nil
 	}
@@ -290,7 +336,7 @@ func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 		return false, fmt.Errorf("record the spent DPoP proof in %s: %w", bus.DPoPProofBucket, err)
 	}
 	if spend, ok := ctx.Value(proofSpendKey{}).(*proofSpend); ok {
-		*spend = proofSpend{kv: s.kv, key: key, revision: revision}
+		*spend = proofSpend{kv: kv, key: key, revision: revision}
 	}
 	return false, nil
 }
@@ -379,12 +425,19 @@ func brokerTokenExpires(r *http.Request) (time.Time, bool) {
 }
 
 func daemonCaller(r *http.Request) bool {
+	return provedDaemonProject(r) != ""
+}
+
+func provedDaemonProject(r *http.Request) string {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
-		return false
+		return ""
 	}
 	project := caller.Projects[0]
-	return project != "" && caller.Session == ciphertoken.LegionDaemonSessionPrefix+project
+	if project == "" || caller.Session != ciphertoken.LegionDaemonSessionPrefix+project {
+		return ""
+	}
+	return project
 }
 
 func daemonSendsAsItself(r *http.Request, item contracts.Envelope) bool {

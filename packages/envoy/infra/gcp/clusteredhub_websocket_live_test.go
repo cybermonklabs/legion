@@ -82,11 +82,7 @@ func websocketServer(t *testing.T, auth string, ws map[string]any, certDir strin
 	for _, configureOptions := range configure {
 		configureOptions(opts)
 	}
-	server, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go server.Start()
-	t.Cleanup(func() { server.Shutdown(); server.WaitForShutdown() })
-	require.True(t, server.ReadyForConnections(testwait.UntilGiveUp(t)), "NATS did not start")
+	server, _ := testnats.StartOptions(t, opts)
 	return server
 }
 
@@ -352,7 +348,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 			conn, err := natsgo.Connect(address, opts...)
 			require.NoError(t, err)
 			t.Cleanup(conn.Close)
-			decision, err := natscallout.Decide(t.Context(), deps, nil, natscallout.Request{Token: token, Nonce: nonce, Sig: base64.RawURLEncoding.EncodeToString([]byte(signed))})
+			decision, err := natscallout.Decide(t.Context(), deps, nil, natscallout.Request{Token: token, Nonce: nonce, Sig: base64.RawURLEncoding.EncodeToString([]byte(signed)), Received: time.Now()})
 			require.NoError(t, err)
 			require.Equal(t, want, decision.Grant, "the live session credential's callout decision")
 			cid, err := conn.GetClientID()

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 const (
@@ -397,7 +398,7 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 		answer, err := read(readCtx, start)
 		if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
 			c.logger().Error("identity: a joined identity read ran past its bound",
-				"bound", identityReadTimeout, "error", err)
+				append([]any{"bound", identityReadTimeout}, apirefusal.LogFields(err)...)...)
 			err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
 		}
 		return flight{answer: answer, read: start}, err

@@ -1,7 +1,10 @@
+//go:build testhooks
+
 package main
 
 import (
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,8 +56,9 @@ func deliveryRowPaused(t *testing.T) {
 	unlockMark := "heartbeatdelivery.unlocked." + id.New()
 	fake := clocktest.New(time.Unix(0, 0))
 	c := newCauseCaseOn(t, testnats.URL(t), causeRigConfig{relayClock: fake}, "$JS.API.>", unlockMark)
-	var unlocked causeHook
+	var unlocked, probing causeHook
 	c.a.deps.afterRegistrationUnlock = unlocked.call
+	c.a.relayRig.relays.beforeProbe = probing.call
 	s := newCauseSession(t, "delivery_paused", "notifications.team.delivery")
 	agent := contracts.LegacyAgentSubject(s.id)
 	gone := startSessionStandIn(t, c.url, s.id, answerDone)
@@ -76,7 +80,16 @@ func deliveryRowPaused(t *testing.T) {
 	gone.close()
 	returned := startSessionStandIn(t, c.url, s.id, answerDone)
 	ctx := testwait.Context(t)
+	marked := make(chan struct{})
+	mark := sync.OnceFunc(func() { close(marked) })
+	probing.set(func(string) {
+		select {
+		case <-marked:
+		case <-ctx.Done():
+		}
+	})
 	unlocked.set(func(string) {
+		defer mark()
 		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: unlockMark}); err != nil {
 			t.Errorf("publish the mark of the heartbeat's lock release: %v", err)
 		}

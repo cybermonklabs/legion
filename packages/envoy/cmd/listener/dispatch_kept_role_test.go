@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -50,7 +51,7 @@ func outboxIssueEvent(t *testing.T, database *dispatchstore.Store, broker *event
 	t.Helper()
 	return outboxEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: messageID, IssueKey: new(key), Body: body},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: new(key), Body: body}},
 	})
 }
 
@@ -85,17 +86,19 @@ func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *d
 func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc, watch bool) {
 	t.Helper()
 	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
-	var claims roles.ClaimStore = holders
-	if !watch {
-		claims = struct{ roles.ClaimStore }{holders}
+	deps := outbox.Deps{
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
+		RoleClaims: holders, Sessions: holders, KeptLanes: harness.client, Intents: intents,
+	}
+	if watch {
+		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
+			return roles.WatchControllerClaims(ctx, harness.client, wake)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		outbox.New(outbox.Deps{
-			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-			RoleClaims: claims, Sessions: holders, KeptLanes: harness.client, Intents: intents,
-		}).Run(ctx)
+		outbox.New(deps).Run(ctx)
 		close(stopped)
 	}()
 	t.Cleanup(func() {
@@ -132,7 +135,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 		return publishedEventAt(t, database, event.ID) != nil
 	})
 	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != contracts.RoleTopicPrefix+role {
+	if kept.Topic != subjectnamestest.RoleTopic(role) {
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
 	}
 
@@ -205,7 +208,7 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 	if err := json.Unmarshal([]byte(received.Payload), &body); err != nil {
 		t.Fatalf("decode the controller's feed event: %v", err)
 	}
-	if received.Topic != "notifications.role.legion-tt-controller" || received.DedupeKey != roleForwardDedupePrefix+key ||
+	if received.Topic != subjectnamestest.RoleTopic("legion-tt-controller") || received.DedupeKey != roleForwardDedupePrefix+key ||
 		received.KeptAt != nil || body.Type != "controller.feed" || body.Payload.Project != "TT" || body.Payload.Text != text {
 		t.Fatalf("received %+v with payload %+v, want the pending feed %s and its text", received, body, key)
 	}
@@ -225,7 +228,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	t.Helper()
 	const role, holder = "legion-tt-controller", "ses_claim_wakes_feed"
 	seed, public := testnats.User(t)
-	grant := natsgrant.Dispatch("claim-wake-test")
+	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test", storeWords), natsgrant.FamilyGrantListener)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
@@ -319,7 +322,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 		holder = "ses_mentioned_by_the_held_comment"
 		key    = "T-1"
 	)
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := subjectnamestest.RoleTopic(role)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	database := migratedDispatchDatabase(t)
 	broker := events.NewBroker()

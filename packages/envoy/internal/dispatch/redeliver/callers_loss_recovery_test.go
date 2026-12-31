@@ -2,37 +2,38 @@ package redeliver_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type heldState struct {
-	h     *harness
-	hold  *testnats.ReplyHold
-	conn  *natsgo.Conn
-	state bus.KeyValue
+	h      *harness
+	hold   *testnats.ReplyHold
+	client *envoybustest.Client
+	conn   *natsgo.Conn
+	state  envoybustest.KeyValue
 }
 
 func newHeldState(t *testing.T, h *harness) *heldState {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect through the hold: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := envoybustest.HeldClient(t, hold.URL(), envoybustest.WithReconnectWait(10*time.Millisecond))
 	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -42,12 +43,12 @@ func newHeldState(t *testing.T, h *harness) *heldState {
 	if err != nil {
 		t.Fatalf("open the redelivery state through the hold: %v", err)
 	}
-	return &heldState{h: h, hold: hold, conn: conn, state: state}
+	return &heldState{h: h, hold: hold, client: client, conn: conn, state: state}
 }
 
 func (s *heldState) sweep() (redeliver.Report, error) {
 	sweeper := s.h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return s.state, nil }
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) { return s.state, nil }
 	return sweeper.Sweep(s.h.t.Context(), redeliver.Options{})
 }
 
@@ -82,36 +83,173 @@ func (s *heldState) losing(t *testing.T, prefix string) (redeliver.Report, error
 	return got.report, got.err
 }
 
-func stateWrite(key string) string { return "$KV." + bus.WebhookRedeliveryBucket + "." + key }
+func stateWrite(key string) string { return "$KV." + envoybustest.WebhookRedeliveryBucket + "." + key }
 
 func stateRead(key string) string {
-	return "$JS.API.DIRECT.GET.KV_" + bus.WebhookRedeliveryBucket + ".$KV." + bus.WebhookRedeliveryBucket + "." + key
+	return "$JS.API.DIRECT.GET.KV_" + envoybustest.WebhookRedeliveryBucket + ".$KV." + envoybustest.WebhookRedeliveryBucket + "." + key
+}
+
+func TestASweepThatFindsItsConnectionDownWaitsForTheNextAndGoesOn(t *testing.T) {
+	t.Parallel()
+	const pause = time.Second
+	h := newHarnessWithoutRateStore(t)
+	s := newHeldState(t, h)
+	h.sweptUpToNow()
+	want := ids([]githubtest.Delivery{
+		h.due("guid-a", "push", http.StatusServiceUnavailable, 0, 3*time.Hour),
+		h.due("guid-b", "push", http.StatusServiceUnavailable, 0, 2*time.Hour),
+		h.due("guid-c", "push", http.StatusServiceUnavailable, 0, time.Hour),
+	})
+	down := s.conn.StatusChanged(natsgo.RECONNECTING)
+	defer s.conn.RemoveStatusListener(down)
+	h.webhook.SetRedeliver(func(attempt githubtest.Attempt) int {
+		if attempt.GUID == "guid-b" {
+			s.hold.Cut()
+			testwait.Receive(t, "the client to lose its connection while GitHub answers", down)
+		}
+		return http.StatusOK
+	})
+	sweeper := h.sweeper()
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) { return s.state, nil }
+	sweeper.AwaitNATS = s.client.AwaitConnected
+	type answer struct {
+		report redeliver.Report
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+		answered <- answer{report, err}
+	}()
+	h.clock.AwaitArmedAt(t, "the sweep to wait for the connection it lost", h.clock.Now().Add(pause))
+	s.hold.Restore()
+	h.clock.Advance(pause)
+	got := testwait.Receive(t, "the sweep whose connection came back", answered)
+	if got.err != nil || !got.report.Complete || !slices.Equal(h.requests(), want) {
+		t.Fatalf("the sweep answered %+v (%v) after requests %v; want it complete after %v, one of each delivery", got.report, got.err, h.requests(), want)
+	}
+	if attempts := h.record("", "guid-b")["attempts"]; attempts != json.Number("1") {
+		t.Fatalf("the record of guid-b counts %v requests, want the one GitHub took while the connection was down:\n%s", attempts, h.logs)
+	}
+	if n := h.logs.count("webhook redelivery outcome not recorded; the delivery is decided again once its claim expires"); n != 0 {
+		t.Fatalf("%d outcomes were not recorded, want none:\n%s", n, h.logs)
+	}
+}
+
+type connectionDownAfter struct {
+	natsgo.KeyValue
+	key   string
+	after int
+	reads *int
+}
+
+func (c connectionDownAfter) Get(key string) (natsgo.KeyValueEntry, error) {
+	if key == c.key {
+		if *c.reads++; *c.reads > c.after {
+			return nil, envoybustest.ErrReconnecting
+		}
+	}
+	return c.KeyValue.Get(key)
+}
+
+func TestASweepGivesUpOnItsConnectionAfterAnIntervalAndTheNextOneGoesOn(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWithoutRateStore(t)
+	h.sweptUpToNow()
+	first := h.due("guid-first", "push", http.StatusServiceUnavailable, 0, 2*time.Hour)
+	second := h.due("guid-second", "push", http.StatusServiceUnavailable, 0, time.Hour)
+	reads := 0
+	sweeper, _ := h.sweeperOver(connectionDownAfter{KeyValue: h.state.Legacy(), key: "guid.guid-second", after: 1, reads: &reads})
+	sweeper.AwaitNATS = func(ctx context.Context) bool {
+		<-ctx.Done()
+		return false
+	}
+	answered := make(chan error, 1)
+	go func() {
+		_, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+		answered <- err
+	}()
+	h.clock.AwaitArmedAt(t, "the sweep to wait for the connection it lost", h.clock.Now().Add(time.Second))
+	h.clock.Advance(time.Second)
+	h.clock.AwaitArmedAt(t, "the wait's bound", h.clock.Now().Add(redeliver.Interval-time.Second))
+	h.clock.Advance(redeliver.Interval - time.Second)
+	if err := testwait.Receive(t, "the sweep whose connection stayed away", answered); !errors.Is(err, envoybustest.ErrReconnecting) {
+		t.Fatalf("the sweep whose connection stayed away answered %v, want %v", err, envoybustest.ErrReconnecting)
+	}
+	if got, want := h.requests(), []int64{first.ID}; !slices.Equal(got, want) {
+		t.Fatalf("requests %v, want %v: the sweep keeps what it asked for before it gave up", got, want)
+	}
+	h.sweep(redeliver.Options{})
+	if got, want := h.requests(), []int64{first.ID, second.ID}; !slices.Equal(got, want) {
+		t.Fatalf("requests after the next sweep %v, want %v", got, want)
+	}
 }
 
 func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *testing.T) {
 	t.Parallel()
-	completes := func(t *testing.T, s *heldState) {
+	completes := func(t *testing.T, s *heldState) redeliver.Report {
 		t.Helper()
-		if report, err := s.sweep(); err != nil || !report.Complete {
+		report, err := s.sweep()
+		if err != nil || !report.Complete {
 			t.Fatalf("the sweep once the connection was back answered %+v (%v), want a complete sweep", report, err)
 		}
+		return report
 	}
-	lost := bus.ErrRequestLostWithConnection.Error()
+	unlisted := func(t *testing.T, s *heldState, guid string) githubtest.Delivery {
+		t.Helper()
+		failed := s.h.fail(guid, http.StatusServiceUnavailable, 2*time.Hour)
+		if _, err := s.h.state.Create("guid."+guid, recordWithoutPending(t, s.h.clock.Now().UTC(), failed)); err != nil {
+			t.Fatalf("write the record of %s: %v", guid, err)
+		}
+		return failed
+	}
+	redelivers := func(t *testing.T, s *heldState, failed githubtest.Delivery) {
+		t.Helper()
+		report := completes(t, s)
+		if got := outcome(report, failed.GUID); report.Listed != 0 || got != redeliver.Redelivered || !slices.Equal(s.h.requests(), []int64{failed.ID}) {
+			t.Fatalf("the sweep once the connection was back listed %d failed attempts, outcome of %s %q, requests %v; want none listed, %q and one request of %d, since its scan alone finds the record",
+				report.Listed, failed.GUID, got, s.h.requests(), redeliver.Redelivered, failed.ID)
+		}
+	}
+	lost := envoybustest.ErrRequestLostWithConnection.Error()
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T, s *heldState)
 	}{
 		{"the cursor read", func(t *testing.T, s *heldState) {
-			if _, err := s.losing(t, stateRead("cursor")); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+			if _, err := s.losing(t, stateRead("cursor")); !errors.Is(err, envoybustest.ErrRequestLostWithConnection) {
 				t.Fatalf("the sweep whose cursor read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 			}
 			completes(t, s)
 		}},
 		{"the index marker read", func(t *testing.T, s *heldState) {
-			if _, err := s.losing(t, stateRead("index")); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+			if _, err := s.losing(t, stateRead("index")); !errors.Is(err, envoybustest.ErrRequestLostWithConnection) {
 				t.Fatalf("the sweep whose index marker read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 			}
 			completes(t, s)
+		}},
+		{"the back-fill's scan", func(t *testing.T, s *heldState) {
+			if _, err := s.h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q}`, s.h.clock.Now().UTC().Format(time.RFC3339))); err != nil {
+				t.Fatalf("write the cursor that keeps the delivery out of the listing: %v", err)
+			}
+			failed := unlisted(t, s, "guid-unindexed")
+			_, err := s.losing(t, "$JS.API.STREAM.INFO.KV_"+envoybustest.WebhookRedeliveryBucket)
+			if !errors.Is(err, envoybustest.ErrRequestLostWithConnection) || !strings.Contains(err.Error(), "list the redelivery records: webhook redelivery records: read the bucket's stream state") {
+				t.Fatalf("the sweep whose back-fill scan's read of the stream the drop lost answered %v, want bus.ErrRequestLostWithConnection naming that read", err)
+			}
+			redelivers(t, s, failed)
+		}},
+		{"the due index entries' scan", func(t *testing.T, s *heldState) {
+			completes(t, s)
+			failed := unlisted(t, s, "guid-due")
+			if _, err := s.h.state.Put(redeliver.PendingKey(s.h.clock.Now().Add(-time.Minute), "guid-due"), nil); err != nil {
+				t.Fatalf("write the index entry of guid-due: %v", err)
+			}
+			_, err := s.losing(t, "$JS.API.STREAM.INFO.KV_"+envoybustest.WebhookRedeliveryBucket)
+			if !errors.Is(err, envoybustest.ErrRequestLostWithConnection) || !strings.Contains(err.Error(), "list the due redelivery index entries: webhook redelivery index: read the bucket's stream state") {
+				t.Fatalf("the sweep whose index scan's read of the stream the drop lost answered %v, want bus.ErrRequestLostWithConnection naming that read", err)
+			}
+			redelivers(t, s, failed)
 		}},
 		{"the index marker write", func(t *testing.T, s *heldState) {
 			_, _ = s.losing(t, stateWrite("index"))
@@ -134,6 +272,42 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 			completes(t, s)
 			if n := s.h.indexEntries("guid-stray"); n != 0 {
 				t.Fatalf("the bucket holds %d index entries of guid-stray after the sweep once the connection was back, want none", n)
+			}
+		}},
+		{"the listing progress write", func(t *testing.T, s *heldState) {
+			const attemptsOnTwoPages = 150
+			now := s.h.clock.Now()
+			s.h.deliverEvenly(attemptsOnTwoPages, "check_run", now.Add(-3*time.Minute), now)
+			if _, err := s.losing(t, stateWrite("listing")); err != nil {
+				t.Fatalf("the sweep whose progress write the drop lost answered %v, want the sweep carried on", err)
+			}
+			if n := s.h.logs.count("webhook redelivery listing progress not written; the next sweep reads again what this one read", "level=WARN", lost); n != 1 {
+				t.Fatalf("the sweep whose progress write the drop lost logged it %d times naming the loss, want once:\n%s", n, s.h.logs)
+			}
+			if report, err := s.sweep(); err != nil || !report.Complete || !report.Resumed {
+				t.Fatalf("the sweep once the connection was back answered %+v (%v), want a complete sweep that took up the listing the lost write landed", report, err)
+			}
+			if slices.Contains(s.h.keys(), "listing") {
+				t.Fatal("the sweep that ended the listing once the connection was back left its progress in the bucket")
+			}
+		}},
+		{"the listing progress delete", func(t *testing.T, s *heldState) {
+			progress, err := json.Marshal(map[string]any{"at": s.h.clock.Now().Add(-time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.h.state.Put("listing", progress); err != nil {
+				t.Fatalf("write the listing's progress: %v", err)
+			}
+			if _, err := s.losing(t, stateWrite("listing")); err != nil {
+				t.Fatalf("the sweep whose progress delete the drop lost answered %v, want the sweep carried on", err)
+			}
+			if n := s.h.logs.count("webhook redelivery listing progress not written; the next sweep reads again what this one read", "level=WARN", lost); n != 1 {
+				t.Fatalf("the sweep whose progress delete the drop lost logged it %d times naming the loss, want once:\n%s", n, s.h.logs)
+			}
+			completes(t, s)
+			if slices.Contains(s.h.keys(), "listing") {
+				t.Fatal("the sweep once the connection was back left the listing's progress in the bucket")
 			}
 		}},
 		{"an index entry write", func(t *testing.T, s *heldState) {

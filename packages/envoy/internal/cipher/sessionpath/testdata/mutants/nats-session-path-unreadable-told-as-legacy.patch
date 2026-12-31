@@ -1,0 +1,16 @@
+# nats-session-path-unreadable-told-as-legacy: a token names legacy where the stored path cannot be told.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAPathThatCannotBeToldRefusesUntilItCanBeRead/no-table
+# must fail: TestAPathThatCannotBeToldRefusesUntilItCanBeRead/no-change-table
+# must fail: TestAPathThatCannotBeToldRefusesUntilItCanBeRead/unknown-word
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -218,7 +218,7 @@
+ 	programs := knownOf(r.Programs)
+ 	now, err := s.noteRequest(ctx, r, programs)
+ 	if err != nil {
+-		return Told{}, err
++		return Told{Path: Legacy}, nil
+ 	}
+ 	if r.Programs == nil && !r.Actor {
+ 		return Told{}, nil

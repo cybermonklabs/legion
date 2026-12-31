@@ -1,5 +1,6 @@
 import { resolve as resolvePath } from "node:path";
 import type {
+  Actor,
   Artifact,
   ArtifactBlock,
   EditBlockPrecondition,
@@ -14,7 +15,6 @@ import { commandName } from "../dispatch-command";
 import {
   type AsOfRead,
   type DispatchClient,
-  type DispatchLimitSet,
   DispatchServiceError,
   type DocumentArtifact,
 } from "../dispatch-http";
@@ -38,6 +38,7 @@ import {
   optionalPrecondition,
   optionalString,
   type ReadingContext,
+  type ResolvedArtifact,
   stringArg,
 } from "./context";
 import {
@@ -46,7 +47,14 @@ import {
   refuseOpenDecisionBlocks,
   refuseRemovingOpenDecisionBlocks,
 } from "./decision-blocks";
-import { approvalLine, documentPlaysPlan, liveBlocks, retiredLine } from "./document-targets";
+import {
+  approvalLine,
+  documentPlaysPlan,
+  liveBlocks,
+  retiredLine,
+  type VersionApprovalReview,
+  versionApprovalLine,
+} from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
 import { attributeValueText } from "./one-line-json";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
@@ -360,11 +368,18 @@ export async function docReadCommand(
   const threadsResult = await threadsResultPromise;
   if (threadsResult.status === "rejected") throw threadsResult.reason;
   const threads = threadsResult.value;
-  const approval = approvalLine(
-    resolved.artifact,
-    typeof resolved.issue?.closed_at === "string",
-    resolved.retired === true
-  );
+  const approval =
+    version === undefined
+      ? approvalLine(
+          resolved.artifact,
+          typeof resolved.issue?.closed_at === "string",
+          resolved.retired === true
+        )
+      : versionApprovalLine(
+          version,
+          await recordedVersionReview(client, resolved, version, cut),
+          resolved.retired === true
+        );
   const settled = version === undefined ? settledAskLines(liveTextAsks(document)) : [];
   const trailer = [
     ...documentTrailer(
@@ -394,6 +409,127 @@ export async function docReadCommand(
           }
         : { issue: resolved.issue?.key },
   };
+}
+
+interface EarlierReview {
+  readonly version: number;
+  readonly actor: Pick<Actor, "kind" | "id">;
+  readonly state: string;
+}
+
+const legacyCarryReason = new RegExp(
+  "^Carried forward from the approval of version ([1-9][0-9]{0,8}): (?:" +
+    [
+      "the answer to a decision block was the whole change since it",
+      "this version's text is that version's, unchanged",
+      "this version's text is that version's, with the questions it showed resolved open again",
+      "this version's text is version [1-9][0-9]{0,8}'s, unchanged, which that approval was carried to",
+      ".+, were the whole change since it",
+      ".+, were the whole change since version [1-9][0-9]{0,8}, which that approval was carried to",
+    ].join("|") +
+    ")[.]$",
+  "s"
+);
+
+function corroboratedLegacyCarry(
+  version: number,
+  reason: string | null | undefined,
+  actor: EarlierReview["actor"],
+  earlierReviews: readonly EarlierReview[]
+): number | undefined {
+  const namedVersion = legacyCarryReason.exec(reason ?? "")?.[1];
+  if (namedVersion === undefined || !actor?.kind || !actor.id) return undefined;
+  const origin = Number(namedVersion);
+  if (origin >= version) return undefined;
+  const latest = earlierReviews.find(
+    (review) =>
+      review.version === origin && review.actor?.kind === actor.kind && review.actor.id === actor.id
+  );
+  return latest?.state === "approved" ? origin : undefined;
+}
+
+async function recordedVersionReview(
+  client: DispatchClient,
+  resolved: ResolvedArtifact,
+  version: number,
+  cut: AsOfRead | undefined
+): Promise<VersionApprovalReview | undefined> {
+  const { artifact, issue } = resolved;
+  if (cut === undefined) {
+    const reviews = await client.getArtifactReviews(artifact.id);
+    const index = reviews.findIndex((review) => review.version === version);
+    const review = reviews[index];
+    if (review?.state !== "approved" || review.carries_version !== undefined) return review;
+    const earlierReviews = reviews
+      .slice(index + 1)
+      .filter((earlier) => earlier.artifact_id === artifact.id);
+    return {
+      ...review,
+      carries_version: corroboratedLegacyCarry(
+        version,
+        review.reason,
+        review.actor,
+        earlierReviews
+      ),
+    };
+  }
+
+  const pageSize = 200;
+  const snapshotReview = artifact.approval;
+  const earlierReviews: (EarlierReview & { readonly seq: number })[] = [];
+  let after = 0;
+  let review: VersionApprovalReview | undefined;
+  while (true) {
+    const page =
+      issue === undefined
+        ? await client.getArtifactEvents(artifact.id, after, pageSize, cut)
+        : await client.getIssueEvents(issue.key, after, pageSize, cut);
+    for (const event of page) {
+      if (event.type !== "artifact.approved" && event.type !== "artifact.changes_requested")
+        continue;
+      const { payload } = event;
+      if (payload.artifact_id !== artifact.id || typeof payload.version !== "number") continue;
+      const state = event.type === "artifact.approved" ? "approved" : "changes_requested";
+      if (payload.version !== version) {
+        if (payload.version < version) {
+          earlierReviews.push({
+            version: payload.version,
+            actor: event.actor,
+            seq: event.seq,
+            state,
+          });
+        }
+        continue;
+      }
+      const snapshotCarry =
+        snapshotReview?.seq === event.seq && snapshotReview.version === version
+          ? snapshotReview.carries_version
+          : undefined;
+      const recordedCarry =
+        payload.carries_version === undefined ? snapshotCarry : payload.carries_version;
+      review = {
+        ...payload,
+        carries_version:
+          recordedCarry === undefined && state === "approved"
+            ? corroboratedLegacyCarry(
+                version,
+                payload.reason,
+                event.actor,
+                earlierReviews.filter((earlier) => earlier.seq < event.seq).reverse()
+              )
+            : recordedCarry,
+        actor: event.actor,
+        created_at: event.created_at,
+        state,
+      };
+    }
+    const last = page.at(-1);
+    if (page.length < pageSize || last === undefined) return review;
+    if (last.seq <= after) {
+      throw new Error(`Document approval history returned no event after ${after}`);
+    }
+    after = last.seq;
+  }
 }
 
 const APPROVAL_REQUEST_OPEN_BLOCKS = {
@@ -567,16 +703,13 @@ async function fileCapRefusal(
   if (stats === undefined || !stats.isFile() || stats.size <= PICTURE_UPLOAD_MAX_BYTES) {
     return undefined;
   }
-  let limits: DispatchLimitSet;
   try {
-    limits = await client().limitSet();
+    const { file_bytes: cap, file_too_large: words } = await client().limitSet();
+    if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
+    return new DispatchServiceError("CAP_EXCEEDED", 413, words);
   } catch {
     return undefined;
   }
-  const cap = limits.file_bytes;
-  const words = limits.file_too_large;
-  if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
-  return new DispatchServiceError("CAP_EXCEEDED", 413, words);
 }
 
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {

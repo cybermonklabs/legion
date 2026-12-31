@@ -113,7 +113,7 @@ func anOwedRecordAfterAHigherEpoch(t *testing.T) {
 	t.Parallel()
 	for _, sender := range []struct{ name, later string }{
 		{"a controller's notice", ""},
-		{"the merger's message that its pull request left the merge queue", "ses_other"},
+		{"a merge-conflict notice", "ses_other"},
 	} {
 		for _, question := range []uint64{7, 6} {
 			t.Run(map[uint64]string{7: "", 6: "control, at the same epoch: "}[question]+sender.name, func(t *testing.T) {
@@ -190,7 +190,7 @@ func theStartKeepsEachEpoch(t *testing.T) {
 	service := newRoleService(t, serviceDelivers("ses_live", 9))
 	s, err := openSupervision(t.Context(), cfg, quietLogger(), plan{project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
 		newRuntime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, release: &projectRelease{}, roleSide: service},
-		st, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+		st, nil, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
 	if err != nil {
 		t.Fatalf("open the supervision: %v", err)
 	}

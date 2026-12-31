@@ -51,7 +51,10 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 		if err := json.Unmarshal(entry.Value(), &request); err != nil || request != (readRequest{Kind: "read", Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}) {
 			t.Fatalf("%s: the read request holds %s (%v), want one naming %s", what, entry.Value(), err, h.key())
 		}
-		if err := writer.DoneReading(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, entry.Revision()); err != nil {
+		if err := writer.DoneReading(ctx, contracts.CIReadRequest{
+			Head:     contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+			Revision: entry.Revision(), Created: entry.Created(),
+		}); err != nil {
 			t.Fatalf("%s: delete the read request: %v", what, err)
 		}
 	}
@@ -127,7 +130,7 @@ func TestAReadRequestThatWasNotWrittenIsAskedForAgainAfterAMinute(t *testing.T) 
 			h := head{"example-org", "example-repo", "61", "5e1d000000000000000000000000000000000061"}
 			started := func(suite string, attempt int) {
 				t.Helper()
-				if err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{
+				if _, err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{
 					Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 					SuiteID: suite, Event: "pull_request", RunID: "9" + suite, Attempt: attempt, RunStartedAt: "2026-11-30T01:00:00Z",
 				}); err != nil {
@@ -308,7 +311,7 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	}
 
 	waiting := forkSuiteWaiting(h, suiteID)
-	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || !changed {
+	if changed, _, err := s.recordSuite(ctx, waiting, byRead); err != nil || !changed {
 		t.Fatalf("Dispatch's read of the suite waiting for approval changed the record %t (%v), want a change", changed, err)
 	}
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
@@ -322,18 +325,18 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 		t.Fatalf("the record as the listener of the release before reads it is ready, want it held: %+v", older.Suites)
 	}
 
-	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || changed {
+	if changed, _, err := s.recordSuite(ctx, waiting, byRead); err != nil || changed {
 		t.Fatalf("the same observation again changed the record %t (%v), want no change", changed, err)
 	}
 	running := suiteObservation(h, suiteID, fixtureActionsAppID, "in_progress", "", waiting.ObservedAt)
 	running.SuiteListsNoPullRequest = true
-	if changed, err := s.recordSuite(ctx, running, byRead); err != nil || changed {
+	if changed, _, err := s.recordSuite(ctx, running, byRead); err != nil || changed {
 		t.Fatalf("GitHub's report of the suite in progress at the same updated_at changed the record %t (%v), want no change", changed, err)
 	}
 
 	approved := suiteObservation(h, suiteID, fixtureActionsAppID, "completed", "failure", "2026-11-30T06:10:00Z")
 	approved.SuiteListsNoPullRequest = true
-	if changed, err := s.recordSuite(ctx, approved, byRead); err != nil || !changed {
+	if changed, _, err := s.recordSuite(ctx, approved, byRead); err != nil || !changed {
 		t.Fatalf("GitHub's approved suite changed the record %t (%v), want a change", changed, err)
 	}
 	if suite := getState(t, s, h.owner, h.repo, h.number, h.sha).Suites[suiteID]; suite.Status != "completed" || suite.Conclusion != "failure" {
@@ -423,7 +426,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 		h := head{"example-org", "example-repo", "52", "5e1d000000000000000000000000000000000052"}
 		r.record(h.check("deploy", 9601, "in_progress", "", "2026-11-30T01:01:00Z"))
 		cachedAsStored(t, r.store, h)
-		if err := r.store.markOverflowed(h.key()); err != nil {
+		if err := r.store.markOverflowed(h.key(), nil); err != nil {
 			t.Fatalf("mark the record overflowed: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)
@@ -463,8 +466,7 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	if written, err := s.requestRead(ctx, ciHead); err != nil || written {
 		t.Fatalf("a second request while the first is pending wrote %t (%v), want nothing written", written, err)
 	}
-	requests := newVerifyWatch(t)
-	writer := &Writer{store: s, requests: requests}
+	writer := &Writer{store: s, requests: newVerifyWatch(t)}
 	verify, err := writer.VerifyRequests(ctx)
 	if err != nil || len(verify) != 0 {
 		t.Fatalf("the verify listing answered %+v (%v), want no request: the release before read requests would read this one", verify, err)
@@ -492,13 +494,15 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 		t.Fatal("the listener's copy keeps an entry of a read request")
 	}
 
-	if err := writer.DoneReading(ctx, ciHead, entry.Revision()+1); err != nil {
+	wrong := reads[0]
+	wrong.Revision++
+	if err := writer.DoneReading(ctx, wrong); err != nil {
 		t.Fatalf("a delete at another revision: %v", err)
 	}
 	if _, held := readRequestOf(t, s, h); !held {
 		t.Fatal("a delete at another revision took the request away")
 	}
-	if err := writer.DoneReading(ctx, ciHead, entry.Revision()); err != nil {
+	if err := writer.DoneReading(ctx, reads[0]); err != nil {
 		t.Fatalf("the delete at the listed revision: %v", err)
 	}
 	if _, held := readRequestOf(t, s, h); held {

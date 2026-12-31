@@ -22,7 +22,7 @@ import {
   askUnsnoozeRequest,
   NetworkError,
 } from "../../api/client";
-import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
+import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -810,7 +810,7 @@ test("a settled snooze reads the reader's ask counts again, taken or refused, an
   );
   const hook = renderHook(
     () => ({
-      count: useQuery(asksWaitingCountQuery()).data,
+      count: useQuery(myInboxCountQuery()).data?.asks_waiting,
       many: useAskSnoozeMany(),
       one: useAskSnooze("ask-1"),
     }),
@@ -1028,7 +1028,11 @@ test("a kept snooze's refused own Retry is the control's one alert, in Dispatch'
     const corner = screen.getByTestId("pending-writes");
     expect(corner).not.toContainElement(alert);
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
-    expect(within(corner).getByText(`Not saved: Ask snoozed — ${words}`)).toBeInTheDocument();
+    expect(
+      within(corner).getByText(
+        `Not confirmed: Ask snoozed — it may have been saved. Dispatch's last answer: "${words}". A Retry sends the same change again, which is the same however often it is made.`
+      )
+    ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
   } finally {
     second.unmount();

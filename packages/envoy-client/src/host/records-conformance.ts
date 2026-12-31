@@ -1,0 +1,560 @@
+import { describe, expect, setSystemTime, test } from "bun:test";
+import { decideDelivery, effectTime, type HandledIdentity } from "./identity";
+import { createDeliveryCoordinator } from "./record-delivery";
+import type {
+  Binding,
+  ConfirmedHostRecords,
+  ConfirmedOutcome,
+  HostRead,
+  HostRecord,
+  RowReference,
+} from "./records";
+import { HELD_SUMMARY, REPEAT_CASES } from "./repeat-cases";
+
+export type RecordsConformanceHarness = {
+  readonly binding: Binding;
+  open(): Promise<ConfirmedHostRecords> | ConfirmedHostRecords;
+  show(identity: HandledIdentity, saved: boolean): Promise<{ readonly row: RowReference }>;
+  saveRows(): Promise<void>;
+  hideRows(): Promise<void>;
+  loseRecords(): Promise<void>;
+  activeSlice(): Promise<ConfirmedHostRecords> | ConfirmedHostRecords;
+  outage(operation: "read" | "findRow" | "confirmRow" | "append" | undefined): void | Promise<void>;
+  injectRaw(line: string): Promise<void>;
+  rebind(): Promise<void>;
+  close(): Promise<void>;
+};
+export type FileRecordsConformanceHarness = RecordsConformanceHarness & {
+  appendTornTail(fragment: string): Promise<void>;
+  killMutationOwner(fragment: string): Promise<void>;
+};
+export type RecordsConformanceFactory =
+  | {
+      readonly name: string;
+      readonly implementation: "deterministic-test-store" | "real-adapter";
+      readonly family: "entries";
+      create(): Promise<RecordsConformanceHarness>;
+    }
+  | {
+      readonly name: string;
+      readonly implementation: "real-adapter";
+      readonly family: "files";
+      create(): Promise<FileRecordsConformanceHarness>;
+    };
+export const RECORDS_CONFORMANCE_CASES = [
+  "lookup tri-state",
+  "own line and repeat",
+  "outage pending",
+  "unconfirmed append",
+  "exact row confirmation",
+  "binding invalidation",
+  "whole history after compaction",
+  "whole history active slice control",
+  "batch metadata reopen",
+  "unknown optional preservation",
+  "complete corruption",
+  "mandatory unsupported",
+  "admission ordering",
+  "torn tail predecessors",
+  "two appenders",
+  "killed mutation owner",
+] as const;
+export type RecordsConformanceCoverage = {
+  readonly name: string;
+  readonly implementation: RecordsConformanceFactory["implementation"];
+  readonly cases: readonly string[];
+};
+
+function value<T>(read: HostRead<T>): T {
+  if (read.kind !== "found") throw new Error(`Expected found, got ${read.kind}`);
+  return read.value;
+}
+
+export function recordsConformance(factory: RecordsConformanceFactory): RecordsConformanceCoverage {
+  const reached: string[] = [];
+  const register = (name: string, run: (harness: RecordsConformanceHarness) => Promise<void>) => {
+    reached.push(name);
+    test(name, async () => {
+      const harness = await factory.create();
+      try {
+        await run(harness);
+      } finally {
+        await harness.close();
+      }
+    });
+  };
+  const identity = (binding: Binding): HandledIdentity => ({
+    sessionId: binding.sessionId,
+    source: "dispatch",
+    eventId: "conformance-event",
+    dedupeKey: "dispatch:comment:conformance",
+    person: {
+      resource: "comment",
+      id: "019c0000-0000-7000-8000-000000000002",
+      target: `session:${binding.sessionId}`,
+      mode: "aside",
+      attempt: 1,
+      edited_at: "2026-12-27T11:59:00Z",
+    },
+  });
+  const record = (binding: Binding, id: string): HostRecord => ({
+    format: 1,
+    required: true,
+    ...binding,
+    id,
+    recordedAt: 1,
+    kind: "completion",
+    payload: {
+      identity: identity(binding),
+      confirmation: "confirmed",
+      outcome: { kind: "passed-over", shown: false, reason: "late" },
+    },
+  });
+  describe(`records conformance: ${factory.name} (${factory.implementation})`, () => {
+    register("lookup tri-state", async (harness) => {
+      const records = await harness.open();
+      const incoming = identity(harness.binding);
+      expect(await records.findRow(harness.binding, incoming)).toEqual({ kind: "absent" });
+      await harness.outage("findRow");
+      expect((await records.findRow(harness.binding, incoming)).kind).toBe("unavailable");
+      await harness.outage(undefined);
+      const effect = await harness.show(incoming, true);
+      expect(value(await records.findRow(harness.binding, incoming))).toEqual(effect.row);
+    });
+    register("own line and repeat", async (harness) => {
+      const { binding } = harness;
+      const { person, ...post } = identity(binding);
+      if (person === undefined) throw new Error("Expected a person's post");
+      const attempt = (number: number): HandledIdentity => ({
+        ...post,
+        eventId: `conformance-attempt-${number}`,
+        person: { ...person, attempt: number },
+      });
+      const stopped: HostRecord<"completion"> = {
+        format: 1,
+        required: true,
+        ...binding,
+        id: "stopped",
+        recordedAt: 1,
+        kind: "completion",
+        payload: {
+          identity: attempt(1),
+          confirmation: "confirmed",
+          outcome: {
+            kind: "stop-not-known",
+            shown: false,
+            answer: {
+              kind: "dispatch-answer",
+              resource: person.resource,
+              id: person.id,
+              attempt: 1,
+              confirmedAt: 1,
+            },
+          },
+        },
+      };
+      expect((await (await harness.open()).append(binding, [stopped])).kind).toBe("committed");
+      const { row } = await harness.show(attempt(2), true);
+      const records = await harness.open();
+      const seenAt = effectTime(value(await records.confirmRow(binding, row)));
+      expect(await records.findRow(binding, attempt(1))).toEqual({ kind: "absent" });
+      expect(value(await records.findRepeat(binding, attempt(3), seenAt + 71 * HOUR))).toEqual(row);
+      expect(await records.findRepeat(binding, attempt(3), seenAt + 73 * HOUR)).toEqual({
+        kind: "absent",
+      });
+    });
+    register("outage pending", async (harness) => {
+      await harness.outage("read");
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let effects = 0;
+      let settled = false;
+      const coordinator = createDeliveryCoordinator({
+        records: await harness.open(),
+        awaitRetry: async () => {
+          held.resolve();
+          await release.promise;
+        },
+      });
+      const work = coordinator.deliver({
+        binding: harness.binding,
+        identity: identity(harness.binding),
+        effect: () => {
+          effects += 1;
+          return {
+            admitted: Promise.resolve(),
+            effect: Promise.resolve({ kind: "passed-over", shown: false, reason: "late" } as const),
+          };
+        },
+      });
+      void work.effect.then(() => {
+        settled = true;
+      });
+      await held.promise;
+      expect(effects).toBe(0);
+      expect(settled).toBe(false);
+      await harness.outage(undefined);
+      release.resolve();
+      await work.effect;
+      expect(effects).toBe(1);
+    });
+    register("unconfirmed append", async (harness) => {
+      const records = await harness.open();
+      await harness.outage("append");
+      expect(
+        (await records.append(harness.binding, [record(harness.binding, "uncommitted")])).kind
+      ).toBe("unavailable");
+      await harness.outage(undefined);
+      const read = await (await harness.open()).read(harness.binding);
+      expect(
+        read.kind === "absent" || (read.kind === "found" && read.value.completions.length === 0)
+      ).toBe(true);
+    });
+    register("exact row confirmation", async (harness) => {
+      const records = await harness.open();
+      const effect = await harness.show(identity(harness.binding), false);
+      expect((await records.confirmRow(harness.binding, effect.row)).kind).toBe("unavailable");
+      await harness.saveRows();
+      expect(value(await records.confirmRow(harness.binding, effect.row)).row).toEqual(effect.row);
+      const wrong = {
+        ...effect.row,
+        journal: { ...effect.row.journal, incarnation: "not-this-incarnation" },
+      };
+      expect((await records.confirmRow(harness.binding, wrong)).kind).not.toBe("found");
+    });
+    register("binding invalidation", async (harness) => {
+      const records = await harness.open();
+      await harness.rebind();
+      expect((await records.read(harness.binding)).kind).toBe("unavailable");
+      expect((await records.findRow(harness.binding, identity(harness.binding))).kind).toBe(
+        "unavailable"
+      );
+    });
+    for (const activeOnly of [false, true])
+      register(
+        activeOnly ? "whole history active slice control" : "whole history after compaction",
+        async (harness) => {
+          const incoming = identity(harness.binding);
+          await harness.show(incoming, true);
+          await harness.hideRows();
+          await harness.loseRecords();
+          let effects = 0;
+          const coordinator = createDeliveryCoordinator({
+            records: activeOnly ? await harness.activeSlice() : await harness.open(),
+          });
+          const work = coordinator.deliver({
+            binding: harness.binding,
+            identity: incoming,
+            effect: () => {
+              effects += 1;
+              return {
+                admitted: Promise.resolve(),
+                effect: Promise.resolve({
+                  kind: "passed-over",
+                  shown: false,
+                  reason: "control repeat",
+                } as const),
+              };
+            },
+          });
+          await work.effect;
+          expect(effects).toBe(activeOnly ? 1 : 0);
+        }
+      );
+    register("batch metadata reopen", async (harness) => {
+      const records = await harness.open();
+      expect(
+        (
+          await records.append(harness.binding, [
+            record(harness.binding, "one"),
+            record(harness.binding, "two"),
+          ])
+        ).kind
+      ).toBe("committed");
+      const view = value(await (await harness.open()).read(harness.binding));
+      expect(view.completions).toHaveLength(2);
+      expect(view.completions[0]?.identity.person).toEqual({
+        resource: "comment",
+        id: "019c0000-0000-7000-8000-000000000002",
+        target: `session:${harness.binding.sessionId}`,
+        mode: "aside",
+        attempt: 1,
+        edited_at: "2026-12-27T11:59:00Z",
+      });
+    });
+    register("unknown optional preservation", async (harness) => {
+      const raw = ` ${JSON.stringify({ ...record(harness.binding, "unknown"), kind: "future-optional", required: false })} \n`;
+      await harness.injectRaw(raw);
+      const records = await harness.open();
+      const before = value(await records.read(harness.binding));
+      expect(before.records.map((entry) => entry.raw)).toContain(raw);
+      const saved = await records.append(harness.binding, [
+        record(harness.binding, "after-unknown"),
+      ]);
+      expect(saved.kind).toBe("committed");
+      const after = value(await (await harness.open()).read(harness.binding));
+      expect(after.records.map((entry) => entry.raw)).toContain(raw);
+      expect(after.completions).toHaveLength(1);
+    });
+    register("complete corruption", async (harness) => {
+      await harness.injectRaw("{complete invalid json}\n");
+      expect((await (await harness.open()).read(harness.binding)).kind).toBe("unavailable");
+      expect(
+        (
+          await (
+            await harness.open()
+          ).append(harness.binding, [record(harness.binding, "after-bad")])
+        ).kind
+      ).toBe("unavailable");
+    });
+    register("mandatory unsupported", async (harness) => {
+      await harness.injectRaw(
+        `${JSON.stringify({ ...record(harness.binding, "required"), format: 99 })}\n`
+      );
+      expect((await (await harness.open()).read(harness.binding)).kind).toBe("unavailable");
+    });
+    register("admission ordering", async (harness) => {
+      const firstAdmitted = Promise.withResolvers<void>();
+      const firstEffect = Promise.withResolvers<ConfirmedOutcome>();
+      const records = await harness.open();
+      const coordinator = createDeliveryCoordinator({ records });
+      const incoming = identity(harness.binding);
+      const waiting: HandledIdentity = {
+        sessionId: harness.binding.sessionId,
+        source: "dispatch",
+        eventId: "second-event",
+      };
+      const passedOver = (reason: string) => ({
+        admitted: Promise.resolve(),
+        effect: Promise.resolve({ kind: "passed-over", shown: false, reason } as const),
+      });
+      const order: number[] = [];
+      const first = coordinator.deliver({
+        binding: harness.binding,
+        identity: incoming,
+        effect: () => {
+          order.push(1);
+          return { admitted: firstAdmitted.promise, effect: firstEffect.promise };
+        },
+      });
+      const second = coordinator.deliver({
+        binding: harness.binding,
+        identity: waiting,
+        effect: () => {
+          order.push(2);
+          return passedOver("second");
+        },
+      });
+      const passing = createDeliveryCoordinator({ records }).deliver({
+        binding: harness.binding,
+        identity: { ...waiting, eventId: "passing-event" },
+        effect: () => passedOver("passing"),
+      });
+      await passing.effect;
+      expect(order).toEqual([1]);
+      firstAdmitted.resolve();
+      await second.admitted;
+      expect(order).toEqual([1, 2]);
+      firstEffect.resolve({ kind: "passed-over", shown: false, reason: "first" });
+      await Promise.all([first.effect, second.effect]);
+    });
+    if (factory.family === "files") {
+      const fileCase = (
+        name: string,
+        run: (harness: FileRecordsConformanceHarness) => Promise<void>
+      ) => {
+        reached.push(name);
+        test(name, async () => {
+          const harness = await factory.create();
+          try {
+            await run(harness);
+          } finally {
+            await harness.close();
+          }
+        });
+      };
+      fileCase("torn tail predecessors", async (harness) => {
+        const records = await harness.open();
+        await records.append(harness.binding, [
+          record(harness.binding, "before-1"),
+          record(harness.binding, "before-2"),
+        ]);
+        await harness.appendTornTail('{"format":1');
+        const reopened = await harness.open();
+        await reopened.append(harness.binding, [record(harness.binding, "after-tail")]);
+        expect(
+          value(await reopened.read(harness.binding)).completions.map((entry) => entry.id)
+        ).toEqual(["before-1", "before-2", "after-tail"]);
+      });
+      fileCase("two appenders", async (harness) => {
+        const first = await harness.open();
+        const second = await harness.open();
+        await Promise.all(
+          Array.from({ length: 12 }, (_, index) =>
+            (index % 2 === 0 ? first : second).append(harness.binding, [
+              record(harness.binding, `writer-${index}`),
+            ])
+          )
+        );
+        const ids = value(await (await harness.open()).read(harness.binding))
+          .completions.map((entry) => entry.id)
+          .sort();
+        expect(ids).toEqual(Array.from({ length: 12 }, (_, index) => `writer-${index}`).sort());
+      });
+      fileCase("killed mutation owner", async (harness) => {
+        await (await harness.open()).append(harness.binding, [
+          record(harness.binding, "before-kill"),
+        ]);
+        await harness.killMutationOwner('{"format":');
+        const recovered = await harness.open();
+        await recovered.append(harness.binding, [record(harness.binding, "after-kill")]);
+        expect(
+          value(await recovered.read(harness.binding)).completions.map((entry) => entry.id)
+        ).toEqual(["before-kill", "after-kill"]);
+      });
+    }
+  });
+  return { name: factory.name, implementation: factory.implementation, cases: reached };
+}
+
+export function requireRealRecordsConformance(
+  coverage: readonly RecordsConformanceCoverage[]
+): void {
+  const real = coverage.filter((entry) => entry.implementation === "real-adapter");
+  for (const name of RECORDS_CONFORMANCE_CASES) {
+    if (!real.some((entry) => entry.cases.includes(name)))
+      throw new Error(`No real adapter conformance case: ${name}`);
+  }
+}
+
+export type RepeatLineHarness = {
+  readonly binding: Binding;
+  leave(identity: HandledIdentity, card: string, at: number): Promise<void>;
+  open(): Promise<ConfirmedHostRecords> | ConfirmedHostRecords;
+};
+export type RepeatLineFactory = {
+  readonly name: string;
+  readonly line: "card" | "typed";
+  create(): Promise<RepeatLineHarness>;
+};
+
+const HOUR = 3_600_000;
+
+function printedCard(identity: HandledIdentity): string {
+  const head = `envoy:\n  id: ${identity.eventId}\n  from: ${identity.sender ?? identity.source}`;
+  return identity.source === "dispatch"
+    ? `${head}\n  dispatch:\n    type: issue.updated`
+    : `${head}\n  summary: ${identity.source === "agent" ? HELD_SUMMARY : "an event"}`;
+}
+
+export function repeatLineConformance(factory: RepeatLineFactory): void {
+  const addressed = (identity: HandledIdentity, { sessionId }: Binding): HandledIdentity => {
+    const { person } = identity;
+    const target =
+      person?.target === `session:${identity.sessionId}` ? `session:${sessionId}` : person?.target;
+    return {
+      ...identity,
+      sessionId,
+      ...(person === undefined || target === undefined ? {} : { person: { ...person, target } }),
+    };
+  };
+  const leave = async (
+    harness: RepeatLineHarness,
+    line: HandledIdentity,
+    at: number
+  ): Promise<void> => {
+    setSystemTime(new Date(at - 1));
+    try {
+      await harness.leave(line, printedCard(line), at);
+    } finally {
+      setSystemTime();
+    }
+  };
+  const passedOver = { kind: "passed-over", shown: false, reason: "new to the agent" } as const;
+  const shows = async (
+    records: ConfirmedHostRecords,
+    binding: Binding,
+    identity: HandledIdentity,
+    now: number
+  ): Promise<boolean> => {
+    let effects = 0;
+    await createDeliveryCoordinator({ records, now: () => now }).deliver({
+      binding,
+      identity,
+      effect: () => {
+        effects += 1;
+        return { admitted: Promise.resolve(), effect: Promise.resolve(passedOver) };
+      },
+    }).effect;
+    return effects > 0;
+  };
+  describe(`a line without its record: ${factory.name}`, () => {
+    for (const { name, held, next, hours, repeats } of REPEAT_CASES) {
+      if (factory.line === "typed" && held.person === undefined) continue;
+      test(`${name}, ${hours} hours later, is ${repeats ? "a repeat" : "new"}`, async () => {
+        const harness = await factory.create();
+        const { binding } = harness;
+        const line = addressed(held, binding);
+        await leave(harness, line, Date.now() - hours * HOUR);
+        const records = await harness.open();
+        expect(await shows(records, binding, addressed(next, binding), Date.now())).toBe(!repeats);
+      });
+    }
+
+    test("a record made from a line counts from the time of the line", async () => {
+      const harness = await factory.create();
+      const { binding } = harness;
+      const [retried] = REPEAT_CASES.filter(({ next }) => next.person?.attempt === 2);
+      if (retried === undefined) throw new Error("no case holds a Retry");
+      const line = addressed(retried.held, binding);
+      const at = Date.now() - 48 * HOUR;
+      await leave(harness, line, at);
+      const records = await harness.open();
+      const coordinator = createDeliveryCoordinator({ records });
+      await coordinator.deliver({
+        binding,
+        identity: line,
+        effect: () => {
+          throw new Error("the line was not found");
+        },
+      }).effect;
+      const view = value(await records.read(binding));
+      const retry = addressed(retried.next, binding);
+      expect(decideDelivery(view, retry, undefined, at + 71 * HOUR).kind).toBe("handled");
+      expect(decideDelivery(view, retry, undefined, at + 73 * HOUR).kind).toBe("unseen");
+    });
+
+    test("a line answers for its own message for good, also once a Retry is recorded on it", async () => {
+      const harness = await factory.create();
+      const { binding } = harness;
+      const [retried] = REPEAT_CASES.filter(({ next }) => next.person?.attempt === 2);
+      const person = retried?.next.person;
+      if (retried === undefined || person === undefined) throw new Error("no case holds a Retry");
+      const attempt = (number: number): HandledIdentity =>
+        addressed(
+          { ...retried.next, eventId: `sent-${number}`, person: { ...person, attempt: number } },
+          binding
+        );
+      const at = Date.now() - 48 * HOUR;
+      await leave(harness, addressed(retried.held, binding), at);
+      const records = await harness.open();
+      expect(await shows(records, binding, attempt(2), at + 71 * HOUR)).toBe(false);
+      expect(await shows(records, binding, attempt(1), at + 73 * HOUR)).toBe(false);
+      expect(await shows(records, binding, attempt(3), at + 73 * HOUR)).toBe(true);
+    });
+
+    test("older words that come after the line of newer ones, and before its record, show once at most", async () => {
+      const harness = await factory.create();
+      const { binding } = harness;
+      const [post] = REPEAT_CASES.flatMap(({ held }) => (held.person === undefined ? [] : [held]));
+      if (post?.person === undefined) throw new Error("no case holds a person's post");
+      const newer = { ...post, person: { ...post.person, edited_at: "2026-12-27T12:01:00Z" } };
+      const older = addressed({ ...post, eventId: "older-words" }, binding);
+      const at = Date.now() - HOUR;
+      await leave(harness, addressed(newer, binding), at);
+      const records = await harness.open();
+      await shows(records, binding, older, at + 1);
+      expect(await shows(records, binding, older, at + 2)).toBe(false);
+    });
+  });
+}

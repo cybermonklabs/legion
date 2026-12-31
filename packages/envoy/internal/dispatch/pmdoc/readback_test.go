@@ -247,14 +247,14 @@ func TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn(t *testing.T)
 	paragraph := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New."}}}
 	shortRow := spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{1, 1}})
 	spanned := documentBesideSpannedTable(100, 60)
-	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, paragraph)); err != nil {
+	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, paragraph), nil); err != nil {
 		t.Errorf("a paragraph beside a table spanning 5,940 cells: %v, want it stored", err)
 	}
-	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, shortRow)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
+	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, shortRow), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
 		t.Errorf("a short-rowed table beside a table spanning 5,940 cells: %v, want it refused as reading back otherwise", err)
 	}
 	past := documentBesideSpannedTable(1000, 101)
-	if err := RefuseMisreadWrite(past, documentAdding(past, paragraph)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "limit 100000") {
+	if err := RefuseMisreadWrite(past, documentAdding(past, paragraph), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "limit 100000") {
 		t.Errorf("a paragraph beside a table spanning 100,899 cells: %v, want it refused naming the read-back limit", err)
 	}
 }
@@ -364,7 +364,7 @@ func TestAMarksMarkerIsLeftOutOfTheReadBack(t *testing.T) {
 	linked := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 		text("beta", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example"), Title: Null[string]()}}}),
 	}}}}
-	if verdict, err := RefuseMisreadStored(nil, "", linked, "[beta](https://b.example)\n"); err != nil || verdict.Refusal == nil {
+	if verdict, err := RefuseMisreadStored(nil, "", linked, "[beta](https://b.example)\n", nil); err != nil || verdict.Refusal == nil {
 		t.Errorf("another link address was judged %v, %v, want refusal", verdict.Refusal, err)
 	}
 }
@@ -408,7 +408,7 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	verdict, err := RefuseMisreadStored(before, previous, settled, rendered)
+	verdict, err := RefuseMisreadStored(before, previous, settled, rendered, nil)
 	if err != nil || verdict.Refusal != nil {
 		t.Fatalf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
 	}

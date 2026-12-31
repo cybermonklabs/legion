@@ -35,15 +35,19 @@ type Keep struct {
 }
 
 const (
-	KeptSinceHeader       = "Envoy-Keep-Since"
-	KeptReceiptsHeader    = "Envoy-Keep-Receipts"
-	KeptReceiptIDHeader   = "Envoy-Receipt-Id"
-	KeptReceiptKeyHeader  = "Envoy-Receipt-Key"
-	KeptReceiptRoleHeader = "Envoy-Receipt-Role"
+	KeptSinceHeader          = "Envoy-Keep-Since"
+	KeptReceiptsHeader       = "Envoy-Keep-Receipts"
+	KeptReceiptIDHeader      = "Envoy-Receipt-Id"
+	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
+	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
+	KeptReceiptProjectHeader = "Envoy-Receipt-Project"
 )
 
 type KeptReceipt struct {
 	ID, Key, Role string
+	// Project is the authenticated recipient of a take receipt for an anonymous daemon outbox frame.
+	// Older stored receipts have no project header and still name their sender in the frame.
+	Project string
 }
 
 func KeepFor(keepFor time.Duration, key string) Keep {
@@ -64,19 +68,21 @@ func KeepOf(subject string, header nats.Header) Keep {
 		keep.Since = time.UnixMilli(millis)
 	}
 	if receipt := (KeptReceipt{ID: header.Get(KeptReceiptIDHeader), Key: header.Get(KeptReceiptKeyHeader),
-		Role: header.Get(KeptReceiptRoleHeader)}); receipt.ID != "" && receipt.Key != "" && receipt.Role != "" {
+		Role: header.Get(KeptReceiptRoleHeader), Project: header.Get(KeptReceiptProjectHeader)}); receipt.ID != "" && receipt.Key != "" && receipt.Role != "" {
 		keep.Receipt = receipt
 	}
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
 		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
 	}
-	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && originHeaderTrusted(subject) {
+	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && OriginHeaderTrusted(subject) {
 		keep.Origin = origin
 	}
 	return keep
 }
 
-func originHeaderTrusted(subject string) bool {
+// OriginHeaderTrusted reports whether KeepOf takes the origin of a message stored on subject from
+// its header: on the three-token agent subject and the listener's own lanes.
+func OriginHeaderTrusted(subject string) bool {
 	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
 		return session != "" && !strings.Contains(session, ".")
 	}
@@ -105,6 +111,9 @@ func (k Keep) header() nats.Header {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
 			header.Set(KeptReceiptKeyHeader, k.Receipt.Key)
 			header.Set(KeptReceiptRoleHeader, k.Receipt.Role)
+			if k.Receipt.Project != "" {
+				header.Set(KeptReceiptProjectHeader, k.Receipt.Project)
+			}
 		}
 		if k.Origin != "" {
 			header.Set(native.HeaderOriginSubject, k.Origin)
@@ -126,6 +135,8 @@ func ParseKeepFor(raw string) (time.Duration, bool) {
 
 const KeptExpiredSubjectPrefix = KeptTopicPrefix + "expired."
 
+// KeptExpiredSubject names the lane of the notices that a kept message of role expired, or that lane
+// of every role for role ">".
 func KeptExpiredSubject(role string) string {
 	return KeptExpiredSubjectPrefix + role
 }
@@ -216,6 +227,24 @@ func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
 		return id
 	}
 	return id + keptAttemptSeparator + strconv.Itoa(attempt)
+}
+
+// CutKeptMsgID splits an id that KeptAttemptMsgID made for role, whatever its attempt, into its
+// dedupe key and what was put behind the id.
+func CutKeptMsgID(msgID, role string) (dedupeKey, rest string, ok bool) {
+	lane := KeptMsgID("", role)
+	at := strings.LastIndex(msgID, lane)
+	if at < 0 {
+		return "", "", false
+	}
+	rest = msgID[at+len(lane):]
+	if attempt, again := strings.CutPrefix(rest, keptAttemptSeparator); again {
+		rest = strings.TrimLeft(attempt, "0123456789")
+		if rest == attempt {
+			return "", "", false
+		}
+	}
+	return msgID[:at], rest, true
 }
 
 func KeptCopyAttempt(msgID, dedupeKey, role string) int {

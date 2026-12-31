@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-//nolint:paralleltest // captureProxyLog swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger and access output (logtest.SetDefault, accesslog.SetOutput).
 func TestATokenMintFailureAnswersAFixedMessage(t *testing.T) {
 	const canary = "ghs_PLANTED00canary0123456789abcdef"
 	const path = Prefix + "repos/acme/web/pulls/711"
@@ -60,7 +60,7 @@ func TestATokenMintFailureAnswersAFixedMessage(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // captureProxyLog swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger and access output (logtest.SetDefault, accesslog.SetOutput).
 func TestAKeptAnswerServedPastARateLimitLogsNoneOfGitHubsBody(t *testing.T) {
 	const canary = "ghs_PLANTED00canary0123456789abcdef"
 	const words = "You have exceeded a secondary rate limit with the token " + canary

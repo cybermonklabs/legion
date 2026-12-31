@@ -44,9 +44,7 @@ export function useContentsPaneWidth(body: HTMLDivElement | null): number | unde
     const measure = () => {
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       const rail =
-        main === null
-          ? 0
-          : Number.parseFloat(getComputedStyle(main).paddingInlineStart) || 0;
+        main === null ? 0 : Number.parseFloat(getComputedStyle(main).paddingInlineStart) || 0;
       const { stands, width: pane } = computeContentsPaneFit({
         frameWidth: body.clientWidth + rail,
         insetPx: 1.5 * rem,
@@ -95,7 +93,10 @@ function useContentsPaneHeight(ref: RefObject<HTMLElement | null>, shown: boolea
   }, [ref, shown]);
 }
 
-export function IssueContentsPane({ width, ...props }: SlotProps & { width: number | undefined }): ReactNode {
+export function IssueContentsPane({
+  width,
+  ...props
+}: SlotProps & { width: number | undefined }): ReactNode {
   const pane = useRef<HTMLElement>(null);
   const { hash, search } = useLocation();
   const outline = issueAddress(props.route, search, hash, undefined).preset === "conversation";
@@ -109,7 +110,8 @@ export function IssueContentsPane({ width, ...props }: SlotProps & { width: numb
       data-testid="issue-contents"
       ref={pane}
       style={{
-        height: "max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(--issue-contents-top, 0px))))",
+        height:
+          "max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(--issue-contents-top, 0px))))",
         width,
       }}
     >

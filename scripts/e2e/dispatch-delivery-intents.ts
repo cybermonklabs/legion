@@ -34,7 +34,7 @@
 // exits 2 naming it.
 import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
-import { connect, StringCodec } from "nats";
+import { connect } from "@nats-io/transport-node";
 
 import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 
@@ -163,7 +163,6 @@ function setupFailed(step: string, error: unknown): never {
 // sequence. So the run counts distinct stream messages, not frames; a frame with no sequence
 // counts as a message of its own, so a missing header cannot hide a copy.
 type Frame = { message: string; seq: number; text: string };
-const codec = StringCodec();
 const copies = new Map<string, Frame[]>([
   [sessionA, []],
   [sessionB, []],
@@ -177,19 +176,19 @@ for (const session of [sessionA, sessionB]) {
   void (async () => {
     for await (const message of frames) {
       if (message.headers?.get("Envoy-Probe") === "1") {
-        if (message.reply) message.respond(codec.encode("done"));
+        if (message.reply) message.respond("done");
         continue;
       }
       if (!message.reply) continue;
-      message.respond(codec.encode("received"));
+      message.respond("received");
       const seq = Number.parseInt(message.headers?.get("Envoy-Stream-Seq") ?? "", 10);
       const stream = message.headers?.get("Envoy-Stream-Id") ?? "";
       copies.get(session)?.push({
         message: Number.isNaN(seq) ? `unsequenced-${++unsequenced}` : `${stream}/${seq}`,
         seq: Number.isNaN(seq) ? -1 : seq,
-        text: codec.decode(message.data),
+        text: message.string(),
       });
-      message.respond(codec.encode("done"));
+      message.respond("done");
     }
   })();
 }
@@ -597,6 +596,31 @@ function addRefusingPeer(): string {
   );
 }
 
+function registeredProcesses(): string {
+  return sql(
+    "select coalesce(string_agg(instance::text, ','), '') from server_processes",
+    "list the registered server processes"
+  );
+}
+
+function registeredBeside(known: string): boolean {
+  return (
+    sql(
+      `select exists (select 1 from server_processes where instance::text <> all(string_to_array('${known}', ',')))`,
+      "read whether the restarted server is registered"
+    ) === "t"
+  );
+}
+
+function outboxHoldRowBeforeRegistration(known: string): boolean {
+  return (
+    sql(
+      `select exists (select 1 from duty_holds where name = '${publisherHold}') and not exists (select 1 from server_processes where instance::text <> all(string_to_array('${known}', ',')))`,
+      "read whether the outbox's publisher hold stands without the restarted server's registration"
+    ) === "t"
+  );
+}
+
 /** The heartbeat of the server the start-order case refuses: its LiveWindow is three of them
  *  (6 s), and it waits a LiveWindow and a HeartbeatInterval (8 s) after its first refusal,
  *  retrying every heartbeat (cmd/dispatch's startup_preflight). */
@@ -964,6 +988,7 @@ await runCase("message-direct-during-registration", async () => {
   const logSince = () => readFileSync(dispatchLogFile, "utf8").slice(logStart);
   if (outboxHoldRow()) return `a ${publisherHold} row stood before the server started`;
   const peer = addRefusingPeer();
+  const known = registeredProcesses();
   let earlyRelay = false;
   let earlyHold = false;
   let create: Promise<PromiseSettledResult<unknown>[]>;
@@ -985,13 +1010,12 @@ await runCase("message-direct-during-registration", async () => {
     create = Promise.allSettled([agentMessage(sessionA, marker)]);
     const admittedBy = Date.now() + healthyWaitMs;
     for (;;) {
-      const row = outboxHoldRow();
+      const relayed = countOf(sessionA, pending) !== 0;
+      earlyRelay ||= relayed && !registeredBeside(known);
+      earlyHold ||= outboxHoldRowBeforeRegistration(known);
       const log = logSince();
       const registered = log.indexOf(registeredLine);
-      if (registered === -1) {
-        earlyHold ||= row;
-        earlyRelay ||= countOf(sessionA, pending) !== 0;
-      } else {
+      if (registered !== -1) {
         const held = log.indexOf(outboxHoldLine);
         earlyHold ||= held !== -1 && held < registered;
         break;

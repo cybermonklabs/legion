@@ -30,7 +30,7 @@ function render(): string {
     "",
     "Some `/api/v2` refusals keep `{code, error}` under `application/json`: [What a route keeps](/legion/dispatch/reference/api/#what-a-route-keeps) names them.",
     "",
-    "Each entry gives the code's status, its title and what it means: the code's doc comment in Dispatch's source, then the conditions the routes answer it for, as the routes declare them.",
+    "Each entry gives the code's status, its title and what it means, then the conditions the routes answer it for, as the routes declare them.",
     "",
   ];
   for (const { code, status, title, meaning } of problemTypes) {

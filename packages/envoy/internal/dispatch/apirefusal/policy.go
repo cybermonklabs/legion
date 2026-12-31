@@ -60,9 +60,8 @@ type RoutePolicy struct {
 }
 
 type (
-	policyKey          struct{}
-	handlerScopeKey    struct{}
-	violationReportKey struct{}
+	policyKey       struct{}
+	handlerScopeKey struct{}
 )
 
 // WithRoutePolicy is ctx with policy as the policy of the request it belongs to, in a layer's
@@ -71,14 +70,6 @@ type (
 // request to none.
 func WithRoutePolicy(ctx context.Context, policy *RoutePolicy) context.Context {
 	return context.WithValue(context.WithValue(ctx, handlerScopeKey{}, false), policyKey{}, policy)
-}
-
-// WithViolationReport is ctx with report as the receiver of each violation a write for the
-// request it belongs to makes, which the writer calls beside its route's Report. The route's
-// Report hears every request the route serves at once; this hears the one request, so a test that
-// sends it learns of that request's violations alone.
-func WithViolationReport(ctx context.Context, report func(Violation)) context.Context {
-	return context.WithValue(ctx, violationReportKey{}, report)
 }
 
 // WithHandlerScope is ctx marked as the context of the route's own handler: a refusal written for
@@ -131,9 +122,11 @@ func checkDeclared(r *http.Request, code apicode.Code) {
 		"route", policy.Route, "scope", scope.String(), "code", code.String())
 }
 
+var requestReport func(context.Context, Violation)
+
 func report(r *http.Request, policy *RoutePolicy, violation Violation) bool {
-	if receive, _ := r.Context().Value(violationReportKey{}).(func(Violation)); receive != nil {
-		receive(violation)
+	if requestReport != nil {
+		requestReport(r.Context(), violation)
 	}
 	if policy.Report == nil {
 		return false

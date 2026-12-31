@@ -1,21 +1,19 @@
-// Package dispatchwire holds the Go types of Dispatch's /api/v2 answers and live-socket refusals
-// that a client outside the server decodes. It imports the standard library alone, so a client
-// links no package of the server by reading them.
+// Package dispatchwire holds the Go type of an RFC 9457 refusal problem and its type URI. It
+// imports the standard library alone, so a client links no package of the server by reading them.
 package dispatchwire
 
 import "strings"
 
-// ProblemTypeBase is the docs-site page every /api/v2 refusal's type names an entry of: the
-// generated page of problem types, one heading per code.
+// ProblemTypeBase is the base of a problem type URI (ProblemType).
 const ProblemTypeBase = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/"
 
-// ProblemType is the type URI of the /api/v2 refusal code named code: ProblemTypeBase and the
-// anchor of the code's heading, its name in lower case (QUERY_KEY_UNKNOWN is #query_key_unknown).
+// ProblemType is the type URI of the /api/v2 refusal code named code: ProblemTypeBase, then # and
+// the code's name in lower case (QUERY_KEY_UNKNOWN is #query_key_unknown).
 func ProblemType(code string) string {
 	return ProblemTypeBase + "#" + strings.ToLower(code)
 }
 
-// Problem is a /api/v2 refusal, an RFC 9457 problem (application/problem+json). Type, Title,
+// Problem is a refusal as an RFC 9457 problem (application/problem+json). Type, Title,
 // Status and Detail are the problem's members; Code and Error are Dispatch's code and message,
 // Detail equal to Error. Hint, Applied, Problems and Steps are extension members a refusal carries
 // where it has them: Applied says whether the refused write landed (yes, no, unknown, answer_lost

@@ -8,10 +8,19 @@ import "testing"
 
 // The helpers this package's own tests migrate a database with.
 var (
+	OpenTestStore                = openTestStore
 	OpenEmptyTestStore           = openEmptyTestStore
 	OpenMigratedTestStoreForTest = openMigratedTestStore
 	MigrateThrough               = migrateThrough
 )
+
+// serverTemplate is storetest.ServerTemplate, which a test of this package cannot import: storetest
+// imports it. server_template_test.go sets it before the first test.
+var serverTemplate func(t testing.TB, prefix, form string, migrate func(databaseURL string) error) string
+
+func SetServerTemplateForTest(find func(t testing.TB, prefix, form string, migrate func(databaseURL string) error) string) {
+	serverTemplate = find
+}
 
 func LatestMigrationVersionForTest() int { return latestVersion }
 
@@ -22,15 +31,6 @@ func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
 
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
-
-// SearchItemKindsForTest is the kind of each search item source, the kinds Go writes to search_items.
-func SearchItemKindsForTest() []string {
-	kinds := make([]string, len(searchItemSources))
-	for i, source := range searchItemSources {
-		kinds[i] = source.kind
-	}
-	return kinds
-}
 
 // GitHubTokenInSealedFormForTest reports whether value is in the sealed form a stored GitHub token
 // takes, the one githubTokenSeal.open reads (sealedGitHubTokenBody).

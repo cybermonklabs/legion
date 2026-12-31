@@ -7,7 +7,8 @@ import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/qu
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
-import { pageAvatar, pageFailedText, pageHeaderControl, pageRowHoverBg } from "../../theme/classes";
+import { ListMoreControl } from "../../components/ShowMore";
+import { pageAvatar, pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -25,9 +26,10 @@ import { stateForIssue } from "../issue/pins";
 import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { buildIssuePath } from "../refs/page-routes";
-import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -47,19 +49,13 @@ import {
   HOUSE,
   LINED_SQUARE,
   RIGHT_OVER_LEFT_ARROWS,
+  SLASHED_CIRCLE,
   SMILING_FACE,
   SQUARE_IN_SQUARE,
   TICKED_BOX,
   UPRIGHT_BAR,
 } from "./details-icons";
-import {
-  IssueList,
-  PropertySection,
-  Row,
-  SMALL_GLYPH,
-  STATUS_ROW_GLYPH,
-  useListPages,
-} from "./details-leaves";
+import { IssueList, PropertySection, Row, STATUS_ROW_GLYPH, useListPages } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
@@ -70,8 +66,15 @@ import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips, PAGE_WORDS } from "./NoTooltips";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, DUE_DATE_REFUSALS, FILE_WORDS, PROGRESS_NOUNS } from "./page-words";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  DUE_DATE_REFUSALS,
+  FILE_WORDS,
+  PROGRESS_NOUNS,
+} from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
@@ -221,8 +224,7 @@ export function IssueMarginPanel({
   const waiting = (blocking.data?.edges ?? []).flatMap((edge) =>
     edge.kind !== "blocked_by" || edge.node.issue_key === undefined ? [] : [edge.node.issue_key]
   );
-  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
-  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, true)?.length;
+  const referencesListed = useReferencedByMargin(issueReference, "details");
   const waitingRead = referenceTargetsQuery(
     waiting.map((key) => buildDispatchReference({ key, kind: "issue" }))
   );
@@ -309,6 +311,7 @@ export function IssueMarginPanel({
   const pullRequests = (issue.external_links ?? []).filter((link) => link.kind === "github_pr");
   const otherLinks = (issue.external_links ?? []).filter((link) => link.kind !== "github_pr");
   const labels = issue.labels ?? [];
+  const removeLabelsOnly = isClosed && issue.status === "done";
   const advances = issue.advances ?? [];
   const artifacts = issue.artifacts ?? [];
   const componentChips = componentChipIds(issue.components).length;
@@ -357,12 +360,14 @@ export function IssueMarginPanel({
           {labels.length === 0 ? none : null}
           <IssueLabels
             chip="details"
-            disabled={isClosed}
+            disabled={isClosed && !removeLabelsOnly}
             externalLinks={issue.external_links ?? []}
             issueKey={issue.key}
+            key={removeLabelsOnly ? "remove-only" : "normal"}
             labels={labels}
             onSave={(next) => writes.labels.mutateAsync({ issueKey: issue.key, labels: next })}
             project={issue.project}
+            removeOnly={removeLabelsOnly}
             saving={writes.labels.isPending}
             variant="rail"
           />
@@ -383,16 +388,13 @@ export function IssueMarginPanel({
         {}
         <Row glyph="↑" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
           {isClosed || editingField === "parent" ? null : (
-            <button
-              className={pageHeaderControl}
+            <PageButton
               onClick={() => onEditingField("parent")}
               ref={parentControl}
-              type="button"
-              {...pageChrome}
               {...detailsOpener}
             >
               {issue.parent === null ? CONTROL_LABELS.set_parent : CONTROL_LABELS.edit_parent}
-            </button>
+            </PageButton>
           )}
           {issue.parent === null ? (
             none
@@ -437,7 +439,7 @@ export function IssueMarginPanel({
             sayFailure={sayDueDateFailure}
           />
         </Row>
-        <Row glyph={SMALL_GLYPH} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
+        <Row glyph={SLASHED_CIRCLE} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
           <BlockedByControl
             draft={blockedByDraft}
             editing={blockedByEditing}
@@ -518,7 +520,7 @@ export function IssueMarginPanel({
               {pullRequests.slice(0, pullRequestPages.drawn).map((link) => (
                 <GitHubLink key={link.url} link={link} />
               ))}
-              {pullRequestPages.more(pullRequests.length)}
+              <ListMoreControl more={pullRequestPages.more(pullRequests.length)} />
             </>
           ) : null}
         </Row>
@@ -529,7 +531,7 @@ export function IssueMarginPanel({
                 {otherLinks.slice(0, linkPages.drawn).map((link) => (
                   <GitHubLink key={link.url} link={link} />
                 ))}
-                {linkPages.more(otherLinks.length)}
+                <ListMoreControl more={linkPages.more(otherLinks.length)} />
               </>
             ) : null}
           </Row>
@@ -575,7 +577,7 @@ export function IssueMarginPanel({
                   : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
               }
               onRetry={isClosed ? undefined : writes.drafts.retry}
-              refused={writes.updateIssue.isPending}
+              refused={writes.updateIssue.isPending ? ANSWER_LINES.saving_field : undefined}
               {...routeRetry}
             />
           ) : null}
@@ -585,10 +587,12 @@ export function IssueMarginPanel({
           <div className="contents" data-node-words="">
             <IssueComponentsLine inRow issue={issue} limit={componentPages.drawn} />
           </div>
-          {componentPages.more(
-            componentChips,
-            (index) => componentPages.list.current?.querySelectorAll(COMPONENT_CHIP)[index]
-          )}
+          <ListMoreControl
+            more={componentPages.more(componentChips, {
+              entry: (index) =>
+                componentPages.list.current?.querySelectorAll(COMPONENT_CHIP)[index],
+            })}
+          />
         </Row>
         {issue.progress?.tasks === null || issue.progress?.tasks === undefined ? null : (
           <Row glyph={TICKED_BOX} label={PROPERTY_LABELS.tasks}>
@@ -658,7 +662,7 @@ export function IssueMarginPanel({
           </button>
           {}
           {referencesOpen && readingReferences ? (
-            <ReferencedBy
+            <IssueReferencedBy
               className="w-full"
               page
               pages={referencePages}
@@ -713,7 +717,7 @@ export function IssueMarginPanel({
               ))}
             </ul>
           )}
-          {filePages.more(artifacts.length)}
+          <ListMoreControl more={filePages.more(artifacts.length)} />
         </Row>
       </PropertySection>
       <DetailsFocusedNode issue={issue} state={state} />

@@ -256,9 +256,9 @@ if [ -n "$binaries" ]; then
 else
   go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
     fail "./cmd/listener did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
     fail "./internal/testnats/cmd/natsd did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
     fail "./internal/testnats/cmd/fixturebuckets did not build"
   # The server is built from this checkout, or from the commit --build-from names and from nothing
   # else: a run that measures another build's numbers never compiles this checkout's server.
@@ -268,12 +268,12 @@ else
       fail "no worktree of $build_from could be made from $base_repo; see $work/logs/base-worktree.log (set DELIVERY_INTENTS_E2E_BASE_REPO to a repository that holds the commit)"
     dispatch_bin=$work/bin/envoy-dispatch-base
     dispatch_source="$base_tree/packages/envoy, the worktree of $build_from"
-    go -C "$base_tree/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+    go -C "$base_tree/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch ||
       fail "./cmd/dispatch of $build_from did not build"
   else
     dispatch_bin=$work/bin/envoy-dispatch
     dispatch_source="$root/packages/envoy"
-    go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+    go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch ||
       fail "./cmd/dispatch did not build"
   fi
   note "envoy-listener, natsd and fixturebuckets built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
@@ -374,6 +374,7 @@ environment = {
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
+    "ENVOY_MACHINE_ID": "dispatch-delivery-intents",
     "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
 }

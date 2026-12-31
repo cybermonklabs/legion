@@ -1,0 +1,12 @@
+package store
+
+// OwnerChecksGoingRunLimits reads how many runs of the acting person are queued, and whether the run that they continue
+// has a follow-up. It counts their runs in projects that they no longer see, and gives nothing else of them.
+const OwnerChecksGoingRunLimits OwnerRule = "check a person's own command-bar runs before queueing another"
+
+// OwnerRecordsGoingRunGrant writes only the reference to the credential that an admitted command-bar run acts with.
+const OwnerRecordsGoingRunGrant OwnerRule = "record an admitted command-bar run's credential reference"
+
+// OwnerReadsGoingRunGrant reads and locks only that reference and the agent token it names, to judge whether the run
+// may still act. It gives access to no run content.
+const OwnerReadsGoingRunGrant OwnerRule = "validate an admitted command-bar run's credential reference"

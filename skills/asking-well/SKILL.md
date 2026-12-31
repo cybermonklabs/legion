@@ -2,84 +2,31 @@
 name: asking-well
 description: "Use when preparing a question, approval request or required action for a person in Dispatch, or deciding whether their answer is needed."
 metadata:
-  plugins: pi-dispatch pi-envoy claude-envoy codex-envoy
+  plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
 
 # Asking well
 
-Ask for the decision or act only the person can provide.
-Give them enough context to answer from their inbox.
-They triage many issues and may not remember this one.
+Write every ask in ASD-STE100 (`skill://asd-ste100`), as a 20-second read, with all the reference material present: in the ask or behind a link.
 
-**Done when:** A fresh reader can state the question, the facts it rests on and what the answer changes without other reading. You have fixed each valid finding.
+- **A quick read, with no word limit.** Sometimes you need the space to give proper context.
+  Even an expert has not followed your task. Explain the details that they need to catch up.
 
-## 1. Decide whether a question is needed
+- **No coined terms.** Use the standard names for everything.
+  This does not mean "avoid jargon". Technical jargon is how domain experts communicate concisely.
+  Do not use vague verbs such as "names" and "pays". Say the literal thing.
 
-Read `skill://using-dispatch` to find existing work and answers.
-Settle what you can from the code, commands, approved request and established practice.
-Use your own access for acts you can do yourself.
+- **In the right section of the spec.** Put each question in context, in the section that it is about.
+  Do not put all the questions together at the beginning or at the end.
+  If the spec has no good place for a question, that is a sign that the person might not be needed to answer it.
 
-Reuse an earlier answer if the facts and reasons for it still hold.
-The answer settles only that question: cite it as `skill://using-dispatch` says, and call the person's words a rule only if they did.
+- **More than a quote.** Do not only quote a person. Explain what they asked for and the context, and link to where they said it.
+  Nothing that a person said is a rule unless they called it one.
 
-Make routine implementation choices within the approved request yourself.
-When the default is clear, use it. Record the choice with the work as `skill://using-dispatch` describes.
-Ask when the remaining question needs the person's authority, taste, risk judgment or something only they can provide.
-Do not ask a person to approve a secrets-broker request, renew a broker grant or open the broker's approval page: a request that waits for a person is already in their Dispatch Inbox (`skill://agent-secrets`).
+Use a template if it helps. Different situations need different templates:
 
-## 2. Draft an answerable question
+- **You are stuck.** What are you working on? What problem are you facing? Why are you stuck?
+- **You need a decision.** What is the situation? What is the background? What do you think? What do you recommend?
+- **You need the person to do something.** What must they do? Where? Why is it needed, not only for this task but in the bigger picture: what are you trying to accomplish?
 
-- **Decision.** Ask for one decision or act in a few sentences.
-  First state the outcome, cost or risk the person controls. Give the facts they need before asking the question.
-  For a standalone ask, read the text limits in `skill://asking-well/references/sending.md#standalone-ask` before drafting.
-
-- **Facts.** State only findings and unknowns that affect the decision.
-  Measure claims that need measurements.
-  Call an approach unavailable only when evidence shows that its precondition fails.
-  Link each record you name with words that describe it, as `skill://plain-words` explains.
-
-- **Choices.** Give each real choice its own option, with its consequence and cost there rather than in the question.
-  In an ask for authority, offer the stock tool or no new write as an option wherever it is a real choice, even when a design that agents approved excludes it.
-  In each option, say which person-approved requirement it leaves unmet, and mark each guarantee, kept or dropped, that only an agent proposed.
-  Offering an option changes no requirement and permits no act.
-  Approval of a design does not replace the person's approval of the exact public write.
-  Use no fixed count unless your role prompt requires one.
-  Leave options empty for an open-ended question.
-
-- **Requested act.** Say what only the person can do, its effect and how to do it.
-  Leave the options empty or offer `Done` and `Can't` as completion responses, not alternative decisions.
-
-- **Recommendation.** When you recommend an option, say which trade-off makes it preferable.
-  A recommendation is optional unless your role prompt requires one.
-
-## 3. Get a fresh reading of the draft
-
-1. **Apply the language check.** Use `skill://asd-ste100` in strict mode.
-
-2. **Give the draft to a fresh subagent.** Start it with this skill, so that it applies items 3 to 5 itself, and give it what the recipient will see, including any inline material. Leave out your working context.
-
-3. **Refuse an ask for a broker approval.** Ask the reader to refuse a draft whose purpose, in any words, is to get the person to approve a secrets-broker request, renew a broker grant or open the broker's approval page.
-   A question about a request the person already decided, such as why they denied it or which secrets they allow instead, is not such an ask.
-   On a refusal, ask for that approval in no ask, comment or message: a request that waits for a person is already in their Dispatch Inbox.
-   Continue other work and read the decision with `agent-secrets status <request_id>`.
-
-4. **Check what the person can answer.** Ask the reader to name the decision or act, check the draft against step 2 and cut what the reader does not need.
-   Omit any introduction of yourself.
-
-5. **Check the sources.** Ask the reader to check claims against the cited sources and confirm that each named record has a working link.
-
-6. **Fix valid findings.** Read the review with the `wait` tool.
-
-## 4. Put the checked draft where the person can answer
-
-- **Recipient.** Read `skill://asking-well/references/sending.md#recipient` for whom Dispatch asks.
-  After sending, check the response for the person Dispatch expects to answer. If it does not name that person, read the ask's `asked of` person in `dispatch open-asks`. Confirm this is the intended person.
-
-- **Decision in a document.** Read `skill://asking-well/references/sending.md#spec-ask-block` for where to put the block and how to lay out facts and options.
-
-- **No relevant document.** Read `skill://asking-well/references/sending.md#standalone-ask` for `dispatch ask` and its options.
-
-- **Ask operations.** Read `dispatch ask --help` for editing, approval and reply operations on an ask.
-
-- **Answer.** Leave the original ask unchanged once it has an answer. Use a new ask for a new decision.
-  When an answer's text and selected option disagree, follow the text.
+Put the question in the spec as an ask block. `dispatch doc-edit --help` shows how to write one. If no document fits, use `dispatch ask`.

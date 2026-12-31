@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 var partSections = []string{"Principles", "Workflow", "Working with Legion"}
@@ -63,7 +64,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	t.Helper()
 	source := syntheticParts(t)
-	composer, err := newComposer(t.TempDir(), source, ReviewApprove)
+	composer, err := newComposer(t.TempDir(), source, Options{Review: ReviewApprove})
 	if err != nil {
 		t.Fatalf("snapshot and assemble the synthetic parts: %v", err)
 	}
@@ -88,21 +89,30 @@ func checkJoins(t *testing.T, source map[string][]byte, paths []string, err erro
 	}
 }
 
-func TestAPlanRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) {
+func TestStepsWithoutTypedPartsKeepThePodRoleFileAndCommonParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
 	promptFile := filepath.Join(t.TempDir(), "checker.md")
-	want := []string{
-		filepath.Join(composer.dir, "pod.md"),
-		promptFile,
-		filepath.Join(composer.dir, "common.md"),
+	ownPrompt := []byte("The scratch repository's checking instructions.\n")
+	if err := os.WriteFile(promptFile, ownPrompt, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if got := composer.ComposeStep(promptFile).RolePromptPaths; !slices.Equal(got, want) {
-		t.Fatalf("ComposeStep = %q, want %q", got, want)
-	}
-	for _, part := range []string{"pod.md", "common.md"} {
-		if got, err := os.ReadFile(filepath.Join(composer.dir, part)); err != nil || string(got) != string(source[part]) {
-			t.Errorf("the snapshot's %s is not the synthetic part: %v", part, err)
+	want := []string{string(source["pod.md"]), string(ownPrompt), string(source["common.md"])}
+	for _, typ := range []plan.Type{plan.TypeDesign, "curation"} {
+		var got []string
+		parts, err := composer.ComposeStep(typ, promptFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range parts.RolePromptPaths {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read the %q step prompt part: %v", typ, err)
+			}
+			got = append(got, string(body))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the %q step prompt parts are %q, want %q", typ, got, want)
 		}
 	}
 }
@@ -140,8 +150,10 @@ func TestTheControllerJoinsItsRoleTheCommonAndItsLaunchParts(t *testing.T) {
 	}
 }
 
-func reviewMarker(review Review) string {
-	return string(reviewMarkerStart) + string(review) + string(reviewMarkerEnd)
+var reviews = []Review{ReviewApprove, ReviewComment}
+
+func markerOf(marker, word string) string {
+	return string(markerStart) + marker + ": " + word + string(markerEnd)
 }
 
 func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
@@ -151,7 +163,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 		text := string(source[part])
 		at := part + " in " + section + "\n"
 		for _, review := range reviews {
-			at += part + " " + string(review) + " line in " + section + reviewMarker(review) + "\n"
+			at += part + " " + string(review) + " line in " + section + markerOf(reviewMarker, string(review)) + "\n"
 		}
 		source[part] = []byte(strings.Replace(text, part+" in "+section+"\n", at, 1))
 	}
@@ -170,20 +182,35 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 		}
 		return string(body)
 	}
+	reviewType := plan.BuiltinRoles()[string(claim.RoleReviewer)].Type
 	for _, review := range reviews {
 		t.Run(string(review), func(t *testing.T) {
-			composer, err := newComposer(t.TempDir(), source, review)
+			composer, err := newComposer(t.TempDir(), source, Options{Review: review})
 			if err != nil {
 				t.Fatalf("newComposer: %v", err)
 			}
 			reviewer, err := composer.Compose(claim.RoleReviewer, false)
 			merger, mergerErr := composer.Compose(claim.RoleMerger, false)
 			replaced, replacedErr := composer.ComposeReplaced(claim.RoleReviewer)
+			promptFile := filepath.Join(t.TempDir(), "checker.md")
+			if err := os.WriteFile(promptFile, []byte("The scratch repository's review instructions.\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stepText strings.Builder
+			step, err := composer.ComposeStep(reviewType, promptFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range step.RolePromptPaths {
+				stepText.WriteString(read(t, []string{path}, nil))
+				stepText.WriteByte('\n')
+			}
 			for _, text := range []struct{ name, part, body string }{
 				{"the reviewer's text", "reviewer.md", read(t, reviewer.RolePromptPaths, err)},
 				{"the merger's text", "merger.md", read(t, merger.RolePromptPaths, mergerErr)},
 				{"a replaced reviewer's text", podPart, read(t, replaced.RolePromptPaths, replacedErr)},
-				{"a deployment step's pod part", podPart, read(t, composer.ComposeStep(filepath.Join(t.TempDir(), "checker.md")).RolePromptPaths[:1], nil)},
+				{"a custom review step's pod part", podPart, stepText.String()},
+				{"a custom review step's review part", "reviewer.md", stepText.String()},
 			} {
 				for _, other := range reviews {
 					line := text.part + " " + string(other) + " line in Working with Legion"
@@ -200,22 +227,25 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			}
 		})
 	}
-	if _, err := newComposer(t.TempDir(), source, ""); err == nil {
+	if _, err := newComposer(t.TempDir(), source, Options{}); err == nil {
 		t.Fatal("newComposer took a Review no marker names, want it refused")
 	}
 }
 
-func TestAReviewsMarkerEndsItsLine(t *testing.T) {
+func TestAMarkerEndsItsLine(t *testing.T) {
 	t.Parallel()
 	if err := eachPart(func(name string, body []byte) error {
 		for number, line := range strings.Split(string(body), "\n") {
-			at := strings.Index(line, "<!-- review_on_github:")
-			if at < 0 {
-				continue
-			}
-			ends := slices.ContainsFunc(reviews, func(review Review) bool { return strings.HasSuffix(line, reviewMarker(review)) })
-			if !ends || strings.Count(line, "<!-- review_on_github:") != 1 {
-				t.Errorf("roles/%s line %d holds a marker that does not end it as one Review's marker does: %q", name, number+1, line[at:])
+			for marker, words := range markers {
+				start := "<!-- " + marker + ":"
+				at := strings.Index(line, start)
+				if at < 0 {
+					continue
+				}
+				ends := slices.ContainsFunc(words, func(word string) bool { return strings.HasSuffix(line, markerOf(marker, word)) })
+				if !ends || strings.Count(line, "<!--") != 1 {
+					t.Errorf("roles/%s line %d holds a marker that does not end it as %s's marker does: %q", name, number+1, marker, line[at:])
+				}
 			}
 		}
 		return nil

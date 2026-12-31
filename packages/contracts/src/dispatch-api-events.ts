@@ -49,11 +49,15 @@ import type {
   DeployRecordedEventPayload,
   IssueClaimEventPayload,
   IssueDeployedEventPayload,
+  IssueEligibilityChangedEventPayload,
   IssueEventPayload,
   IssuePullRequestAttributionEventPayload,
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
   IssueRoleHoldersChangedEventPayload,
+  IssueStoppedEventPayload,
+  NodeChangedEventPayload,
+  NodeChangedPageEventPayload,
 } from "./dispatch-api-issues";
 import type {
   MessageAcceptedEventPayload,
@@ -71,6 +75,7 @@ import type {
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
+import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";
 
 export const HandoffRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
@@ -143,16 +148,42 @@ export const PlanRecordSchema = /* @__PURE__ */ lazySchema("PlanRecordSchema", (
     issue: z.string(),
     generation: z.number().int().positive(),
     source: z.enum(["default", "owner"]),
+    plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
+    production_check_role: z.string().optional(),
     artifact_id: z.string().nullable(),
     version: z.number().int().positive().nullable(),
+    text_edit_base_version: z.number().int().optional(),
+    attempts: z
+      .array(
+        z.object({
+          task: z.string(),
+          task_key: z.string(),
+          attempt: z.string(),
+          state: z.enum(["running", "waiting"]),
+        })
+      )
+      .optional(),
     tasks: z.array(
       z.object({
         id: z.string(),
-        steps: z.array(z.string()),
+        block_id: z.string().optional(),
+        steps: z.array(z.string()).optional(),
+        role: z.string().optional(),
+        type: z.string().optional(),
+        agent: z.string().optional(),
+        model: z.string().optional(),
+        attests: z.array(z.string()).optional(),
+        workspace: z.enum(["issue", "worktree", "pod"]).optional(),
+        merges: z.boolean().optional(),
+        repository: z.string().optional(),
+        pull_request: z.number().int().positive().optional(),
+        fixes_defect: z.uuid().optional(),
         needs: z.array(z.string()).nullable(),
         attesters: z
           .array(z.object({ task: z.string(), place: z.number().int().positive() }))
           .nullable(),
+        guidance: z.object({ skills: z.string(), docs: z.string() }).optional(),
+        role_prompt: z.string().nullable().optional(),
       })
     ),
   })
@@ -247,7 +278,16 @@ export type DispatchEvent =
       readonly type: "project.created";
       readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;
     })
-  | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "project.updated";
+      readonly payload: Project & {
+        readonly changed?: readonly string[];
+        readonly rank_order?: {
+          readonly revision: number;
+          readonly keys: readonly string[];
+        };
+      };
+    })
   | (DispatchEventBase & {
       readonly type: "github_repository.invalidated";
       readonly payload: GitHubRepositoryInvalidatedPayload;
@@ -324,6 +364,10 @@ export type DispatchEvent =
   | (DispatchEventBase & { readonly type: "issue.updated"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.closed"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & {
+      readonly type: "issue.eligibility_changed";
+      readonly payload: IssueEligibilityChangedEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "issue.claimed";
       readonly payload: IssueClaimEventPayload;
     })
@@ -338,6 +382,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.deployed";
       readonly payload: IssueDeployedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.stopped";
+      readonly payload: IssueStoppedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "deploy.recorded";
@@ -388,6 +436,18 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "workflow.report.accepted";
       readonly payload: { readonly run: string; readonly receipt: string };
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.task.changed";
+      readonly payload: { readonly task: string };
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.task.github_readiness.changed";
+      readonly payload: {
+        readonly repository: string;
+        readonly number: number;
+        readonly head: string;
+      };
     })
   | (DispatchEventBase & {
       readonly type: "artifact.created";
@@ -478,8 +538,21 @@ export type DispatchEvent =
       readonly payload: CheckResultRetractedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "result.superseded";
+      readonly payload: {
+        readonly result_id: string;
+        readonly supersedes: string;
+        readonly check_block_id: string;
+        readonly commit_sha: string;
+      };
+    })
+  | (DispatchEventBase & {
       readonly type: "check.state_changed";
       readonly payload: CheckStateChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "node.changed";
+      readonly payload: NodeChangedEventPayload | NodeChangedPageEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";
@@ -488,6 +561,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_closed";
       readonly payload: IssuePullRequestClosedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "pull_request.finalized";
+      readonly payload: PullRequestFinalizedPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.created";
@@ -596,6 +673,25 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "thread.follower_removed";
       readonly payload: ThreadFollowerEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.wait.declared";
+      readonly payload: {
+        readonly wait_id: string;
+        readonly ask_id: string;
+        readonly ask_revision: number;
+        readonly deadline?: string;
+      };
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.wait.acknowledged";
+      readonly payload: {
+        readonly wait_id: string;
+        readonly disposition: "received" | "superseded";
+      } & (
+        | { readonly answer_event_id: number; readonly deadline_event_id?: never }
+        | { readonly deadline_event_id: number; readonly answer_event_id?: never }
+      );
     });
 
 export type EventType = DispatchEvent["type"];

@@ -3,19 +3,23 @@ package docs
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 	"weak"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const leakWaitBudget = 30 * time.Second
 
 const leakWaitStep = 250 * time.Millisecond
-
-const leakCheckMargin = 30 * time.Second
 
 var binaryStarted = time.Now()
 
@@ -60,15 +64,28 @@ type liveService struct {
 	shutDown bool
 }
 
-func liveServices() (built int, live []liveService) {
-	builtServicesMu.Lock()
-	defer builtServicesMu.Unlock()
-	for _, entry := range builtServices {
+func liveServices(built []builtService) (live []liveService) {
+	for _, entry := range built {
 		if service := entry.service.Value(); service != nil {
 			live = append(live, liveService{test: entry.test, shutDown: service.stopping.Load()})
 		}
 	}
-	return len(builtServices), live
+	return live
+}
+
+const flushedTimers = 1000
+
+func flushStoppedTimers() {
+	procs := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(procs)
+	var timers [flushedTimers]*time.Timer
+	for i := range timers {
+		timers[i] = time.AfterFunc(time.Hour, func() {})
+	}
+	for _, timer := range timers {
+		timer.Stop()
+	}
+	runtime.Gosched()
 }
 
 func testTimeout() (time.Duration, bool) {
@@ -85,7 +102,7 @@ func leakCheckDeadline(start time.Time) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
-	deadline := binaryStarted.Add(limit - leakCheckMargin)
+	deadline := binaryStarted.Add(limit - testwait.Margin())
 	if budgetEnds := start.Add(leakWaitBudget); deadline.Before(budgetEnds) {
 		deadline = budgetEnds
 	}
@@ -95,41 +112,56 @@ func leakCheckDeadline(start time.Time) (time.Time, bool) {
 func reportLeakedServices() bool {
 	start := time.Now()
 	deadline, bounded := leakCheckDeadline(start)
-	var built int
+	builtServicesMu.Lock()
+	built := slices.Clone(builtServices)
+	builtServicesMu.Unlock()
+	return leakCheck{built: built, budget: leakWaitBudget, deadline: deadline, bounded: bounded, out: os.Stderr}.fails(start)
+}
+
+type leakCheck struct {
+	built    []builtService
+	budget   time.Duration
+	deadline time.Time
+	bounded  bool
+	out      io.Writer
+}
+
+func (c leakCheck) fails(start time.Time) bool {
 	var live []liveService
 	told := false
 	for {
+		flushStoppedTimers()
 		runtime.GC()
 		runtime.GC()
-		built, live = liveServices()
+		live = liveServices(c.built)
 		if len(live) == 0 {
 			break
 		}
-		if neverShutDown(live) && time.Since(start) >= leakWaitBudget {
+		if neverShutDown(live) && time.Since(start) >= c.budget {
 			break
 		}
-		if !told && time.Since(start) >= leakWaitBudget {
+		if !told && time.Since(start) >= c.budget {
 			told = true
-			tellWaiting(live, deadline, bounded)
+			c.tellWaiting(live)
 		}
-		if bounded && !time.Now().Before(deadline) {
+		if c.bounded && !time.Now().Before(c.deadline) {
 			break
 		}
 		time.Sleep(leakWaitStep)
 	}
-	fmt.Fprintf(os.Stderr, "docs: %d services built, %d still alive after %s\n",
-		built, len(live), time.Since(start).Round(time.Millisecond))
+	fmt.Fprintf(c.out, "docs: %d services built, %d still alive after %s\n",
+		len(c.built), len(live), time.Since(start).Round(time.Millisecond))
 	for _, service := range live {
 		if service.shutDown {
-			fmt.Fprintf(os.Stderr, "docs: a service built by %s was shut down and is still reachable\n", service.test)
+			fmt.Fprintf(c.out, "docs: a service built by %s was shut down and is still reachable\n", service.test)
 		} else {
-			fmt.Fprintf(os.Stderr, "docs: a service built by %s is still alive and was never shut down\n", service.test)
+			fmt.Fprintf(c.out, "docs: a service built by %s is still alive and was never shut down\n", service.test)
 		}
 	}
 	if len(live) == 0 {
 		return false
 	}
-	fmt.Fprintln(os.Stderr, "docs: a service still alive fails this run")
+	fmt.Fprintln(c.out, "docs: a service still alive fails this run")
 	return true
 }
 
@@ -142,13 +174,121 @@ func neverShutDown(live []liveService) bool {
 	return false
 }
 
-func tellWaiting(live []liveService, deadline time.Time, bounded bool) {
+func (c leakCheck) tellWaiting(live []liveService) {
 	until := "with no end, since the binary has no -test.timeout"
-	if bounded {
-		until = "until " + deadline.Format(time.RFC3339)
+	if c.bounded {
+		until = "until " + c.deadline.Format(time.RFC3339)
 	}
 	for _, service := range live {
-		fmt.Fprintf(os.Stderr, "docs: the service built by %s was shut down and is still reachable after %s; waiting for it to be collected %s\n",
-			service.test, leakWaitBudget, until)
+		fmt.Fprintf(c.out, "docs: the service built by %s was shut down and is still reachable after %s; waiting for it to be collected %s\n",
+			service.test, c.budget, until)
 	}
+}
+
+//nolint:paralleltest // the check sets the whole process's GOMAXPROCS, and a case puts its timers on one processor.
+func TestTheLeakCheckFailsForAServiceThatMoreThanAStoppedTimerHolds(t *testing.T) {
+	for _, arm := range []struct {
+		name            string
+		shutDown, fails bool
+		hold            func(service *Service) (release func())
+	}{
+		{"nothing holds it", true, false, func(*Service) func() { return func() {} }},
+		{"only a stopped timer holds it", true, false, stoppedTimerHolds},
+		{"a running timer holds it", true, true, func(service *Service) func() {
+			timer := time.AfterFunc(time.Hour, func() { runtime.KeepAlive(service) })
+			return func() { timer.Stop() }
+		}},
+		{"a goroutine holds it", true, true, func(service *Service) func() {
+			ended := make(chan struct{})
+			go func() { <-ended; runtime.KeepAlive(service) }()
+			return func() { close(ended) }
+		}},
+		{"it was never shut down", false, true, func(service *Service) func() {
+			return func() { runtime.KeepAlive(service) }
+		}},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			entry, release := heldService(t, arm.shutDown, arm.hold)
+			defer release()
+			start := time.Now()
+			check := leakCheck{built: []builtService{entry}, deadline: start, bounded: true, out: t.Output()}
+			if !arm.fails {
+				check.deadline = start.Add(10 * time.Second)
+			}
+			if fails := check.fails(start); fails != arm.fails {
+				t.Fatalf("the check fails: %t, want %t", fails, arm.fails)
+			}
+		})
+	}
+}
+
+const holdTries = 20
+
+func heldService(t *testing.T, shutDown bool, hold func(*Service) func()) (builtService, func()) {
+	t.Helper()
+	for range holdTries {
+		if entry, release := holdNewService(t.Name(), shutDown, hold); release != nil {
+			return entry, release
+		}
+	}
+	t.Fatalf("nothing held any of %d services, so the test cannot show what the check says of a held one", holdTries)
+	return builtService{}, nil
+}
+
+//go:noinline
+func holdNewService(test string, shutDown bool, hold func(*Service) func()) (builtService, func()) {
+	service := &Service{}
+	service.stopping.Store(shutDown)
+	return builtService{service: weak.Make(service), test: test}, hold(service)
+}
+
+func stoppedTimerHolds(service *Service) func() {
+	held := weak.Make(service)
+	procs := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(procs)
+	running := make([]*time.Timer, 100)
+	for i := range running {
+		running[i] = time.AfterFunc(time.Hour, func() {})
+	}
+	stopped := time.AfterFunc(90*time.Minute, func() { runtime.KeepAlive(service) })
+	for range running {
+		running = append(running, time.AfterFunc(2*time.Hour, func() {}))
+	}
+	stopped.Stop()
+	release := func() {
+		for _, timer := range running {
+			timer.Stop()
+		}
+	}
+	runtime.GC()
+	runtime.GC()
+	if held.Value() == nil {
+		release()
+		return nil
+	}
+	return release
+}
+
+func TestAScheduledSettlementHoldsNeitherItsServiceNorItsRoom(t *testing.T) {
+	t.Parallel()
+	service, room := settlementAnHourAhead(t)
+	runtime.GC()
+	runtime.GC()
+	if service.Value() != nil {
+		t.Error("the timer of a settlement an hour ahead holds its service")
+	}
+	if room.Value() != nil {
+		t.Error("the timer of a settlement an hour ahead holds its room's state")
+	}
+}
+
+//go:noinline
+func settlementAnHourAhead(t *testing.T) (weak.Pointer[Service], weak.Pointer[roomState]) {
+	service := &Service{clock: clock.Real(), timers: map[uint64]clock.Timer{}}
+	room := &roomState{}
+	service.scheduleSettleAfterLocked(t.Name(), room, time.Hour)
+	if room.settle == nil {
+		t.Fatal("no settlement was scheduled")
+	}
+	return weak.Make(service), weak.Make(room)
 }

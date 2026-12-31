@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,8 +28,10 @@ import (
 type fakeGitHub struct {
 	mu            sync.Mutex
 	installations map[string]int64
+	suspended     bool
 	reads         []string
 	lookups       int
+	mints         int
 	mint          http.HandlerFunc
 	read          http.HandlerFunc
 	expiresIn     time.Duration
@@ -73,9 +76,16 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "app_slug": "envoy", "permissions": f.permissions})
+		installation := map[string]any{"id": id, "app_slug": "envoy", "permissions": f.permissions}
+		if f.suspended {
+			installation["suspended_at"] = "2026-12-01T00:00:00Z"
+		}
+		_ = json.NewEncoder(w).Encode(installation)
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.mints++
+		f.mu.Unlock()
 		if f.mint != nil {
 			f.mint(w, r)
 			return
@@ -115,6 +125,12 @@ func (f *fakeGitHub) lookedUp() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.lookups
+}
+
+func (f *fakeGitHub) minted() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mints
 }
 
 func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, *fakeGitHub) {
@@ -361,7 +377,7 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60", "60s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, fake := newProxyRig(t, githubapp.WithRateLimitClock(clocktest.New(now)))
+			client, fake := newProxyRig(t, githubapptest.WithRateLimitClock(clocktest.New(now)))
 			if tc.mint != nil {
 				fake.mint = tc.mint.handle
 			}
@@ -389,6 +405,7 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(accesslog.SetOutput(logged))
 	return logged
 }
 
@@ -408,7 +425,7 @@ func accessLine(t *testing.T, logged *logtest.Buffer) string {
 	return lines[0]
 }
 
-//nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger and access output (logtest.SetDefault, accesslog.SetOutput).
 func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 	for _, stage := range []string{"token mint", "read"} {
 		t.Run(stage, func(t *testing.T) {
@@ -441,8 +458,8 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 			closeClient()
 			testwait.Receive(t, "the closed request's handler to return", served)
 
-			if line := accessLine(t, logged); !strings.Contains(line, fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {
-				t.Errorf("access-log line %s, want status=%d", line, accesslog.StatusClientClosed)
+			if line := accessLine(t, logged); accesslogtest.Field(line, "status") != fmt.Sprint(accesslog.StatusClientClosed) {
+				t.Errorf("access-log line %s, want status %d", line, accesslog.StatusClientClosed)
 			}
 			if warned := logged.Lines("level=WARN"); warned != "" {
 				t.Errorf("a reader that left was logged at WARN:\n%s", warned)
@@ -457,7 +474,7 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger and access output (logtest.SetDefault, accesslog.SetOutput).
 func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	for _, tc := range []struct {
 		stage, path, warning string
@@ -467,7 +484,10 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 		{
 			stage: "token mint", path: "repos/acme/web/pulls/711",
 			warning: `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`,
-			fields:  []string{"repository=acme/web", "error_types=[*errors.errorString]"}, text: "Server Error",
+			fields: []string{
+				"repository=acme/web", `error_types="[*fmt.wrapError *githubapp.mintRefusedError]"`, "upstream_status=500",
+			},
+			text:     "Server Error",
 			answered: "GitHub installation token could not be minted",
 		},
 		{
@@ -499,8 +519,9 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 			if response.Code != http.StatusBadGateway || errorCode(t, response) != apicode.GitHubUpstream.ServerName() {
 				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), apicode.GitHubUpstream.ServerName())
 			}
-			if line := accessLine(t, logged); !strings.Contains(line, " status=502 ") {
-				t.Errorf("access-log line %s, want status=502", line)
+			if line := accessLine(t, logged); accesslogtest.Field(line, "status") != "502" ||
+				accesslogtest.Field(line, "code") != apicode.GitHubUpstream.ServerName() {
+				t.Errorf("access-log line %s, want status 502 and code %s", line, apicode.GitHubUpstream.ServerName())
 			}
 			warned := logged.Lines(tc.warning)
 			if strings.Count(warned, "\n") != 1 {

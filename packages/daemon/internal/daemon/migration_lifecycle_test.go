@@ -19,20 +19,20 @@ func TestTheMigrationCarriesEachRunningTreesLivenessAndKeepsTheRowsItFinds(t *te
 	ctx := context.Background()
 	st := preReleaseStore(t)
 	pool := st.Pool()
-	records := record.NewStore()
+	predecessor := preReleaseGateRecords{}
 	fresh, known, parked := bootProject+"-1", bootProject+"-3", bootProject+"-2"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(fresh, fresh, "in_progress", phase.Admitted)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, predecessor, bootIssue(fresh, fresh, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, bootIssue(parked, fresh, "backlog", phase.Done), phase.Done); err != nil {
+		if err := seedLegacyBootIssue(ctx, tx, predecessor, bootIssue(parked, fresh, "backlog", phase.Done)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version, approved_version)
 			values ($1, 'spec', 1, null)`, fresh); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, bootIssue(known, known, "in_progress", phase.Implementing), phase.Implementing); err != nil {
+		if err := seedLegacyBootIssue(ctx, tx, predecessor, bootIssue(known, known, "in_progress", phase.Implementing)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority)
@@ -40,7 +40,7 @@ func TestTheMigrationCarriesEachRunningTreesLivenessAndKeepsTheRowsItFinds(t *te
 			return err
 		}
 		for index, root := range []string{fresh, known} {
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+			if err := putPreReleaseSlot(ctx, tx, record.Slot{Issue: root, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
 				return err
 			}
 		}
@@ -78,6 +78,7 @@ func TestTheMigrationCarriesEachRunningTreesLivenessAndKeepsTheRowsItFinds(t *te
 		t.Fatalf("the lifecycle of %s = %d, want the epoch 7 it already stood at: the tree's claims carry that one", known, epochs[known])
 	}
 
+	records := record.NewStore()
 	handlers := bootHandlers(t, records, 4)
 	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, handlers...); err != nil {
 		t.Fatalf("apply the first boot on the release: %v", err)

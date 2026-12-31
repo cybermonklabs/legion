@@ -4,9 +4,9 @@
 `slow_tests.py cases [--bep FILE] [--exceptions FILE] DIR...` reads every test.xml under each DIR
 (a bazel-testlogs tree, or ci's collected test-reports and failed-tests) and refuses each Go or Bun
 case that took more than 60 s and that the exceptions file does not name, and each listed case that
-took more than the seconds its row gives. With --bep, Bazel's build event file says which attempts
-ran, which came from the cache and which tests never started. Each case counts once per target, at
-its slowest report. Exit status:
+took more than the seconds its row gives. With --bep, Bazel's build event file identifies cached
+results and targets with a summary but no test result. Each case counts once per target, at its
+slowest report. Exit status:
   0  every case it timed took 60 s or less, or no more than its row gives;
   1  it refused a case (the case is named);
   2  it refused nothing, but could not read everything it had to: a test.xml that does not parse,
@@ -22,10 +22,14 @@ is so timed by its longest subtest, not by the wall time its parallel subtests t
 check(), which bazel/test-inventory.sh runs, compares the tree with the change base and refuses: a
 raise of a test target's size, timeout or shard_count (a deadline: tag counts for nothing); a raise
 of a --test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or
---bazelrc; a new test target above 60 s; a row added to the exceptions file; a row that names a
-_shard_<n> part; and a raise of a row's seconds. The one row a change may add is a move: it names,
-in its note, the row or target it replaces, which the same change removes, and each removed row has
-one destination, with no more seconds than the row it replaces.
+--bazelrc; a new test target above 60 s; a row added to the exceptions file; and a raise of a row's
+seconds. A new row must name the row or target it replaces, which the same change removes or cuts.
+Each source has one destination, with no more seconds than the source. The row of a newly moved
+target covers its _shard_<n> parts, one for each further slow target that the change removes or cuts.
+An added part of a family with a whole-target row at the change base needs its own moved allowance.
+Case limits always name the whole family.
+The static check also accepts the exact native Envoy refill declaration under its shared
+budget exception. That exception requires no row in this file.
 """
 
 import argparse
@@ -70,7 +74,7 @@ def read_rows(text, source):
             raise ValueError(f"{source}:{number}: a row that moves a target's limit gives - for its seconds")
         if fields[1] != TARGET and not re.fullmatch(r"[1-9]\d*", fields[2]):
             raise ValueError(f"{source}:{number}: {fields[2]!r} is no whole number of seconds")
-        if re.search(SHARD_PART, fields[0]):
+        if fields[1] != TARGET and re.search(SHARD_PART, fields[0]):
             raise ValueError(f"{source}:{number}: {fields[0]} names one part of a split target; a row names "
                              "the target itself, and covers each of its _shard_<n> parts")
         if (fields[0], fields[1]) in rows:
@@ -89,7 +93,7 @@ def path_of(label):
 
 def unshard(path):
     """A row of //pkg:name covers the parts //pkg:name_shard_<n> that split it, whichever part a case
-    lands in at a commit. read_rows refuses a row that names a part, so both checks use one rule."""
+    lands in at a commit. Target-level rows may name individual added parts."""
     return re.sub(SHARD_PART, "", path)
 
 
@@ -246,7 +250,7 @@ def found_reports(dirs, bep=None):
 
 
 def read_bep(path):
-    """({target path: {label, keys, cached, results, final}}, [never started], whether the file holds
+    """({target path: {label, keys, cached, results, final}}, [labels without results], whether the file holds
     Bazel's last event). keys counts the results of each (run, shard, attempt), one per configuration,
     and cached those from the cache; results holds each result's attempt, configuration, whether it
     wrote a test.xml, status and time; final maps each configuration to the target's summary status."""
@@ -291,8 +295,8 @@ def read_bep(path):
         raise ValueError(f"{path} holds no build event")
     for entry in attempts.values():
         entry["final"] = summaries.get(entry["label"], {})
-    started = {entry["label"] for entry in attempts.values()}
-    return attempts, sorted(set(summaries) - started), last
+    with_results = {entry["label"] for entry in attempts.values()}
+    return attempts, sorted(set(summaries) - with_results), last
 
 
 def within(path, target):
@@ -332,7 +336,7 @@ def judge(dirs, rows, bep=None):
     for (label, _), limit in limits.items():
         lowest[label] = min(lowest[label], limit)
     reports, bare = found_reports(dirs, bep)
-    attempts, never, complete = read_bep(bep) if bep else ({}, [], True)
+    attempts, without_results, complete = read_bep(bep) if bep else ({}, [], True)
     refused, unreadable, kinds = [], [], defaultdict(int)
     timed = over = unknown = target_timed = cached_targets = failed_named = 0
     if not complete:
@@ -504,8 +508,9 @@ def judge(dirs, rows, bep=None):
         print(f"{annotate}slow test case: {line}")
     for line in unreadable:
         print(f"{annotate}slow tests UNREADABLE: {line}")
-    if never:
-        print(f"slow tests: {len(never)} test(s) never started, so none is judged: {', '.join(never[:10])}")
+    if without_results:
+        print(f"slow tests: {len(without_results)} target(s) without a test result, not judged: "
+              f"{', '.join(without_results[:10])}")
     print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
           f"(Go {kinds['go']}, Bun {kinds['bun']}, other runners' {kinds['other']}; not timed: Bazel's own {kinds['bazel']}); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
@@ -518,27 +523,9 @@ def judge(dirs, rows, bep=None):
 # The static check.
 
 def public_tests(graph):
-    """Each test Bazel selects itself: not an inner test a wrapper runs (tagged manual and ci-inner or
-    ci-service-inner, in a wrapper's data, service or test)."""
-    internal = {"ci-inner", "ci-service-inner"}
-    tags = {label: set(graph.values(label, "tags")) for label in graph.tests()}
-    stack = [label for label, held in tags.items() if not internal & held]
-    inners = set()
-    while stack:
-        label = stack.pop()
-        kind = graph.rules[label].kind
-        links = [] if internal & tags[label] else [("data", "ci-inner")]
-        if kind == "timed_service_test":
-            links.append(("service", "ci-service-inner"))
-        elif kind == "service_test":
-            links.append(("test", "ci-service-inner"))
-        for attr, marker in links:
-            for inner in graph.values(label, attr):
-                if inner not in inners and {"manual", marker} <= tags.get(inner, set()):
-                    inners.add(inner)
-                    if marker == "ci-service-inner":
-                        stack.append(inner)
-    return sorted(tags.keys() - inners)
+    from size_ratchet import public_tests as ratchet_public_tests
+
+    return ratchet_public_tests(graph)
 
 
 def budgets(graph, caps, problems):
@@ -676,21 +663,33 @@ def base_graph_at(base, scratch):
 
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
+    from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
+
     head = head or Tree()
     problems = []
+    check_native_refill(graph, problems)
     try:
         rows = read_rows(head.read(EXCEPTIONS) or "", EXCEPTIONS)
     except ValueError as error:
-        return [str(error)]
+        return [*problems, str(error)]
+    sources, prohibited = {}, set()
+    for (label, case), (_, note) in sorted(rows.items()):
+        source = None
+        if match := MOVED.fullmatch(note):
+            source = match.group(1), TARGET if case == TARGET else match.group(2) or TARGET
+            sources[label, case] = source
+        if problem := native_refill_row_problem(label, source[0] if source else None):
+            problems.append(f"{EXCEPTIONS}: {label} {case}: {problem}")
+            prohibited.add((label, case))
     if base_graph is None or base is None:
-        print("slow tests: comparison UNKNOWN (no change base); read the exceptions file only")
+        print("slow tests: comparison UNKNOWN (no change base). Checked the native declaration and exceptions only.")
         return problems
     if not base_graph.tests():
-        return ["comparison UNKNOWN: the change base's rule graph holds no test"]
+        return [*problems, "comparison UNKNOWN: the change base's rule graph holds no test"]
     base_text = base.read(EXCEPTIONS)
     if base_text is None and base.read("bazel/slow_tests.py") is None:
         print(f"slow tests: the change base has no {EXCEPTIONS}; this change brings it, so its rows are its seed")
-        base_rows = dict(rows)
+        base_rows = {key: row for key, row in rows.items() if key[0] == unshard(key[0])}
     else:
         base_rows = read_rows(base_text or "", f"{base.name}:{EXCEPTIONS}")
     head_caps, base_caps = timeout_caps(head, problems), timeout_caps(base, problems)
@@ -702,6 +701,7 @@ def check(graph, base_graph, head=None, base=None):
                         "or a file it names changed: this check does not compare the --test_timeout of those files; "
                         "set test limits in .bazelrc itself")
     now, before = budgets(graph, base_caps, problems), budgets(base_graph, base_caps, problems)
+    now.pop(NATIVE_REFILL, None)
     for label in sorted(now.keys() & before.keys()):
         (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
         if SIZES.index(size) > SIZES.index(old_size):
@@ -713,20 +713,27 @@ def check(graph, base_graph, head=None, base=None):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
             problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
-    for label, count in sorted(shards.items()):
-        if count > old_shards.get(label, 1):
-            problems.append(f"{label}: shard_count rose from {old_shards.get(label, 1)} to {count}; each shard "
-                            "gets the whole limit, so use no more shards than the change base")
+    moved_from = {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
-    for (label, case), (seconds, note) in sorted(rows.items()):
+    for (label, case), (seconds, _) in sorted(rows.items()):
+        if (label, case) in prohibited:
+            continue
         if (path_of(label), case) in base_by_path:  # one row however its label is spelled
             old = base_by_path[path_of(label), case][0]
             if seconds is not None and old is not None and seconds > old:
                 problems.append(f"{EXCEPTIONS}: {label} {case}: its limit rose from {old} s to {seconds} s; no "
                                 "change may raise a row's limit")
             continue
-        match = MOVED.fullmatch(note)
-        source = (match.group(1), TARGET if case == TARGET else match.group(2) or TARGET) if match else None
+        whole = unshard(label)
+        if whole != label:
+            if (base_text is None or (path_of(whole), TARGET) not in base_by_path
+                    or whole not in before or not above(before[whole])):
+                problems.append(f"{EXCEPTIONS}: {label} has no whole-target allowance at the change base")
+                continue
+            if label not in now or label in before or whole not in now:
+                problems.append(f"{EXCEPTIONS}: {label} must be added as a shard of the existing {whole}")
+                continue
+        source = sources.get((label, case))
         if source is None or (path_of(source[0]), source[1]) in moved:
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
                             f"may add one (cut the {'target' if case == TARGET else 'case'} to {LIMIT} s), "
@@ -744,14 +751,31 @@ def check(graph, base_graph, head=None, base=None):
             elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
+            elif label in shards and label not in before and (
+                source[0] not in now or shards.get(source[0]) == 1
+            ):
+                moved_from[label] = source[0]
         elif source not in base_rows or (path_of(source[0]), source[1]) in {(path_of(l), c) for l, c in rows}:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}, which is no row of "
                             "the change base that this change removes")
         elif base_rows[source][0] is None or seconds > base_rows[source][0]:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
+    for label, count in sorted(shards.items()):
+        old = old_shards.get(moved_from.get(label, label), 1)
+        if count > old:
+            problems.append(f"{label}: shard_count rose from {old} to {count}; each shard "
+                            "gets the whole limit, so use no more shards than the change base")
+    added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
+    freed = sum(above(budget) and not (label in now and above(now[label]))
+                for label, budget in before.items() if label != NATIVE_REFILL) - len(added)
     for label in sorted(now.keys() - before.keys()):
-        if above(now[label]) and ((label, TARGET) not in rows or (label, TARGET) in base_rows):
+        if not above(now[label]) or label in added:
+            continue
+        whole = unshard(label)
+        if whole in added and now.get(whole) == now[label] and freed > 0:
+            freed -= 1
+        else:
             size, timeout, limit = now[label]
             problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
                             f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')

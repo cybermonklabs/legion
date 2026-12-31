@@ -1,5 +1,5 @@
 {
-  "comment": "Debian 12 amd64 WebKit libraries and fonts. Resolve Playwright's debian12-x64 webkit packages against an empty dpkg status, without recommends, with zlib1g and the DejaVu and Liberation fonts. Leave out GStreamer's plugin packages (gstreamer1.0-libav, gstreamer1.0-plugins-base, -good and -bad): WebKit loads no plugin for a page, and with them the plugin scanner loads the machine's libssl, libcurl and Kerberos libraries. Keep each package that a traced headless launch loaded a library or read a file from while it rendered text and a canvas, typed keys and recorded video. Check SHA-256 against Debian's signed Packages index. The snapshot address locates the same .deb after it leaves the mirror. glibc and its ELF loader are part of the platform ABI.",
+  "comment": "Debian 12 amd64 WebKit libraries and fonts. Resolve Playwright's debian12-x64 WebKit packages against an empty dpkg status without recommends, with zlib1g and the DejaVu and Liberation fonts. The runtime includes only the GStreamer plugins named in chromium.bzl; their declared shared-library dependencies are pinned here except for the platform's glibc. The selected plugins cover the synthetic WAV playback exercised by the browser tests, not an inventory of codecs on a user's browser. Keep each package that a traced headless launch loaded a library or read a file from while it rendered text and a canvas, typed keys and recorded video. Check SHA-256 against Debian's signed Packages index. The snapshot address locates the same .deb after it leaves the mirror. glibc and its ELF loader are part of the platform ABI.",
   "packages": {
     "fonts-dejavu-core": {
       "sha256": "8892669e51aab4dc56682c8e39d8ddb7d70fad83c369344e1e240bf3ca22bb76",
@@ -13,6 +13,20 @@
       "urls": [
         "https://deb.debian.org/debian/pool/main/f/fonts-liberation2/fonts-liberation2_2.1.5-1_all.deb",
         "https://snapshot.debian.org/file/e7d17bd5f0b1aa3a918ac96680459e9e05505099"
+      ]
+    },
+    "gstreamer1.0-plugins-base": {
+      "sha256": "e1757f06b9b1faa2aa78cbeaa1b196200908bd7ff7767aea397363877d2a530e",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/g/gst-plugins-base1.0/gstreamer1.0-plugins-base_1.22.0-3%2bdeb12u7_amd64.deb",
+        "https://snapshot.debian.org/file/d34540ac6003c1024c28ea8d9e9285a96d9f0b7e"
+      ]
+    },
+    "gstreamer1.0-plugins-good": {
+      "sha256": "778a9f2c4d24e95208a83d8a9ba4f7ebc78578d310f771bf59e7dbe3b9248330",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/g/gst-plugins-good1.0/gstreamer1.0-plugins-good_1.22.0-5%2bdeb12u4_amd64.deb",
+        "https://snapshot.debian.org/file/967f2fa0c3ec0efed920fd8423786b4d789a184a"
       ]
     },
     "libabsl20220623": {

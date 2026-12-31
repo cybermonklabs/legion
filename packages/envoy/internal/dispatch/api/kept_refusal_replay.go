@@ -1,81 +1,53 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 )
 
-func replayedBody(form apirefusal.Form, route keyedRoute, status int, stored []byte) []byte {
+func replayedBrokerBody(form apirefusal.Form, codes []apicode.Code, status int, stored []byte) []byte {
 	if status/100 == 2 {
 		return stored
 	}
-	var kept apirefusal.ErrorBody
+	var kept struct {
+		apirefusal.ErrorBody
+		AnswerID string `json:"answer_id"`
+	}
 	named := json.Unmarshal(stored, &kept) == nil && kept.Code != ""
-	if !named || !unmarkedOwnMessage(form, kept) {
-		if route.brokerRelay {
-			if body, fromBroker := replayedBrokerRefusal(form, status, stored); fromBroker {
-				return body
-			}
+	if kept.AnswerID != "" || !named || !unmarkedOwnMessage(form, kept.ErrorBody) {
+		if body, fromBroker := replayedBrokerRefusal(form, codes, status, stored); fromBroker {
+			return body
 		}
 		if named {
-			if body, rewritten := replayedUpstreamRefusal(form, kept); rewritten {
+			if body, rewritten := replayedUpstreamRefusal(form, kept.ErrorBody); rewritten {
 				return body
 			}
 		}
 	}
-	if form != apirefusal.V2Problem {
-		return stored
-	}
-	return keptProblem(status, stored)
-}
-
-func keptProblem(status int, stored []byte) []byte {
-	var parsed apirefusal.ErrorBody
-	if json.Unmarshal(stored, &parsed) != nil || parsed.Code == "" {
-		return stored
-	}
-	code, _ := apicode.ByName(parsed.Code)
-	problem, err := apirefusal.ProblemOf(parsed.Code, apirefusal.Title(code, status), status, stored)
-	if err != nil {
-		return stored
-	}
-	return problem
+	return core.ReplayedBody(form, status, stored)
 }
 
 var upstreamRefusalMessages = map[apicode.Code]string{
-	apicode.GitHubUnreadable:              "GitHub could not be read for this request",
-	apicode.SourceAccess:                  "Dispatch cannot read the repository and branch this request named",
-	apicode.DeliverySettingsAccess:        "Dispatch cannot read the deploy repository this request named",
-	apicode.CheckRunNotShown:              "GitHub refuses Dispatch the read of the check run this result needs",
-	apicode.EnvoyUnavailable:              listenerUnansweredMessage,
-	apicode.EnvoyUnsubscribeFailed:        listenerUnsubscribeFailedMessage,
 	apicode.AgentSecretsRefusalUndeclared: "",
-	apicode.AgentSecretsUnavailable:       brokerUnreachableMessage,
+	apicode.AgentSecretsUnavailable:       core.BrokerUnreachableMessage,
 }
 
 var unmarkedOwnWords = ownWordsPatterns(map[apicode.Code][]string{
 	apicode.AgentSecretsUnavailable: {"the secrets broker is unreachable"},
 	apicode.BrowserSignInRequired: {
 		"this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route",
-	},
-	apicode.EnvoyUnavailable: {
-		"ENVOY_URL is not configured",
-		"envoy listener: ENVOY_URL is not configured",
-		"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working",
-		"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues",
-		"the Envoy listener cannot yet read which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery",
-		"Dispatch is still recording delivery attempt %d",
-		"the listener does not name this session as the current role holder",
-		"the listener could not yet confirm the role delivery handover",
-		"the listener has not confirmed the role delivery handover",
 	},
 	apicode.InternalError:   {"internal server error"},
 	apicode.InvalidDecision: {"request body must be a JSON object"},
@@ -134,9 +106,9 @@ func replayedUpstreamRefusal(form apirefusal.Form, kept apirefusal.ErrorBody) ([
 	if code == apicode.AgentSecretsRefusalUndeclared {
 		message = replayedUndeclaredMessage(kept.Error)
 	}
-	answer := &errorAnswer{header: http.Header{}}
+	answer := &core.ErrorAnswer{HeaderForAPI: http.Header{}}
 	apirefusal.Write(answer, nil, form, code, message)
-	return answer.body.Bytes(), true
+	return answer.Body.Bytes(), true
 }
 
 func upstreamRefusalCode(form apirefusal.Form, name string) (apicode.Code, bool) {
@@ -156,39 +128,43 @@ var brokerUndeclaredAnswerNoCode = regexp.MustCompile(`^the secrets broker answe
 func replayedUndeclaredMessage(text string) string {
 	if found := brokerUndeclaredAnswer.FindStringSubmatch(text); found != nil && apicode.IsValidCodeShape(found[2]) {
 		status, _ := strconv.Atoi(found[1])
-		return brokerUndeclaredMessage(status, found[2])
+		return core.BrokerUndeclaredMessage(status, found[2])
 	}
 	if found := brokerUndeclaredAnswerNoCode.FindStringSubmatch(text); found != nil {
 		status, _ := strconv.Atoi(found[1])
-		return brokerUndeclaredMessage(status, "")
+		return core.BrokerUndeclaredMessage(status, "")
 	}
 	return "the secrets broker answered a refusal that no call of Dispatch declares"
 }
 
-func replayedBrokerRefusal(form apirefusal.Form, status int, stored []byte) (body []byte, fromBroker bool) {
-	var parsed apirefusal.ErrorBody
+func replayedBrokerRefusal(form apirefusal.Form, codes []apicode.Code, status int, stored []byte) (body []byte, fromBroker bool) {
+	var parsed struct {
+		apirefusal.ErrorBody
+		AnswerID string `json:"answer_id"`
+	}
 	_ = json.Unmarshal(stored, &parsed)
-	answer := &errorAnswer{header: http.Header{}}
+	answer := &core.ErrorAnswer{HeaderForAPI: http.Header{}}
 	if form.Names() == apirefusal.V2 {
 		code, message, declared := replayedDeclaredBrokerRefusal(status, parsed.Code, parsed.Error)
 		if !declared {
 			return nil, false
 		}
-		kept := keptBrokerMembers(stored)
+		kept := core.KeptBrokerMembers(stored)
 		apirefusal.WriteBody(answer, nil, form, code, 0, func(name string) any {
-			return kept.refusal(name, message)
+			return kept.Refusal(name, message)
 		})
-		return answer.body.Bytes(), true
+		return answer.Body.Bytes(), true
 	}
-	if _, brokers := brokerMessageOnWire(status, parsed.Code); !brokers && answersItself(form, status, parsed.Code) {
+	if _, brokers := apiaccess.BrokerMessageOnWire(status, parsed.Code); parsed.AnswerID == "" && !brokers && answersItself(form, codes, status, parsed.Code) {
 		return nil, false
 	}
-	relayBrokerResponse(answer, nil, nil, &cipher.Error{Status: status, Code: parsed.Code, Body: stored})
-	return answer.body.Bytes(), true
+	code, refusal := apiaccess.BrokerRefusalOnV1(&cipher.Error{Status: status, Code: parsed.Code, Body: stored})
+	apirefusal.WriteBody(answer, nil, form, code, 0, func(string) any { return refusal })
+	return answer.Body.Bytes(), true
 }
 
-func answersItself(form apirefusal.Form, status int, name string) bool {
-	for _, code := range apicode.All() {
+func answersItself(form apirefusal.Form, codes []apicode.Code, status int, name string) bool {
+	for _, code := range codes {
 		if codeName, codeStatus, answers := apirefusal.VersionPair(form, code); answers && codeName == name && codeStatus == status {
 			return true
 		}
@@ -197,11 +173,65 @@ func answersItself(form apirefusal.Form, status int, name string) bool {
 }
 
 func replayedDeclaredBrokerRefusal(status int, name, text string) (apicode.Code, string, bool) {
-	code, message, declared := brokerFixedCode(status, name)
+	code, message, declared := apiaccess.BrokerFixedCode(status, name)
 	if !declared {
 		if undeclared := apicode.AgentSecretsRefusalUndeclared; name == undeclared.Name() && status == undeclared.Status() {
 			return undeclared, replayedUndeclaredMessage(text), true
 		}
 	}
 	return code, message, declared
+}
+
+func (s *server) keepsOwnRefusals(route core.ApiRoute) bool {
+	return route.RefusalFormForAPI() == apirefusal.V2Problem || s.BrokerRoutes[route.Method+" "+route.Pattern]
+}
+
+func (s *server) mountBrokerReplays(routes []core.ApiRoute) map[string]bool {
+	declared := map[string][]apicode.Code{}
+	brokerRoutes := make(map[string]bool)
+	for _, route := range routes {
+		if route.Version == core.ApiV2 && slices.Contains(route.Refusals, core.BrokerUnconfiguredRefusal) {
+			declared[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] =
+				routeOwnRefusalCodes(mountedPolicy(route), routeFactsOf(route))
+			brokerRoutes[route.Method+" "+route.Pattern] = true
+		}
+	}
+	for index := range routes {
+		route := &routes[index]
+		successorCodes, successorRelays := declared[route.Successor.Method+" "+route.Successor.Pattern]
+		if !brokerRoutes[route.Method+" "+route.Pattern] && !(route.Version == core.ApiV1 && successorRelays) {
+			continue
+		}
+		brokerRoutes[route.Method+" "+route.Pattern] = true
+		codes := operationCodes(mountedPolicy(*route), routeFactsOf(*route))
+		if route.Version == core.ApiV1 {
+			codes = append(codes, successorCodes...)
+		}
+		route.Replay = s.brokerReplay(codes, route.Replay)
+	}
+	return brokerRoutes
+}
+
+func (s *server) brokerReplay(codes []apicode.Code, recover core.KeyedReplay) core.KeyedReplay {
+	return func(w http.ResponseWriter, r *http.Request, held core.HeldRequestKey, stored []byte) {
+		if held.Recovery != nil && recover != nil {
+			recover(w, r, held, stored)
+			return
+		}
+		if !held.OwnRefusal {
+			form := core.RequestRefusalForm(r)
+			if held.Problem != nil {
+				form = form.Names()
+			}
+			body := replayedBrokerBody(form, codes, *held.Status, held.Response)
+			if !bytes.Equal(body, held.Response) {
+				held.Headers = held.Headers.Clone()
+				held.Headers.Del("Content-Length")
+				held.Headers.Set("Content-Type", form.ContentType())
+				held.Response = body
+			}
+			held.OwnRefusal = true
+		}
+		s.ReplayStoredAnswer(w, r, core.KeyedRoute{}, held, false)
+	}
 }

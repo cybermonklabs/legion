@@ -11,7 +11,7 @@ import { pickNamed } from "../../__tests__/list-picks";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
+import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, DispatchEvent, InboxRow } from "../../api/types";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -180,7 +180,7 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   const { result, unmount } = renderHook(
-    () => ({ count: useQuery(asksWaitingCountQuery()).data, handOn: useAskHandOn(ask) }),
+    () => ({ count: useQuery(myInboxCountQuery()).data?.asks_waiting, handOn: useAskHandOn(ask) }),
     { wrapper }
   );
   try {
@@ -403,7 +403,9 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
       expect(corner).not.toContainElement(alert);
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
-        within(corner).getByText(`Not saved: Ask handed to bob — ${words}`)
+        within(corner).getByText(
+          `Not confirmed: Ask handed to bob — it may have been made. Dispatch's last answer: "${words}". A Retry sends the same change again, which is the same however often it is made.`
+        )
       ).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();
     } finally {

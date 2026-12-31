@@ -1,3 +1,0 @@
-v1 v2 ENVOY_UNSUBSCRIBE_FAILED 502, v1 ENVOY_UNSUBSCRIBE_FAILED 502	502	application/json	{}	{"code":"ENVOY_UNSUBSCRIBE_FAILED","error":"m"}
-v2 problem v2 ENVOY_UNSUBSCRIBE_FAILED 502, v1 ENVOY_UNSUBSCRIBE_FAILED 502	502	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#envoy_unsubscribe_failed","title":"Bad Gateway","status":502,"detail":"m","code":"ENVOY_UNSUBSCRIBE_FAILED","error":"m"}
-v2 v2 ENVOY_UNSUBSCRIBE_FAILED 502, v1 ENVOY_UNSUBSCRIBE_FAILED 502	502	application/json	{}	{"code":"ENVOY_UNSUBSCRIBE_FAILED","error":"m"}

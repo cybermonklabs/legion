@@ -1,4 +1,14 @@
 {
+  "v1/agent-no-answer": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/agents/6aa5f170-2fe7-4444-a65a-01da43530be1/interrupts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no session is listening for the stop request\",\"cause\":\"no_responder\"}\n"
+  },
   "v1/agents-envoy-unavailable": {
     "status": 503,
     "content_type": "application/json",
@@ -10,7 +20,7 @@
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/ambiguous-target": {
@@ -41,7 +51,7 @@
         "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997
@@ -58,7 +68,7 @@
     "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/missing: the GitHub App is not installed\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/architecture-source-sync-access": {
@@ -72,8 +82,18 @@
     "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/arch: the branch does not exist\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
+  },
+  "v1/artifact-deleted": {
+    "status": 410,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/artifacts/f0000100-0000-4000-8000-000000000003\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ARTIFACT_DELETED\",\"deleted_at\":\"2026-01-01T00:00:00Z\",\"deleted_by\":{\"kind\":\"user\",\"id\":\"alice\"},\"error\":\"artifact edit-fixture-md (edit-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\"}\n"
   },
   "v1/authentication": {
     "status": 401,
@@ -96,7 +116,7 @@
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-code-shape": {
@@ -110,7 +130,7 @@
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
     "message_change": {
       "kind": "fixed message and declared code in place of the broker's malformed code (R2, R7)",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-declared": {
@@ -124,7 +144,7 @@
     "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"approve_url\":\"https://secrets.example.test/approve/rec1\",\"answer_id\":\"answer-fixed-1\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/ACCOUNT_LACKS_POWER": {
@@ -138,7 +158,7 @@
     "body": "{\"code\":\"ACCOUNT_LACKS_POWER\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lacks the power this call needs\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/ACCOUNT_NOT_LISTED": {
@@ -152,7 +172,7 @@
     "body": "{\"code\":\"ACCOUNT_NOT_LISTED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: its account is not one the broker lists\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/ACCOUNT_TOKENS_OFF": {
@@ -166,7 +186,7 @@
     "body": "{\"code\":\"ACCOUNT_TOKENS_OFF\",\"error\":\"the secrets broker accepts no ServiceAccount token from Dispatch\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/ACCOUNT_TOKEN_EXPIRED": {
@@ -180,7 +200,7 @@
     "body": "{\"code\":\"ACCOUNT_TOKEN_EXPIRED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it has expired\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/ACCOUNT_TOKEN_INVALID": {
@@ -194,7 +214,7 @@
     "body": "{\"code\":\"ACCOUNT_TOKEN_INVALID\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it is not valid\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/ACCOUNT_TOKEN_TOO_LONG_LIVED": {
@@ -208,7 +228,7 @@
     "body": "{\"code\":\"ACCOUNT_TOKEN_TOO_LONG_LIVED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lives longer than the broker allows\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/APPROVER_ACCOUNT_INPUT": {
@@ -232,7 +252,7 @@
     "body": "{\"code\":\"APPROVER_IS_GROUP\",\"error\":\"the approver must be a person, not a group\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/APPROVER_REPLACED": {
@@ -246,7 +266,7 @@
     "body": "{\"code\":\"APPROVER_REPLACED\",\"error\":\"the account that approves this machine login no longer holds the approver's address: approve it again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/APPROVER_REQUIRED": {
@@ -260,7 +280,7 @@
     "body": "{\"code\":\"APPROVER_REQUIRED\",\"error\":\"an approver is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/BROWSER_SIGN_IN_REQUIRED": {
@@ -284,7 +304,7 @@
     "body": "{\"code\":\"CODE_MISMATCH\",\"error\":\"the confirmation code does not match\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/CODE_REQUIRED": {
@@ -298,7 +318,7 @@
     "body": "{\"code\":\"CODE_REQUIRED\",\"error\":\"a confirmation code is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/CREDENTIAL_GRANT_NOT_FOUND": {
@@ -312,7 +332,7 @@
     "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/CREDENTIAL_ID_INPUT": {
@@ -326,7 +346,7 @@
     "body": "{\"code\":\"CREDENTIAL_ID_INPUT\",\"error\":\"the credential id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/CREDENTIAL_REQUEST_NOT_FOUND": {
@@ -340,7 +360,7 @@
     "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/DATABASE_UNAVAILABLE": {
@@ -354,7 +374,7 @@
     "body": "{\"code\":\"DATABASE_UNAVAILABLE\",\"error\":\"the secrets broker could not reach its database, so nothing was decided: ask again in a minute\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/DECIDE_ON_BROKER_PAGE": {
@@ -368,7 +388,7 @@
     "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"approve_url\":\"https://secrets.example.test/approve/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/DISPATCH_SIGNIN_OFF": {
@@ -382,7 +402,7 @@
     "body": "{\"code\":\"DISPATCH_SIGNIN_OFF\",\"error\":\"Dispatch sign-in is off on the secrets broker, so this decision cannot be made here\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/GRANT_ID_INPUT": {
@@ -396,7 +416,7 @@
     "body": "{\"code\":\"GRANT_ID_INPUT\",\"error\":\"the grant id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/GRANT_MOVING": {
@@ -410,7 +430,7 @@
     "body": "{\"code\":\"GRANT_MOVING\",\"error\":\"the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/INTERNAL": {
@@ -424,7 +444,7 @@
     "body": "{\"code\":\"INTERNAL\",\"error\":\"the secrets broker failed while it answered this call\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/INVALID_DECISION": {
@@ -438,7 +458,7 @@
     "body": "{\"code\":\"INVALID_DECISION\",\"error\":\"the decision is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/INVALID_DISMISSAL": {
@@ -452,7 +472,7 @@
     "body": "{\"code\":\"INVALID_DISMISSAL\",\"error\":\"the dismissal is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/INVALID_LOOKUP": {
@@ -466,7 +486,7 @@
     "body": "{\"code\":\"INVALID_LOOKUP\",\"error\":\"the machine login lookup is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/INVALID_REVOKE": {
@@ -480,7 +500,7 @@
     "body": "{\"code\":\"INVALID_REVOKE\",\"error\":\"the revoke is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/ISSUER_UNAVAILABLE": {
@@ -497,7 +517,7 @@
     "body": "{\"code\":\"ISSUER_UNAVAILABLE\",\"error\":\"the secrets broker could not check Dispatch's own ServiceAccount token, since it could not read the key set of the token's issuer; try again after the Retry-After\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/JUDGE_DECIDES": {
@@ -511,7 +531,7 @@
     "body": "{\"code\":\"JUDGE_DECIDES\",\"error\":\"the model judge is deciding this secret request: no person approves or denies it unless the judge cannot decide it\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/KEY_BINDS_READ_TOKEN": {
@@ -525,7 +545,7 @@
     "body": "{\"code\":\"KEY_BINDS_READ_TOKEN\",\"error\":\"a live read token is bound to this machine login's key: make a new key and log in with it\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/KEY_HOLDS_LIVE_CREDENTIAL": {
@@ -549,7 +569,7 @@
     "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/MEMBER_KIND_UNCHECKABLE": {
@@ -563,7 +583,7 @@
     "body": "{\"code\":\"MEMBER_KIND_UNCHECKABLE\",\"error\":\"the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/NOT_APPROVER": {
@@ -577,7 +597,7 @@
     "body": "{\"code\":\"NOT_APPROVER\",\"error\":\"you may not decide or manage this credential record\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/NO_SUCH_CODE": {
@@ -601,7 +621,7 @@
     "body": "{\"code\":\"PERSON_REQUIRED\",\"error\":\"a person is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/PROJECT_ACCESS_UNAVAILABLE": {
@@ -615,7 +635,7 @@
     "body": "{\"code\":\"PROJECT_ACCESS_UNAVAILABLE\",\"error\":\"the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/RATE_LIMITED": {
@@ -629,7 +649,7 @@
     "body": "{\"code\":\"RATE_LIMITED\",\"error\":\"the secrets broker is limiting the calls Dispatch makes; try again in a minute\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/RECORD_ID_INPUT": {
@@ -643,7 +663,7 @@
     "body": "{\"code\":\"RECORD_ID_INPUT\",\"error\":\"the credential request id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/RECORD_PENDING": {
@@ -657,7 +677,7 @@
     "body": "{\"code\":\"RECORD_PENDING\",\"error\":\"this credential request is still pending, so it cannot be dismissed\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/RECORD_TERMINAL": {
@@ -671,7 +691,7 @@
     "body": "{\"code\":\"RECORD_TERMINAL\",\"error\":\"this credential request has already ended, so it cannot be decided or dismissed again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/REQUEST_ENDED": {
@@ -685,7 +705,7 @@
     "body": "{\"code\":\"REQUEST_ENDED\",\"error\":\"the request ended before the secrets broker finished the read: send it again\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/REQUEST_TOO_LARGE": {
@@ -699,7 +719,7 @@
     "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"the request body is larger than the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/SCOPES_ON_DENIAL": {
@@ -713,7 +733,7 @@
     "body": "{\"code\":\"SCOPES_ON_DENIAL\",\"error\":\"a denial grants no scope, so it names none\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/SCOPES_REQUIRED": {
@@ -737,7 +757,7 @@
     "body": "{\"code\":\"SCOPES_REQUIRED\",\"error\":\"a Dispatch sign-in approval requires scopes\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/SCOPE_NOT_ASKED": {
@@ -761,7 +781,7 @@
     "body": "{\"code\":\"SCOPE_NOT_ASKED\",\"error\":\"the decision names a scope the sign-in did not ask for\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/SCOPE_NOT_CONSENTABLE": {
@@ -775,7 +795,7 @@
     "body": "{\"code\":\"SCOPE_NOT_CONSENTABLE\",\"error\":\"the decision names a scope that cannot be consented to\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/SERVICE_LOGS_IN_WITH_TOKEN": {
@@ -789,7 +809,7 @@
     "body": "{\"code\":\"SERVICE_LOGS_IN_WITH_TOKEN\",\"error\":\"a service logs in with its own ServiceAccount token, never through a code a person approves\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/SIGNIN_ID_INPUT": {
@@ -803,7 +823,7 @@
     "body": "{\"code\":\"SIGNIN_ID_INPUT\",\"error\":\"the sign-in id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/SIGNIN_NOT_FOUND": {
@@ -817,7 +837,7 @@
     "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-fixed/STATE_INPUT": {
@@ -831,7 +851,7 @@
     "body": "{\"code\":\"STATE_INPUT\",\"error\":\"the state is \\\"pending\\\" or \\\"expired\\\", repeated to list both\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-gateway-html": {
@@ -845,7 +865,7 @@
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
     "message_change": {
       "kind": "fixed message and declared code in place of the broker's page, which has no code (R2, R7)",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/broker-route-browser-sign-in": {
@@ -922,8 +942,18 @@
     "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
+  },
+  "v1/claim-contended": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/TEST-2/claim\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-three\",\"origin\":{\"session_title\":\"worker session-three\"}},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"CLAIM_CONTENDED\",\"error\":\"session session-three (worker session-three) holds the claim on TEST-2 as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again\"}\n"
   },
   "v1/claim-envoy-unavailable": {
     "status": 503,
@@ -936,7 +966,7 @@
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say whether session planner (planner) is still working\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/delivery-settings-access": {
@@ -950,7 +980,7 @@
     "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/deploys-only-token": {
@@ -961,7 +991,11 @@
         "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\"}\n"
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 10744
+    }
   },
   "v1/deploys-recorder-ownership": {
     "status": 403,
@@ -972,6 +1006,16 @@
       ]
     },
     "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"the deploy token cannot record this repository and program\"}\n"
+  },
+  "v1/doc-schema": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/artifacts/{id}?include=text\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DOC_SCHEMA\",\"delete_count\":0,\"error\":\"document is outside the Proof schema: outside Proof schema: typed block \\\"callout\\\" content \\\"block+\\\" requires one or more blocks. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document\"}\n"
   },
   "v1/drain-replaces-refusal": {
     "status": 413,
@@ -993,6 +1037,16 @@
     },
     "body": "{\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the text operation 0 wrote was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"lost_ops\":[0],\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}]}\n"
   },
+  "v1/edit-lost-suggestion": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/artifacts/f0000100-0000-4000-8000-000000000003/edits\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the accepted suggestion's text was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}],\"suggestion\":\"Changed.\"}\n"
+  },
   "v1/edit-precondition": {
     "status": 409,
     "content_type": "application/json",
@@ -1003,6 +1057,16 @@
     },
     "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:6b8d9ac62eb97a6cf98dc58dcd22862412f1cb9960836327c964f9550e9e234d\"},\"error\":\"document edit precondition failed: document changed\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:6b8d9ac62eb97a6cf98dc58dcd22862412f1cb9960836327c964f9550e9e234d\"}]}\n"
   },
+  "v1/file-upload-precondition": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/TEST-1/artifacts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
+  },
   "v1/foreign-child-open": {
     "status": 409,
     "content_type": "application/json",
@@ -1011,7 +1075,7 @@
         "\u003c/api/v2/issues/ACME-3\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"FOREIGN_CHILD_OPEN\",\"error\":\"ACME-3 has an open child of another project: SIDE-1 (SIDE, triage); it is accepted or closed only once each is done or in icebox\",\"issues\":[{\"key\":\"SIDE-1\",\"project\":\"SIDE\",\"status\":\"triage\"}]}\n"
+    "body": "{\"code\":\"FOREIGN_CHILD_OPEN\",\"error\":\"ACME-3 has an open child of another project: SIDE-1 (SIDE, triage); it is accepted only once each is done or in icebox, and closed only once each is done\",\"issues\":[{\"key\":\"SIDE-1\",\"project\":\"SIDE\",\"status\":\"triage\"}]}\n"
   },
   "v1/github-app-installation-unreadable": {
     "status": 502,
@@ -1024,7 +1088,7 @@
     "body": "{\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for the GitHub App installation on acme/widgets\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/id-prefix-candidates": {
@@ -1071,7 +1135,7 @@
     "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"approve_url\":\"https://secrets.example.test/approve/rec1\",\"answer_id\":\"answer-fixed-1\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/kept-own-broker-route-refusal-replayed": {
@@ -1111,7 +1175,7 @@
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds legion-test-test-1-reviewer\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/kept-source-sync-access-replayed": {
@@ -1128,7 +1192,7 @@
     "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/arch: the branch does not exist\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/kept-upstream/AGENT_SECRETS_UNAVAILABLE": {
@@ -1145,110 +1209,18 @@
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker is unreachable\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
-  "v1/kept-upstream/CHECK_RUN_NOT_SHOWN": {
-    "status": 403,
+  "v1/map-too-large": {
+    "status": 422,
     "content_type": "application/json",
     "headers": {
-      "Idempotency-Replayed": [
-        "?1"
-      ],
       "Link": [
-        "\u003c/api/v2/issues/FIXD-1/results\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/issues/MAP-1/map\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of the check run this result needs\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
-  },
-  "v1/kept-upstream/DELIVERY_SETTINGS_ACCESS": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Idempotency-Replayed": [
-        "?1"
-      ],
-      "Link": [
-        "\u003c/api/v2/projects/FIXD/architecture-syncs\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository this request named\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
-  },
-  "v1/kept-upstream/ENVOY_UNAVAILABLE": {
-    "status": 503,
-    "content_type": "application/json",
-    "headers": {
-      "Idempotency-Replayed": [
-        "?1"
-      ],
-      "Link": [
-        "\u003c/api/v2/broadcasts\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
-  },
-  "v1/kept-upstream/ENVOY_UNSUBSCRIBE_FAILED": {
-    "status": 502,
-    "content_type": "application/json",
-    "headers": {
-      "Idempotency-Replayed": [
-        "?1"
-      ],
-      "Link": [
-        "\u003c/api/v2/broadcasts\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"ENVOY_UNSUBSCRIBE_FAILED\",\"error\":\"the Envoy listener did not remove the subscription\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
-  },
-  "v1/kept-upstream/GITHUB_UNREADABLE": {
-    "status": 502,
-    "content_type": "application/json",
-    "headers": {
-      "Idempotency-Replayed": [
-        "?1"
-      ],
-      "Link": [
-        "\u003c/api/v2/issues/FIXD-1/results\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for this request\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
-  },
-  "v1/kept-upstream/SOURCE_ACCESS": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Idempotency-Replayed": [
-        "?1"
-      ],
-      "Link": [
-        "\u003c/api/v2/projects/FIXD/architecture-syncs\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read the repository and branch this request named\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
+    "body": "{\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 2 issues, above the limit of 1\",\"found\":2,\"limit\":1}\n"
   },
   "v1/message-reply-role-envoy-unavailable": {
     "status": 503,
@@ -1261,7 +1233,7 @@
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds role:golden-reviewer, so Dispatch cannot tell whether this session may answer this delivery\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/message-reply-successors-envoy-unavailable": {
@@ -1275,7 +1247,7 @@
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say which sessions replaced ses_previous, so Dispatch cannot tell whether this session may answer this delivery\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/parent-status-conflict": {
@@ -1310,7 +1282,11 @@
         "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran\"}\n"
+    "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 10744
+    }
   },
   "v1/result-check-run-not-shown": {
     "status": 403,
@@ -1323,7 +1299,7 @@
     "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of check run 97 of example-org/example-repo, as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven: the result is refused, and a write again is refused the same\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/result-check-run-unreadable": {
@@ -1337,7 +1313,7 @@
     "body": "{\"code\":\"CHECK_RUN_UNREADABLE\",\"error\":\"GitHub did not answer the read of check run 97 of example-org/example-repo, so the result was not judged; write it again\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/result-linked-read-unreadable": {
@@ -1351,7 +1327,7 @@
     "body": "{\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for whether acme/tools, a repository the issue links a pull request in, holds commit 9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f. Nothing was recorded: record the result again\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v1/results-only-token": {
@@ -1362,7 +1338,7 @@
         "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997
@@ -1439,6 +1415,26 @@
       "pull_request": 11667
     }
   },
+  "v1/test-hook-newer-content": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/_test/artifacts/{id}/ask-attributes\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"this Dispatch process's build cannot read an element of this document. During a release, another build may serve the document. Try again in one minute. Do not replace or rebuild the document (outside Proof schema: node \\\"test_newer_block\\\")\"}\n"
+  },
+  "v1/test-hook-outside-schema": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/_test/artifacts/{id}/ask-attributes\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"document is outside the Proof schema: outside Proof schema: typed block \\\"callout\\\" content \\\"block+\\\" requires one or more blocks. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document\"}\n"
+  },
   "v1/test-hook-stream-unavailable": {
     "status": 503,
     "content_type": "application/json",
@@ -1449,19 +1445,35 @@
     },
     "body": "{\"code\":\"STREAM_UNAVAILABLE\",\"error\":\"this deployment's relay takes frames from sessions, not from a test hook\"}\n"
   },
-  "v1/unsubscribe-failed": {
-    "status": 502,
+  "v1/unsubscribe-earlier-page": {
+    "status": 409,
     "content_type": "application/json",
     "headers": {
       "Link": [
         "\u003c/api/v2/issues/TEST-1/subscribers/planner\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"ENVOY_UNSUBSCRIBE_FAILED\",\"error\":\"the Envoy listener did not remove the subscription\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
+    "body": "{\"code\":\"EARLIER_PAGE_REFUSED\",\"error\":\"This page is out of date: it would say \\\"unsubscribed\\\" for what is only a request to the agent. Nothing was written. Reload the page, then unsubscribe the agent again.\"}\n"
+  },
+  "v1/upload-issue-closed": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/TEST-1/artifacts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ISSUE_CLOSED\",\"error\":\"issue is closed\"}\n"
+  },
+  "v1/upload-precondition": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/TEST-1/artifacts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
   },
   "v1/user-state-stale": {
     "status": 409,
@@ -1499,7 +1511,7 @@
     "status": 410,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#artifact_deleted\",\"title\":\"Gone\",\"status\":410,\"detail\":\"artifact deleted-fixture-md (deleted-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\",\"code\":\"ARTIFACT_DELETED\",\"deleted_at\":\"2026-01-01T00:00:00Z\",\"deleted_by\":{\"kind\":\"user\",\"id\":\"alice\"},\"error\":\"artifact deleted-fixture-md (deleted-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#artifact_deleted\",\"title\":\"Gone\",\"status\":410,\"detail\":\"artifact edit-fixture-md (edit-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\",\"code\":\"ARTIFACT_DELETED\",\"deleted_at\":\"2026-01-01T00:00:00Z\",\"deleted_by\":{\"kind\":\"user\",\"id\":\"alice\"},\"error\":\"artifact edit-fixture-md (edit-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\"}\n"
   },
   "v2/broker-declared": {
     "status": 403,
@@ -1508,7 +1520,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#decide_on_broker_page\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/ACCOUNT_LACKS_POWER": {
@@ -1518,7 +1530,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_lacks_power\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lacks the power this call needs\",\"code\":\"ACCOUNT_LACKS_POWER\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lacks the power this call needs\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/ACCOUNT_NOT_LISTED": {
@@ -1528,7 +1540,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_not_listed\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: its account is not one the broker lists\",\"code\":\"ACCOUNT_NOT_LISTED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: its account is not one the broker lists\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/ACCOUNT_TOKENS_OFF": {
@@ -1538,7 +1550,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_tokens_off\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker accepts no ServiceAccount token from Dispatch\",\"code\":\"ACCOUNT_TOKENS_OFF\",\"error\":\"the secrets broker accepts no ServiceAccount token from Dispatch\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/ACCOUNT_TOKEN_EXPIRED": {
@@ -1548,7 +1560,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_token_expired\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: it has expired\",\"code\":\"ACCOUNT_TOKEN_EXPIRED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it has expired\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/ACCOUNT_TOKEN_INVALID": {
@@ -1558,7 +1570,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_token_invalid\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: it is not valid\",\"code\":\"ACCOUNT_TOKEN_INVALID\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it is not valid\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/ACCOUNT_TOKEN_TOO_LONG_LIVED": {
@@ -1568,7 +1580,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_token_too_long_lived\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lives longer than the broker allows\",\"code\":\"ACCOUNT_TOKEN_TOO_LONG_LIVED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lives longer than the broker allows\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/APPROVER_ACCOUNT_INPUT": {
@@ -1584,7 +1596,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#approver_is_group\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the approver must be a person, not a group\",\"code\":\"APPROVER_IS_GROUP\",\"error\":\"the approver must be a person, not a group\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/APPROVER_REPLACED": {
@@ -1594,7 +1606,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#approver_replaced\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the account that approves this machine login no longer holds the approver's address: approve it again\",\"code\":\"APPROVER_REPLACED\",\"error\":\"the account that approves this machine login no longer holds the approver's address: approve it again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/APPROVER_REQUIRED": {
@@ -1604,7 +1616,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#approver_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"an approver is required\",\"code\":\"APPROVER_REQUIRED\",\"error\":\"an approver is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/BROWSER_SIGN_IN_REQUIRED": {
@@ -1620,7 +1632,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#code_mismatch\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the confirmation code does not match\",\"code\":\"CODE_MISMATCH\",\"error\":\"the confirmation code does not match\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/CODE_REQUIRED": {
@@ -1630,7 +1642,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#code_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a confirmation code is required\",\"code\":\"CODE_REQUIRED\",\"error\":\"a confirmation code is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/CREDENTIAL_GRANT_NOT_FOUND": {
@@ -1640,7 +1652,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#credential_grant_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"the secrets broker holds no credential grant with this id\",\"code\":\"CREDENTIAL_GRANT_NOT_FOUND\",\"error\":\"the secrets broker holds no credential grant with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/CREDENTIAL_ID_INPUT": {
@@ -1650,7 +1662,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#credential_id_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the credential id is not one the secrets broker accepts\",\"code\":\"CREDENTIAL_ID_INPUT\",\"error\":\"the credential id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/CREDENTIAL_REQUEST_NOT_FOUND": {
@@ -1660,7 +1672,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#credential_request_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"the secrets broker holds no credential request with this id\",\"code\":\"CREDENTIAL_REQUEST_NOT_FOUND\",\"error\":\"the secrets broker holds no credential request with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/DATABASE_UNAVAILABLE": {
@@ -1670,7 +1682,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#database_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not reach its database, so nothing was decided: ask again in a minute\",\"code\":\"DATABASE_UNAVAILABLE\",\"error\":\"the secrets broker could not reach its database, so nothing was decided: ask again in a minute\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/DECIDE_ON_BROKER_PAGE": {
@@ -1680,7 +1692,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#decide_on_broker_page\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"0123456789abcdef0123456789abcdef\",\"approve_url\":\"https://secrets.example.test/approve/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/DISPATCH_SIGNIN_OFF": {
@@ -1690,7 +1702,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#dispatch_signin_off\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Dispatch sign-in is off on the secrets broker, so this decision cannot be made here\",\"code\":\"DISPATCH_SIGNIN_OFF\",\"error\":\"Dispatch sign-in is off on the secrets broker, so this decision cannot be made here\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/GRANT_ID_INPUT": {
@@ -1700,7 +1712,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#grant_id_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the grant id is not one the secrets broker accepts\",\"code\":\"GRANT_ID_INPUT\",\"error\":\"the grant id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/GRANT_MOVING": {
@@ -1710,7 +1722,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#grant_moving\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again\",\"code\":\"GRANT_MOVING\",\"error\":\"the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/INTERNAL": {
@@ -1720,7 +1732,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#internal\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"the secrets broker failed while it answered this call\",\"code\":\"INTERNAL\",\"error\":\"the secrets broker failed while it answered this call\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/INVALID_DECISION": {
@@ -1730,7 +1742,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_decision\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the decision is not one the secrets broker accepts\",\"code\":\"INVALID_DECISION\",\"error\":\"the decision is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/INVALID_DISMISSAL": {
@@ -1740,7 +1752,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_dismissal\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the dismissal is not one the secrets broker accepts\",\"code\":\"INVALID_DISMISSAL\",\"error\":\"the dismissal is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/INVALID_LOOKUP": {
@@ -1750,7 +1762,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_lookup\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the machine login lookup is not one the secrets broker accepts\",\"code\":\"INVALID_LOOKUP\",\"error\":\"the machine login lookup is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/INVALID_REVOKE": {
@@ -1760,7 +1772,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_revoke\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the revoke is not one the secrets broker accepts\",\"code\":\"INVALID_REVOKE\",\"error\":\"the revoke is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/ISSUER_UNAVAILABLE": {
@@ -1774,7 +1786,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issuer_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not check Dispatch's own ServiceAccount token, since it could not read the key set of the token's issuer; try again after the Retry-After\",\"code\":\"ISSUER_UNAVAILABLE\",\"error\":\"the secrets broker could not check Dispatch's own ServiceAccount token, since it could not read the key set of the token's issuer; try again after the Retry-After\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/JUDGE_DECIDES": {
@@ -1784,7 +1796,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#judge_decides\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the model judge is deciding this secret request: no person approves or denies it unless the judge cannot decide it\",\"code\":\"JUDGE_DECIDES\",\"error\":\"the model judge is deciding this secret request: no person approves or denies it unless the judge cannot decide it\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/KEY_BINDS_READ_TOKEN": {
@@ -1794,7 +1806,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#key_binds_read_token\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"a live read token is bound to this machine login's key: make a new key and log in with it\",\"code\":\"KEY_BINDS_READ_TOKEN\",\"error\":\"a live read token is bound to this machine login's key: make a new key and log in with it\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/KEY_HOLDS_LIVE_CREDENTIAL": {
@@ -1810,7 +1822,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#machine_login_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"the secrets broker holds no machine login with this id\",\"code\":\"MACHINE_LOGIN_NOT_FOUND\",\"error\":\"the secrets broker holds no machine login with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/MEMBER_KIND_UNCHECKABLE": {
@@ -1820,7 +1832,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#member_kind_uncheckable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute\",\"code\":\"MEMBER_KIND_UNCHECKABLE\",\"error\":\"the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/NOT_APPROVER": {
@@ -1830,7 +1842,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_approver\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"you may not decide or manage this credential record\",\"code\":\"NOT_APPROVER\",\"error\":\"you may not decide or manage this credential record\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/NO_SUCH_CODE": {
@@ -1846,7 +1858,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#person_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a person is required\",\"code\":\"PERSON_REQUIRED\",\"error\":\"a person is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/PROJECT_ACCESS_UNAVAILABLE": {
@@ -1856,7 +1868,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_access_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers\",\"code\":\"PROJECT_ACCESS_UNAVAILABLE\",\"error\":\"the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/RATE_LIMITED": {
@@ -1870,7 +1882,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rate_limited\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker is limiting the calls Dispatch makes; try again in a minute\",\"code\":\"RATE_LIMITED\",\"error\":\"the secrets broker is limiting the calls Dispatch makes; try again in a minute\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/RECORD_ID_INPUT": {
@@ -1880,7 +1892,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#record_id_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the credential request id is not one the secrets broker accepts\",\"code\":\"RECORD_ID_INPUT\",\"error\":\"the credential request id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/RECORD_PENDING": {
@@ -1890,7 +1902,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#record_pending\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this credential request is still pending, so it cannot be dismissed\",\"code\":\"RECORD_PENDING\",\"error\":\"this credential request is still pending, so it cannot be dismissed\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/RECORD_TERMINAL": {
@@ -1900,7 +1912,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#record_terminal\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this credential request has already ended, so it cannot be decided or dismissed again\",\"code\":\"RECORD_TERMINAL\",\"error\":\"this credential request has already ended, so it cannot be decided or dismissed again\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/REQUEST_ENDED": {
@@ -1910,7 +1922,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_ended\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the request ended before the secrets broker finished the read: send it again\",\"code\":\"REQUEST_ENDED\",\"error\":\"the request ended before the secrets broker finished the read: send it again\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/REQUEST_TOO_LARGE": {
@@ -1920,7 +1932,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_too_large\",\"title\":\"Request Entity Too Large\",\"status\":413,\"detail\":\"the request body is larger than the secrets broker accepts\",\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"the request body is larger than the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/SCOPES_ON_DENIAL": {
@@ -1930,7 +1942,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scopes_on_denial\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a denial grants no scope, so it names none\",\"code\":\"SCOPES_ON_DENIAL\",\"error\":\"a denial grants no scope, so it names none\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/SCOPES_REQUIRED": {
@@ -1946,7 +1958,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scopes_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a Dispatch sign-in approval requires scopes\",\"code\":\"SCOPES_REQUIRED\",\"error\":\"a Dispatch sign-in approval requires scopes\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/SCOPE_NOT_ASKED": {
@@ -1962,7 +1974,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scope_not_asked\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the decision names a scope the sign-in did not ask for\",\"code\":\"SCOPE_NOT_ASKED\",\"error\":\"the decision names a scope the sign-in did not ask for\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/SCOPE_NOT_CONSENTABLE": {
@@ -1972,7 +1984,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scope_not_consentable\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the decision names a scope that cannot be consented to\",\"code\":\"SCOPE_NOT_CONSENTABLE\",\"error\":\"the decision names a scope that cannot be consented to\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/SERVICE_LOGS_IN_WITH_TOKEN": {
@@ -1982,7 +1994,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#service_logs_in_with_token\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a service logs in with its own ServiceAccount token, never through a code a person approves\",\"code\":\"SERVICE_LOGS_IN_WITH_TOKEN\",\"error\":\"a service logs in with its own ServiceAccount token, never through a code a person approves\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/SIGNIN_ID_INPUT": {
@@ -1992,7 +2004,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#signin_id_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the sign-in id is not one the secrets broker accepts\",\"code\":\"SIGNIN_ID_INPUT\",\"error\":\"the sign-in id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/SIGNIN_NOT_FOUND": {
@@ -2002,7 +2014,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#signin_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"the secrets broker holds no sign-in with this id\",\"code\":\"SIGNIN_NOT_FOUND\",\"error\":\"the secrets broker holds no sign-in with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-fixed/STATE_INPUT": {
@@ -2012,7 +2024,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the state is \\\"pending\\\" or \\\"expired\\\", repeated to list both\",\"code\":\"STATE_INPUT\",\"error\":\"the state is \\\"pending\\\" or \\\"expired\\\", repeated to list both\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/broker-undeclared": {
@@ -2022,8 +2034,14 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_secrets_refusal_undeclared\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
+  },
+  "v2/claim-contended": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#claim_contended\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"session session-two (worker session-two) holds the claim on TEST-2 as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again\",\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-two\",\"origin\":{\"session_title\":\"worker session-two\"}},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"CLAIM_CONTENDED\",\"error\":\"session session-two (worker session-two) holds the claim on TEST-2 as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again\"}\n"
   },
   "v2/decode": {
     "status": 400,
@@ -2035,7 +2053,11 @@
     "status": 403,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 10744
+    }
   },
   "v2/deploys-recorder-ownership": {
     "status": 403,
@@ -2055,17 +2077,39 @@
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#edit_lost_to_concurrent_change\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the text operation 0 wrote was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the text operation 0 wrote was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"lost_ops\":[0],\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}]}\n"
   },
+  "v2/edit-lost-suggestion": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#edit_lost_to_concurrent_change\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the accepted suggestion's text was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the accepted suggestion's text was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}],\"suggestion\":\"Changed.\"}\n"
+  },
   "v2/edit-precondition": {
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"document edit precondition failed: document changed\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:6b8d9ac62eb97a6cf98dc58dcd22862412f1cb9960836327c964f9550e9e234d\"},\"error\":\"document edit precondition failed: document changed\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:6b8d9ac62eb97a6cf98dc58dcd22862412f1cb9960836327c964f9550e9e234d\"}]}\n"
   },
+  "v2/file-upload-precondition": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
+  },
   "v2/foreign-child-open": {
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#foreign_child_open\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"ACME-6 has an open child of another project: SIDE-2 (SIDE, triage); it is accepted or closed only once each is done or in icebox\",\"code\":\"FOREIGN_CHILD_OPEN\",\"error\":\"ACME-6 has an open child of another project: SIDE-2 (SIDE, triage); it is accepted or closed only once each is done or in icebox\",\"issues\":[{\"key\":\"SIDE-2\",\"project\":\"SIDE\",\"status\":\"triage\"}]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#foreign_child_open\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"ACME-3 has an open child of another project: SIDE-1 (SIDE, triage); it is accepted only once each is done or in icebox, and closed only once each is done\",\"code\":\"FOREIGN_CHILD_OPEN\",\"error\":\"ACME-3 has an open child of another project: SIDE-1 (SIDE, triage); it is accepted only once each is done or in icebox, and closed only once each is done\",\"issues\":[{\"key\":\"SIDE-1\",\"project\":\"SIDE\",\"status\":\"triage\"}]}\n"
+  },
+  "v2/github-app-installation-unreadable": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#github_unreadable\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"GitHub could not be read for the GitHub App installation on acme/widgets\",\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for the GitHub App installation on acme/widgets\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
   },
   "v2/id-prefix-candidates": {
     "status": 409,
@@ -2173,7 +2217,7 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997
@@ -2220,7 +2264,7 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_secrets_refusal_undeclared\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker answered 503 DATABASE_UNAVAILABLE\",\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 503 DATABASE_UNAVAILABLE\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/kept-upstream/AGENT_SECRETS_UNAVAILABLE": {
@@ -2234,76 +2278,20 @@
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_secrets_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker is unreachable\",\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker is unreachable\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
-  },
-  "v2/kept-upstream/ENVOY_UNAVAILABLE": {
-    "status": 503,
-    "content_type": "application/problem+json",
-    "headers": {
-      "Idempotency-Replayed": [
-        "?1"
-      ]
-    },
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#envoy_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the Envoy listener did not answer\",\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
-  },
-  "v2/kept-upstream/ENVOY_UNSUBSCRIBE_FAILED": {
-    "status": 502,
-    "content_type": "application/problem+json",
-    "headers": {
-      "Idempotency-Replayed": [
-        "?1"
-      ]
-    },
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#envoy_unsubscribe_failed\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the Envoy listener did not remove the subscription\",\"code\":\"ENVOY_UNSUBSCRIBE_FAILED\",\"error\":\"the Envoy listener did not remove the subscription\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
-  },
-  "v2/kept-upstream/GITHUB_UNREADABLE": {
-    "status": 502,
-    "content_type": "application/problem+json",
-    "headers": {
-      "Idempotency-Replayed": [
-        "?1"
-      ]
-    },
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#github_unreadable\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"GitHub could not be read for this request\",\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for this request\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
-    }
-  },
-  "v2/kept-upstream/SOURCE_ACCESS": {
-    "status": 409,
-    "content_type": "application/problem+json",
-    "headers": {
-      "Idempotency-Replayed": [
-        "?1"
-      ]
-    },
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#source_access\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Dispatch cannot read the repository and branch this request named\",\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read the repository and branch this request named\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
   },
   "v2/key-reused": {
     "status": 422,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#key_reused\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"Idempotency-Key \\\"fixed-v2-reused-key\\\" was already used for POST /api/v2/issues with different content; this request was not run: a changed request needs a new key\",\"code\":\"KEY_REUSED\",\"error\":\"Idempotency-Key \\\"fixed-v2-reused-key\\\" was already used for POST /api/v2/issues with different content; this request was not run: a changed request needs a new key\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#key_reused\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"Idempotency-Key \\\"fixed-v2-reused-key\\\" was already used for a different request; this request was not run: a changed request needs a new key\",\"code\":\"KEY_REUSED\",\"error\":\"Idempotency-Key \\\"fixed-v2-reused-key\\\" was already used for a different request; this request was not run: a changed request needs a new key\"}\n"
   },
   "v2/map-too-large": {
     "status": 422,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#map_too_large\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"issue map walk found 4 issues, above the limit of 3\",\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 4 issues, above the limit of 3\",\"found\":4,\"limit\":3}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#map_too_large\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"issue map walk found 2 issues, above the limit of 1\",\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 2 issues, above the limit of 1\",\"found\":2,\"limit\":1}\n"
   },
   "v2/mark-stale": {
     "status": 409,
@@ -2315,7 +2303,7 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_status_conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A closed issue has no open issue below it.\",\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A closed issue has no open issue below it.\",\"issues\":[{\"key\":\"ACME-5\",\"title\":\"Open child of the problem parent\",\"status\":\"in_progress\",\"relation\":\"child\"}]}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_status_conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this change would leave a parent's status out of line with its children's. ACME-2 (in_progress) is a child of ACME-1 and is not done. A closed issue has no open issue below it.\",\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-2 (in_progress) is a child of ACME-1 and is not done. A closed issue has no open issue below it.\",\"issues\":[{\"key\":\"ACME-2\",\"title\":\"Open child in the same project\",\"status\":\"in_progress\",\"relation\":\"child\"}]}\n",
     "message_change": {
       "kind": "parent-status rule's message",
       "pull_request": 9762
@@ -2343,13 +2331,13 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#spec_form\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Dispatch refused this approval request, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\\nFix each text, then request approval again.\",\"code\":\"SPEC_FORM\",\"error\":\"Dispatch refused this approval request, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\\nFix each text, then request approval again.\",\"refusal\":\"Dispatch refused this approval request, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\",\"next_step\":\"Fix each text, then request approval again.\",\"findings\":[{\"document\":\"spec.md\",\"artifact_id\":\"f0000100-0000-4000-8000-000000000005\",\"version\":1,\"node\":\"store-comment\",\"kind\":\"statement\",\"where\":\"spec.md version 1\",\"rule\":\"sentences\",\"detail\":\"it has 3 sentences, and a statement has one or two\",\"excerpt\":\"Dispatch stores each comment. Dispatch indexes each comment. Dispatch shows each comment.\"}],\"findings_total\":1}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#spec_form\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Dispatch refused this approval request, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\\nFix each text, then request approval again.\",\"code\":\"SPEC_FORM\",\"error\":\"Dispatch refused this approval request, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\\nFix each text, then request approval again.\",\"refusal\":\"Dispatch refused this approval request, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\",\"next_step\":\"Fix each text, then request approval again.\",\"findings\":[{\"document\":\"spec.md\",\"artifact_id\":\"f0000100-0000-4000-8000-000000000001\",\"version\":1,\"node\":\"store-comment\",\"kind\":\"statement\",\"where\":\"spec.md version 1\",\"rule\":\"sentences\",\"detail\":\"it has 3 sentences, and a statement has one or two\",\"excerpt\":\"Dispatch stores each comment. Dispatch indexes each comment. Dispatch shows each comment.\"}],\"findings_total\":1}\n"
   },
   "v2/status-change-conflict": {
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_status_conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A closed issue has no open issue below it.\",\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A closed issue has no open issue below it.\",\"issues\":[{\"key\":\"ACME-5\",\"title\":\"Open child of the problem parent\",\"status\":\"in_progress\",\"relation\":\"child\"}],\"changed\":[]}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_status_conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this change would leave a parent's status out of line with its children's. ACME-2 (in_progress) is a child of ACME-1 and is not done. A closed issue has no open issue below it.\",\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-2 (in_progress) is a child of ACME-1 and is not done. A closed issue has no open issue below it.\",\"issues\":[{\"key\":\"ACME-2\",\"title\":\"Open child in the same project\",\"status\":\"in_progress\",\"relation\":\"child\"}],\"changed\":[]}\n",
     "message_change": {
       "kind": "parent-status rule's message",
       "pull_request": 9762
@@ -2371,6 +2359,18 @@
       "pull_request": 11667
     }
   },
+  "v2/test-hook-newer-content": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"this Dispatch process's build cannot read an element of this document. During a release, another build may serve the document. Try again in one minute. Do not replace or rebuild the document (outside Proof schema: node \\\"test_newer_block\\\")\"}\n"
+  },
+  "v2/test-hook-outside-schema": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"document is outside the Proof schema: outside Proof schema: typed block \\\"callout\\\" content \\\"block+\\\" requires one or more blocks. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document\"}\n"
+  },
   "v2/test-hook-stream-unavailable": {
     "status": 503,
     "content_type": "application/json",
@@ -2390,13 +2390,29 @@
     "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock\"}",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
-      "pull_request": 11667
+      "pull_request": 16247
     }
+  },
+  "v2/upload-issue-closed": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_closed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"issue is closed\",\"code\":\"ISSUE_CLOSED\",\"error\":\"issue is closed\"}\n"
+  },
+  "v2/upload-precondition": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
   },
   "ws/deploys-only-token": {
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\"}\n"
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 10744
+    }
   }
 }

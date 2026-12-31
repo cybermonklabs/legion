@@ -564,6 +564,11 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("Failed queries, held-out: 1", out)
         self.assertNotIn(self.held_id, out)
 
+    def test_score_counts_a_timed_out_rerank_as_a_fallback(self):
+        timed_out = answer("A001", ITEM, requests=[request() | {"rerank_fallback": "timed_out"}])
+        out, _ = self.score("--no-judge", line=timed_out)
+        self.assertIn("trial: degraded 0, rerank_fallback 1, failed 0\n", out)
+
     def test_family_refusal_precedes_gateway_calls_or_writes(self):
         for model, message in (("anthropic/claude-sonnet", "shares the anthropic family"),
                                ("openai/gpt-4", "second judge .* shares the openai family"),
@@ -1022,14 +1027,9 @@ class JudgmentBoundaryTest(unittest.TestCase):
         self.assertCountEqual([(row["item"], row["grade"]) for row in rows], [(key, None), (ITEM, 2)])
         self.assertEqual(result.refused, {(self.second.model, "A003", key): reason})
         with redirect_stdout(output := io.StringIO()):
-            result.report(query_set, structured_tuning=True)
+            result.report(query_set)
         report = output.getvalue()
         self.assertIn(f"refused tuning pair A003|issue:ACME-3 ({self.second.model})", report)
-        prefix = "Tuning judgment: "
-        self.assertEqual([json.loads(line.removeprefix(prefix)) for line in report.splitlines()
-                          if line.startswith(prefix)], [
-            {"result": "refused", "judge": self.second.model, "query_id": "A003", "item_key": "issue:ACME-3"},
-        ])
         self.assertNotIn(reason, report)
         self.assertNotIn(key, report)
 

@@ -5,10 +5,9 @@ go_library(
     srcs = [
         "baseline.go",
         "concurrent_index_scan.go",
-        "doc.go",
         "edits.go",
+        "giveway.go",
         "identity.go",
-        "landed.go",
         "lock.go",
         "nontransactional.go",
         "operating_limits.go",
@@ -20,6 +19,7 @@ go_library(
         "sources.go",
         "tokens.go",
         "touched.go",
+        "warnings.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -51,6 +51,7 @@ go_test(
         "context_cut_test.go",
         "earlier_texts_test.go",
         "edits_test.go",
+        "giveway_test.go",
         "identity_test.go",
         "lock_cut_test.go",
         "lock_test.go",
@@ -67,6 +68,7 @@ go_test(
         "testmain_test.go",
         "tokens_test.go",
         "touched_test.go",
+        "warnings_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":pgmigrate_test_trapchild",  # keep
@@ -87,6 +89,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",

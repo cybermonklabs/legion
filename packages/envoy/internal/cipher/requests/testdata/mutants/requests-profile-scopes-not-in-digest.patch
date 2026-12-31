@@ -7,8 +7,7 @@
 
 --- a/packages/envoy/internal/cipher/policy/profileset.go
 +++ b/packages/envoy/internal/cipher/policy/profileset.go
-@@ -315,9 +315,7 @@
- 		return faults[0].Reason, faults[0].Detail
+@@ -493,7 +493,5 @@
  	}
  	var scopes string
 -	if profile.Google == nil {
@@ -17,4 +16,3 @@
 +	// MUTANT: a profile with no google block is fingerprinted without the scopes it mints at.
  	kind := p.fileRules.Kind(ProfileKind(profile, source.Proxy))
  	if kind == nil {
- 		secret.ProfileDigest = p.servedDigest(i, servedAs{scopes: scopes})

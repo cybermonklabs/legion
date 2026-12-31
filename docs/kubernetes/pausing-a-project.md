@@ -28,15 +28,15 @@ The controller's own pause or resume sends it no notice.
 **What the pause holds.**
 Four gates hold the project's work:
 
-- admission promotes no issue and sends no owed entry, and it tells nobody of a stalled tree or of a children-first wait (`promoteHolds` and `convergeEntries`, `internal/admit/admit.go`);
+- admission promotes no issue and starts no missing agent, and it tells nobody of a children-first wait (`promoteHolds` and `resumeSlottedEntries`, `internal/admit/admit.go`);
 
-- no role launches, whatever asks for the launch: a phase start, a wake, a relaunch after a death, a displaced pod or a stale address, a stale-plugin refresh, the stall backstop, or the boot's relaunch of an unfinished launch (`reserveWake` and `wakeNow`, `internal/supervise/wake.go`), but the controller under its own pause;
+- no role launches, whatever asks for the launch: a phase start, a wake, a relaunch after a death, a displaced pod or a stale address, a stale-plugin refresh, or the boot's relaunch of an unfinished launch (`reserveWake` and `wakeNow`, `internal/supervise/wake.go`), but the controller under its own pause;
   The launch takes no token from the wake pacing and arms no retry;
 
 - no task leaves for a role but the controller under its own pause, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
 
-- no outbox row that launches a role, hands it a task or a message, or starts or ends a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
-  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task), `role_message`, `update_ask`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
+- no outbox row that launches a role, hands it a task or a message, or starts a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
+  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task), `role_message`, `update_ask`, `merge_queue_removal`, `check_wake` and `check_bound`.
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
@@ -52,7 +52,8 @@ it reads Dispatch and records what changed, and it tells a role only by a news-o
 The entry sweep's backstop for that news queues no reconcile while the project is paused, and its first tick after the resume queues one for each tree still owed news (`queueOwedDesignNews`, `internal/daemon/design_news.go`).
 The workflow still records what happens.
 A handoff, a review, a CI result or a merge moves its issue's phase as it does while the project runs, and the start that the move writes waits with the other held rows.
-`legion claims stop`, `legion issue status` and the controller's `set_status` still work, because none of them starts a turn.
+Dispatch status writes still work during a pause.
+`legion claims stop` still works, because it starts no turn.
 The controller's `stop` still works too, with the agent's claim token.
 
 **How each role stops.**
@@ -78,11 +79,14 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
   The gate holds it with no timer, and the claim's next decision ends the claim's session for the pause (`pauseGate` and `pauseStopDue`, `internal/supervise/pause.go`).
 
 Background work that a session still runs ends with its process.
-A stopped role's claim is `queued` with its session kept, and nothing of the pause is stored on the claim.
-The end retires the phase task the claim held, and the resume gives each phase owner its phase's work again (below).
+A stopped role's claim is `queued` with its session kept.
+A pause stop can retire the phase task the claim held.
 A park, a close or a linger takes the issue out of the workflow, so the resume does not start it.
-Each stop ends its stop record (`store.Store.EndPauseStop`): `stopped` where the role's session ended or the claim stood queued with nothing to stop, `failed` where the claim has failed to start, and `cancelled` where the resume came first.
-A stop writes no `start` row, sets no timer and holds no pod.
+The record shows `stopped` when the role's session ended or the claim stood queued, `failed` when the daemon has no claim for the role or its claim failed to start, and `cancelled` when resume cancelled a stop that still waited.
+When a worker's stop takes a parked launch, it records the launch it owes when it saves the claim's end.
+Whichever transaction commits second, the resume or the stop, saves the start so it survives a daemon restart.
+For an issue the project records, that transaction queues the workflow start in the outbox.
+For an issue the project has no record of, it records the owed launch on the claim so the daemon can resume the same worker after a restart.
 A record of the issue that another project's daemon keeps on the same database is no record of this daemon's, because its project is another: every read of an issue record by its key goes through the daemon's project-scoped records (`projectRecords.Issue`, `internal/daemon/daemon_records.go`), so the pause, its stop, the resume, a launch's ready and each failure after it read no such record.
 The daemon also queues no outbox row keyed by another project's issue, since only that project's daemon runs such a row, against its own claims: every write of an outbox row by its key takes one rule (`claim.KeyOfProject`, `internal/claim/token.go`), so neither the stop of such a spawn nor its agent's ready queues a row of that issue or changes one.
 
@@ -106,15 +110,14 @@ So a role-topic message that is more than an hour old when its role comes back i
 **The resume.**
 A resume is one transaction and then the daemon's own steps (`store.Resume`, and `projectPause.Resumed` in `internal/daemon/pause.go`).
 The transaction ends the pause, marks each outbox row the pause holds with the pause (`outbox.held_by_pause`), deletes its `pause_stop` rows that have not run, and cancels each stop that still waits for a turn to end, so that role runs on.
+The transaction also queues the starts already owed to issues the project records.
 Then the daemon clears its flag and, in this order:
 
 - posts the end of the pause to every machine of the project (`supervise.ResumePause`), which releases the claim's held launch and sends any held task where it may now go;
 
-- applies the resume's fact (`intake.ProjectResumed`).
-  Its workflow handler queues the start of each queued owner of an open step in a running tree, the ones the pause stopped among them, on the work of the entry it stands behind or else the phase's resume task, as a daemon's boot does (`workflow.Engine.projectResumed`).
-  No record of what the pause stopped decides what starts.
-  An issue out of the workflow, `backlog` among them, has no phase owner, so the resume queues no start of its claims.
-  Its admission handler runs one pass;
+- asks the supervisor to launch roles owed a start for issues the project does not record.
+
+- applies the resume's fact (`intake.ProjectResumed`), which runs one admission pass.
 
 - wakes every outbox lane of the project with a row, so the starts just queued and the rows the pause held run now.
 
@@ -130,12 +133,6 @@ Any other role message to a role with no live session finishes undelivered, as a
 `wakesWaiting` on `GET /legion/v1/state` lists the launches that still wait in the pacing.
 `legion state` prints them as its `wakes waiting:` line, and the summary of the controller's `read_state` counts them in its `wakes waiting <n>` line, with the moment the next one is due.
 The admission pass promotes issues again, and each launch that it causes follows the same rule.
-
-A long queue at the resume is not reported as stuck.
-The architect-stall reading reads none of its arms while the project is paused, and after a pause each arm counts its time from no earlier than the end of the latest pause (`stallFloor`, `internal/admit/architect_stall.go`).
-Its took-nothing arm counts nothing while the architect's launch waits in the pacing, and its slow-before-gate arm counts from no earlier than the architect's last ready after the pause's end and, once the architect has confirmed its entry's task, than that confirmation (`tookNothingSince` and `architectSlowBeforeGate`).
-The stalled-tree notice and the entry sweep's gate say nothing while the project is paused, because the admission pass promotes nothing then and the gate answers no (`promoteHolds` and `OwesEntryWork`, `internal/admit/admit.go`).
-After a pause a tree is told it has stopped only once `stalled_tree_notice_hours` has passed since the pause ended, and the notice still names how long the tree has been quiet (`tellStalledTrees`, `internal/admit/stalled.go`).
 
 **What the state and the log show.**
 While the project is paused, `GET /legion/v1/state` carries `paused`: the pause's `id`, `since`, `by` and `reason`, then `waitsOn`, each claim whose stop the pause still waits on, and `held`, each row that the pause holds, with its kind, its issue, its claim where the row names one, and the seconds it has waited.

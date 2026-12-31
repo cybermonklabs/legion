@@ -18,22 +18,32 @@ import (
 
 type VerifyWatch struct {
 	logger *logging.Logger
+	reads  *ReadWatch
 
-	mu       sync.Mutex
-	watcher  *kvwatch.Watcher
-	ended    bool
-	requests kvwatch.Copy[verifyEntry]
-	stream   time.Time
-	maxAge   time.Duration
-	repairs  int
-	repairAt time.Time
-	now      func() time.Time
-	options  []kvwatch.Option
+	mu        sync.Mutex
+	watcher   *kvwatch.Watcher
+	ended     bool
+	requests  kvwatch.Copy[verifyEntry]
+	stream    time.Time
+	maxAge    time.Duration
+	repairs   int
+	repairAt  time.Time
+	now       func() time.Time
+	options   []kvwatch.Option
+	holds     map[string]verifyHold
+	holdReads uint64
 }
 
 type verifyEntry struct {
 	request contracts.CIVerifyRequest
 	created time.Time
+}
+
+type verifyHold struct {
+	revision uint64
+	stream   int64
+	at       time.Time
+	read     uint64
 }
 
 var verifyRereads = kvwatch.Backoff{First: 5 * time.Second, Max: 2 * time.Minute}
@@ -44,11 +54,15 @@ var errVerifyWatchEnded = errors.New("cistore: the watch of the verify requests 
 
 var errVerifyWatchDown = errors.New("cistore: the watch of the verify requests does not follow the bucket")
 
+// NewVerifyWatch makes a process's verify watch and its separate read watch; their first listings
+// start them, and End ends both.
 func NewVerifyWatch(logger *logging.Logger, options ...kvwatch.Option) *VerifyWatch {
 	return &VerifyWatch{
 		logger:   logger,
+		reads:    NewReadWatch(logger),
 		requests: kvwatch.NewCopy(kvwatch.Rows[verifyEntry]{Decode: decodeVerifyRequest}),
 		options:  slices.Clone(options),
+		holds:    map[string]verifyHold{},
 	}
 }
 
@@ -100,8 +114,57 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 		request.Stream = stream
 		requests = append(requests, request)
 	}
+	for key := range v.holds {
+		if _, ok := v.requests.Get(key); !ok {
+			delete(v.holds, key)
+		}
+	}
 	slices.SortFunc(requests, func(a, b contracts.CIVerifyRequest) int { return cmp.Compare(a.Revision, b.Revision) })
 	return requests, nil
+}
+
+func (v *VerifyWatch) held(key string) (contracts.CIVerifyRequest, time.Time, bool, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.ended {
+		return contracts.CIVerifyRequest{}, time.Time{}, false, errVerifyWatchEnded
+	}
+	if v.watcher == nil || !v.watcher.Following() {
+		return contracts.CIVerifyRequest{}, time.Time{}, false, errVerifyWatchDown
+	}
+	entry, ok := v.requests.Get(key)
+	if !ok || v.maxAge > 0 && v.clock().Sub(entry.created) > v.maxAge {
+		return contracts.CIVerifyRequest{}, time.Time{}, false, nil
+	}
+	request := entry.request
+	request.Stream = v.stream.UnixNano()
+	return request, entry.created, true, nil
+}
+
+func (v *VerifyWatch) place(key string, request contracts.CIVerifyRequest) (placed contracts.CIVerifyRequest, written time.Time, current bool, hold verifyHold, known bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if entry, ok := v.requests.Get(key); ok {
+		held := entry.request
+		held.Stream = v.stream.UnixNano()
+		if held.Revision != request.Revision || held.Stream != request.Stream {
+			return held, entry.created, false, verifyHold{}, false
+		}
+		written = entry.created
+	}
+	hold, known = v.holds[key]
+	return request, written, true, hold, known && hold.revision == request.Revision && hold.stream == request.Stream
+}
+
+func (v *VerifyWatch) learnHold(key string, hold verifyHold) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.holdReads++
+	hold.read = v.holdReads
+	if known, ok := v.holds[key]; ok && known.revision == hold.revision && known.stream == hold.stream && known.at.After(hold.at) {
+		hold.at = known.at
+	}
+	v.holds[key] = hold
 }
 
 func (v *VerifyWatch) clock() time.Time {
@@ -147,22 +210,35 @@ func (v *VerifyWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 	return v.watcher, nil
 }
 
-func (v *VerifyWatch) drop(key string, revision uint64) {
+func (v *VerifyWatch) drop(request contracts.CIVerifyRequest) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if held, ok := v.requests.Get(key); ok && held.request.Revision == revision {
-		v.requests.Forget(key)
+	if v.watcher == nil || !v.watcher.Following() {
+		return
+	}
+	head := request.Head
+	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
+	if entry, ok := v.requests.Get(key); ok {
+		held := entry.request
+		held.Stream = v.stream.UnixNano()
+		if held == request {
+			v.requests.Forget(key)
+		}
 	}
 }
 
+// End ends both request watches within ctx, without either watch waiting for the other to stop.
 func (v *VerifyWatch) End(ctx context.Context) {
 	v.mu.Lock()
 	watcher := v.watcher
 	v.ended = true
 	v.mu.Unlock()
+	var ended sync.WaitGroup
+	ended.Go(func() { v.reads.End(ctx) })
 	if watcher != nil {
 		watcher.End(ctx)
 	}
+	ended.Wait()
 }
 
 type verifyCache struct{ v *VerifyWatch }

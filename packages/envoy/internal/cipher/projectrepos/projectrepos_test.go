@@ -180,15 +180,29 @@ func TestProjectRepositoriesClientCallsARefusedTokenTheBrokersOwn(t *testing.T) 
 	}
 }
 
-// TestAProblemsCodeIsTheRefusalsCode: Dispatch answers a /api/v2 refusal as an RFC 9457 problem,
-// whose code stands after the problem's own members, and the error names that code as it names
-// the code of a {code, error} body.
 func TestAProblemsCodeIsTheRefusalsCode(t *testing.T) {
-	server := standIn(t)
-	server.SetAnswer(http.StatusNotFound, `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_found",`+
-		`"title":"Not Found","status":404,"detail":"project PRIV not found","code":"PROJECT_NOT_FOUND","error":"project PRIV not found"}`+"\n")
-	got, err := clientOf(server).Repositories(t.Context(), "PRIV")
-	if err == nil || got != nil || !strings.Contains(err.Error(), `the code "PROJECT_NOT_FOUND"`) {
-		t.Fatalf("Repositories(PRIV) of a problem = %q, %v; want an error naming the code PROJECT_NOT_FOUND", got, err)
+	for _, answer := range []struct {
+		contentType string
+		body        string
+	}{
+		{contentType: "application/json",
+			body: `{"code":"PROJECT_NOT_FOUND","error":"project PRIV not found"}` + "\n"},
+		{contentType: "application/problem+json",
+			body: `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_found",` +
+				`"title":"Not Found","status":404,"detail":"project PRIV not found","code":"PROJECT_NOT_FOUND","error":"project PRIV not found"}` + "\n"},
+	} {
+		t.Run(answer.contentType, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", answer.contentType)
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(answer.body))
+			}))
+			t.Cleanup(server.Close)
+			client := projectrepos.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+			got, err := client.Repositories(t.Context(), "PRIV")
+			if err == nil || got != nil || !strings.Contains(err.Error(), `the code "PROJECT_NOT_FOUND"`) {
+				t.Fatalf("Repositories(PRIV) under %s = %q, %v; want an error naming the code PROJECT_NOT_FOUND", answer.contentType, got, err)
+			}
+		})
 	}
 }

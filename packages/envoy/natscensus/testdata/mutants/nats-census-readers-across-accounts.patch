@@ -1,0 +1,32 @@
+# nats-census-readers-across-accounts: a consumer is compared with the stores of every account.
+# package: ./natscensus/
+# must fail: TestAStoreOfAnotherAccountTakesNoReader
+# must fail: TestTheCensusLoginsAnswersKeepTheAccountsApart
+--- a/packages/envoy/natscensus/readers.go
++++ b/packages/envoy/natscensus/readers.go
+@@ -92,7 +92,7 @@
+ 		for _, account := range js.Accounts {
+ 			for _, stream := range account.Streams {
+ 				for _, consumer := range slices.Concat(stream.Consumers, stream.DirectConsumers) {
+-					for name, store := range stores[account.Name] {
++					for name, store := range everyStore(stores) {
+ 						now := takes(store.now, consumer.Config.DeliverSubject)
+ 						if !now && !takes(store.after, consumer.Config.DeliverSubject) {
+ 							continue
+@@ -175,6 +175,16 @@
+ 		}
+ 	}
+ 	return stores
++}
++
++func everyStore(stores map[string]map[string]storeSubjects) map[string]storeSubjects {
++	every := map[string]storeSubjects{}
++	for _, names := range stores {
++		for name, store := range names {
++			every[name] = store
++		}
++	}
++	return every
+ }
+ 
+ func takes(subjects []string, deliver string) bool {

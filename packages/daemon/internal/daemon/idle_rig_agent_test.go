@@ -35,6 +35,7 @@ import (
 	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1332,6 +1333,15 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		return nil
 	}
 	if plan.StayInTurn {
+		if (supervise.Delivery{ID: prompt.DeliveryID}).Relaunch() {
+			for _, frame := range []shimwire.Frame{shimwire.AgentStart{}, shimwire.AgentEnd{},
+				shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true}} {
+				if err := p.write(frame); err != nil {
+					return err
+				}
+			}
+			return p.reportActivity()
+		}
 		p.turnMu.Lock()
 		defer p.turnMu.Unlock()
 		p.turnPrompt = prompt.ID
@@ -1420,7 +1430,7 @@ func (p *idleRigRoleProcess) postListener(url string, body, answer any) error {
 
 func (p *idleRigRoleProcess) giveUpAt() time.Time {
 	if p.daemonDeadline.IsZero() {
-		return time.Now().Add(testwait.DefaultSpan + replySpare)
+		return time.Now().Add(testwait.DefaultSpan + replySpare())
 	}
 	return p.daemonDeadline
 }
@@ -1447,7 +1457,7 @@ func (p *idleRigRoleProcess) post(url string, body, answer any) error {
 }
 
 func (p *idleRigRoleProcess) postDaemon(url string, body, answer any) error {
-	end := time.Now().Add(testwait.DefaultSpan + replySpare)
+	end := time.Now().Add(testwait.DefaultSpan + replySpare())
 	if !p.daemonDeadline.IsZero() && p.daemonDeadline.Before(end) {
 		end = p.daemonDeadline
 	}

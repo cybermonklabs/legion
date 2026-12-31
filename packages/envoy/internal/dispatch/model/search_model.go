@@ -7,7 +7,7 @@ type SearchOwner struct {
 	Kind       string `json:"kind" enum:"issue,document"`
 	Key        string `json:"key,omitempty"`
 	Title      string `json:"title,omitempty"`
-	Status     string `json:"status,omitempty"`
+	Status     string `json:"status,omitempty" closedset:"issue_status"`
 	Project    string `json:"project,omitempty"`
 	Slug       string `json:"slug,omitempty"`
 	ArtifactID string `json:"artifact_id,omitempty"`
@@ -24,7 +24,7 @@ type SearchArtifact struct {
 type SearchIssue struct {
 	Key    string `json:"key"`
 	Title  string `json:"title"`
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
 }
 
 // SearchQueryReading is how GET /api/v1/search and GET /api/v2/search-results read the words they

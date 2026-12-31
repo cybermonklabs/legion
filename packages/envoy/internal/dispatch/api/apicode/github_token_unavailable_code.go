@@ -2,5 +2,5 @@ package apicode
 
 import "net/http"
 
-// GitHubTokenUnavailable is an installation token the GitHub proxy could not mint.
+// GitHubTokenUnavailable is the GitHub proxy's read when the proxy has no GitHub App key.
 var GitHubTokenUnavailable = server("GITHUB_TOKEN_UNAVAILABLE", http.StatusServiceUnavailable)

@@ -156,6 +156,7 @@ describe("dispatch artifact --path of a file past the most one upload carries", 
   test.each([
     [
       "answers 404 NO_ROUTE, as a server older than the route does",
+      1,
       () =>
         Response.json(
           {
@@ -168,26 +169,37 @@ describe("dispatch artifact --path of a file past the most one upload carries", 
     ],
     [
       "answers no file_bytes, as a server older than the file cap does",
+      1,
       () => Response.json(LIMITS),
     ],
+    ["answers 200 with null in place of the limits", 1, () => Response.json(null)],
     [
       "fails with Dispatch's 500",
+      1,
       () => Response.json({ code: "INTERNAL", error: "internal error" }, { status: 500 }),
     ],
     [
       "loses its connection",
+      2,
       (): Response => {
         throw Object.assign(new TypeError("The socket connection was closed"), {
           code: "ECONNRESET",
         });
       },
     ],
-  ])("uploads a file one byte past the cap where the limit set's read %s", async (_how, answer) => {
-    limitSet = answer;
-    const written = await uploadOf(sparseArchive(CAP + 1));
-    expect(written.code, written.stdout).toBe(0);
-    expect(requests).toEqual([`GET ${LIMIT_SET}`, `GET ${ARTIFACTS}`, `POST ${ARTIFACTS}`]);
-  });
+  ])(
+    "uploads a file one byte past the cap where the limit set's read %s",
+    async (_how, reads, answer) => {
+      limitSet = answer;
+      const written = await uploadOf(sparseArchive(CAP + 1));
+      expect(written.code, written.stdout).toBe(0);
+      expect(requests).toEqual([
+        ...Array<string>(reads).fill(`GET ${LIMIT_SET}`),
+        `GET ${ARTIFACTS}`,
+        `POST ${ARTIFACTS}`,
+      ]);
+    }
+  );
 
   test("uploads a file at the client's own bound without reading the limit set", async () => {
     limitSet = () =>

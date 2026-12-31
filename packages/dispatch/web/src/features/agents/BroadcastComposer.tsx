@@ -1,15 +1,16 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
-import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import { overPageBoxLimit } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -252,7 +253,7 @@ export function BroadcastComposer({
       {}
       <MentionField
         body={body}
-        className="text-sm narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
+        className={`${overPageBoxLimit} narrow-or-short:mt-0 narrow-or-short:[--growing-limit:8rem] narrow-or-short:[--growing-start-lines:1] narrow-or-short:[--growing-start:4rem]! short:[--growing-limit:4rem]`}
         fieldRef={fieldRef}
         held={held}
         issueKey={isBroadcast ? undefined : mode.issueKey}
@@ -266,20 +267,30 @@ export function BroadcastComposer({
             ? "One message, sent to each selected agent"
             : "One comment, mentioning each selected agent"
         }
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("broadcast", isBroadcast ? "broadcast" : "comment")}
       />
       {notice}
-      <RefusableButton
-        busy={held ? "Sending…" : undefined}
-        className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
-        describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
-        onPress={send}
-        refusal={refusal}
-        refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
-      >
-        {sendState.label}
-      </RefusableButton>
+      <div className="mt-2 flex narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4">
+        <Button
+          aria-describedby={
+            sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId
+          }
+          onClick={(event) => {
+            armHeldClick(event);
+            send();
+          }}
+          pending={held}
+          refused={
+            refusal !== null && sendState.refusalOnNotice
+              ? { id: noticeId, words: refusal }
+              : (refusal ?? undefined)
+          }
+          variant="primary"
+        >
+          {held ? "Sending…" : sendState.label}
+        </Button>
+      </div>
     </section>
   );
 }

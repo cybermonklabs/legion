@@ -42,29 +42,34 @@ func carriedToken(t *testing.T, seen seenRequest) string {
 }
 
 // TestTwoGrantsOfOneScopeShareOneToken: two agent sessions' grants of GITHUB_READ for one
-// repository are one scope, so the broker mints one installation token for both: the first
-// session's release mints it, and the second session's release and both grants' reads at the
-// proxy are served it. Each grant's first read at the proxy is still a release of its own
-// (AirlockValues), which writes that grant's grant.used row. Both reads go out under the one
-// token, while the conditional cache keeps each grant's entries apart (it is keyed by grant): the
-// second grant's first read of the path the first one read sends no validator of the first read's,
-// and GitHub answers it 200.
+// repository are one scope, so the broker mints one installation token for both: neither session's
+// release mints, the first grant's first read at the proxy mints it, and the second grant's is
+// served it. Each grant's first read at the proxy is still a release of its own (AirlockValues),
+// which writes that grant's grant.used row. Both reads go out under the one token, while the
+// conditional cache keeps each grant's entries apart (it is keyed by grant): the second grant's
+// first read of the path the first one read sends no validator of the first read's, and GitHub
+// answers it 200.
 //
 // The named revert: mint for every release, as each did before the scope's token was kept, and
-// four tokens are minted and the two reads carry two tokens.
+// two tokens are minted and the two reads carry two tokens.
 // If this test fails because it is brittle, delete it.
 func TestTwoGrantsOfOneScopeShareOneToken(t *testing.T) {
 	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{GitHubAPIHost: boundHost})
 	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
-	before := len(pr.mintsAsked(t))
 	firstGrant, first := pr.grant(t, profileName, profileTarget)
 	secondGrant, second := pr.grantAs(t, otherSession, otherKey, profileName, profileTarget, nil)
+	if minted := pr.mintsAsked(t); len(minted) != 0 {
+		t.Fatalf("two releases of one scope minted %d tokens: %+v; want none", len(minted), minted)
+	}
 	commits := "https://" + boundHost + profileRepository + "/commits"
 	from := len(pr.requests())
 
 	answer, body := pr.get(pr.client(first.ProxyPassword), commits, "Authorization", "Bearer "+placeholderOf(t, first, profileName, requests.SlotValue))
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("the first grant's GET %s = %d %s; want 200", commits, answer.StatusCode, body)
+	}
+	if minted := pr.mintsAsked(t); len(minted) != 1 {
+		t.Fatalf("the first grant's first read minted %d tokens: %+v; want one", len(minted), minted)
 	}
 	etag := answer.Header.Get("ETag")
 	pr.logs.callsAtLeast(t, 1)
@@ -74,7 +79,7 @@ func TestTwoGrantsOfOneScopeShareOneToken(t *testing.T) {
 	}
 	lines := pr.logs.callsAtLeast(t, 2)
 
-	if minted := pr.mintsAsked(t)[before:]; len(minted) != 1 {
+	if minted := pr.mintsAsked(t); len(minted) != 1 {
 		t.Errorf("two releases and two reads of one scope minted %d tokens: %+v; want one", len(minted), minted)
 	}
 	carried := pr.upstream(from)

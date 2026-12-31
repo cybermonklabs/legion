@@ -498,7 +498,7 @@ PY
 # sentence then carries no clause.
 ci_tools__hold() {
   local row=$1 file=$2 source=$3 want=$4 of=$5 read_back
-  read_back=$(sha256sum -- "$file") || {
+  read_back=$(sha256sum <"$file") || {
     ci_tools__error "$row: $source left no file this run can read at $file — refusing"
     return 1
   }

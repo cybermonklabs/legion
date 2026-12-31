@@ -30,6 +30,7 @@ import {
   buildDispatchReference,
   type DispatchReferenceRoute,
   issueOfRoute,
+  namedWithoutPage,
   nodeRouteFromHref,
   referenceHref,
   referenceRouteFromHref,
@@ -365,7 +366,7 @@ interface LineReferences {
 }
 
 function drawnByName(route: DispatchReferenceRoute): boolean {
-  return referenceHref(route) !== undefined || route.kind === "person";
+  return referenceHref(route) !== undefined || namedWithoutPage(route);
 }
 
 function candidateTarget(

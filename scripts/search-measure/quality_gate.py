@@ -321,6 +321,7 @@ def _public_modes(modes):
             readings={choice(name, _READINGS, "reading"): reading(row) for name, row in value["readings"].items()},
             failed_queries=sides({side: summary(row) for side, row in value["failed_queries"].items()}),
             degraded=sides(value["degraded"]),
+            rerank_fallback=sides(value["rerank_fallback"]),
             agreement=sides({side: {choice(key, ("opened", "named"), "item count"): counts
                                     for key, counts in row.items()} for side, row in value["agreement"].items()}),
             lost_first_relevant_hit=summary(value["lost_first_relevant_hit"]),
@@ -328,8 +329,8 @@ def _public_modes(modes):
     }
 
 
-def print_aims(classes, count, *, out=print):
-    writer = PublicOutput(out)
+def print_aims(classes, count):
+    writer = PublicOutput(print)
     writer.line(message("First aimed classes: {}", join(choice(name, CLASSES, "aimed class") for name in classes)
                         if classes else phrase("none")))
     writer.line(message("Gate runs: {}", count))
@@ -359,13 +360,13 @@ def print_leave_out(numbers, query_set, left_out):
     writer.line(message("Scored tuning query IDs: {}", tuning_ids_text(kept)))
 
 
-def start_check(issue, classes, *, out=print):
+def start_check(issue, classes):
     """Read the kept classes and count before a build starts, without scoring or writing."""
     classes = aimed_classes(classes)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     first, count = gate_history(SetArtifacts(issue, client=client))
     kept = first or classes
-    print_aims(kept, count, out=out)
+    print_aims(kept, count)
     return kept, count
 
 
@@ -467,6 +468,7 @@ def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), *
             lost.add(qid)
     return {"verdict": "pass" if passed else "fail", "readings": readings, "failed_queries": failures,
             "degraded": {label: side.degraded for label, side in sides.items()},
+            "rerank_fallback": {label: side.rerank_fallback for label, side in sides.items()},
             "agreement": {label: side.agreement for label, side in sides.items()},
             "lost_first_relevant_hit": query_half_summary(kept, lost)}
 
@@ -488,7 +490,8 @@ def print_comparison(numbers, *, protected=False):
     losses = numbers["lost_first_relevant_hit"]
     for side, value in failures.items():
         label = choice(side, _SIDES, "comparison side")
-        print_run_details(label, numbers["degraded"][side], numbers["agreement"][side], out=writer)
+        print_run_details(label, numbers["degraded"][side], numbers["agreement"][side],
+                          numbers["rerank_fallback"][side], out=writer)
         if protected:
             writer.line(message("  {} failed queries, tuning: {}", label, tuning_ids_text(value["tuning"])))
         else:

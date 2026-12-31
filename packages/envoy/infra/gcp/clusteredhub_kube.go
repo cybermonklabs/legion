@@ -27,16 +27,21 @@ const (
 	clusteredHubWebsocketPort          = 8080
 	clusteredHubExporterPort           = 7777
 	clusteredHubExporterPortName       = "prom-metrics"
+	clusteredHubWaitingMetricsPort     = 7778
+	clusteredHubWaitingMetricsPortName = "waiting-metrics"
 	clusteredHubKeptConsumerMark       = "__tmp_kept_consumer"
 	clusteredHubMaxFileStoreAnnotation = "envoy-infra.sjawhar.dev/max-file-store"
+	clusteredHubSyncIntervalAnnotation = "envoy-infra.sjawhar.dev/sync-interval"
 	clusteredHubWebsocketAnnotation    = "envoy-infra.sjawhar.dev/websocket"
 	clusteredHubAuthConf               = "auth.conf"
 	statefulSetType                    = "kubernetes:apps/v1:StatefulSet"
 	clusteredHubDependsOnAnnotation    = "config.kubernetes.io/depends-on"
 )
 
+func clusteredHubConfigMap(release string) string { return release + "-config" }
+
 func clusteredHubConfigMapRef(namespace, release string) string {
-	return "/namespaces/" + namespace + "/ConfigMap/" + release + "-config"
+	return "/namespaces/" + namespace + "/ConfigMap/" + clusteredHubConfigMap(release)
 }
 
 func clusteredHubTailnetSelector(release string) map[string]string {
@@ -94,11 +99,8 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		ApiVersion: pulumi.String("monitoring.googleapis.com/v1"), Kind: pulumi.String("PodMonitoring"),
 		Metadata: objectMeta(s.name, s.namespace),
 		OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{
-			"selector": pulumi.Map{"matchLabels": pulumi.ToStringMap(hubPods)},
-			"endpoints": pulumi.Array{pulumi.Map{
-				"port": pulumi.String(clusteredHubExporterPortName), "interval": pulumi.String("30s"),
-				"metricRelabeling": clusteredHubMetricRelabeling(),
-			}},
+			"selector":  pulumi.Map{"matchLabels": pulumi.ToStringMap(hubPods)},
+			"endpoints": clusteredHubMetricEndpoints(s),
 		}},
 	}, child...)
 	if err != nil {
@@ -200,7 +202,21 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	if len(s.monitorNamespaces) > 0 {
 		ingress = append(ingress, ingressFrom(monitorPort, namespacePeers(s.monitorNamespaces)))
 	}
+	if s.waitingItemsMetricsImage != "" {
+		ingress = append(ingress, ingressFrom(clusteredHubWaitingMetricsPort, namespacePeers(s.metricsNamespaces)))
+	}
 	return append(ingress, ingressFrom(clusteredHubExporterPort, namespacePeers(s.metricsNamespaces)))
+}
+
+func clusteredHubMetricEndpoints(s clusteredHubSettings) pulumi.Array {
+	endpoints := pulumi.Array{pulumi.Map{
+		"port": pulumi.String(clusteredHubExporterPortName), "interval": pulumi.String("30s"),
+		"metricRelabeling": clusteredHubMetricRelabeling(),
+	}}
+	if s.waitingItemsMetricsImage != "" {
+		endpoints = append(endpoints, pulumi.Map{"port": pulumi.String(clusteredHubWaitingMetricsPortName), "interval": pulumi.String("30s")})
+	}
+	return endpoints
 }
 
 func clusteredHubMetricRelabeling() pulumi.Array {
@@ -234,7 +250,7 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 }
 
 func clusteredHubChartTransform(release string) pulumi.ResourceTransform {
-	configMapName := release + "-config"
+	configMapName := clusteredHubConfigMap(release)
 	return func(ctx context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 		if args.Type != "kubernetes:core/v1:ConfigMap" {
 			return protectClusteredHubStatefulSet(ctx, args)
@@ -292,9 +308,40 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			"maxSkew": pulumi.Int(1), "whenUnsatisfiable": pulumi.String("DoNotSchedule"), "minDomains": pulumi.Int(clusteredHubServers),
 		}},
 	}
-	podMerge := pulumi.Map{}
+	if s.waitingItemsMetricsImage != "" {
+		podTemplate["patch"] = pulumi.Array{pulumi.Map{
+			"op": pulumi.String("add"), "path": pulumi.String("/spec/containers/-"),
+			"value": pulumi.Map{
+				"name": pulumi.String("waiting-items-metrics"), "image": pulumi.String(s.waitingItemsMetricsImage),
+				"command": pulumi.Array{pulumi.String("/usr/local/bin/envoy-infra")},
+				"args": pulumi.Array{
+					pulumi.String("waiting-items-metrics"), pulumi.String("--monitor"), pulumi.String(fmt.Sprintf("http://127.0.0.1:%d", monitorPort)),
+					pulumi.String("--account"), pulumi.String(s.waitingItemsAccount),
+					pulumi.String("--listen"), pulumi.String(fmt.Sprintf(":%d", clusteredHubWaitingMetricsPort)),
+				},
+				"ports":     pulumi.Array{pulumi.Map{"name": pulumi.String(clusteredHubWaitingMetricsPortName), "containerPort": pulumi.Int(clusteredHubWaitingMetricsPort)}},
+				"resources": chartResources(clusteredHubWaitingMetricsCPU, clusteredHubWaitingMetricsMemory),
+				"securityContext": pulumi.Map{
+					"allowPrivilegeEscalation": pulumi.Bool(false),
+					"readOnlyRootFilesystem":   pulumi.Bool(true),
+					"runAsNonRoot":             pulumi.Bool(true),
+					"runAsUser":                pulumi.Int(65532),
+					"runAsGroup":               pulumi.Int(65532),
+					"capabilities":             pulumi.Map{"drop": pulumi.Array{pulumi.String("ALL")}},
+					"seccompProfile":           pulumi.Map{"type": pulumi.String("RuntimeDefault")},
+				},
+			},
+		}}
+	}
+	podMerge, podSpec := pulumi.Map{}, pulumi.Map{}
 	if s.priorityClassName != "" {
-		podMerge["spec"] = pulumi.Map{"priorityClassName": pulumi.String(s.priorityClassName)}
+		podSpec["priorityClassName"] = pulumi.String(s.priorityClassName)
+	}
+	if s.natsComputeClassName != "" {
+		podSpec["nodeSelector"] = pulumi.Map{"cloud.google.com/compute-class": pulumi.String(s.natsComputeClassName)}
+	}
+	if len(podSpec) > 0 {
+		podMerge["spec"] = podSpec
 	}
 	annotations := pulumi.Map{clusteredHubMaxFileStoreAnnotation: gibibytes(s.size.maxFileStoreGb)}
 	for key, value := range s.podAnnotations {
@@ -303,6 +350,15 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	websocket := clusteredHubWebsocketValues(s)
 	if websocket != nil {
 		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(chartValuesDigest(websocket))
+	}
+	jetstream := pulumi.Map{
+		"enabled":     pulumi.Bool(true),
+		"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
+		"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
+	}
+	if s.syncAlways {
+		jetstream["merge"] = pulumi.Map{"sync_interval": pulumi.String("always")}
+		annotations[clusteredHubSyncIntervalAnnotation] = pulumi.String("always")
 	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
@@ -315,14 +371,10 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		maps.Copy(env, s.route.env(s.name, s.namespace))
 	}
 	config := pulumi.Map{
-		"cluster": clusteredHubCluster(s),
-		"jetstream": pulumi.Map{
-			"enabled":     pulumi.Bool(true),
-			"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
-			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
-		},
-		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
-		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
+		"cluster":   clusteredHubCluster(s),
+		"jetstream": jetstream,
+		"monitor":   pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+		"merge":     pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
 	}
 	if websocket != nil {
 		config["websocket"] = websocket
@@ -333,6 +385,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"config":           config,
 		"configMap":        pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
 		"container": pulumi.Map{
+			"startupProbe": pulumi.Map{
+				"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(540),
+			},
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
 			"env":       env,

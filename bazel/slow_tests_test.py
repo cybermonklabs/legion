@@ -11,7 +11,7 @@ from unittest import mock
 from pathlib import Path
 
 import slow_tests
-from bazel_patterns import RuleGraph
+from bazel_patterns import QueryFailed, RuleGraph
 
 LISTED = "# label\tcase\tseconds\tnote\n//pkg:go_test\tTestSlow\t75\tINFRA-0 cuts it\n"
 
@@ -104,14 +104,14 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("read no test.xml", output)
 
-    def test_bep_reports_a_test_that_never_started_and_judges_a_cached_one(self):
-        result = {"id": {"testResult": {"label": "//pkg:go_test", "run": 1, "shard": 1, "attempt": 1}},
-                  "testResult": {"cachedLocally": True, "testActionOutput": [{"name": "test.xml"}]}}
-        never = {"id": {"testSummary": {"label": "//pkg:never_test"}}, "testSummary": {"overallStatus": "NO_STATUS"}}
-        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=[result, never])
+    def test_bep_reports_targets_without_results_and_judges_a_cached_one(self):
+        interrupted = {"id": {"testSummary": {"label": "//pkg:interrupted"}}, "aborted": {"reason": "USER_INTERRUPTED"}}
+        events = [result("//pkg:go_test", cachedLocally=True), summary("//pkg:unknown", "NO_STATUS"), interrupted]
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=events)
         self.assertEqual(status, 1)
         self.assertIn("this job did not run it", output)
-        self.assertIn("never started, so none is judged: //pkg:never_test", output)
+        self.assertIn("2 target(s) without a test result, not judged: //pkg:interrupted, //pkg:unknown", output)
+        self.assertNotIn("never started", output)
 
     def test_a_build_event_file_cut_inside_an_event_is_unreadable(self):
         started = json.dumps({"id": {"started": {}}, "started": {"command": "test"}}) + "\n"
@@ -564,6 +564,46 @@ def rule(label, size=None, timeout=None, shards=None, tags=()):
     return json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs}})
 
 
+NATIVE_REFILL = "//packages/envoy/scripts:e2e_refill_native"
+
+
+def native_rule(label=NATIVE_REFILL, tags=("deadline:3600", "manual")):
+    attrs = [
+        {"name": "args", "type": "STRING_LIST", "stringListValue": [
+            "3600", "$(rootpath //bazel/sh:harness.sh)", "packages/envoy/scripts/e2e-refill.sh",
+            "--binaries", "$(rootpath :e2e_refill_binaries)",
+            "--listener-bin", "$(rootpath //packages/envoy/cmd/listener:listener)",
+            "--original-fixtures", "--scenario", "all",
+        ]},
+        {"name": "data", "type": "LABEL_LIST", "stringListValue": [
+            "//bazel/sh:harness.sh",
+            "//packages/envoy/scripts:e2e-refill.sh",
+            "//packages/envoy/scripts:e2e-refill-live.sh",
+            "//packages/envoy/scripts:lib/listener-rig.sh",
+            "//packages/envoy/scripts:lib/nats-host.sh",
+            "//packages/envoy/scripts:e2e_refill_binaries",
+            "//bazel/tools:nats_server_2_14_10",
+            "//packages/envoy/cmd/listener:listener",
+            "//:bazel_pins",
+        ]},
+        {"name": "flaky", "type": "BOOLEAN", "booleanValue": False},
+        {"name": "local", "type": "BOOLEAN", "booleanValue": False},
+        {"name": "env", "type": "STRING_DICT", "stringDictValue": [
+            {"key": "REFILL_LEGACY_NATS_RUNFILE", "value": "$(rlocationpath //bazel/tools:nats_server_2_14_10)"},
+        ]},
+        {"name": "env_inherit", "type": "STRING_LIST"},
+        {"name": "shard_count", "type": "INTEGER", "intValue": 0},
+        {"name": "size", "type": "STRING", "stringValue": "small"},
+        {"name": "srcs", "type": "LABEL_LIST", "stringListValue": ["//bazel/sh:deadline.sh"]},
+        {"name": "tags", "type": "STRING_LIST", "stringListValue": list(tags)},
+        {"name": "target_compatible_with", "type": "LABEL_LIST", "stringListValue": [
+            "@platforms//cpu:aarch64", "@platforms//os:linux",
+        ]},
+        {"name": "timeout", "type": "STRING", "stringValue": "eternal"},
+    ]
+    return {"type": "RULE", "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs}}
+
+
 class Files:
     def __init__(self, name, files):
         self.name, self.files = name, files
@@ -584,6 +624,18 @@ class Limits(unittest.TestCase):
         base = Files("base", {**RC, ROWS_FILE: LISTED, **(base_files or {})})
         with contextlib.redirect_stdout(io.StringIO()):
             return slow_tests.check(RuleGraph(head_rules), RuleGraph(base_rules), head, base)
+
+    def check_native(self, head_rules, base_rules, *, exact, **files):
+        def query(text, output="label", flags=(), **_):
+            self.assertEqual((text, output), (NATIVE_REFILL, "streamed_jsonproto"))
+            self.assertIn("--noproto:flatten_selects", flags)
+            if exact is None:
+                raise QueryFailed(text, "fixture query unavailable")
+            for record in exact:
+                yield json.dumps(record)
+
+        with mock.patch("bazel_patterns.query_lines", side_effect=query):
+            return self.check(head_rules, base_rules, **files)
 
     def test_a_size_raise_is_refused(self):
         problems = self.check([rule("//pkg:a_test", "medium")], [rule("//pkg:a_test", "small")])
@@ -643,12 +695,121 @@ class Limits(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("go_test_shard_7 names one part of a split target", problems[0])
 
+    def test_an_existing_family_can_move_a_cut_allowance_to_an_added_shard(self):
+        family = "//pkg:go_test\t-\t-\tmoved from //pkg:former_test\n"
+        shard = "//pkg:go_test_shard_3\t-\t-\tmoved from //pkg:donor_test\n"
+        base = [rule("//pkg:go_test"), rule("//pkg:go_test_shard_2"), rule("//pkg:donor_test")]
+        head = [*base[:2], rule("//pkg:go_test_shard_3")]
+        self.assertEqual(self.check(head, base, {ROWS_FILE: family + shard}, {ROWS_FILE: family}), [])
+
+    def test_a_new_slow_test_under_a_shard_name_is_refused(self):
+        family = "//pkg:new_test\t-\t-\tmoved from //pkg:former_test\n"
+        shard = "//pkg:new_test_shard_2\t-\t-\tmoved from //pkg:donor_test\n"
+        base = [rule("//pkg:former_test"), rule("//pkg:donor_test")]
+        head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2")]
+        problems = self.check(head, base, {ROWS_FILE: family + shard})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test_shard_2 has no whole-target allowance at the change base", problems[0])
+
+    def test_a_new_shard_cannot_keep_or_exceed_its_donors_allowance(self):
+        family = "//pkg:go_test\t-\t-\tmoved from //pkg:former_test\n"
+        shard = "//pkg:go_test_shard_2\t-\t-\tmoved from //pkg:donor_test\n"
+        whole, donor = rule("//pkg:go_test"), rule("//pkg:donor_test")
+        for name, head, reason in (
+            ("donor kept", [whole, donor, rule("//pkg:go_test_shard_2")], "removes or cuts"),
+            ("larger allowance", [whole, rule("//pkg:go_test_shard_2", "medium", "long")],
+             "is above //pkg:donor_test"),
+            ("same donor twice", [whole, rule("//pkg:go_test_shard_2"), rule("//pkg:go_test_shard_3")],
+             "once per removed row"),
+        ):
+            with self.subTest(name=name):
+                second = shard.replace("_shard_2", "_shard_3") if name == "same donor twice" else ""
+                problems = self.check(head, [whole, donor], {ROWS_FILE: family + shard + second},
+                                      {ROWS_FILE: family})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(reason, problems[0])
+
     def test_a_target_move_counts_its_timeout_not_a_deadline_tag(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
         problems = self.check([rule("//pkg:new_test", "medium", "long", tags=["deadline:70"])],
                               [rule("//pkg:old_test", "medium", "moderate", tags=["deadline:70"])], {ROWS_FILE: rows})
         self.assertEqual(len(problems), 1)
         self.assertIn("//pkg:new_test (medium, 910 s) is above //pkg:old_test (medium, 310 s)", problems[0])
+
+    def test_a_moved_target_row_covers_the_shards_of_its_target(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test"), rule("//pkg:old_test_shard_2"), rule("//pkg:old_test_shard_3")]
+        head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2"), rule("//pkg:new_test_shard_3")]
+        self.assertEqual(self.check(head, base, {ROWS_FILE: rows}), [])
+
+    def test_a_moved_target_keeps_the_shard_count_of_the_target_it_moves_from(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test", shards=4)]
+        self.assertEqual(self.check([rule("//pkg:new_test", shards=4)], base, {ROWS_FILE: rows}), [])
+        problems = self.check([rule("//pkg:new_test", shards=5)], base, {ROWS_FILE: rows})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test: shard_count rose from 4 to 5", problems[0])
+        problems = self.check([rule("//pkg:new_test", shards=4)], base)
+        self.assertIn("//pkg:new_test: shard_count rose from 1 to 4; each shard gets the whole limit, so use no "
+                      "more shards than the change base", problems)
+
+    def test_a_historical_move_cannot_supply_shards_to_a_returning_target(self):
+        old_test = rule("//pkg:old_test", shards=4)
+        new_test = rule("//pkg:new_test", "small", shards=4)
+        replacement = rule("//pkg:replacement_test", shards=4)
+        historical_row = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        old_row = "//pkg:old_test\t-\t-\tmoved from //pkg:replacement_test\n"
+        replacement_row = "//pkg:replacement_test\t-\t-\tmoved from //pkg:other_test\n"
+        rc = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
+
+        first_base = {**rc, ROWS_FILE: replacement_row}
+        first_move = {**rc, ROWS_FILE: historical_row + replacement_row}
+        self.assertEqual(self.check([new_test, replacement], [old_test, replacement], first_move, first_base), [])
+
+        second_move = {**rc, ROWS_FILE: historical_row + old_row}
+        self.assertEqual(self.check([old_test], [new_test, replacement], second_move, first_move), [])
+
+        fresh_test = rule("//pkg:fresh_test", shards=4)
+        fresh_row = "//pkg:fresh_test\t-\t-\tmoved from //pkg:old_test\n"
+        for source, head, files in (
+            ("kept", [old_test, new_test], second_move),
+            ("moved again", [new_test, fresh_test], {**rc, ROWS_FILE: historical_row + fresh_row}),
+        ):
+            with self.subTest(source=source):
+                problems = self.check(head, [old_test], files, second_move)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("//pkg:new_test: shard_count rose from 1 to 4", problems[0])
+
+    def test_only_one_new_destination_can_keep_the_sources_shards(self):
+        rows = ("//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+                "//pkg:second_test\t-\t-\tmoved from //pkg:old_test\n")
+        head = [rule("//pkg:new_test", shards=4), rule("//pkg:second_test", shards=4)]
+        problems = self.check(head, [rule("//pkg:old_test", shards=4)], {ROWS_FILE: rows})
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(any("//pkg:second_test: shard_count rose from 1 to 4" in problem for problem in problems))
+        self.assertTrue(any("//pkg:second_test - is a row added after the change base" in problem for problem in problems))
+
+    def test_a_shortened_source_can_transfer_shards_only_after_dropping_its_own(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test", shards=4)]
+        new_test = rule("//pkg:new_test", shards=4)
+        files = {**RC, ".bazelrc": "test:ci --test_timeout=60,310,910,4300\n", ROWS_FILE: rows}
+        self.assertEqual(self.check([rule("//pkg:old_test", "small"), new_test], base, files, files | {ROWS_FILE: ""}), [])
+        problems = self.check([rule("//pkg:old_test", "small", shards=4), new_test], base, files, files | {ROWS_FILE: ""})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test: shard_count rose from 1 to 4", problems[0])
+
+    def test_a_moved_target_row_covers_no_shard_beyond_what_the_change_removes(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        kept, old, second = rule("//pkg:kept_test"), rule("//pkg:old_test"), rule("//pkg:old_test_shard_2")
+        head = [kept, rule("//pkg:new_test"), rule("//pkg:new_test_shard_2")]
+        for name, base, last in (("one shard more", [kept, old, second], rule("//pkg:new_test_shard_3")),
+                                 ("a shard above its target", [kept, old, second, rule("//pkg:old_test_shard_3")],
+                                  rule("//pkg:new_test_shard_3", "medium", "long"))):
+            with self.subTest(name=name):
+                problems = self.check([*head, last], base, {ROWS_FILE: rows})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("//pkg:new_test_shard_3: a new test above 60 s", problems[0])
 
     def test_a_test_timeout_raise_under_bazels_own_value_is_refused(self):
         problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")],
@@ -745,6 +906,186 @@ class Limits(unittest.TestCase):
                 problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")], head, base)
                 self.assertEqual(len(problems), 1)
                 self.assertIn("--bazelrc=outer.rc is new or on a changed line, or a file it names changed", problems[0])
+
+    def test_retained_native_refill_must_not_borrow_a_timing_row(self):
+        approved = native_rule()
+        flat = [json.dumps(approved)]
+        rows = LISTED + f"{NATIVE_REFILL}\t*\t3600\tlegacy fixture\n"
+        problems = self.check_native(flat, flat, exact=[approved], head_files={ROWS_FILE: rows},
+                                     base_files={ROWS_FILE: rows})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("native refill budget has no exception row", problems[0])
+
+    def test_retained_native_refill_is_checked_even_when_short_or_an_alias(self):
+        approved = native_rule()
+        old = [rule("//pkg:keep_test", "small"), json.dumps(approved)]
+        for kind in ("sh_test", "alias"):
+            changed = native_rule(tags=("manual",))
+            changed["rule"]["ruleClass"] = kind
+            timeout = next(attr for attr in changed["rule"]["attribute"] if attr["name"] == "timeout")
+            timeout["stringValue"] = "short"
+            defaults = {".bazelrc": ""}
+            with self.subTest(kind=kind):
+                findings = self.check_native([old[0], json.dumps(changed)], old, exact=[approved],
+                                             head_files=defaults, base_files=defaults)
+                self.assertEqual(len(findings), 1, findings)
+                self.assertIn(f"{NATIVE_REFILL}: native refill budget requires", findings[0])
+
+    def test_native_refill_accepts_literal_new_and_retained_rules(self):
+        base = [rule("//pkg:keep_test", "small")]
+        head = [*base, json.dumps(native_rule())]
+        short = [*base, rule(NATIVE_REFILL, "small", "short", tags=("manual",))]
+        for history, before in (("new", base), ("previously short", short), ("retained", head)):
+            with self.subTest(history=history):
+                self.assertEqual(self.check_native(head, before, exact=[native_rule()]), [])
+
+    def test_native_refill_rejects_a_selector_visible_only_in_the_exact_query(self):
+        exact = native_rule()
+        args = next(attr for attr in exact["rule"]["attribute"] if attr["name"] == "args")
+        values = args.pop("stringListValue")
+        args.update(type="SELECTOR_LIST", selectorList={"type": "STRING_LIST", "elements": [{"entries": [
+            {"label": "//pkg:arm", "stringListValue": values},
+            {"label": "//conditions:default", "stringListValue": []},
+        ]}]})
+        base = [rule("//pkg:keep_test", "small")]
+        problems = self.check_native([*base, json.dumps(native_rule())], base, exact=[exact])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith(f"{NATIVE_REFILL}: native refill budget requires"), problems)
+
+    def test_native_refill_requires_its_live_script_in_both_records(self):
+        base = [rule("//pkg:keep_test", "small")]
+        exact = native_rule()
+        data = next(attr for attr in exact["rule"]["attribute"] if attr["name"] == "data")
+        data["stringListValue"].remove("//packages/envoy/scripts:e2e-refill-live.sh")
+        for flattened in (native_rule(), exact):
+            with self.subTest(flattened_is_missing_script=flattened is exact):
+                problems = self.check_native([*base, json.dumps(flattened)], base, exact=[exact])
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith(f"{NATIVE_REFILL}: native refill budget requires"), problems)
+
+    def test_native_refill_cannot_hide_a_manual_test_in_its_data(self):
+        base = [rule("//pkg:keep_test", "small")]
+        borrowed = "//packages/envoy/scripts:e2e_refill_binaries"
+        inner = rule(borrowed, "small", "eternal", tags=("manual", "ci-inner"))
+        approved = native_rule()
+        defaults = {".bazelrc": ""}
+        problems = self.check_native([*base, json.dumps(approved), inner], base, exact=[approved],
+                                     head_files=defaults, base_files=defaults)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{borrowed}: a new test above 60 s", problems[0])
+
+    def test_native_refill_requires_one_exact_record_for_its_label(self):
+        base = [rule("//pkg:keep_test", "small")]
+        head = [*base, json.dumps(native_rule())]
+        for reason, exact in (
+            ("query unavailable", None),
+            ("no records", []),
+            ("wrong label", [native_rule("//pkg:other_test")]),
+            ("duplicate records", [native_rule(), native_rule()]),
+        ):
+            with self.subTest(reason=reason):
+                problems = self.check_native(head, base, exact=exact)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith(f"{NATIVE_REFILL}:"), problems)
+
+    def test_retained_native_refill_rejects_disagreeing_literals(self):
+        flat = [json.dumps(native_rule())]
+        exact = native_rule()
+        args = next(attr for attr in exact["rule"]["attribute"] if attr["name"] == "args")
+        args["stringListValue"][-1] = "resume"
+        problems = self.check_native(flat, flat, exact=[exact])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith(f"{NATIVE_REFILL}: native refill budget requires"), problems)
+
+    def test_ordinary_new_tests_keep_the_60_second_limit(self):
+        base = [rule("//pkg:keep_test", "small")]
+        head = [*base, rule("//pkg:short_test", "small")]
+        other = "//packages/envoy/scripts:e2e_refill_other"
+        defaults = {".bazelrc": ""}
+        with mock.patch("bazel_patterns.query_lines", side_effect=AssertionError("unexpected native query")):
+            self.assertEqual(self.check(head, base, defaults, defaults), [])
+            problems = self.check([*head, json.dumps(native_rule(other))], base, defaults, defaults)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{other}: a new test above 60 s", problems[0])
+
+    def test_a_service_wrapper_cannot_hide_the_native_refill_rule(self):
+        def wrapped(label, wrapper):
+            inner = native_rule(label, tags=("deadline:3600", "manual", "ci-service-inner"))
+            outer = json.loads(rule(wrapper, "small"))
+            outer["rule"]["ruleClass"] = "timed_service_test"
+            outer["rule"]["attribute"].append({"name": "service", "stringValue": label})
+            return inner, json.dumps(outer)
+
+        base = [rule("//pkg:keep_test", "small")]
+        native, native_wrapper = wrapped(NATIVE_REFILL, "//pkg:native_wrapper")
+        ordinary, ordinary_wrapper = wrapped("//pkg:ordinary_service", "//pkg:ordinary_wrapper")
+        head = [*base, json.dumps(native), native_wrapper, json.dumps(ordinary), ordinary_wrapper]
+        defaults = {".bazelrc": ""}
+        problems = self.check_native(head, base, exact=[native], head_files=defaults, base_files=defaults)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith(f"{NATIVE_REFILL}: native refill budget requires"), problems)
+
+    def test_a_matching_slow_ledger_row_cannot_be_added_for_native_refill(self):
+        flat = [json.dumps(native_rule())]
+        for label in (NATIVE_REFILL, "/" + NATIVE_REFILL, "//packages:envoy:scripts:e2e_refill_native"):
+            with self.subTest(label=label):
+                rows = LISTED + f"{label}\t*\t3600\tnative refill\n"
+                problems = self.check_native(flat, flat, exact=[native_rule()], head_files={ROWS_FILE: rows})
+                self.assertEqual(problems, [f"{ROWS_FILE}: {label} *: native refill budget has no exception row"])
+
+    def test_the_slow_ledger_cannot_transfer_the_native_refill_target_limit(self):
+        native = json.dumps(native_rule())
+        other = "//pkg:other_slow_test"
+        ordinary = rule(other, "small", "eternal", tags=("deadline:3600",))
+        for source, before, dest, after, exact in (
+            (other, ordinary, NATIVE_REFILL, native, [native_rule()]),
+            (NATIVE_REFILL, native, other, ordinary, []),
+        ):
+            with self.subTest(source=source, dest=dest):
+                rows = LISTED + f"{dest}\t-\t-\tmoved from {source}\n"
+                problems = self.check_native([after], [before], exact=exact, head_files={ROWS_FILE: rows})
+                self.assertEqual(len(problems), 1, problems)
+                prefix = f"{ROWS_FILE}: {dest} -: native refill budget cannot be transferred"
+                self.assertTrue(problems[0].startswith(prefix), problems)
+
+    def test_the_slow_ledger_reserves_the_native_report_path_even_without_a_native_test(self):
+        keep = rule("//control:existing_test", "small", "short")
+        source = "//pkg:old_slow"
+        base = [keep, rule(source, "small", "eternal")]
+        for dest in (NATIVE_REFILL, "/" + NATIVE_REFILL, "//packages:envoy/scripts/e2e_refill_native"):
+            with self.subTest(dest=dest):
+                rows = LISTED + f"{dest}\t-\t-\tmoved from {source}\n"
+                problems = self.check([keep], base, head_files={ROWS_FILE: rows})
+                self.assertEqual(problems, [f"{ROWS_FILE}: {dest} -: native refill budget cannot be transferred"])
+        ordinary = LISTED + f"//pkg:sub/second\t-\t-\tmoved from {source}\n"
+        self.assertEqual(self.check([keep], base, head_files={ROWS_FILE: ordinary}), [])
+
+    def test_a_slow_time_row_cannot_transfer_to_or_from_native_refill(self):
+        other = "//pkg:ordinary_test"
+        flat = [json.dumps(native_rule()), rule(other, "small")]
+        for native in (NATIVE_REFILL, "/" + NATIVE_REFILL, "//packages:envoy:scripts:e2e_refill_native"):
+            for source, dest in ((other, native), (native, other)):
+                for case in ("*", "TestSlow"):
+                    with self.subTest(source=source, dest=dest, case=case):
+                        base_rows = LISTED
+                        if source != NATIVE_REFILL:
+                            base_rows += f"{source}\t{case}\t3600\tlong test\n"
+                        head_rows = LISTED + f"{dest}\t{case}\t3600\tmoved from {source} {case}\n"
+                        problems = self.check_native(
+                            flat, flat, exact=[native_rule()],
+                            head_files={ROWS_FILE: head_rows}, base_files={ROWS_FILE: base_rows},
+                        )
+                        expected = f"{ROWS_FILE}: {dest} {case}: native refill budget cannot be transferred"
+                        self.assertEqual(problems, [expected])
+
+    def test_a_suffix_label_cannot_use_the_native_refill_budget(self):
+        other = NATIVE_REFILL + "_shard_0"
+        base = [rule("//pkg:keep_test", "small")]
+        defaults = {".bazelrc": ""}
+        with mock.patch("bazel_patterns.query_lines", side_effect=AssertionError("unexpected native query")):
+            findings = self.check([*base, json.dumps(native_rule(other))], base, defaults, defaults)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn(f"{other}: a new test above 60 s", findings[0])
 
 
 if __name__ == "__main__":

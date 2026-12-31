@@ -434,6 +434,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	unfinished.laneListing = true
 	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true, singleProject: sp}
 	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true, singleProject: sp}
+	ofIssue := outboxStatementPlan{filter: "issue = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, singleProject: sp}
 	primary := outboxStatementPlan{generic: outboxPrimaryIndex, custom: outboxPrimaryIndex}
 	holderPlan := holderClaimsPlan
 	holderPlan.singleProject = sp
@@ -474,11 +475,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			return err
 		}, []outboxStatementPlan{project}},
 		{"ControllerNoticePending", func(tx pgx.Tx) error {
-			_, e := s.ControllerNoticePending(ctx, tx, projectKey, TickNotice, "", "", "")
-			return e
-		}, []outboxStatementPlan{project}},
-		{"ControllerNoticesPending", func(tx pgx.Tx) error {
-			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
+			_, e := s.ControllerNoticePending(ctx, tx, projectKey, TickNotice)
 			return e
 		}, []outboxStatementPlan{project}},
 		{"HeldTodoWake", func(tx pgx.Tx) error { _, _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
@@ -491,6 +488,10 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}, []outboxStatementPlan{project}},
 		{"UnfinishedLanes", func(tx pgx.Tx) error { _, e := s.UnfinishedLanes(ctx, tx, projectKey); return e }, []outboxStatementPlan{unfinished}},
 		{"StartsWaitingForPodSince", func(tx pgx.Tx) error { _, e := s.StartsWaitingForPodSince(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"StartsOfIssueWaitingForPod", func(tx pgx.Tx) error {
+			_, e := s.StartsOfIssueWaitingForPod(ctx, tx, projectKey, issue)
+			return e
+		}, []outboxStatementPlan{ofIssue}},
 		{"HeldRows", func(tx pgx.Tx) error { _, e := s.HeldRows(ctx, tx, projectKey, "", now); return e }, []outboxStatementPlan{dueProject}},
 		{"PauseHeldRows", func(tx pgx.Tx) error { _, e := s.PauseHeldRows(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{dueProject}},
 		{"MarkPauseHeldRows", func(tx pgx.Tx) error {
@@ -501,8 +502,8 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			return e
 		}, []outboxStatementPlan{dueProject}},
 		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
+		{"WaitingNoticesOfIssue", func(tx pgx.Tx) error { _, e := s.WaitingNoticesOfIssue(ctx, tx, projectKey, issue, now); return e }, []outboxStatementPlan{ofIssue}},
 		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
-		{"UnreadMergeReads", func(tx pgx.Tx) error { _, e := s.UnreadMergeReads(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"countIntakeGiveUp", func(tx pgx.Tx) error {
 			_, e := s.countIntakeGiveUp(ctx, tx, projectKey, NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)
 			return e

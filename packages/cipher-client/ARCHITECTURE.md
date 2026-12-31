@@ -13,6 +13,7 @@ This package has no `AGENTS.md` or `README.md`.
 
 - The token file: the session runtime alone exchanges and renews the token.
   The client opens the file at each use and proves the session key, so it observes a replacement made with rename and never trades for a missing or expired token.
+  It reads the session's mail path, its problem and how often the path was changed from the file where the runtime wrote them there, and a file without them still reads.
 
 - Sign-ins: where a person's sign-in on this machine lives, which person a session acts for, the sign-in client that renews it, which the environment names or else the machine's settings file `~/.config/agent-secrets/config` (`src/settings-file.ts`), read as `agent-secrets` reads it, and when a sign-in this machine cannot renew is passed over for the machine's own identity.
 
@@ -51,6 +52,18 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - The token client trades again once half a token's life has passed, as the Go client does, and `testdata/renewal.json` holds both to that rule.
   On a machine whose name lookups stall for minutes, half a life leaves the retry loop the other half to renew in, where the renewal at five minutes before the expiry left it five minutes.
   While that token is live, the loop's waits are at most half of what is left of it and at least a second, unless a 503's `Retry-After` asks for longer: after a failed trade, the next lands before the token lapses where that wait and a trade the broker answers both fit in what the token has left (`#retried`).
+
+- The hub refuses a token whose answer names the problem `try_again` for as long as the token lives, since the broker could not tell its session's mail path.
+  So both clients trade again 30 seconds after such an answer, and 30 seconds after each trade that fails while such a token is in hand.
+
+- An answer with the problem `another_list` also says in which parts the token's list of projects differs from the one that another connection of its session holds (`envoy_list_differs`).
+  The hub admits that same token once the other list is free, so this client renews it at half its life, as any other.
+  A connection's keeper trades once more at the hub's second refusal of it, as for any other token too.
+  A token file hands on both fields.
+  This client takes from `envoy_list_differs` only the words `projects`, `access` and `identity`, since hosts show them to a person and to an agent.
+
+- Each trade names the sessions that its session replaces until the hub has admitted a connection of the session.
+  This client opens no connection, so its host calls `admitted()`.
 
 - The retry loop's trade sends its form as a stream of the form's bytes, framed by their length, because Bun reads a stream body only once the connection is open and the request's headers are written.
   The stream pulls only when read, so a trade that runs out of time says whether the runtime began reading its body, and names an answer that never came back only where it did.

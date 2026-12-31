@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's guides and the README of its store say how search keeps its embedding queue and its coverage counts in the background: the marks of search upkeep, the table `embedding_queue`, and how long the coverage report can be off.
+time: 2026-12-28T19:20:00Z
+custom:
+    Issue: INFRA-7301

@@ -1,11 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: user-event cannot dispatch wheel or scroll events.
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
+import { issueStepsQuery } from "../../api/queries";
 import type {
   Artifact,
   ArtifactApproval,
@@ -13,6 +15,7 @@ import type {
   GraphReferences,
   IssueSteps,
 } from "../../api/types";
+import { theReaderIsScrolling } from "../doc/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
 import { PlanTab } from "./PlanTab";
@@ -86,7 +89,8 @@ const blocks: ArtifactBlock[] = [
 function renderTab(
   artifact: Artifact | undefined,
   artifactBlocks: readonly ArtifactBlock[] | ApiError = blocks,
-  path = "/"
+  path = "/",
+  navigation = false
 ) {
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
   if (artifactBlocks instanceof ApiError) getArtifactBlocks.mockRejectedValue(artifactBlocks);
@@ -108,7 +112,8 @@ function renderTab(
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
-        <PlanTab artifact={artifact} issueKey="CORE-1" />
+        {navigation ? <TestNavigation /> : null}
+        <PlanTab artifact={artifact} documentHasWords issueKey="CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -118,7 +123,21 @@ function renderTab(
     getReferences.mockRestore();
     getArtifactBlocks.mockRestore();
   };
-  return { getArtifactBlocks, getReferences, names };
+  return { client, getArtifactBlocks, getReferences, names };
+}
+
+function TestNavigation() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button onClick={() => navigate("/issues/CORE-1/plan?task=t1")} type="button">
+        Follow task
+      </button>
+      <button onClick={() => navigate(-1)} type="button">
+        Back
+      </button>
+    </>
+  );
 }
 
 let restore: (() => void) | undefined;
@@ -204,6 +223,37 @@ test("a plan task shows the requirements it serves and the tasks it needs", asyn
   expect(needs.getByRole("link", { name: "Add the routes." }).getAttribute("href")).toBe(
     "/issues/CORE-1/artifacts/plan-md#b-t0"
   );
+});
+
+test("a role's task keeps its needed tasks beside a whole issue and a default task", async () => {
+  const issue = "dispatch://HIDE-1";
+  const task = "dispatch://CORE-1/artifact/plan-md#b-t0";
+  const defaultTask = "dispatch://HIDE-1/tasks/default/change";
+  const { names } = renderTab(plan(), [
+    {
+      attributes: [
+        { kind: "string", name: "role", value: "implementer" },
+        { kind: "block[]", name: "needs", value: `${issue} ${task} ${defaultTask}` },
+      ],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+
+  const needs = within(await screen.findByTestId("plan-task-needs"));
+  expect((await needs.findByRole("link", { name: "Add the routes." })).getAttribute("href")).toBe(
+    "/issues/CORE-1/artifacts/plan-md#b-t0"
+  );
+  expect(needs.getAllByRole("link").map((link) => link.getAttribute("href"))).toContain(
+    "/issues/HIDE-1"
+  );
+  expect(needs.getByText(defaultTask)).toBeTruthy();
+  expect(names.mock.calls.flat(2)).toContain(issue);
+  expect(names.mock.calls.flat(2)).not.toContain(defaultTask);
 });
 
 test("a task that serves and needs nothing says so", async () => {
@@ -349,32 +399,339 @@ const defaultFlow = {
   planned: [{ name: "implementer", state: "passed", step: 1 }],
 } satisfies Pick<NonNullable<IssueSteps["tasks"]>[number], "document" | "needs" | "planned">;
 
+const currentDocument = { artifact_id: "artifact-2", version: 7 };
+const publishedPlan: Artifact = {
+  ...plan(),
+  versions: [
+    {
+      authors: [{ id: "alice", kind: "user" }],
+      created_at: "2026-10-01T00:00:00Z",
+      named: false,
+      number: 7,
+      summary: null,
+    },
+  ],
+};
+
+test("Plan puts reused task IDs with the document that ran them", async () => {
+  const user = userEvent.setup();
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [
+      {
+        ...defaultFlow,
+        document: currentDocument,
+        planned: [
+          { name: "implementer", state: "passed", step: 1 },
+          { name: "tester", state: "passed", step: 2 },
+          { name: "reviewer", state: "passed", step: 3 },
+          { name: "merger", state: "passed", step: 4 },
+        ],
+        task: "t1",
+        steps: [
+          stepRecord({
+            agent: "unboundAgent",
+            id: "unbound-run",
+            role: "merger",
+            step: 4,
+            task: "t1",
+          }),
+          stepRecord({
+            agent: "foreignAgent",
+            ended_at: "2026-11-16T10:40:00Z",
+            id: "foreign-run",
+            plan_document: { artifact_id: "retired-plan", version: 7 },
+            role: "reviewer",
+            started_at: "2026-11-16T10:00:00Z",
+            step: 3,
+            task: "t1",
+          }),
+          stepRecord({
+            agent: "earlierAgent",
+            ended_at: "2026-11-16T11:40:00Z",
+            id: "earlier-run",
+            plan_document: { artifact_id: "artifact-2", version: 3 },
+            role: "tester",
+            started_at: "2026-11-16T11:00:00Z",
+            task: "t1",
+          }),
+          stepRecord({
+            agent: "currentAgent",
+            ended_at: "2026-11-16T12:40:00Z",
+            id: "aligned-run",
+            plan_document: currentDocument,
+            started_at: "2026-11-16T12:00:00Z",
+            step: 1,
+            task: "t1",
+          }),
+        ],
+      },
+    ],
+  });
+  try {
+    renderTab(publishedPlan);
+    const card = within(await screen.findByTestId("plan-task"));
+    await user.click(card.getByText("Steps and runs", { exact: true }));
+    const cardRuns = within(await card.findByRole("table", { name: "Steps of task t1" }));
+    expect(cardRuns.getByRole("cell", { name: "currentAgent" })).toBeDefined();
+    expect(cardRuns.queryByRole("cell", { name: "foreignAgent" })).toBeNull();
+    expect(cardRuns.queryByRole("cell", { name: "unboundAgent" })).toBeNull();
+    expect(cardRuns.getByRole("row", { name: /earlierAgent/ }).textContent).toContain("Plan v3");
+    expect(cardRuns.getByRole("row", { name: /currentAgent/ }).textContent).not.toContain(
+      "Plan v7"
+    );
+    const planned = within(card.getByRole("list", { name: "Planned steps of task t1" }));
+    expect(planned.getByText("implementer").parentElement?.textContent).toContain("passed");
+    expect(planned.getAllByText("passed", { exact: true })).toHaveLength(4);
+
+    const summary = screen.getByText("Other task runs", { exact: true });
+    await user.click(summary);
+    const history = within(summary.parentElement as HTMLElement);
+    const otherRuns = within(await history.findByRole("table", { name: "Steps of task t1" }));
+    const foreign = within(otherRuns.getByRole("row", { name: /foreignAgent/ }));
+    expect(foreign.getByText("Other plan v7", { exact: true })).toBeDefined();
+    expect(otherRuns.getByRole("cell", { name: "unboundAgent" })).toBeDefined();
+  } finally {
+    listSteps.mockRestore();
+  }
+});
+
 test.each([
-  { needs: ["docs"], line: "Needs docs" },
-  { needs: null, line: "Needs not recorded" },
+  { binding: null, label: "missing", registered: false },
+  { binding: { artifact_id: "retired-plan", version: 7 }, label: "foreign", registered: false },
+  {
+    binding: { artifact_id: "artifact-2", version: 3 },
+    label: "earlier version",
+    registered: true,
+  },
 ])(
-  "a Plan task shows recorded workflow dependencies without plan pointers ($line)",
-  async ({ needs, line }) => {
+  "Plan uses the $label registration only when it names this document",
+  async ({ binding, registered }) => {
     const listSteps = spyOn(api, "listSteps").mockResolvedValue({
       issue: "CORE-1",
       tasks: [
         {
           ...defaultFlow,
-          needs: needs === null ? null : [...needs],
+          document: binding,
+          needs: ["docs"],
           task: "t1",
-          steps: [stepRecord({ id: "run", task: "t1" })],
+          steps: [
+            stepRecord({
+              id: "document-history",
+              task: "t1",
+              step: 1,
+              plan_document: { artifact_id: "artifact-2", version: 3 },
+            }),
+          ],
+        },
+      ],
+    });
+    try {
+      renderTab(publishedPlan, blocks, "/issues/CORE-1/plan?task=t1");
+      const card = within(await screen.findByTestId("plan-task"));
+      const table = await card.findByRole("table", { name: "Steps of task t1" });
+      expect(within(table).getByText("Plan v3", { exact: true })).toBeDefined();
+      const planned = card.queryByRole("list", { name: "Planned steps of task t1" });
+      if (registered) {
+        expect(planned?.textContent).toContain("implementer passed");
+        expect(card.getByText("Needs docs", { exact: true })).toBeDefined();
+      } else {
+        expect(planned).toBeNull();
+        expect(card.queryByText("Needs docs", { exact: true })).toBeNull();
+      }
+    } finally {
+      listSteps.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { path: "/issues/CORE-1/steps", bare: true, movesAway: false },
+  { path: "/issues/CORE-1/steps", bare: true, movesAway: true },
+  { path: "/issues/CORE-1/plan?task=t1", bare: false, movesAway: false },
+  { path: "/issues/CORE-1/plan?task=t1", bare: false, movesAway: true },
+])(
+  "a saved Steps address opens reused-task history ($path, reader moves: $movesAway)",
+  async ({ path, bare, movesAway }) => {
+    const steps = Promise.withResolvers<IssueSteps>();
+    const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
+    const landings: Element[] = [];
+    const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+      this: Element
+    ) {
+      landings.push(this);
+    });
+    try {
+      renderTab(publishedPlan, blocks, path);
+      const card = await screen.findByTestId("plan-task");
+      const waiting = bare ? screen : within(card);
+      await waiting.findByText("Loading steps…");
+      if (movesAway) {
+        fireEvent.wheel(card, { deltaY: -400 });
+        fireEvent.scroll(card);
+      }
+      const beforeRead = landings.length;
+      const bound = stepRecord({
+        id: "bound-run",
+        agent: "boundAgent",
+        task: "t1",
+        plan_document: currentDocument,
+      });
+      const historical = stepRecord({
+        id: "historical-run",
+        agent: "historicalAgent",
+        generation: 2,
+        task: "t1",
+        role: "planner",
+      });
+      steps.resolve({
+        issue: "CORE-1",
+        tasks: [
+          {
+            ...defaultFlow,
+            document: currentDocument,
+            task: "t1",
+            steps: bare ? [bound, historical] : [historical],
+          },
+        ],
+      });
+      const summary = screen.getByText("Other task runs", { exact: true });
+      const history = within(summary.parentElement as HTMLElement);
+      const table = within(await history.findByRole("table", { name: "Steps of task t1" }));
+      expect(table.getByRole("cell", { name: "historicalAgent" })).toBeDefined();
+      expect(table.queryByRole("cell", { name: "boundAgent" })).toBeNull();
+      expect(card.querySelector("details")?.open).toBe(false);
+      if (movesAway) {
+        expect(landings).toHaveLength(beforeRead);
+      } else {
+        expect(landings.at(-1)).toBe(history.getByRole("region", { name: "Task t1" }));
+      }
+      if (!bare && !movesAway) {
+        await userEvent.setup().click(within(card).getByText("Steps and runs", { exact: true }));
+        expect(within(card).getByText(/Other task runs/)).toBeDefined();
+        expect(within(card).queryByRole("table")).toBeNull();
+      }
+    } finally {
+      scroll.mockRestore();
+      listSteps.mockRestore();
+    }
+  }
+);
+
+test("a warm Steps refresh opens the current card without moving the reader", async () => {
+  const historical = stepRecord({ agent: "historyAgent", id: "history", task: "t1" });
+  const bound = stepRecord({
+    agent: "boundAgent",
+    generation: 2,
+    id: "bound",
+    plan_document: currentDocument,
+    task: "t1",
+  });
+  const first: IssueSteps = {
+    issue: "CORE-1",
+    tasks: [{ document: null, needs: null, task: "t1", steps: [historical] }],
+  };
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(first);
+  const landings: Element[] = [];
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+    this: Element
+  ) {
+    landings.push(this);
+  });
+  try {
+    const { client } = renderTab(publishedPlan, blocks, "/issues/CORE-1/plan?task=t1", true);
+    const history = await screen.findByRole("region", { name: "Task t1" });
+    await waitFor(() => expect(landings.at(-1)).toBe(history));
+    const place = screen.getByRole("button", { name: "Back" });
+    place.focus();
+    fireEvent.wheel(place, { deltaY: -400 });
+    fireEvent.scroll(place);
+    await waitFor(() => expect(theReaderIsScrolling()).toBe(false));
+    const beforeRefresh = scroll.mock.calls.length;
+    const refreshed: IssueSteps = {
+      issue: "CORE-1",
+      tasks: [
+        { ...defaultFlow, document: currentDocument, task: "t1", steps: [historical, bound] },
+      ],
+    };
+    listSteps.mockResolvedValue(refreshed);
+    act(() => {
+      client.setQueryData(issueStepsQuery("CORE-1").queryKey, refreshed);
+    });
+    const card = within(await screen.findByTestId("plan-task"));
+    expect(await card.findByRole("cell", { name: "boundAgent" })).toBeDefined();
+    expect(card.queryByRole("cell", { name: "historyAgent" })).toBeNull();
+    expect(scroll.mock.calls).toHaveLength(beforeRefresh);
+    expect(document.activeElement).toBe(place);
+  } finally {
+    scroll.mockRestore();
+    listSteps.mockRestore();
+  }
+});
+
+test("Back leaves a card the reader opened in place when its task address clears", async () => {
+  const user = userEvent.setup();
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [
+      {
+        ...defaultFlow,
+        document: currentDocument,
+        task: "t1",
+        steps: [stepRecord({ id: "bound", plan_document: currentDocument, task: "t1" })],
+      },
+    ],
+  });
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    renderTab(publishedPlan, blocks, "/issues/CORE-1/plan", true);
+    const card = within(await screen.findByTestId("plan-task"));
+    await user.click(card.getByText("Steps and runs", { exact: true }));
+    const table = await card.findByRole("table", { name: "Steps of task t1" });
+    const beforeAddress = scroll.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Follow task" }));
+    await waitFor(() => expect(scroll.mock.calls.length).toBeGreaterThan(beforeAddress));
+    const place = screen.getByRole("button", { name: "Back" });
+    place.focus();
+    fireEvent.wheel(place, { deltaY: -400 });
+    const beforeBack = scroll.mock.calls.length;
+    await user.click(place);
+    expect(table.isConnected).toBe(true);
+    expect(scroll.mock.calls).toHaveLength(beforeBack);
+    expect(document.activeElement).toBe(place);
+  } finally {
+    scroll.mockRestore();
+    listSteps.mockRestore();
+  }
+});
+
+test.each(["docs", null])(
+  "a Plan task uses workflow dependencies without plan pointers (%s)",
+  async (dependency) => {
+    const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+      issue: "CORE-1",
+      tasks: [
+        {
+          ...defaultFlow,
+          document: currentDocument,
+          needs: dependency === null ? null : [dependency],
+          task: "t1",
+          steps: [stepRecord({ id: "run", task: "t1", plan_document: currentDocument })],
         },
       ],
     });
     try {
       renderTab(
-        plan(),
+        publishedPlan,
         blocks.filter(({ id }) => id === "t1").map((block) => ({ ...block, attributes: [] })),
         "/issues/CORE-1/plan?task=t1"
       );
       const runs = await screen.findByRole("region", { name: "Task t1" });
-      expect(within(runs).getByText(line, { exact: true })).toBeDefined();
-      expect(screen.queryByTestId("plan-task-needs")?.textContent).not.toBe("Needsnone");
+      if (dependency !== null) {
+        expect(within(runs).getByText(`Needs ${dependency}`, { exact: true })).toBeDefined();
+      }
+      expect(within(runs).getByRole("listitem").textContent).toContain("implementer passed");
+      expect(screen.queryByTestId("plan-task-needs")).toBeNull();
     } finally {
       listSteps.mockRestore();
     }
@@ -475,17 +832,24 @@ test("the Other task runs empty state is scoped when Plan cards have run history
   const user = userEvent.setup();
   const listSteps = spyOn(api, "listSteps").mockResolvedValue({
     issue: "CORE-1",
-    tasks: [{ ...defaultFlow, task: "t1", steps: [stepRecord({ id: "run", task: "t1" })] }],
+    tasks: [
+      {
+        ...defaultFlow,
+        document: currentDocument,
+        task: "t1",
+        steps: [stepRecord({ id: "run", task: "t1", plan_document: currentDocument })],
+      },
+    ],
   });
   try {
-    renderTab(plan(), blocks, "/issues/CORE-1/plan");
+    renderTab(publishedPlan, blocks, "/issues/CORE-1/plan");
     await user.click(await screen.findByText("Steps and runs", { exact: true }));
     const history = await screen.findByRole("table", { name: "Steps of task t1" });
     const summary = screen.getByText("Other task runs", { exact: true });
     await user.click(summary);
-    expect(summary.closest("details")?.textContent).toContain(
-      "No runs for tasks without a Plan card."
-    );
+    const other = within(summary.closest("details") as HTMLElement);
+    expect(other.getByRole("region", { name: "Other task runs empty state" })).toBeDefined();
+    expect(other.queryByRole("table")).toBeNull();
     expect(history.isConnected).toBe(true);
   } finally {
     listSteps.mockRestore();

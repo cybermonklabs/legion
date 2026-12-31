@@ -5,23 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/relaywire"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
+	"github.com/sjawhar/envoy/sessiontiming"
 )
 
-func (r *roleRig) countingDepsJudgedBy(windows roles.Windows) (Deps, *metrics.Registry) {
+func (r *roleRig) countingDepsJudgedBy(windows roleresolution.Windows) (Deps, *metrics.Registry) {
 	registry := metrics.New()
 	deps := r.depsJudgedBy(windows)
 	deps.PublishFailures = registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
@@ -32,15 +35,15 @@ func (r *roleRig) countingDepsJudgedBy(windows roles.Windows) (Deps, *metrics.Re
 }
 
 func probeRelaySubject(ctx context.Context, conn *natsgo.Conn, sessionID string) error {
-	msg := natsgo.NewMsg(bus.DeliverSubject(sessionID))
-	msg.Header.Set(bus.ConnectionProbeHeader, "1")
+	msg := natsgo.NewMsg(relaywire.DeliverSubject(sessionID))
+	msg.Header.Set(relaywire.ConnectionProbeHeader, "1")
 	_, err := conn.RequestMsgWithContext(ctx, msg)
 	return err
 }
 
 func awaitNoRelayResponder(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	t.Helper()
-	testnats.AwaitNoSubscription(t, conn, bus.DeliverSubject(sessionID))
+	testnats.AwaitNoSubscription(t, conn, relaywire.DeliverSubject(sessionID))
 	if err := probeRelaySubject(testwait.Context(t), conn, sessionID); !errors.Is(err, natsgo.ErrNoResponders) {
 		t.Fatalf("probe %s's relay subject after its subscription closed: %v, want no responders", sessionID, err)
 	}
@@ -51,16 +54,16 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	rig := newRoleRig(t)
 	const role, holder = "window-holder", "ses_window_outbox_holder"
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	roleTopic, holderSubject := contracts.RoleTopicPrefix+role, contracts.LegacyAgentSubject(holder)
+	roleTopic, holderSubject := subjectnamestest.RoleTopic(role), contracts.LegacyAgentSubject(holder)
 
 	relay := testnats.Connect(t, rig.url)
-	if _, err := relay.Subscribe(bus.DeliverSubject(holder), func(msg *natsgo.Msg) {
+	if _, err := relay.Subscribe(relaywire.DeliverSubject(holder), func(msg *natsgo.Msg) {
 		_ = msg.Respond([]byte("done"))
 	}); err != nil {
 		t.Fatalf("subscribe the holder's relay subject: %v", err)
 	}
 	flushSubscriber(t, relay)
-	rig.claim(t, role, holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Delivery: session.DeliveryConsumer})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Delivery: roleresolutiontest.DeliveryConsumer})
 	if err := probeRelaySubject(testwait.Context(t), rig.conn, holder); err != nil {
 		t.Fatalf("a probe of %s's relay subject while its subscriber holds it answered %v, want the subscriber's answer", holder, err)
 	}
@@ -70,16 +73,16 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the holder's record: %v", err)
 	}
-	if record.Delivery != session.DeliveryConsumer {
-		t.Fatalf("the holder's record states delivery %q, want %q: the record a relay probe is asked about", record.Delivery, session.DeliveryConsumer)
+	if record.Delivery != roleresolutiontest.DeliveryConsumer {
+		t.Fatalf("the holder's record states delivery %q, want %q: the record a relay probe is asked about", record.Delivery, roleresolutiontest.DeliveryConsumer)
 	}
 	if record.UpdatedAt == 0 {
 		t.Fatal("the holder's record carries no registration stamp")
 	}
 	registered := time.UnixMilli(record.UpdatedAt)
-	live := roles.Windows{Now: func() time.Time { return registered.Add(time.Second) }}
-	if age := live.Now().Sub(registered); age >= session.LiveWindow {
-		t.Fatalf("the holder's last registration is %s old, want less than %s", age, session.LiveWindow)
+	live := roleresolution.Windows{Now: func() time.Time { return registered.Add(time.Second) }}
+	if age := live.Now().Sub(registered); age >= sessiontiming.LiveWindow {
+		t.Fatalf("the holder's last registration is %s old, want less than %s", age, sessiontiming.LiveWindow)
 	}
 	rig.silent(t, roleTopic)
 
@@ -94,7 +97,7 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 			t.Fatalf("the event routed to %s was not published: attempt_count %d, publish_error %s; want it forwarded to %s, live inside its window",
 				role, attempts, publishFailure(failure), holder)
 		}
-		if attempts != 0 || failure != nil || !strings.Contains(strings.Join(destinations, ","), roleTopic) {
+		if attempts != 0 || failure != nil || !slices.Contains(destinations, roleTopic) {
 			t.Fatalf("attempt_count %d, publish_error %s, published_destinations %v: want no attempt, no error and the role route recorded",
 				attempts, publishFailure(failure), destinations)
 		}
@@ -120,9 +123,9 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	})
 
 	t.Run("past the live window the outbox holds the event pending for the holder as unresponsive", func(t *testing.T) {
-		past := roles.Windows{Now: func() time.Time { return registered.Add(session.LiveWindow + 30*time.Second) }}
-		if age := past.Now().Sub(registered); age <= session.LiveWindow || age >= session.GoneHorizon {
-			t.Fatalf("the holder's last registration is %s old at the moved clock, want more than %s and less than %s", age, session.LiveWindow, session.GoneHorizon)
+		past := roleresolution.Windows{Now: func() time.Time { return registered.Add(sessiontiming.LiveWindow + 30*time.Second) }}
+		if age := past.Now().Sub(registered); age <= sessiontiming.LiveWindow || age >= roleresolution.GoneHorizon {
+			t.Fatalf("the holder's last registration is %s old at the moved clock, want more than %s and less than %s", age, sessiontiming.LiveWindow, roleresolution.GoneHorizon)
 		}
 		deps, registry := rig.countingDepsJudgedBy(past)
 		event := rig.routedEvent(t, "T-2", role, alice)
@@ -135,7 +138,7 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 		}
 		attempts, failure, destinations := eventState(t, rig.database, event.ID)
 		if attempts != 1 || failure == nil || !strings.Contains(*failure, "is unresponsive") ||
-			strings.Contains(strings.Join(destinations, ","), roleTopic) {
+			strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
 			t.Fatalf("attempt_count %d, publish_error %s, published_destinations %v: want it backed off naming the unresponsive holder with the role route still pending",
 				attempts, publishFailure(failure), destinations)
 		}

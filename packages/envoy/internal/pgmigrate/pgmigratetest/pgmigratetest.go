@@ -107,6 +107,12 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 	if err != nil {
 		return err
 	}
+	if _, err := conn.Exec(ctx, `create table public.schema_migrations (
+		version bigint primary key,
+		applied_at timestamptz not null default now(),
+		`+pgmigrate.IdentityColumns+`)`); err != nil {
+		return fmt.Errorf("create the replay's migration history: %w", err)
+	}
 	for _, migration := range migrations {
 		if migration.Baseline != nil {
 			continue
@@ -115,10 +121,11 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 			if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 				return err
 			}
-			continue
-		}
-		if err := auditFirstLocks(ctx, conn, migration); err != nil {
+		} else if err := auditFirstLocks(ctx, conn, migration); err != nil {
 			return err
+		}
+		if err := pgmigrate.Record(ctx, conn, "schema_migrations", migration); err != nil {
+			return fmt.Errorf("record the replayed migration: %w", err)
 		}
 	}
 	return nil

@@ -63,7 +63,7 @@ async function agentDocument(): Promise<{ readonly id: string; readonly path: st
   await createProject({ key: "AGENT", name: "Agent pages" });
   const issue = await createIssue({ project: "AGENT", title: "The agent's page" });
   const { artifact } = await createIssueArtifact(issue.key, {
-    content: `# Notes\n\n${SHOWS}\n`,
+    content: `${SHOWS}\n`,
     name: "Notes",
   });
   return { id: artifact.id, path: `/issues/${issue.key}/artifacts/${artifact.slug}` };
@@ -100,9 +100,11 @@ function bearerRecord(
   page.on("request", (request) => {
     if (new URL(request.url()).origin === server) sent.push(request);
   });
-  const answered: Response[] = [];
+  const answered: Promise<{ code: string; response: Response }>[] = [];
   page.on("response", (response) => {
-    if (response.status() === 401 || response.status() === 409) answered.push(response);
+    if (response.status() === 401 || response.status() === 409) {
+      answered.push(answerOf(response).then(({ code }) => ({ code, response })));
+    }
   });
   const line = (request: Request, what: string) =>
     `${request.method()} ${new URL(request.url()).pathname} ${what}`;
@@ -114,8 +116,7 @@ function bearerRecord(
       }
     }
     const refused: string[] = [];
-    for (const response of answered) {
-      const { code } = await answerOf(response);
+    for (const { code, response } of await Promise.all(answered)) {
       if (response.status() === 401 || code === "409 LOGIN_CHANGED") {
         refused.push(line(response.request(), code));
       }

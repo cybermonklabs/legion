@@ -3,7 +3,8 @@ import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext } from "@playwright/test";
 
-import type { HarnessListener } from "./harness-listeners";
+import { jsonLogFields } from "../scripts/dispatch-log-line";
+import { type HarnessListener, listeningPort, printedPort } from "./harness-listeners";
 import { harnessPorts, stacksVariable, stackValue } from "./harness-ports";
 import { type Harness, startHarness } from "./harness-start";
 import { withDatabase } from "./pg-url";
@@ -39,8 +40,8 @@ export async function startIapPair(
   if (binary === "") {
     throw new Error(
       "The signed-IAP account rows need DISPATCH_E2E_IAP_SERVER_BIN: the test-only IAP process " +
-        "entry, `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` from packages/envoy, built " +
-        "remotely beside the server (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go)."
+        "entry, `go test -c $(scripts/nats-server-stamp.sh) -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` " +
+        "from packages/envoy, built remotely beside the server (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go)."
     );
   }
   const stackDatabase = stackValue(process.env, "DATABASE_URL") ?? "";
@@ -92,7 +93,7 @@ export async function startIapPair(
     deployed: false,
     health: "/healthz",
     heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_SERVER_PORT" },
-    report: /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+    report: (line: string) => listeningPort(jsonLogFields(line)),
   } as const;
   const listeners: HarnessListener[] = [
     {
@@ -102,7 +103,7 @@ export async function startIapPair(
       id: "iap-fixture-proxy",
       key: "dispatch",
       name: "the IAP fixture proxy",
-      report: /^iap fixture proxy on http:\/\/127\.0\.0\.1:(\d+)$/,
+      report: printedPort(/^iap fixture proxy on http:\/\/127\.0\.0\.1:(\d+)$/),
     },
     {
       ...pairServer,

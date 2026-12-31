@@ -10,10 +10,11 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
-import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
+import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
 
 function attempt(overrides: Partial<TargetedMessageAttempt> = {}): TargetedMessageAttempt {
@@ -23,6 +24,22 @@ function attempt(overrides: Partial<TargetedMessageAttempt> = {}): TargetedMessa
     delivery: "steer",
     state: "failed",
     ...overrides,
+  };
+}
+
+function failedDelivery(number: number, over: Partial<MessageDelivery>): MessageDelivery {
+  return {
+    ...messageDeliveryFields(),
+    attempt: number,
+    created_at: new Date(Date.now() - 60_000).toISOString(),
+    delivery: "steer",
+    envelope_id: null,
+    error: `${NO_LIVE_SESSION} s1`,
+    message_id: "message-1",
+    reply_id: null,
+    session_id: "planner",
+    state: "failed",
+    ...over,
   };
 }
 
@@ -78,6 +95,32 @@ test("Retry re-sends a steer attempt as a steer, and the mode changes stay avail
   }
 });
 
+test.each([
+  ["pending", {}, ["Use BTW instead"], null],
+  ["queued", {}, ["Use BTW instead"], null],
+  ["failed", {}, ["Retry", "Use BTW instead"], null],
+  ["sent", {}, ["Send again as BTW"], "The agent may see this again."],
+  ["sent", { delivery: "btw" }, ["Send again"], "The agent may see this again."],
+  [
+    "sent",
+    { delivery: "aside" },
+    ["Send again as BTW", "Send again"],
+    "The agent may see this again.",
+  ],
+  ["sent", { withdrawnAt: "2026-10-12T01:00:06Z" }, ["Use BTW instead"], null],
+] as const)("a %s attempt with %o offers %p", (state, more, labels, description) => {
+  const view = render(card({ attempts: [attempt({ delivery: "steer", state, ...more })] }));
+  try {
+    const buttons = screen.getAllByRole("button");
+    expect(buttons.map((button) => button.textContent)).toEqual([...labels]);
+    expect(buttons.map((button) => button.getAttribute("aria-description"))).toEqual(
+      labels.map(() => description)
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Retry is disabled with a visible reason when the recipient dropped the attempt's mode", () => {
   const view = render(
     card({ attempts: [attempt({ delivery: "aside" })], capabilities: ["btw", "steer"] })
@@ -104,16 +147,24 @@ for (const [capabilities, reason] of [
   });
 }
 
-test("a duplicate attempt says the listener already had the message", () => {
-  const view = render(
-    card({ attempts: [attempt({ delivery: "steer", state: "sent", duplicate: true })] })
-  );
-  try {
-    expect(screen.getByText(duplicateText)).toBeTruthy();
-  } finally {
-    view.unmount();
+test.each([
+  ["headline", []],
+  ["attempt history", [attempt({ attempt: 2, delivery: "steer", state: "sent" })]],
+] as const)(
+  "the %s of a duplicate attempt says it was already sent, never delivered",
+  (_, later) => {
+    const duplicate = attempt({ delivery: "steer", state: "sent", duplicate: true });
+    const view = render(card({ attempts: [duplicate, ...later] }));
+    try {
+      const words =
+        "Already sent by an earlier attempt, so not sent again unless the session restarted since it was sent";
+      expect(view.container.textContent).toContain(words);
+      expect(view.container.textContent).not.toMatch(/deliver/iu);
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 test("an ordinary sent attempt still reads as sent", () => {
   const view = render(card({ attempts: [attempt({ delivery: "steer", state: "sent" })] }));
@@ -150,6 +201,39 @@ test("a delivery a stop withdrew says so in place of taken as a turn", () => {
   try {
     expect(screen.getByText("A stop withdrew this message before it ran.")).toBeInTheDocument();
     expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an accepted attempt stored as failed reads out its failure, and promises no safe retry", () => {
+  const attempts = deliveryAttempts(
+    [
+      {
+        ...messageDeliveryFields(),
+        accepted_as: "user_turn",
+        accepted_at: "2026-10-12T01:00:05Z",
+        attempt: 1,
+        created_at: "2026-10-12T01:00:00Z",
+        delivery: "steer",
+        envelope_id: null,
+        error: "The session refused the turn",
+        message_id: "message-1",
+        reply_id: null,
+        session_id: "planner",
+        state: "failed",
+      },
+    ],
+    "planner",
+    "planner"
+  );
+  const view = render(card({ attempts }));
+  try {
+    expect(screen.getByText(/^Failed: /).textContent).toBe("Failed: The session refused the turn");
+    expect(screen.queryByText(/not yet confirmed in its conversation/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/won't deliver it twice/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/The session answered with an error/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -284,6 +368,65 @@ test("an attempt the message's delete ended offers no Retry or mode change and s
     expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
   } finally {
     standing.unmount();
+  }
+});
+
+test("a failed attempt says why, when Dispatch first tried it and when it stopped", () => {
+  const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+  const gaveUp = `Failed: not sent. Dispatch never tried to send it, and gave up at ${momentOnPage(times.stopped_at)}.`;
+  const attempts = deliveryAttempts(
+    [
+      failedDelivery(1, { error: "not sent", stopped_at: times.stopped_at }),
+      failedDelivery(2, {}),
+      failedDelivery(3, { ...times, error: DELETED_POST_DELIVERY_ERROR }),
+      failedDelivery(4, times),
+    ],
+    "planner",
+    "session:planner"
+  );
+  const view = render(card({ attempts }));
+  try {
+    expect(screen.getByText(/^Failed: /).textContent).toBe(
+      `Failed: ${NO_LIVE_SESSION} s1. First tried at ${momentOnPage(times.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(times.stopped_at)}. ${safeRetryGuidance("card")}`
+    );
+    expect(
+      screen.getAllByText("Attempt", { exact: false }).map((line) => line.textContent)
+    ).toEqual([
+      `Attempt 1: ${gaveUp}`,
+      `Attempt 2: Failed: ${NO_LIVE_SESSION} s1`,
+      "Attempt 3: Ended by the post's delete",
+    ]);
+
+    view.rerender(card({ attempts: attempts.slice(0, 1) }));
+    expect(screen.getByText(/^Failed: /).textContent).toBe(gaveUp);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the times of a failed attempt stand in the reader's own zone", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  const attempts = deliveryAttempts(
+    [
+      failedDelivery(1, {
+        first_tried_at: "2026-12-27T10:02:30Z",
+        stopped_at: "2026-12-28T11:07:42Z",
+      }),
+    ],
+    "planner",
+    "session:planner"
+  );
+  const view = render(card({ attempts }));
+  try {
+    expect(screen.getByText(/^Failed: /).textContent).toMatch(
+      /First tried at 12\/27\/26, 2:02\sAM\. Dispatch gave up after 25 hours, at 12\/28\/26, 3:07\sAM\./
+    );
+  } finally {
+    view.unmount();
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
   }
 });
 

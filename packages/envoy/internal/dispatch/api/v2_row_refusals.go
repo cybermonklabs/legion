@@ -1,6 +1,9 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
 
 // V2RowRefusals is each (condition, code) pair a route served at /api/v2 declares, once, in the
 // table's order, read from the table alone: no database, no listener. `envoy-dispatch
@@ -9,7 +12,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 func V2RowRefusals() []apicode.Refusal {
 	var refusals []apicode.Refusal
 	seen := map[apicode.Refusal]bool{}
-	for _, route := range servedAt(apiV2, (&server{}).routes()) {
+	for _, route := range openAPIRoutes(core.ApiV2) {
 		for _, refusal := range route.Refusals {
 			if !seen[refusal] {
 				seen[refusal] = true
