@@ -35,8 +35,14 @@ func PrivateProjectsMarker(listed Held) (found, counts bool) {
 }
 
 func markerCounts(entry nats.KeyValueEntry) bool {
-	_, err := time.Parse(time.RFC3339Nano, string(entry.Value()))
-	return !isServerWritten(entry) && err == nil
+	return PrivateProjectsSynced(isServerWritten(entry), entry.Value())
+}
+
+// PrivateProjectsSynced says whether value, read under PrivateProjectsSyncedKey, is a completion marker that
+// Dispatch wrote: a time in RFC3339Nano, and not from the server.
+func PrivateProjectsSynced(fromServer bool, value []byte) bool {
+	_, err := time.Parse(time.RFC3339Nano, string(value))
+	return !fromServer && err == nil
 }
 
 // PrivateProjectsListedFor is how long a Sync or listener trusts a complete list while its stream

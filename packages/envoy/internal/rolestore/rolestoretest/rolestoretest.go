@@ -240,5 +240,8 @@ func Private(t testing.TB, conn *nats.Conn, projects ...string) {
 			Drop(t, conn, bus.PrivateProjectsBucket, key)
 		}
 	}
-	write(t, conn, &nats.Msg{Subject: prefix + bus.PrivateProjectsSyncedKey, Data: []byte(time.Now().UTC().Format(time.RFC3339Nano))})
+	write(t, conn, &nats.Msg{Subject: prefix + bus.PrivateProjectsSyncedKey, Data: Synced()})
 }
+
+// Synced is a value of the marker that Dispatch writes when the list is whole.
+func Synced() []byte { return []byte(time.Now().UTC().Format(time.RFC3339Nano)) }

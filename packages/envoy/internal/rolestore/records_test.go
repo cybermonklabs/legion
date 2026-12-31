@@ -108,7 +108,7 @@ func listOfAPart(t *testing.T, r *rig) {
 }
 
 func privateBehindAnEmptyAnswer(t *testing.T, r *rig) {
-	r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte("1"))
+	r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, rolestoretest.Synced())
 	r.put(t, bus.PrivateProjectsBucket, "HIDDEN", []byte("1"))
 	stores, left := r.listsAnswered(t, bus.PrivateProjectsBucket, func(request []byte) []byte {
 		return bytes.Replace(request, []byte(`.HIDDEN"`), []byte(`.NOBODY"`), 1)
@@ -181,6 +181,9 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 	for name, set := range map[string]func(t *testing.T){
 		"Dispatch never wrote a list": func(*testing.T) {},
 		"the marker was deleted":      func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
+		"the marker is no time": func(t *testing.T) {
+			r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte("by hand"))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)
@@ -369,16 +372,16 @@ func requestsForTheProjects(t *testing.T, r *rig) {
 		t.Errorf("the private projects are read as %v (%v), want %v and none that is public again", private, err, want)
 	}
 	first := requests()
-	if first != 5+names {
-		t.Errorf("the first list of %d names took %d requests, want %d", names, first, 5+names)
+	if first != 3+names {
+		t.Errorf("the first list of %d names took %d requests, want %d", names, first, 3+names)
 	}
 	for range again {
 		if _, err := projects.Private(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if more := requests() - first; more >= again*(5+names) {
-		t.Errorf("%d more lists took %d requests, want fewer than %d", again, more, again*(5+names))
+	if more := requests() - first; more >= again*(3+names) {
+		t.Errorf("%d more lists took %d requests, want fewer than %d", again, more, again*(3+names))
 	}
 }
 

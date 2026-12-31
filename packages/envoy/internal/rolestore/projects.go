@@ -55,7 +55,7 @@ func (p *projects) Public(ctx context.Context, project string) rolelease.Answer 
 }
 
 func (p *projects) private(ctx context.Context, project string) (bool, error) {
-	whole, err := p.whole(ctx)
+	synced, err := p.whole(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -66,12 +66,12 @@ func (p *projects) private(ctx context.Context, project string) (bool, error) {
 	if err != nil || own.Listed && (!own.Marker || own.FromServer) {
 		return true, err
 	}
-	return false, p.still(ctx, whole)
+	return false, p.still(ctx, synced)
 }
 
 func (p *projects) Private(ctx context.Context) ([]string, error) {
 	asked := time.Now()
-	whole, err := p.whole(ctx)
+	synced, err := p.whole(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func (p *projects) Private(ctx context.Context) ([]string, error) {
 	}
 	err = reads.Wait()
 	if err == nil {
-		err = p.still(ctx, whole)
+		err = p.still(ctx, synced)
 	}
 	if err != nil {
 		return nil, err
@@ -116,9 +116,7 @@ func (p *projects) Private(ctx context.Context) ([]string, error) {
 }
 
 func (p *projects) listedAs(ctx context.Context, name string) (rolelease.Answer, error) {
-	value, err := atLeader(ctx, func(ctx context.Context) (bus.StreamValue, error) {
-		return bus.LastValue(ctx, bus.JetStreamAPI{Requests: onConn{p.list.conn}}, p.list.stream(), "$KV."+p.list.kv.Bucket()+"."+name, unreadableWriter)
-	})
+	value, err := p.value(ctx, name)
 	switch {
 	case err != nil:
 		return rolelease.Unknown, fmt.Errorf("read whether %s is private: %w", name, err)
@@ -141,20 +139,26 @@ func (p *projects) keep(answers map[string]judged, now time.Time) {
 	}
 }
 
-func (p *projects) whole(ctx context.Context) (bus.SubjectRead, error) {
-	synced, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
-	if err == nil && (!synced.Listed || synced.Marker || synced.FromServer) {
+func (p *projects) whole(ctx context.Context) (synced uint64, err error) {
+	mark, err := p.value(ctx, bus.PrivateProjectsSyncedKey)
+	if err == nil && !bus.PrivateProjectsSynced(mark.FromServer, mark.Data) {
 		err = errListNotWhole
 	}
-	return synced, err
+	return mark.Seq, err
 }
 
-func (p *projects) still(ctx context.Context, whole bus.SubjectRead) error {
-	again, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
-	if err == nil && again != whole {
+func (p *projects) still(ctx context.Context, synced uint64) error {
+	mark, err := p.value(ctx, bus.PrivateProjectsSyncedKey)
+	if err == nil && mark.Seq != synced {
 		err = errListNotWhole
 	}
 	return err
+}
+
+func (p *projects) value(ctx context.Context, key string) (bus.StreamValue, error) {
+	return atLeader(ctx, func(ctx context.Context) (bus.StreamValue, error) {
+		return bus.LastValue(ctx, bus.JetStreamAPI{Requests: onConn{p.list.conn}}, p.list.stream(), "$KV."+p.list.kv.Bucket()+"."+key, unreadableWriter)
+	})
 }
 
 func (p *projects) read(ctx context.Context, key string) (bus.SubjectRead, error) {
