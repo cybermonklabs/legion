@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "slackpost",
-    srcs = ["slackpost.go"],
+    srcs = [
+        "js.go",
+        "slackpost.go",
+    ],
     importpath = "github.com/sjawhar/envoy/slackpost",
     visibility = ["//visibility:public"],
 )
