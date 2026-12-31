@@ -372,8 +372,7 @@ func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) 
 
 // TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a Define of words in a document,
 // named by its id, answers the unlisted person a private project's document exactly as a document
-// that does not exist, before any model call, at both versions; the owner's Define of it is not
-// refused as one.
+// that does not exist, before any model call; the owner's Define of it is not refused as one.
 // If this test fails because it is brittle, delete it.
 func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
 	t.Parallel()
@@ -381,25 +380,78 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
-	define := func(path, document, login string) *httptest.ResponseRecorder {
+	const path = "/api/v2/definitions"
+	define := func(document, login string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"document": document, "words": []string{"handbook"}}, login)
 	}
-	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
-		before := len(stand.Requests())
-		hidden, missing := define(path, rig.Private.Document, apitest.UnlistedPerson), define(path, apitest.MissingDocument, apitest.UnlistedPerson)
-		for _, difference := range apitest.AnswerDifferences(hidden, missing, rig.Private.MissingAs(apitest.MissingComment)) {
-			t.Errorf("POST %s of the private project's document: %s", path, difference)
+	before := len(stand.Requests())
+	hidden, missing := define(rig.Private.Document, apitest.UnlistedPerson), define(apitest.MissingDocument, apitest.UnlistedPerson)
+	for _, difference := range apitest.AnswerDifferences(hidden, missing, rig.Private.MissingAs(apitest.MissingComment)) {
+		t.Errorf("POST %s of the private project's document: %s", path, difference)
+	}
+	if asked := len(stand.Requests()) - before; asked != 0 {
+		t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
+	}
+	owned := apitest.WantStatus(t, "the owner's Define of the private document",
+		define(rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
+	id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
+	apitest.PollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
+		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)
+		return read.Code == http.StatusOK && apitest.DecodeBody[core.DefinitionReadForTest](t, read).State != core.DefinitionDefiningForTest
+	})
+}
+
+func TestADefineOfAHiddenAgentsFileAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	const word = "cobaltlantern"
+	stand := modeltest.New(t)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	upload := func(name string) (id string) {
+		t.Helper()
+		if err := rig.Database.Pool.QueryRow(context.Background(), `
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ('vaulted', $1::text || '-png', $1::text || '.png', 'image', '{"kind":"session","id":"vaulted"}')
+			returning id::text`, name).Scan(&id); err != nil {
+			t.Fatalf("store the session's file %s: %v", name, err)
 		}
-		if asked := len(stand.Requests()) - before; asked != 0 {
-			t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
+		return id
+	}
+	standing, deleted := upload("standing"), upload(word)
+	apitest.SeedExec(t, rig.Database, "mark the file deleted", `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`, deleted)
+	apitest.SeedExec(t, rig.Database, "place the session in the private project",
+		`insert into session_projects (session_id, project_key) values ('vaulted', $1)`, apitest.PrivateTestProject)
+	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, rig.Database, "tie the session to a listed person", `insert into session_owners (session_id, login) values ('vaulted', $1)`, apitest.ListedPerson)
+	define := func(document, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
+			map[string]any{"document": document, "words": []string{"build"}}, login)
+	}
+	requireRead := func(login, when string) {
+		t.Helper()
+		if gone := define(deleted, login); gone.Code != http.StatusGone || !strings.Contains(gone.Body.String(), word) {
+			t.Errorf("%s a deleted file answers %s %d %s, want 410 with its name", when, login, gone.Code, gone.Body.String())
 		}
-		owned := apitest.WantStatus(t, "the owner's Define of the private document",
-			define(path, rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
-		id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
-		apitest.PollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
-			read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)
-			return read.Code == http.StatusOK && apitest.DecodeBody[core.DefinitionReadForTest](t, read).State != core.DefinitionDefiningForTest
-		})
+		if live := define(standing, login); live.Code != http.StatusBadRequest || !strings.Contains(live.Body.String(), "DEFINITION_INPUT") {
+			t.Errorf("%s a standing file answers %s %d %s, want 400 DEFINITION_INPUT", when, login, live.Code, live.Body.String())
+		}
+	}
+	requireRead(apitest.UnlistedPerson, "while no project is private")
+	rig.MakePrivate(t)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
+	requireRead(apitest.ListedPerson, "while the project is private")
+	missing := define(apitest.MissingDocument, apitest.UnlistedPerson)
+	for what, document := range map[string]string{"standing": standing, "deleted": deleted} {
+		for _, difference := range apitest.AnswerDifferences(define(document, apitest.UnlistedPerson), missing, strings.NewReplacer(apitest.MissingDocument, document)) {
+			t.Errorf("the %s file %s", what, difference)
+		}
+	}
+	if asked := len(stand.Requests()); asked != 0 {
+		t.Errorf("the refused definitions asked the model %d times, want none", asked)
 	}
 }
 
@@ -409,7 +461,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
-	const path = "/api/v1/definitions"
+	const path = "/api/v2/definitions"
 	const key = "define-before-project-revocation"
 	input := map[string]any{"document": rig.Private.Document, "words": []string{"handbook"}}
 	posted := apitest.WantStatus(t, "the listed person's Define",
@@ -458,7 +510,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 		t.Errorf("denied resumption changed the attempt count from 1 to %d", attempts)
 	}
 	listed := apitest.WantStatus(t, "read the removed person's definition list",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/me/definitions", nil, apitest.ListedPerson), http.StatusOK)
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/definitions", nil, apitest.ListedPerson), http.StatusOK)
 	if strings.Contains(listed.Body.String(), id) {
 		t.Errorf("the list includes the removed person's private definition")
 	}

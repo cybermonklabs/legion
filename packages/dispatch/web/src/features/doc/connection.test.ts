@@ -9,6 +9,7 @@ import {
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
 import { newFormKey } from "@legion/proof-editor/pending-rows";
+import { listKeptRows } from "@legion/proof-editor/pending-store";
 import {
   appendParagraph,
   artifactId,
@@ -18,6 +19,7 @@ import {
   carries,
   changeOf,
   closeStores,
+  failEveryTransaction,
   frame,
   paragraphText,
   rowsOf,
@@ -121,6 +123,10 @@ class OpenSocket extends EventTarget {
   constructor(readonly url: string) {
     super();
     OpenSocket.opened.push(this);
+    this.answerHandshake();
+  }
+
+  protected answerHandshake(): void {
     queueMicrotask(() => this.dispatchEvent(new Event("open")));
   }
 
@@ -149,6 +155,22 @@ class ClosingSocket extends OpenSocket {
   override close(): void {
     this.closes += 1;
     queueMicrotask(() => this.dispatchEvent(new CloseEvent("close", { code: 1000 })));
+  }
+}
+
+class HandshakeSocket extends OpenSocket {
+  override readyState = 0;
+
+  protected override answerHandshake(): void {}
+
+  accept(): void {
+    this.readyState = 1;
+    this.dispatchEvent(new Event("open"));
+  }
+
+  refuse(): void {
+    this.dispatchEvent(new Event("error"));
+    this.drop();
   }
 }
 
@@ -1098,6 +1120,666 @@ test("a close with another code reconnects and tells the host nothing", async ()
   }
 });
 
+function handshake(index: number): HandshakeSocket {
+  const socket = OpenSocket.opened[index];
+  if (!(socket instanceof HandshakeSocket)) {
+    throw new Error(
+      "the harness's sockets are HandshakeSockets: withProvider was handed that class"
+    );
+  }
+  return socket;
+}
+
+async function expectOneDial(connection: DocumentConnection, dialled: number): Promise<void> {
+  expect(OpenSocket.opened, "the page waits to redial").toHaveLength(dialled);
+  connection.reconnect();
+  expect(OpenSocket.opened, "it dials with no time passed").toHaveLength(dialled + 1);
+  connection.reconnect();
+  await jump(9_000);
+  connection.reconnect();
+  expect(OpenSocket.opened, "it dials no more while that handshake has time left").toHaveLength(
+    dialled + 1
+  );
+}
+
+async function expectKeptEditSent(
+  { connection, socket }: ProviderHarness,
+  index: number,
+  server: Y.Doc,
+  artifact: string
+): Promise<void> {
+  expect(await rowsOf(artifact)).toHaveLength(1);
+  handshake(index).accept();
+  const next = await socket(index);
+  serveInYgoOrder(next, server, "read-write", artifact);
+  await waitFor(() => expect(syncPayloads(next, artifact, 2)).toHaveLength(1));
+  answerUpdates(next, server, artifact);
+  await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
+  expect(paragraphText(connection.doc).toString()).toBe("shared kept");
+  expect(paragraphText(server).toString()).toBe("shared kept");
+}
+
+test.each([
+  ["its socket dropped", false],
+  ["its redial was refused", true],
+] as const)(
+  "a page that waits to redial after %s dials at once when it is asked to reconnect, and sends the edit typed meanwhile",
+  async (_name, redialRefused) => {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    await withProvider(
+      artifact,
+      async (harness) => {
+        const { connection, pending, socket, synced } = harness;
+        handshake(0).accept();
+        const first = await socket(0);
+        serveInYgoOrder(first, server, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+
+        await onFakeClock(async () => {
+          first.drop();
+          typeInto(connection.doc, " kept");
+          await onRealTurns(() => pending.at(-1)?.count === 1, "the offline edit is kept");
+          if (redialRefused) {
+            await jump(1000);
+            handshake(1).refuse();
+            await settle();
+          }
+          await expectOneDial(connection, redialRefused ? 2 : 1);
+        });
+
+        await expectKeptEditSent(harness, redialRefused ? 2 : 1, server, artifact);
+      },
+      0.5,
+      HandshakeSocket
+    );
+  }
+);
+
+test("a page whose first handshake was refused dials at once when it is asked to reconnect, still retries when that dial is refused too, and sends the edit an earlier page saved", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  await savedChanges(artifact, server, (browser) => typeInto(browser, " kept"));
+  await withProvider(
+    artifact,
+    async (harness) => {
+      await onFakeClock(async () => {
+        handshake(0).refuse();
+        await settle();
+        await expectOneDial(harness.connection, 1);
+
+        handshake(1).refuse();
+        await settle();
+        await jump(1000);
+        expect(OpenSocket.opened).toHaveLength(3);
+      });
+
+      await expectKeptEditSent(harness, 2, server, artifact);
+    },
+    0.5,
+    HandshakeSocket
+  );
+});
+
+test("focus recovery replaces an admitted socket without a close event, receives fresh text and sends its waiting edit once", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withProvider(
+      artifact,
+      async ({ connection, pending, socket, synced }) => {
+        handshake(0).accept();
+        const silent = await socket(0);
+        serveInYgoOrder(silent, server, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+        const doc = connection.doc;
+        const awareness = connection.awareness;
+        const client = doc.clientID;
+
+        typeInto(doc, " kept");
+        await waitFor(async () =>
+          expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, client, 1)])
+        );
+        appendParagraph(server, "Fresh text");
+        const sentBeforeProbe = silent.sent.length;
+
+        await onFakeClock(async () => {
+          connection.reconnect();
+          connection.reconnect();
+          expect(OpenSocket.opened, "the probe keeps the socket until its bound").toHaveLength(1);
+          expect(silent.sent.slice(sentBeforeProbe)).toEqual([frame(artifact, [3])]);
+          jest.advanceTimersByTime(1999);
+          await settle();
+          expect(OpenSocket.opened, "the probe has not expired").toHaveLength(1);
+          jest.advanceTimersByTime(1);
+          await settle();
+          expect(OpenSocket.opened, "the silent socket is retired at the bound").toHaveLength(2);
+          connection.reconnect();
+          expect(OpenSocket.opened, "the new handshake has its own ten seconds").toHaveLength(2);
+        });
+
+        silent.receive(syncStatusFrame(true, artifact));
+        silent.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
+        await connection.saved();
+        expect(await rowsOf(artifact), "the retired socket cannot acknowledge the edit").toEqual([
+          newFormKey(artifact, client, 1),
+        ]);
+        expect(connection.doc).toBe(doc);
+        expect(connection.awareness).toBe(awareness);
+        expect(connection.doc.clientID).toBe(client);
+
+        handshake(1).accept();
+        const replacement = await socket(1);
+        await onFakeClock(async () => {
+          connection.reconnect();
+          connection.reconnect();
+          await jump(2000);
+          expect(OpenSocket.opened, "an open socket has five seconds to speak").toHaveLength(2);
+        });
+        serveInYgoOrder(replacement, server, "read-write", artifact);
+        await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
+        expect(doc.getXmlFragment("prosemirror").toString()).toBe(
+          "<paragraph>shared kept</paragraph><paragraph>Fresh text</paragraph>"
+        );
+        expect(server.getXmlFragment("prosemirror").toString()).toBe(
+          "<paragraph>shared kept</paragraph><paragraph>Fresh text</paragraph>"
+        );
+        expect(
+          payloadsOf(replacement, artifact).filter((update) => carries(update, client))
+        ).toHaveLength(1);
+        expect(silent.sent).toHaveLength(sentBeforeProbe + 1);
+        await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 0, kept: 0 }));
+
+        await onFakeClock(async () => {
+          replacement.drop();
+          await jump(1000);
+          expect(OpenSocket.opened, "its late close stops no redial").toHaveLength(3);
+        });
+      },
+      0.5,
+      HandshakeSocket
+    );
+  } finally {
+    server.destroy();
+  }
+});
+
+test("focus recovery reads a rebuilt history, keeps the silent page's waiting edit and parks its old-history copy", async () => {
+  const artifact = artifactId();
+  const old = serverWith("shared", 100);
+  const rebuilt = serverWith("shared", 200);
+  const copy = browserDoc(8201, old);
+  typeInto(copy, " old copy");
+  let typedKey: PendingKey | undefined;
+  try {
+    await withProvider(
+      artifact,
+      async ({ connection, outsideSchema, socket, synced, whenOutsideSchema }) => {
+        whenOutsideSchema(() => connection.destroy());
+        handshake(0).accept();
+        const silent = await socket(0);
+        serveInYgoOrder(silent, old, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+        typeInto(connection.doc, " waiting");
+        const key = newFormKey(artifact, connection.doc.clientID, 1);
+        typedKey = key;
+        await waitFor(async () => expect(await rowsOf(artifact)).toEqual([key]));
+
+        await onFakeClock(async () => {
+          connection.reconnect();
+          connection.reconnect();
+          expect(OpenSocket.opened).toHaveLength(1);
+          await jump(2000);
+          expect(OpenSocket.opened, "a reachable network gets a replacement dial").toHaveLength(2);
+        });
+        handshake(1).accept();
+        const replacement = await socket(1);
+        connection.reconnect();
+        expect(OpenSocket.opened).toHaveLength(2);
+        replacement.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
+        await waitFor(() => expect(outsideSchema()).toBe(1));
+        expect(await rowsOf(artifact)).toEqual([key]);
+      },
+      0.5,
+      HandshakeSocket
+    );
+    await (await storeFor(artifact, 8201)).replace({
+      add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(copy) }],
+      park: [],
+    });
+    await withProvider(artifact, async ({ connection, outsideSchema, pending, socket, synced }) => {
+      const fresh = await socket(0);
+      serveInYgoOrder(fresh, rebuilt, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 0, kept: 2 }));
+      const { rows } = await listKeptRows(artifact, "alice");
+      expect(rows.map((row) => [row.key, row.parked])).toEqual(
+        expect.arrayContaining([
+          [typedKey, true],
+          [newFormKey(artifact, 8201, 1), true],
+        ])
+      );
+      expect(rows).toHaveLength(2);
+      expect(paragraphText(connection.doc).toString()).toBe("shared");
+      expect(paragraphText(rebuilt).toString()).toBe("shared");
+      expect(payloadsOf(fresh, artifact).some((update) => carries(update, 100))).toBe(false);
+      expect(syncPayloads(fresh, artifact, 2)).toEqual([]);
+      expect(outsideSchema()).toBe(0);
+    });
+  } finally {
+    old.destroy();
+    rebuilt.destroy();
+    copy.destroy();
+  }
+});
+
+async function advance(ms: number): Promise<void> {
+  jest.advanceTimersByTime(ms);
+  await settle();
+}
+
+async function withFreshDial(
+  artifact: string,
+  body: (harness: ProviderHarness) => Promise<void>
+): Promise<void> {
+  await withProvider(
+    artifact,
+    (harness) =>
+      onFakeClock(async () => {
+        handshake(0).refuse();
+        await settle();
+        harness.connection.reconnect();
+        expect(OpenSocket.opened, "the fake clock times this handshake whole").toHaveLength(2);
+        await body(harness);
+      }),
+    0.5,
+    HandshakeSocket
+  );
+}
+
+async function dialsUnderFocus(connection: DocumentConnection, seconds: number): Promise<number[]> {
+  const dials: number[] = [];
+  for (let at = 5; at <= seconds; at += 5) {
+    const dialled = OpenSocket.opened.length;
+    connection.reconnect();
+    await advance(5_000);
+    if (OpenSocket.opened.length > dialled) dials.push(at);
+  }
+  return dials;
+}
+
+test("focus recovery replaces a handshake ten seconds after its dial, and no handshake without a focus", async () => {
+  await withFreshDial(artifactId(), async ({ connection }) => {
+    await advance(4_000);
+    connection.reconnect();
+    await advance(5_999);
+    connection.reconnect();
+    expect(OpenSocket.opened, "a handshake under ten seconds old is kept").toHaveLength(2);
+    await advance(1);
+    expect(OpenSocket.opened, "a later focus put the replacement off").toHaveLength(3);
+
+    await advance(60_000);
+    expect(OpenSocket.opened, "nobody focused the page").toHaveLength(3);
+    connection.reconnect();
+    expect(OpenSocket.opened, "a handshake past its time goes at once").toHaveLength(4);
+  });
+});
+
+test("each handshake a focus replaces gives the next one twice its time, up to eighty seconds, until an admission", async () => {
+  const artifact = artifactId();
+  await withFreshDial(artifact, async ({ admissions, connection }) => {
+    expect(await dialsUnderFocus(connection, 230)).toEqual([10, 30, 70, 150, 230]);
+
+    handshake(6).accept();
+    await settle();
+    handshake(6).receive(authenticatedFrame("read-write", artifact));
+    expect(admissions).toEqual([false]);
+    handshake(6).drop();
+    connection.reconnect();
+    expect(OpenSocket.opened).toHaveLength(8);
+    connection.reconnect();
+    await advance(9_999);
+    expect(OpenSocket.opened).toHaveLength(8);
+    await advance(1);
+    expect(OpenSocket.opened, "the admission put ten seconds back").toHaveLength(9);
+  });
+});
+
+test("focus recovery lets a document that takes a minute to load connect, and sends the edit typed meanwhile once", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withProvider(
+      artifact,
+      async (harness) => {
+        const { connection, pending, socket, synced } = harness;
+        handshake(0).accept();
+        const first = await socket(0);
+        serveInYgoOrder(first, server, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+        const { awareness, doc } = connection;
+        const client = doc.clientID;
+
+        await onFakeClock(async () => {
+          first.drop();
+          typeInto(doc, " kept");
+          await onRealTurns(() => pending.at(-1)?.count === 1, "the offline edit is kept");
+          connection.reconnect();
+          expect(await dialsUnderFocus(connection, 130)).toEqual([10, 30, 70]);
+          expect(OpenSocket.opened, "the last handshake is a minute old").toHaveLength(5);
+        });
+
+        await expectKeptEditSent(harness, 4, server, artifact);
+        expect(connection.doc).toBe(doc);
+        expect(connection.awareness).toBe(awareness);
+        expect(doc.clientID).toBe(client);
+      },
+      0.5,
+      HandshakeSocket
+    );
+  } finally {
+    server.destroy();
+  }
+});
+
+test("focus recovery replaces a socket that opened and sent nothing for five seconds, and leaves the next handshake its ten", async () => {
+  await withFreshDial(artifactId(), async ({ connection }) => {
+    await advance(8_000);
+    connection.reconnect();
+    handshake(1).accept();
+    await advance(4_999);
+    expect(OpenSocket.opened, "the handshake's time ends as it opens").toHaveLength(2);
+    await advance(1);
+    expect(OpenSocket.opened, "the focus before it opened still counts").toHaveLength(3);
+
+    handshake(2).accept();
+    await advance(3_000);
+    connection.reconnect();
+    await advance(1_999);
+    expect(OpenSocket.opened).toHaveLength(3);
+    await advance(1);
+    expect(OpenSocket.opened, "the time counts from the open, not the focus").toHaveLength(4);
+
+    handshake(3).accept();
+    await advance(60_000);
+    expect(OpenSocket.opened, "nobody focused the page").toHaveLength(4);
+    connection.reconnect();
+    expect(OpenSocket.opened, "a socket past its time goes at once").toHaveLength(5);
+
+    connection.reconnect();
+    await advance(9_999);
+    expect(OpenSocket.opened).toHaveLength(5);
+    await advance(1);
+    expect(OpenSocket.opened, "an answered handshake adds no time").toHaveLength(6);
+  });
+});
+
+test("focus recovery keeps an open socket once it sends any message, before its admission too", async () => {
+  const artifact = artifactId();
+  await withFreshDial(artifact, async ({ admissions, connection }) => {
+    handshake(1).accept();
+    connection.reconnect();
+    await advance(4_999);
+    handshake(1).receive(syncStep1Frame(Uint8Array.of(0), artifact));
+    await advance(10_000);
+    connection.reconnect();
+    await advance(10_000);
+    expect(admissions).toEqual([]);
+    expect(OpenSocket.opened).toHaveLength(2);
+  });
+});
+
+async function withSilenceWatched(
+  artifact: string,
+  body: (harness: ProviderHarness) => Promise<void>
+): Promise<void> {
+  await onFakeClock(() => withProvider(artifact, body, 0.5, HandshakeSocket));
+}
+
+async function admit(index: number, artifact: string): Promise<HandshakeSocket> {
+  const socket = handshake(index);
+  socket.accept();
+  await settle();
+  socket.receive(syncStep1Frame(Uint8Array.of(0), artifact));
+  socket.receive(authenticatedFrame("read-write", artifact));
+  return socket;
+}
+
+test("focus recovery leaves an admitted socket alone while its document is on its way", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async ({ connection }) => {
+      const socket = await admit(0, artifact);
+      for (let focus = 0; focus < 5; focus += 1) {
+        connection.reconnect();
+        await tick(5_000);
+      }
+      expect(socket.sent, "it is asked no question").not.toContainEqual(frame(artifact, [3]));
+      expect(OpenSocket.opened).toHaveLength(1);
+
+      socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      expect(paragraphText(connection.doc).toString()).toBe("shared");
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
+test("a socket that focus recovery replaced gives the next one no longer wait for the document", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async ({ connection }) => {
+      const answered = await admit(0, artifact);
+      answered.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      await tick(33_500);
+      connection.reconnect();
+      await tick(2_000);
+      expect(OpenSocket.opened, "it left the question unanswered").toHaveLength(2);
+
+      handshake(1).accept();
+      connection.reconnect();
+      await tick(5_000);
+      expect(OpenSocket.opened, "it sent no first message").toHaveLength(3);
+
+      await admit(2, artifact);
+      await tick(30_000);
+      expect(OpenSocket.opened).toHaveLength(3);
+      await tick(12_000);
+      expect(OpenSocket.opened, "30 silent seconds end it, not 60").toHaveLength(4);
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
+test("a focus that dials at once keeps the longer wait for the document, and the next redial's spread", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async ({ connection }) => {
+      const silent = await admit(0, artifact);
+      await tick(31_000);
+      silent.drop();
+      connection.reconnect();
+      expect(OpenSocket.opened, "it dials with no time passed").toHaveLength(2);
+
+      const slow = await admit(1, artifact);
+      for (let focus = 0; focus < 12; focus += 1) {
+        connection.reconnect();
+        await tick(5_000);
+      }
+      expect(OpenSocket.opened, "the second connection has 60 seconds").toHaveLength(2);
+      slow.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      expect(paragraphText(connection.doc).toString()).toBe("shared");
+
+      slow.drop();
+      await advance(999);
+      expect(OpenSocket.opened).toHaveLength(2);
+      await advance(1);
+      expect(OpenSocket.opened).toHaveLength(3);
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
+test("a replaced handshake that opens, answers and closes late moves nothing of the handshake after it", async () => {
+  const artifact = artifactId();
+  await withFreshDial(artifact, async ({ admissions, connection, refused }) => {
+    connection.reconnect();
+    await advance(10_000);
+    expect(OpenSocket.opened).toHaveLength(3);
+    connection.reconnect();
+
+    const replaced = handshake(1);
+    replaced.accept();
+    replaced.receive(authenticatedFrame("read-write", artifact));
+    replaced.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
+    await advance(19_999);
+    expect(admissions).toEqual([]);
+    expect(refused).toEqual([]);
+    expect(OpenSocket.opened).toHaveLength(3);
+    await advance(1);
+    expect(OpenSocket.opened, "the pending focus still replaces it").toHaveLength(4);
+  });
+});
+
+test.each([
+  ["an unanswered handshake", false],
+  ["an open socket with no message", true],
+] as const)(
+  "focus recovery destroyed while it waits on %s dials nothing, and that socket's late events are ignored",
+  async (_name, opened) => {
+    await withFreshDial(artifactId(), async ({ connection }) => {
+      if (opened) handshake(1).accept();
+      connection.reconnect();
+      connection.destroy();
+      handshake(1).accept();
+      handshake(1).drop();
+      connection.reconnect();
+      await jump(60_000);
+      expect(OpenSocket.opened).toHaveLength(2);
+    });
+  }
+);
+
+test.each(["read-write", "readonly"] as const)(
+  "focus recovery keeps a %s socket that answers its awareness question, and its next redial waits its draw of the spread",
+  async (scope) => {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    try {
+      await withProvider(
+        artifact,
+        async (harness) => {
+          const first = await closingSocket(harness, 0);
+          serveInYgoOrder(first, server, scope, artifact);
+          await waitFor(() => expect(harness.synced()).toBe(true));
+
+          await onFakeClock(async () => {
+            for (let focus = 0; focus < 4; focus += 1) {
+              const sentBeforeProbe = first.sent.length;
+              harness.connection.reconnect();
+              harness.connection.reconnect();
+              expect(first.sent.slice(sentBeforeProbe)).toEqual([frame(artifact, [3])]);
+              first.receive(frame(artifact, [1, 1, 0]));
+              await jump(3000);
+              expect(first.closes, "an empty awareness answer keeps the healthy socket").toBe(0);
+              expect(OpenSocket.opened).toHaveLength(1);
+            }
+
+            first.drop();
+            jest.advanceTimersByTime(999);
+            await settle();
+            expect(OpenSocket.opened).toHaveLength(1);
+            jest.advanceTimersByTime(1);
+            await settle();
+            expect(OpenSocket.opened).toHaveLength(2);
+          });
+        },
+        0.5,
+        ClosingSocket
+      );
+    } finally {
+      server.destroy();
+    }
+  }
+);
+
+test("focus recovery destroyed during its awareness probe dials nothing", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withProvider(artifact, async ({ connection, socket, synced }) => {
+      const first = await socket(0);
+      serveInYgoOrder(first, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      const sentBeforeProbe = first.sent.length;
+
+      await onFakeClock(async () => {
+        connection.reconnect();
+        expect(first.sent.slice(sentBeforeProbe)).toEqual([frame(artifact, [3])]);
+        connection.destroy();
+        connection.reconnect();
+        await jump(60_000);
+        expect(OpenSocket.opened).toHaveLength(1);
+      });
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
+test.each([
+  ["the deleted code", DOCUMENT_DELETED_CLOSE_CODE, ""],
+  ["the schema code", DOCUMENT_SCHEMA_CLOSE_CODE, ""],
+  ["the rebuilt reason", DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON],
+  ["a refused update", DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON],
+] as const)(
+  "a page whose connection ended with %s dials nothing when it is asked to reconnect",
+  async (_name, code, reason) => {
+    const artifact = artifactId();
+    await withProvider(
+      artifact,
+      async ({ connection, socket }) => {
+        const first = await socket(0);
+        first.receive(authenticatedFrame("read-write", artifact));
+
+        await onFakeClock(async () => {
+          first.closeWith(code, reason);
+          await settle();
+          connection.reconnect();
+          await jump(60_000);
+          expect(OpenSocket.opened).toHaveLength(1);
+        });
+      },
+      0.5
+    );
+  }
+);
+
+test("a connection destroyed while it waits to redial dials nothing when it is asked to reconnect", async () => {
+  const artifact = artifactId();
+  await withProvider(
+    artifact,
+    async ({ connection, socket }) => {
+      const first = await socket(0);
+      first.receive(authenticatedFrame("read-write", artifact));
+
+      await onFakeClock(async () => {
+        first.drop();
+        connection.destroy();
+        connection.reconnect();
+        await jump(60_000);
+        expect(OpenSocket.opened).toHaveLength(1);
+      });
+    },
+    0.5
+  );
+});
+
 test("the notice of an update refusal says the last edit was not saved and is kept in this browser, and how many later edits built on it", () => {
   const state = { count: 0, kept: 0, readOnly: false, stored: true };
   const first = "Your last edit was not saved: it holds content this document does not take.";
@@ -1761,7 +2443,7 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
   }
 });
 
-test("a recovery row built on a history a rebuild replaced parks when the server closes the socket as rebuilt, and the next connection sends nothing of it", async () => {
+test("a page of a rebuilt document sends nothing of a recovery row of the replaced history, is not closed, and parks the row", async () => {
   const artifact = artifactId();
   const recovered = browserDoc(8201, serverWith("shared", 100));
   typeInto(recovered, " recovered");
@@ -1769,31 +2451,141 @@ test("a recovery row built on a history a rebuild replaced parks when the server
     add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
     park: [],
   });
-  const recoveryKey = newFormKey(artifact, 8201, 1);
   const rebuilt = serverWith("shared", 200);
-  await withProvider(
-    artifact,
-    async ({ connection, outsideSchema, pending, socket, whenOutsideSchema }) => {
-      whenOutsideSchema(() => connection.destroy());
-      const first = await socket(0);
-      serveInYgoOrder(first, rebuilt, "read-write", artifact);
-      await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(1));
-      first.receive(syncStatusFrame(false, artifact));
-      first.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
+  const text = rebuilt.getXmlFragment("prosemirror").toString();
+  await withProvider(artifact, async ({ connection, outsideSchema, pending, socket, synced }) => {
+    const first = await socket(0);
+    serveInYgoOrder(first, rebuilt, "read-write", artifact);
+    await waitFor(() => expect(synced()).toBe(true));
 
-      await waitFor(() => expect(outsideSchema()).toBe(1));
-      expect(await rowsOf(artifact)).toEqual([recoveryKey]);
-      expect(pending.at(-1)?.kept).toBe(1);
-    }
-  );
-  await withProvider(artifact, async ({ outsideSchema, socket, synced }) => {
+    expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
+    expect(syncPayloads(first, artifact, 2)).toEqual([]);
+    expect(payloadsOf(first, artifact).some((update) => carries(update, 100))).toBe(false);
+    await waitFor(() => expect(pending.at(-1)?.kept).toBe(1));
+    const { rows } = await listKeptRows(artifact, "alice");
+    expect(rows.map((row) => [row.key, row.parked])).toEqual([
+      [newFormKey(artifact, 8201, 1), true],
+    ]);
+    expect(outsideSchema()).toBe(0);
+    expect(OpenSocket.opened).toHaveLength(1);
+  });
+});
+
+test("an open page closed as rebuilt keeps its unsent edit stored, and a restored row refused as rebuilt is parked before readmission and never sent again", async () => {
+  const artifact = artifactId();
+  let key = newFormKey(artifact, 0, 1);
+  const kept = async () =>
+    (await listKeptRows(artifact, "alice")).rows.map((row) => [row.key, row.parked]);
+  await withProvider(artifact, async ({ connection, outsideSchema, socket, whenOutsideSchema }) => {
+    whenOutsideSchema(() => connection.destroy());
+    const first = await socket(0);
+    serveInYgoOrder(first, serverWith("shared", 100), "read-write", artifact);
+    first.drop();
+    typeInto(connection.doc, " typed");
+    key = newFormKey(artifact, connection.doc.clientID, 1);
+    await waitFor(async () => expect(await rowsOf(artifact)).toEqual([key]));
+    const second = await socket(1);
+    second.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
+
+    await waitFor(() => expect(outsideSchema()).toBe(1));
+    expect(await kept()).toEqual([[key, false]]);
+  });
+  const rebuilt = serverWith("shared", 200);
+  const text = rebuilt.getXmlFragment("prosemirror").toString();
+  const refusedRow = changeOf(browserDoc(8211, new Y.Doc()), (doc) => typeInto(doc, "typed first"));
+  const refusedKey = await storedRow(artifact, 8211, refusedRow);
+  const parked = async () => {
+    const rows = await kept();
+    expect(rows).toHaveLength(2);
+    expect(rows).toContainEqual([refusedKey, true]);
+    expect(rows).toContainEqual([key, true]);
+  };
+  await withProvider(artifact, async ({ connection, outsideSchema, socket, whenOutsideSchema }) => {
+    let keptAtReadmission: ReturnType<typeof kept> | undefined;
+    whenOutsideSchema(() => {
+      keptAtReadmission = kept();
+      connection.destroy();
+    });
+    const reloaded = await socket(0);
+    serveInYgoOrder(reloaded, rebuilt, "read-write", artifact);
+    await waitFor(() => expect(syncPayloads(reloaded, artifact, 2)).toEqual([refusedRow]));
+    reloaded.receive(syncStatusFrame(false, artifact));
+    reloaded.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
+
+    await waitFor(() => expect(outsideSchema()).toBe(1));
+    expect(await keptAtReadmission).toContainEqual([refusedKey, true]);
+    await parked();
+  });
+  await withProvider(artifact, async ({ connection, outsideSchema, socket, synced }) => {
     const next = await socket(0);
     serveInYgoOrder(next, rebuilt, "read-write", artifact);
     await waitFor(() => expect(synced()).toBe(true));
+
+    expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
     expect(syncPayloads(next, artifact, 2)).toEqual([]);
+    await waitFor(parked);
     expect(outsideSchema()).toBe(0);
   });
 });
+
+test.each(["opens and then fails", "is missing"] as const)(
+  "where the browser's store %s, a page of a rebuilt document sends nothing of the whole copy a refusal kept in this tab, and lists it as parked",
+  async (store) => {
+    const realStorage = globalThis.indexedDB;
+    const logged = quietConsoleError();
+    let failing: { mockRestore(): void } | undefined;
+    if (store === "is missing") {
+      Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: undefined });
+    }
+    try {
+      const artifact = artifactId();
+      const server = serverWith("shared", 100);
+      let client = 0;
+      await withProvider(artifact, async ({ connection, refused, socket, synced }) => {
+        const first = await socket(0);
+        serveInYgoOrder(first, server, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+        if (store === "opens and then fails") {
+          failing = failEveryTransaction();
+        }
+        const { doc } = connection;
+        client = doc.clientID;
+        typeInto(doc, " unanswered");
+        const refusedAt = Y.getState(doc.store, client);
+        appendParagraph(doc, "refused");
+        await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(2));
+        refuseUpdate(first, artifact, [[client, refusedAt]]);
+        expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 1 });
+      });
+      const rebuilt = serverWith("shared", 200);
+      const text = rebuilt.getXmlFragment("prosemirror").toString();
+      await withProvider(artifact, async ({ connection, socket, synced }) => {
+        const next = await socket(0);
+        serveInYgoOrder(next, rebuilt, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+
+        expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
+        expect(rebuilt.getXmlFragment("prosemirror").toString()).toBe(text);
+        expect(
+          payloadsOf(next, artifact).some(
+            (update) => carries(update, 100) || carries(update, client)
+          )
+        ).toBe(false);
+        const listed = await listKeptRows(artifact, "alice");
+        const copies = listed.rows.filter((row) => row.kind === "recovery");
+        expect(copies.map((row) => [row.parked, row.tabOnly])).toEqual([[true, true]]);
+        expect(copies.every((row) => carries(row.update, 100) && carries(row.update, client))).toBe(
+          true
+        );
+        expect(listed.storageFailed).toBe(store === "opens and then fails");
+      });
+    } finally {
+      failing?.mockRestore();
+      Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: realStorage });
+      logged.mockRestore();
+    }
+  }
+);
 
 test("an update the room parks and answers 1 is cleared, and the page hears nothing more of it", async () => {
   const artifact = artifactId();

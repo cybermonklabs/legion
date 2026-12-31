@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -25,8 +27,7 @@ const (
 	shortReadBound = 2 * time.Second
 	bigReadBound   = 10 * time.Second
 
-	documentChecksName        = "document-checks"
-	documentChecksConnections = 3
+	documentChecksName = "document-checks"
 )
 
 type rowFetchGate struct {
@@ -62,7 +63,9 @@ func (g *rowFetchGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data
 	}
 	g.mu.Lock()
 	release := g.release
-	g.held++
+	if release != nil {
+		g.held++
+	}
 	g.mu.Unlock()
 	if release != nil {
 		<-release
@@ -85,13 +88,6 @@ type shortReadFixture struct {
 	big    []shortRead
 	held   chan error
 	letGo  func()
-}
-
-type acquireCounts struct{ acquired, empty, canceled int64 }
-
-func acquireCountsOf(pool *pgxpool.Pool) acquireCounts {
-	stat := pool.Stat()
-	return acquireCounts{acquired: stat.AcquireCount(), empty: stat.EmptyAcquireCount(), canceled: stat.CanceledAcquireCount()}
 }
 
 func newShortReadFixture(t *testing.T, bigRooms int) *shortReadFixture {
@@ -284,7 +280,7 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 
 	f.gate.hold()
 	beside := readBig()
-	testwait.Eventually(t, "reads of the big rooms to hold every document-checks connection", func() bool {
+	testwait.Eventually(t, "the row fetch of each big room to hold a document-checks connection", func() bool {
 		return f.gate.holds() == documentChecksConnections
 	})
 	full := f.documentChecks(t)

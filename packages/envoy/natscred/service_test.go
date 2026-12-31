@@ -227,6 +227,7 @@ func TestAServiceKeeperLogsInAgainBeforeTheHubEndsItsLogin(t *testing.T) {
 // starts to log in again 2 minutes before that at the latest, 8 minutes 30 seconds after the login,
 // and not 2 minutes before the full 15 minutes.
 func TestAServiceKeeperLogsInAgainBeforeTheShortestLoginTheHubDraws(t *testing.T) {
+	t.Parallel()
 	rig := newRig(t, nil, (&presented{}).serviceToken)
 	fake := clocktest.New(time.Now())
 	token := platformToken(daemonAccount, fake.Now().Add(time.Hour))
@@ -800,23 +801,32 @@ func TestIdentityNamesTheTokensAccount(t *testing.T) {
 }
 
 // The CONNECT user check takes the users a service presents beside its platform token: service,
-// stepdown, capture-read, audit-drill and audit-drill-control, the hold's census user, and an
-// operator user, operator- and one account word of lower-case letters, digits and '_'. It takes no
-// other name, ClickHouse's user among them, so a client naming another user never reaches the
-// service entries. Which entry and which account admit a user is the auth service's to decide: a
-// well-formed operator user that no step declares is refused there.
+// stepdown, capture-read, role-service, audit-drill, audit-drill-control, catchup-store and
+// catchup-answer, the hold's census user, and an operator user, operator- and one account word of
+// lower-case letters, digits and '_'. It takes no other name, ClickHouse's user among them, so a
+// client naming another user never reaches the service entries. Which entry and which account admit a
+// user is the auth service's to decide: a well-formed operator user that no step declares is refused
+// there.
 func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 	t.Parallel()
 	for user, want := range map[string]bool{
 		"service":                 true,
 		"stepdown":                true,
 		"capture-read":            true,
+		"role-storage":            true,
 		"Capture-read":            false,
+		"role-service":            true,
+		"Role-service":            false,
 		"audit-drill":             true,
 		"audit-drill-control":     true,
 		"audit-read":              false,
 		"audit-drill-":            false,
 		"hold-census":             true,
+		"catchup-store":           true,
+		"catchup-answer":          true,
+		"catchup":                 false,
+		"catchup-census":          false,
+		"Catchup-store":           false,
 		"operator-notifications":  true,
 		"operator-rolesuccession": true,
 		"operator-catchup_store":  true,

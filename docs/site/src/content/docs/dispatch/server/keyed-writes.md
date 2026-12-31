@@ -16,6 +16,17 @@ The same key while the first request still runs answers `409 KEY_IN_FLIGHT` with
 A key belongs to the login that sent it (for a delegated session, a service or a CI job, to that sender), and Dispatch keeps it for 24 hours (`IdempotencyKeyTTL`).
 See the IETF `Idempotency-Key` draft and Google's AIP-155.
 
+While any project is private, a repeat gets the kept answer only if its sender still sees what the answer names.
+A write whose path names an item answers as a new request does for an item that its sender doesn't see.
+A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
+An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
+The same holds for a stored refusal of a write whose path names no item.
+Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
+Dispatch knows the first sender by its session or by its personal token.
+The repeat of a stopped command run reads the run anew.
+The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
+It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
+
 A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED` or `KEY_IN_FLIGHT` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
 Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.
 A repeat of a failed sync of a project's architecture sources, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
@@ -34,11 +45,13 @@ These routes answer a repeat from the record they made rather than the stored bo
 
 - `POST /api/v1/artifacts/{id}/comments`
 
-They answer `201` with `Idempotency-Replayed` and the resource read afresh in the first answer's shape (a broadcast with the first answer's `excluded`).
+They answer `201` with `Idempotency-Replayed` and the resource read afresh in the first answer's shape (a broadcast with the first answer's `excluded`, less the title and the reason of a session that its sender no longer sees).
 The outbox sends what a recipient is still owed, so a recipient can still read `pending` in that answer.
-A repeat after a lost answer is that replay too, never `409 KEY_COMMITTED`.
+A repeat after a lost answer is that replay too, and not `409 KEY_COMMITTED`.
+There is one exception, for a broadcast or a message to a session while any project is private.
+Dispatch stores who sent the first request only with its answer, so after a lost answer a personal token gets `409 KEY_COMMITTED` for its own broadcast or message, and so does any other agent of the person.
 
-A repeat of a `POST /api/v1/definitions` that stored its definition answers with that definition as it stands now.
+A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
 
 `POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
@@ -57,9 +70,14 @@ A replayed issue or status change leaves out a parent or a priority source that 
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
-A replay of a status change leaves out of `changed` each issue that the present caller may not see, because a token for fewer projects can repeat the write of its person.
-A replayed refusal of such a write keeps its code, and its text names only issues that the present caller may see.
-Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer.
+A replay of a status change leaves out of `changed` each issue that the present caller may not see and each issue below one of those, as a first request by that caller does, because a token for fewer projects can repeat the write of its person.
+A replayed refusal of a write that answers an issue keeps its code.
+Where it names an issue that the present caller may not see, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` list the other issues, `POSSIBLE_DUPLICATE` lists the other candidates, and each other code comes with no reason: the same request under a new key gives the reason that this caller may read.
+An issue below a hidden issue of the tree under the path's issue counts as hidden there too, as in `changed`.
+A refusal that says only that the parent, the fold target or the changed issue was not found keeps its text, because it tells no more than the key that the caller named.
+A refusal that says that an issue of `blocked_by` or `needs` was not found comes with no reason for each caller who may not see every issue, whichever issue it names and also where that issue does not exist.
+It names the first issue of a list that was not found, so its text would tell a caller for fewer projects that an issue before it exists.
+Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer, but for such a refusal of `blocked_by` or `needs` to a person who may not see every issue.
 A replay leaves out each related item and near copy that the caller may no longer read before it asks whether a delete ended the answer, so the delete of such an item ends nothing.
 A repeat of a write whose route declares `HidesRow`, each one a change of a comment, a message, an ask or a check result, asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
@@ -96,8 +114,32 @@ An invocation and all its steps expire together, 24 hours after its first step, 
 The key rows behind the steps outlive that moment, so that a handler that was admitted late, and the delivery it owes, can still finish.
 An id used again after that starts a new invocation, which cannot reach the steps of the old one.
 
+A refused step names every other step of its invocation that was answered with success, computations included, and every step that may have landed.
+Each has the state that the read gives it.
+The list is never cut.
+They are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
+Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
+A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
+A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
+Where the steps would take the refusal past that size, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
+A refusal that is larger than that by itself is not kept, and its repeat with `ANSWER_NOT_KEPT` reads the steps again too: it also names its own step where that step's write committed.
+Before a step changes something outside Dispatch's database, such as a revoke in the secrets broker or a stop of a session's turn, the server stores a recovery point for it.
+The route asks for that point with `core.BeforeOutsideWrite`, before the outside change.
+A stored success removes the point.
+A stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside, because the refusal of a repeat tells nothing of what an earlier attempt did.
+So a refusal that says that the outcome is unknown keeps the point, and so does one that follows a decision or a stop that succeeded.
+The route calls `core.OutsideWriteMayStand` before each such refusal.
+A step whose process died, or that the broker did not answer, keeps its point: it may have landed.
+While nothing of it is committed in Dispatch's database, it reads as `recovered`, and the same step sent again under its key asks again and gets its answer.
+Where that answer is a refusal, the step reads as `answered` with the refusal's status, and a later refusal still names it.
+A sign-in's revoke that is sent again this way says `tokens_ended` 0, because the first request ended the tokens and its count is lost.
+Once a step's own write is committed, such as the record of the messages that a stop withdrew, it reads as `committed`, and the same step sent again gets `409 KEY_COMMITTED`.
+
 Set `DISPATCH_INVOCATIONS=on` only once every replica handles invocations, because a replica that ignores the headers runs each step as a plain key.
 The setting changes only what the served OpenAPI document declares: this build handles the headers while it is off.
 A client reads that declaration before its first write and keeps the mode it chose for the whole call, retries included, because a plain key and a step key with the same text are two requests.
 Once clients send invocations, the rollback floor must leave out every build that ignores the headers.
+It must also leave out each build that handles invocations and does not know the recovery point of a step that writes outside the database, such as `legion-envoy-v63.6.0`.
+Such a build takes the point for a committed write and answers `409 KEY_COMMITTED` for a step that may not have landed.
+So let clients send invocations only once every replica, and the oldest release that a rollback would bring back, knows that point.
 

@@ -79,7 +79,7 @@ func TestAWriteTooLargeWithItsImageLinksIsStoredWithoutThem(t *testing.T) {
 				t.Fatal(err)
 			}
 			underTheOwnersLock(t, service, artifactID, func(ctx context.Context) error {
-				return service.AcceptSuggestion(ctx, artifactID, "s1", prose, alice)
+				return service.AcceptSuggestion(ctx, artifactID, "", "s1", prose, alice)
 			})
 			return ""
 		}},

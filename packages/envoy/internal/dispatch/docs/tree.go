@@ -30,7 +30,7 @@ var (
 	ErrInvalidMarkdown    = errors.New("markdown is not a Proof document")
 	ErrDocSchema          = errors.New("document is outside the Proof schema")
 	ErrDocOutsideSchema   = errors.New(ErrDocSchema.Error() + ". " + outsideSchemaRepair)
-	ErrDocumentUnloadable = errors.New("the document's stored history cannot load. A rebuild from the latest saved version discards every edit made after that version. A person decides whether to rebuild the document")
+	ErrDocumentUnloadable = errors.New("the document's stored history cannot load. A rebuild with no new text keeps every edit that Dispatch could add to its text, if its stored updates still give a document that Dispatch can read and store. If not, it restores the latest saved version and discards every edit made after it. A person decides whether to rebuild the document")
 	ErrDocumentLive       = errors.New("document is live")
 	ErrDocumentLoads      = errors.New("this document's stored history loads, so Dispatch refused the rebuild. Dispatch rebuilds only a document whose stored history cannot load. Stop. Ask a person what to do with this document")
 	ErrDocNewerContent    = errors.New("this Dispatch process's build cannot read an element of this document. During a release, another build may serve the document. Try again in one minute. Do not replace or rebuild the document")
@@ -52,6 +52,17 @@ type NewerContentError struct {
 	Cause    error
 	Elements []string
 	Version  int
+	rebuild  bool
+}
+
+func rebuildOfNewerContent(err error) error {
+	var newer *NewerContentError
+	if !errors.As(err, &newer) {
+		return err
+	}
+	refusal := *newer
+	refusal.rebuild = true
+	return &refusal
 }
 
 func newerContent(cause error) *NewerContentError {
@@ -59,6 +70,9 @@ func newerContent(cause error) *NewerContentError {
 }
 
 func (e *NewerContentError) Error() string {
+	if e.rebuild {
+		return "this Dispatch process's build cannot read an element of this document, so Dispatch refused the rebuild. The document can be rebuilt once a build that knows the element serves again (" + e.Cause.Error() + ")"
+	}
 	return ErrDocNewerContent.Error() + " (" + e.Cause.Error() + ")"
 }
 
@@ -212,15 +226,16 @@ func opensDocument(tree *pmdoc.Node, position int) bool {
 }
 
 func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
-	tree, _, err := parseWrittenReplacing(live, markdown)
+	tree, _, _, err := parseWrittenReplacing(live, markdown)
 	return tree, err
 }
 
-type uploadParser func(markdown string, live *pmdoc.Node) (*pmdoc.Node, pmdoc.WrittenReadBack, error)
+type uploadParser func(markdown string, live *pmdoc.Node) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error)
 
 type uploadReading struct {
 	live   *pmdoc.Node
 	stored renderedTree
+	stands *pmdoc.StandIns
 	read   pmdoc.WrittenReadBack
 }
 
@@ -228,26 +243,27 @@ func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadRe
 	upload := uploadReading{live: live}
 	stored := &upload.stored
 	var err error
-	if stored.tree, upload.read, err = parseUploadWith(parse, live, markdown); err != nil {
+	if stored.tree, upload.stands, upload.read, err = parseUploadWith(parse, live, markdown); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
 	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
+	stored.stagedLinks = upload.read.DroppedImageLinks
 	return upload, nil
 }
 
-func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
 	return parseUploadWith(pmdoc.ParseWritten, live, markdown)
 }
 
-func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	parsed, read, err := parse(markdown, live)
+func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
+	parsed, stands, read, err := parse(markdown, live)
 	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
-		return nil, pmdoc.WrittenReadBack{}, err
+		return nil, nil, pmdoc.WrittenReadBack{}, err
 	}
-	return tree, read, nil
+	return tree, stands, read, nil
 }
 
 func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
@@ -451,6 +467,14 @@ func layoutRenderingOf(schema pmdoc.Schema, tree *pmdoc.Node) (*layoutRendering,
 		return nil, err
 	}
 	return layoutRenderingWith(schema, markdown, offsets, layout), nil
+}
+
+func renderedDocumentOf(schema pmdoc.Schema, tree pmdoc.ValidDocument) (*pmdoc.RenderedDocument, error) {
+	markdown, offsets, layout, err := documentRenderingValidWithLayout(tree)
+	if err != nil {
+		return nil, err
+	}
+	return &pmdoc.RenderedDocument{Tree: tree.Node(), Markdown: markdown, Offsets: offsets, Layout: layout, Schema: schema}, nil
 }
 
 func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {

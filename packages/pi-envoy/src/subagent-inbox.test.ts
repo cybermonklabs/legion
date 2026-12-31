@@ -3,11 +3,7 @@ import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { onPassClock, settle } from "../test/extension-harness";
-import {
-  CHILD_HAD_MAIL_TWICE,
-  CHILD_STOPPED_UNANSWERED,
-  ChildHoldsMailError,
-} from "./ended-subagent-mail";
+import { ChildRefusedError, childRefusalOf } from "./ended-subagent-mail";
 import { SubagentInbox } from "./subagent-inbox";
 
 const identity: HandledIdentity = {
@@ -19,6 +15,8 @@ const identity: HandledIdentity = {
   wordsDigest: "words-a",
   publicationDigest: "publication-a",
 };
+
+const FIRST = { mayBeRepeat: false };
 
 function fixture(
   save?: () => Promise<void>,
@@ -161,7 +159,7 @@ for (const answer of [true, false]) {
 test("a direct message is handled at the first good answer after its line, and a copy waits until then", async () => {
   const host = fixture(async () => undefined, { queues: true });
   let handled = false;
-  const delivery = host.inbox.deliver(identity, "first message", false).then(() => {
+  const delivery = host.inbox.deliver(identity, "first message", FIRST).then(() => {
     handled = true;
   });
   await settle();
@@ -174,8 +172,8 @@ test("a direct message is handled at the first good answer after its line, and a
     await settle();
   }
   expect(handled).toBe(false);
-  await expect(host.inbox.deliver(identity, "first message", false)).rejects.toBeInstanceOf(
-    ChildHoldsMailError
+  await expect(host.inbox.deliver(identity, "first message", FIRST)).rejects.toEqual(
+    new ChildRefusedError("at-work")
   );
   expect(host.sent).toEqual(["first message"]);
   host.says("stop");
@@ -190,9 +188,9 @@ test("a subagent that closes without an answer refuses its direct message, and t
   for (let copy = 1; copy <= 3; copy += 1) {
     const host = fixture(async () => undefined);
     host.entries.push(...lines);
-    const refusal = host.inbox.deliver(identity, "first message", false).then(
+    const refusal = host.inbox.deliver(identity, "first message", FIRST).then(
       () => "handled",
-      (error: unknown) => (error instanceof Error ? error.message : error)
+      (error: unknown) => childRefusalOf(error) ?? error
     );
     await settle();
     host.says("error");
@@ -201,7 +199,7 @@ test("a subagent that closes without an answer refuses its direct message, and t
     sent.push(...host.sent);
     lines.splice(0, lines.length, ...host.entries);
   }
-  expect(refusals).toEqual([CHILD_STOPPED_UNANSWERED, CHILD_HAD_MAIL_TWICE, CHILD_HAD_MAIL_TWICE]);
+  expect(refusals).toEqual(["stopped-unanswered", "had-twice", "had-twice"]);
   expect(sent).toEqual(["first message", `first message\n${MAY_BE_A_REPEAT}`]);
 });
 
@@ -212,7 +210,7 @@ for (const [host, sends] of [
   test(`a direct message waits for its answer on a host that ${host}`, async () => {
     const child = fixture(undefined, { sends });
     let handled = false;
-    const delivery = child.inbox.deliver(identity, "first message", false).then(() => {
+    const delivery = child.inbox.deliver(identity, "first message", FIRST).then(() => {
       handled = true;
     });
     await settle();

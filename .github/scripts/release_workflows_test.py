@@ -493,6 +493,34 @@ case $program in
               printf '{"draft":%s,"prerelease":%s,"assets":[]}\n' "$draft" "$prerelease"
             fi ;;
         esac ;;
+      'api graphql')
+        query=''
+        shift 2
+        while [ "$#" -gt 0 ]; do
+          [ "$1" = -f ] || exit 2
+          case $2 in
+            owner=*) [ "${2#owner=}" = "${GITHUB_REPOSITORY%%/*}" ] ;;
+            name=*) [ "${2#name=}" = "${GITHUB_REPOSITORY#*/}" ] ;;
+            query=*) query=${2#query=} ;;
+            *) exit 2 ;;
+          esac
+          shift 2
+        done
+        lookup='(r[0-9]+): release\(tagName: "([^"]+)"\) \{ isDraft isPrerelease \}'
+        answer=''
+        while [[ $query =~ $lookup ]]; do
+          tag=${BASH_REMATCH[2]} release=null
+          if [ -f "$RELEASES/$tag" ]; then
+            draft=false prerelease=false
+            [ ! -e "$RELEASES/$tag.draft" ] || draft=true
+            [ ! -e "$RELEASES/$tag.prerelease" ] || prerelease=true
+            release="{\"isDraft\":$draft,\"isPrerelease\":$prerelease}"
+          fi
+          answer+="${answer:+,}\"${BASH_REMATCH[1]}\":$release"
+          query=${query#*"${BASH_REMATCH[0]}"}
+        done
+        [ -n "$answer" ] || exit 2
+        printf '{"data":{"repository":{%s}}}\n' "$answer" ;;
       'attestation verify')
         [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]] ;;
       *) event unanswered "${*//$'\n'/ }"; exit 2 ;;
@@ -1774,11 +1802,17 @@ def check_listener_smoke_source(workflows, work):
     go = commands / "go"
     go.write_text('#!/bin/sh\nprintf "%s\\n" "$GITHUB_SHA" "$*"\n')
     go.chmod(0o755)
+    source = work / "listener-source" / test["working-directory"]
+    (source / "scripts").mkdir(parents=True)
+    stamp = source / "scripts/nats-server-stamp.sh"
+    stamp.write_text("#!/bin/sh\necho -stamp-of-the-selected-tree\n")
+    stamp.chmod(0o755)
     selected, event = "7" * 40, "8" * 40
-    result = subprocess.run(["bash", "-e", "-c", test["run"]], capture_output=True, text=True, check=True,
+    result = subprocess.run(["bash", "-e", "-c", test["run"]], cwd=source, capture_output=True, text=True, check=True,
                             env=dict(os.environ, RELEASE_SHA=selected, GITHUB_SHA=event,
                                      PATH=f"{commands}:{os.environ['PATH']}"))
-    assert result.stdout.splitlines() == [selected, "test -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
+    assert result.stdout.splitlines() == [
+        selected, "test -stamp-of-the-selected-tree -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
 
 
 class ReleaseWorkflowTestCase(unittest.TestCase):
