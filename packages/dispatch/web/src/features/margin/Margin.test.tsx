@@ -612,7 +612,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
 
 test("Margin surfaces and retries a failed read of the document's asks", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
