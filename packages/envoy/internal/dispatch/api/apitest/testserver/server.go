@@ -59,6 +59,7 @@ import (
 
 // runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
+// first makes each filled template that a test this run selects opens (first), and afterwards
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server). Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
@@ -76,7 +77,7 @@ import (
 // long the checks took, and fails the binary on a body that holds to none, naming its operation,
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
-func RunTests(m *testing.M) int {
+func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 	if !flag.Parsed() {
 		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -98,6 +99,9 @@ func RunTests(m *testing.M) int {
 	}
 	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
 	ran := listenerservertest.Run(func() int {
+		for _, templates := range first {
+			filled = append(filled, templates()...)
+		}
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
 	guards := 0
@@ -293,6 +297,10 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		lifetime = t.Context()
 	}
 	database := options.Store
+	// A database the server's own setup opened is dropped once the test ends, so its document
+	// service's Shutdown leaves the settlements it owes there (LeaveOwedSettlementsAtStopForTest).
+	// A server on a store the test passes shuts down as a production one does: a parent's database
+	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
 	leaveOwed := database == nil || options.LeavesOwedSettlements
 	if database == nil {
 		database = storetest.Open(t)
@@ -315,8 +323,11 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	documentService := docs.New(apitest.DocsTestServiceDeps(options.DocsTestOptions, docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.DocumentClock, Identity: socketIdentity,
 		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
-		ShutdownLeavesOwedSettlements: leaveOwed, Metrics: options.Metrics,
+		Metrics: options.Metrics,
 	}))
+	if leaveOwed {
+		documentService.LeaveOwedSettlementsAtStopForTest()
+	}
 	apitest.DocsTestServiceHooks(options.DocsTestOptions, documentService)
 	atEnd(func() {
 		apitest.FinishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
@@ -504,6 +515,7 @@ func NewCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
+	// These tests never move the fake document clock, so no settlement runs during the test.
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Clock: clocktest.New(time.Now()),
 	})

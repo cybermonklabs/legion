@@ -16,6 +16,9 @@ import (
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 )
 
+// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
 var ApplyRefusalFormsForTest = applyRefusalForms
 
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
@@ -200,3 +203,8 @@ var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 var WithinHandlerScopeForTest = withinHandlerScope
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites
+
+var (
+	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
+	RecoveredNamingWritesForTest = recoveredNamingWrites
+)

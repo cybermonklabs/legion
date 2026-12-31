@@ -104,6 +104,8 @@ func (tour *RouteTour) sealedRepository(t *testing.T) {
 	})
 }
 
+// linkGitHubReader links login's GitHub account, once for its server, with a token that outlives
+// the run.
 func (tour *RouteTour) linkGitHubReader(t *testing.T, login string) {
 	t.Helper()
 	reader := apitest.TourGitHubReaders[login]
