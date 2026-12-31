@@ -161,10 +161,12 @@ type answer struct {
 	me           string
 	meName       string
 	catalogued   bool
+	made         map[string]Read
 }
 
 func newAnswer(run Run, request Request) *answer {
-	return &answer{run: run, request: request, issues: map[string]issueRead{}, cited: map[string]int{}, lists: map[string]listed{}, claimTitles: map[string]string{}}
+	return &answer{run: run, request: request, issues: map[string]issueRead{}, cited: map[string]int{}, lists: map[string]listed{}, claimTitles: map[string]string{},
+		made: map[string]Read{}}
 }
 
 func (a *answer) get(ctx context.Context, label, path string, into any) (Read, bool, error) {
@@ -172,6 +174,7 @@ func (a *answer) get(ctx context.Context, label, path string, into any) (Read, b
 	if err != nil {
 		return read, false, err
 	}
+	a.made[path] = read
 	if why := unreadWhy(read); why != "" {
 		a.unread(label, why)
 		return read, false, nil
