@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -42,7 +43,7 @@ func TestAfterMergeResultsUseTheRepositoryTokenSourceWithoutAnAppKey(t *testing.
 			return "", 0, time.Time{}, errors.New("repository token source refused the read")
 		}
 		return apitest.AfterMergeReadToken, 77, time.Now().Add(time.Hour), nil
-	})
+	}, apptest.RegisterModules)
 	issue := rig.Issue(t, "A merged change with a results-only GitHub reader", apitest.AfterMergeChecks)
 	apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, issue, "main", apitest.AfterMergeM)
 	rig.Github.Carry("main", apitest.AfterMergeM, apitest.AfterMergeC0, apitest.AfterMergeC1)

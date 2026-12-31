@@ -25,13 +25,19 @@ func documentRowOf(route core.ApiRoute) routing.ProjectPath {
 	return routing.ProjectPathNone
 }
 
-// withinSeenDocument holds a route the sight gate admits every full member to while no statement
+func holdsHiddenDocuments(route core.ApiRoute) bool {
+	return route.Sight == routing.SightUntilPrivate && documentRowOf(route) != routing.ProjectPathNone
+}
+
 func (s *server) withinSeenDocument(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	of := documentRowOf(route)
-	if route.Sight != routing.SightUntilPrivate || of == routing.ProjectPathNone {
+	if !holdsHiddenDocuments(route) {
 		return handler
 	}
+	of := documentRowOf(route)
 	resolve, _ := s.resolverOf(of)
+	if hook := route.Hooks.DocumentOwner; hook != nil {
+		resolve = hookResolver(hook)
+	}
 	hidden := s.hiddenDocumentAnswer(route, of, handler)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r, ok := s.readsDocumentProjectOf(w, r, resolve, hidden); ok {
@@ -40,7 +46,6 @@ func (s *server) withinSeenDocument(route core.ApiRoute, handler http.HandlerFun
 	}
 }
 
-// hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
 func (s *server) hiddenDocumentAnswer(route core.ApiRoute, of routing.ProjectPath, handler http.HandlerFunc) http.HandlerFunc {
 	missing := s.missingDocumentAnswer(route)
 	if !readsDocumentByID(route, of) {
@@ -53,7 +58,6 @@ func readsDocumentByID(route core.ApiRoute, of routing.ProjectPath) bool {
 	return of == routing.ProjectPathMarkedDocument || of == routing.ProjectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
-// or as a mark's target, the paths withinSeenDocument holds: the 404 the route gives an id that
 func (s *server) missingDocumentAnswer(route core.ApiRoute) http.HandlerFunc {
 	code, message := apicode.ArtifactNotFound, "artifact not found"
 	if route.IDs != nil && !route.IDs.NotFound.IsZero() {
