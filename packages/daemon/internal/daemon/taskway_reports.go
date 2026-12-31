@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -9,15 +11,26 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/launcherwire"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+)
+
+const (
+	reportUnansweredAfter = 30 * time.Minute
+	unansweredNoticeBound = 3 * time.Second
 )
 
 type attemptLaunches interface {
@@ -32,9 +45,10 @@ type reportBodies interface {
 // lets that login report for each session, so send takes only a report whose launch the daemon
 // recorded for the role that asks, and it sends the launch, the binding and the session of the record.
 type savedReports struct {
-	launches attemptLaunches
-	dispatch reportBodies
-	log      *slog.Logger
+	launches      attemptLaunches
+	dispatch      reportBodies
+	tellArchitect func(ctx context.Context, issue, key, reason string) error
+	log           *slog.Logger
 }
 
 func wireAgentReports(runs *taskwayRuns, client dispatch.Client, st *store.Store, log *slog.Logger) error {
@@ -45,13 +59,95 @@ func wireAgentReports(runs *taskwayRuns, client dispatch.Client, st *store.Store
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot send a saved report")
 	}
-	runs.sends(savedReports{launches: st, dispatch: sender, log: log})
+	runs.sends(savedReports{launches: st, dispatch: sender, log: log, tellArchitect: noticeKeeper(st)})
 	return nil
 }
 
-// send returns the final answer to a saved report, of Dispatch or of the daemon itself, and an error
-// while there is none.
+func noticeKeeper(st *store.Store) func(ctx context.Context, issue, key, reason string) error {
+	records := record.NewStore()
+	return func(ctx context.Context, issue, key, reason string) error {
+		return api.KeepReportNotice(ctx, st.Pool(), records, issue, key, reason, time.Now())
+	}
+}
+
 func (s savedReports) send(ctx context.Context, role claim.Token, file json.RawMessage) (status int, body string, err error) {
+	if heard, is := shimwire.ReadRefusedReport(file); is {
+		status, body = heard.Status, heard.Answer
+		file, err = json.Marshal(heard.Report)
+	} else {
+		status, body, err = s.answer(ctx, role, file)
+	}
+	issue, held := role.IssueKey()
+	if !held || err == nil && status/100 == 2 {
+		return status, body, err
+	}
+	key := string(role) + "/" + reportKey(file)
+	if err != nil {
+		s.tellUnanswered(ctx, role, issue, key, file, err)
+		return 0, "", err
+	}
+	if err := s.tellArchitect(ctx, issue, key, refusalReason(role, issue, file, status, body)); err != nil {
+		return 0, "", fmt.Errorf("save the notice about a refused report: %w", err)
+	}
+	return status, body, nil
+}
+
+func reportKey(file json.RawMessage) string {
+	if lost, is := shimwire.ReadUnreadableReport(file); is {
+		return strings.TrimSuffix(path.Base(lost.File), launcherwire.SavedRequestSuffix)
+	}
+	request, _ := launcherwire.DecodeSavedRequest(file)
+	if saved, is := request.(launcherwire.SavedReport); is {
+		return saved.Key
+	}
+	sum := sha256.Sum256(file)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s savedReports) tellUnanswered(ctx context.Context, role claim.Token, issue, key string, file json.RawMessage, cause error) {
+	request, _ := launcherwire.DecodeSavedRequest(file)
+	saved, is := request.(launcherwire.SavedReport)
+	if !is || time.Since(saved.SavedAt) < reportUnansweredAfter {
+		return
+	}
+	ctx, done := context.WithTimeout(context.WithoutCancel(ctx), unansweredNoticeBound)
+	defer done()
+	slot, _ := role.Slot()
+	if err := s.tellArchitect(ctx, issue, "unanswered/"+key, fmt.Sprintf("%s that the %s of %s saved at %s has no final answer yet. "+
+		"It is not lost, and nobody needs to do the work again: Legion sends it until there is an answer. Until then the agent gets no next task. "+
+		"If Dispatch can never take it, cancel the task in a new plan version: Dispatch then keeps this report as history only, "+
+		"Legion stops sending it, and the agent is free. Work that is still needed then needs a new task. The last try: %s",
+		reportName(saved), slot, issue, saved.SavedAt.UTC().Format(time.RFC3339), storetext.FarSideError(cause.Error()))); err != nil {
+		s.log.Warn("the architect has not heard of a report without a final answer", "claim", role, "error", err)
+	}
+}
+
+func reportName(saved launcherwire.SavedReport) string {
+	return storetext.FarSideError(fmt.Sprintf("The report for the attempt %s of %s, launch %d,", saved.Attempt, saved.Issue, saved.Launch))
+}
+
+func refusalReason(role claim.Token, issue string, file json.RawMessage, status int, body string) string {
+	slot, _ := role.Slot()
+	if lost, is := shimwire.ReadUnreadableReport(file); is {
+		return fmt.Sprintf("A report that the %s of %s saved cannot be read, so Legion cannot send it. The file is %s: %s. "+
+			"The agent is told to check its work and to report again. If no agent runs for the task, start the task again.",
+			slot, issue, storetext.FarSideError(lost.File), storetext.FarSideError(lost.Error))
+	}
+	what := "A report"
+	if request, err := launcherwire.DecodeSavedRequest(file); err == nil {
+		if saved, is := request.(launcherwire.SavedReport); is {
+			what = reportName(saved)
+		}
+	}
+	return fmt.Sprintf("%s that the %s of %s saved was refused, so it does not count. The agent hears of it too. The answer has the status %d: %s",
+		what, slot, issue, status, storetext.FarSideError(body))
+}
+
+func (s savedReports) answer(ctx context.Context, role claim.Token, file json.RawMessage) (status int, body string, err error) {
+	if lost, is := shimwire.ReadUnreadableReport(file); is {
+		s.log.Error("a saved report cannot be read, and nothing went to Dispatch", "claim", role, "file", lost.File, "error", lost.Error)
+		return refusedReport(http.StatusBadRequest, "SAVED_REPORT_NOT_READABLE", fmt.Sprintf("the file %s cannot be read: %s", lost.File, lost.Error))
+	}
 	request, err := launcherwire.DecodeSavedRequest(file)
 	saved, ok := request.(launcherwire.SavedReport)
 	if err != nil || !ok {
@@ -94,7 +190,7 @@ func judgedReport(ctx context.Context, log *slog.Logger, answer dispatch.ReportA
 	ofTheReport := answer.Status/100 == 4 && (strings.HasPrefix(said.Code, "RUN_REPORT_") || said.Code == "ISSUE_NOT_FOUND")
 	if verdict != dispatch.Landed && verdict != dispatch.Refused && !ofTheReport {
 		log.WarnContext(ctx, "Dispatch gave no final answer to a saved report; the launcher sends it again", attrs...)
-		return 0, "", fmt.Errorf("no final answer of Dispatch: %d %s", answer.Status, said.Code)
+		return 0, "", fmt.Errorf("no final answer of Dispatch: %d %s %s", answer.Status, said.Code, storetext.FarSideError(said.Error))
 	}
 	level := slog.LevelInfo
 	if answer.Status == http.StatusForbidden {

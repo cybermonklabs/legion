@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -45,18 +46,22 @@ type behindRig struct {
 
 func newBehindRig(t *testing.T) *behindRig {
 	t.Helper()
-	url := testnats.URL(t)
+	return newBehindRigOver(t, testnats.URL(t))
+}
+
+func newBehindRigOver(t *testing.T, url string) *behindRig {
+	t.Helper()
 	proxy := testnats.StartProxy(t, url)
 	r := &behindRig{t: t, conn: bustest.Connect(t, proxy.URL()), proxy: proxy, fake: standingFake(), logs: &logtest.Buffer{}}
 	t.Cleanup(r.conn.Close)
-	direct := bustest.Connect(t, url)
+	direct := bustest.Connect(t, testnats.URL(t))
 	t.Cleanup(direct.Close)
 	r.other = openStore(t, direct, WithClock(stampsOn(t, r.fake)))
 	r.s = openStoreLogging(t, r.conn, logging.NewWithWriter("test", r.logs), WithClock(stampsOn(t, r.fake)))
 	settledRecord(t, r.other, head{"acme", "gadgets", "1", heldCommit2}, r.fake)
 	base := r.s.watcher.KV()
 	r.s.watcher.Stop()
-	r.s.watcher = kvwatch.New("cistore", base, ciCache{r.s}, kvwatch.WithBeforeApply(r.beforeApply), kvwatch.WithStreamProbeInterval(0),
+	r.s.watcher = kvwatch.New("cistore", base, ciCache{r.s}, kvwatch.WithBeforeApply(r.beforeApply), kvwatchtest.WithoutStreamProbe(),
 		kvwatch.WithNow(func() time.Time { return time.Now().Add(time.Duration(r.ahead.Load())) }))
 	r.s.watcher.Start()
 	t.Cleanup(r.s.StopWatch)
@@ -394,6 +399,26 @@ func TestOneLineTellsHowOftenARoundAskedTheStore(t *testing.T) {
 		t.Fatalf("an event whose request outlasted its round answered %v", err)
 	}
 	r.requireRound(3, 1, 1, 0)
+}
+
+// TestARequestThatFindsARecordBesideAnUnreadOneCountsInBoth: the store gives one record of the commit and
+// cannot read the other, so the round's line counts the one request as found and as failed.
+func TestARequestThatFindsARecordBesideAnUnreadOneCountsInBoth(t *testing.T) {
+	t.Parallel()
+	keys := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	r := newBehindRigOver(t, keys.URL())
+	r.fallBehind()
+	healthy, broken := head{"acme", "widgets", "7", heldCommit}, head{"acme", "widgets", "8", heldCommit}
+	for _, h := range []head{healthy, broken} {
+		settledRecord(t, r.other, h, r.fake)
+	}
+	keys.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, broken.key()), -1)
+	if err := r.send(testwait.Context(t), heldCommit); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("an event beside the unread record of %s answered %v, want %v", broken.key(), err, bus.ErrUnreadableSubject)
+	}
+	keys.Heal()
+	r.catchUp()
+	r.requireRound(1, 1, 1, 1)
 }
 
 // TestARoundWhoseBucketWasRecreatedStillHasItsLine: the copy's watch ends in an error while the round
