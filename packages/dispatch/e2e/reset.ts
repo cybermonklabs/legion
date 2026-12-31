@@ -228,6 +228,7 @@ const tablesIfPresent = [
   "user_agent_unread",
   "question_document_removals",
   "session_tuple_marks",
+  "graph_copies_run",
   "github_repository_observations",
   "pull_request_item_claim_marks",
   "pull_request_item_heads",

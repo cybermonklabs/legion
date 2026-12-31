@@ -141,6 +141,38 @@ The conversion refuses an issue when a section's reading reached no ask block, s
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
 
+### Deleting the copies of a document's project and visibility
+
+A block of a document once stored its document's project and visibility in `graph_tuples` too, one row for each and one more at each change.
+A server makes no such row any more: a block's first write leaves out each value that its document's node already holds.
+Every read takes a block's project and visibility from its document.
+`envoy-dispatch graph-copies` finds the rows that are left, and `envoy-dispatch graph-copies --delete` deletes the ones that the log can do without.
+
+A copy goes where its document's rows of the log still give the same value for the same moment: its document's row of the same event, or else its document's last row up to that time.
+All rows that a block has of one kind go together or stay together.
+They stay where one of them would lose its value, where the document took a value later that the block never got, where the address names no document, and where a row of the block came after the run began.
+The report counts the rows that stay by reason and names one block for each.
+
+Run it in this order, from the image that the servers run:
+
+1. Roll out the release that writes no more copies to every process, and take a backup.
+
+2. Run `envoy-dispatch graph-copies`.
+   It writes nothing.
+   Read its counts.
+
+3. Run `envoy-dispatch graph-copies --delete`.
+   It deletes in batches of about 2,000 rows, each in a transaction of its own that also counts it in `graph_copies_run`, and rests after each batch for as long as the batch took.
+
+It waits first for each write that was open when it began, so a transaction that stays open holds it.
+A stopped run goes on from its last batch when you start it again.
+After the last batch it compares the store with what the first start had counted and with what it had read of up to 200 documents, and starting it again compares once more.
+It leaves out each of these documents that a write has changed meanwhile, and says how many.
+
+It exits 0 when it is done, 1 when it found a difference or when a key fill of `graph_tuples` could run beside it, and 2 when it could not run.
+A batch that would delete another set of rows than it had judged is rolled back.
+Only the backup brings deleted rows back; no read needs them.
+
 ### Backfilling the file text of uploaded files
 
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.

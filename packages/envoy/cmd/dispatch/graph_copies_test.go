@@ -1,0 +1,69 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestGraphCopiesDeletesOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	databaseURL := database.Pool.Config().ConnString()
+	run := func(databaseURL string, args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := runSubcommand(context.Background(), append([]string{"graph-copies"}, args...), envGetter(map[string]string{"DATABASE_URL": databaseURL}), &stdout, &stderr)
+		return code, stdout.String(), stderr.String()
+	}
+	require := func(what, databaseURL string, args []string, wantCode int, wantOut, wantErr string) {
+		t.Helper()
+		code, stdout, stderr := run(databaseURL, args...)
+		if code != wantCode || !strings.Contains(stdout, wantOut) || !strings.Contains(stderr, wantErr) || (wantErr == "" && stderr != "") {
+			t.Errorf("%s: graph-copies %v exits %d with stdout %q and stderr %q, want %d, %q and %q", what, args, code, stdout, stderr, wantCode, wantOut, wantErr)
+		}
+	}
+	copies := func() (left int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples where from_kind = 'block' and kind in ('project', 'visibility')`).Scan(&left); err != nil {
+			t.Fatalf("count the copies: %v", err)
+		}
+		return left
+	}
+
+	execV1(t, database, "write a document, two of its blocks and one of no document", `
+		with node as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+			select kind, id, kind, 'project', 'live', '{}', '2026-12-01 12:00:00+00', '{"kind":"user","id":"alice"}', 0, 'COP'
+			from (values ('artifact', 'COP-1/spec'), ('block', 'COP-1/spec#a'), ('block', 'COP-1/spec#b'), ('block', 'COP-1/gone#c')) node (kind, id)
+			returning kind, id, made_at, made_by
+		)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select node.kind, node.id, stated.kind, 'value', stated.value, node.made_at, node.made_by, 0
+		from node cross join (values ('project', 'COP'), ('visibility', 'project')) stated (kind, value)`)
+
+	secret := url.URL{Scheme: "postgres", User: url.UserPassword("operator", "hidden-word"), Host: "127.0.0.1:1", Path: "/none", RawQuery: "sslmode=disable&connect_timeout=1"}
+	require("an argument", databaseURL, []string{"now"}, 2, "", `unexpected argument "now"`)
+	require("no database", "", nil, 2, "", "DATABASE_URL is required")
+	require("a database that does not answer", secret.String(), nil, 2, "", "graph-copies: connect")
+	if _, stdout, stderr := run(secret.String()); strings.Contains(stdout+stderr, "hidden-word") {
+		t.Errorf("graph-copies prints the password of its database: %q", stdout+stderr)
+	}
+
+	const goes, kept = "2 project rows and 2 visibility rows ", "kept, no_document: 1 project rows and 1 visibility rows, such as those of COP-1/gone#c\n"
+	require("the report", databaseURL, nil, 0, "graph-copies: "+goes+"would be deleted, batches: 1\ngraph-copies: "+kept, "")
+	if left := copies(); left != 6 {
+		t.Fatalf("after the report, %d copies are left, want all 6", left)
+	}
+	require("the deletion", databaseURL, []string{"--delete"}, 0, "graph-copies: "+goes+"deleted, batches: 1\ngraph-copies: "+kept, "")
+	if left := copies(); left != 2 {
+		t.Fatalf("after the deletion, %d copies are left, want the 2 of no document", left)
+	}
+	execV1(t, database, "lose a row that the run kept", `delete from graph_tuples where from_id = 'COP-1/gone#c' and kind = 'project'`)
+	require("a later comparison", databaseURL, []string{"--delete"}, 1, goes+"deleted, batches: 1\n", "graph-copies: the run found a difference after its last batch: ")
+	execV1(t, database, "take the run's record out", `drop table graph_copies_run`)
+	require("a database without this build's migrations", databaseURL, []string{"--delete"}, 2, "", "apply this build's migrations first")
+}

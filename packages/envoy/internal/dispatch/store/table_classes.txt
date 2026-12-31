@@ -192,6 +192,7 @@ going_run_grants server content
 going_run_steps link content
 going_runs link content
 graph_backfill_horizon none repositories
+graph_copies_run server repositories
 graph_edges open repositories
 graph_nodes link repositories
 graph_tuples link repositories

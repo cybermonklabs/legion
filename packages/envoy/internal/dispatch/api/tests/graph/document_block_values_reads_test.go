@@ -3,6 +3,7 @@
 package graph_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -203,6 +205,21 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	}
 	with := written.answers(t, "with a block's own values", written.rig)
 	requireTheSameAnswers(t, "with a block's own values", without, with)
+
+	conn, err := store.Connect(t.Context(), database.Pool.Config().ConnString(), "envoy-dispatch graph-copies")
+	if err != nil {
+		t.Fatalf("connect the run that deletes a block's own values: %v", err)
+	}
+	defer conn.Close(context.Background())
+	report, err := graphcensus.NewCopiesRun(conn, clock.Real(), nil).Delete(t.Context())
+	if err != nil {
+		t.Fatalf("delete each block's own values: %v", err)
+	}
+	if deleted := report.Goes[graphstore.AttributeProject] + report.Goes[graphstore.AttributeVisibility]; deleted != stated.RowsAffected() || len(report.Stays) != 0 {
+		t.Errorf("the run deleted %d rows and kept %v, want each of the %d rows deleted", deleted, report.Stays, stated.RowsAffected())
+	}
+	requireTheSameAnswers(t, "after the run that deletes a block's own values", with, written.answers(t, "after the run that deletes a block's own values", written.rig))
+	requireTheCensusAgrees(t, "the database whose copies are deleted", database)
 
 	var block string
 	if err := database.Pool.QueryRow(t.Context(),
