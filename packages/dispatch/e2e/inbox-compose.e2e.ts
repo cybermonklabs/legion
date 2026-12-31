@@ -856,7 +856,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(broadcastBox, "the message after they were added back").toHaveValue(body);
 
     const { promise: readHeld, resolve: releaseRead } = Promise.withResolvers<void>();
-    await page.route(/\/api\/v1\/broadcasts\/[^/]+$/, async (route) => {
+    await page.route(/\/api\/v2\/broadcasts\/[^/]+$/, async (route) => {
       await readHeld;
       await route.continue();
     });
@@ -871,11 +871,11 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       );
     }
     const broadcastRead = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/broadcasts/${created.id}`
+      (response) => new URL(response.url()).pathname === `/api/v2/broadcasts/${created.id}`
     );
     releaseRead();
     await broadcastRead;
-    await page.unroute(/\/api\/v1\/broadcasts\/[^/]+$/);
+    await page.unroute(/\/api\/v2\/broadcasts\/[^/]+$/);
     await expect(outcomeOf(page, running.session_id)).toContainText("Sent");
     await expect(outcomeOf(page, stalled.session_id)).toContainText(
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
