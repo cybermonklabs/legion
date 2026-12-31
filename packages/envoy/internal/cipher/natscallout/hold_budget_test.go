@@ -67,6 +67,56 @@ func personAnswerStore(t *testing.T) *store.Store {
 	return st
 }
 
+func TestATimestampOnlyDispatchAnswerKeepsTheKindOnTheOldBroker(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	st := personAnswerStore(t)
+	const heldPerson, unheldPerson = "held@example.com", "unheld@example.com"
+	readAt := time.Now().UTC().Truncate(time.Microsecond)
+	heldAt := readAt.Add(-time.Minute)
+	isHeld := true
+	require.NoError(t, st.KeepPersonAnswer(ctx, heldPerson, projectaccess.MemberFull, &isHeld, heldAt, nil))
+
+	answering := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","as_of":%q,"member_kind_as_of":%q}`,
+			r.URL.Query().Get("person"), readAt.Format(time.RFC3339Nano), readAt.Format(time.RFC3339Nano))
+	}))
+	t.Cleanup(answering.Close)
+	client := keptBy(st, answering.URL)
+	gate := hold.New(hold.Config{Access: client})
+	for _, row := range []struct {
+		person  string
+		verdict hold.Kind
+	}{
+		{heldPerson, hold.Held},
+		{unheldPerson, hold.Served},
+	} {
+		_, err := client.Person(ctx, row.person)
+		require.ErrorIs(t, err, projectaccess.ErrNoHeldField)
+		require.Equal(t, row.verdict, gate.Decide(ctx, row.person).Kind, "hold fallback for %s", row.person)
+		require.NoError(t, client.AwaitKept(ctx))
+		member, found, err := st.KeptMemberKind(ctx, row.person)
+		require.NoError(t, err)
+		require.True(t, found, "saved member kind for %s", row.person)
+		require.Equal(t, projectaccess.MemberFull, member.Kind)
+		require.True(t, member.AsOf.Equal(readAt), "saved time for %s = %v, want as_of %v", row.person, member.AsOf, readAt)
+	}
+	standing, found, err := st.PersonStanding(ctx, heldPerson)
+	require.NoError(t, err)
+	require.True(t, found && standing.Held && standing.AsOf.Equal(heldAt), "prior hold changed: %+v", standing)
+	_, found, err = st.PersonStanding(ctx, unheldPerson)
+	require.NoError(t, err)
+	require.False(t, found, "the timestamp-only answer wrote a standing row")
+
+	answering.Close()
+	restarted := keptBy(st, answering.URL)
+	kind, err := restarted.MemberKind(ctx, unheldPerson)
+	require.NoError(t, err)
+	require.Equal(t, projectaccess.MemberFull, kind)
+	require.Equal(t, hold.Held, hold.New(hold.Config{Access: restarted}).Decide(ctx, heldPerson).Kind)
+}
+
 func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
