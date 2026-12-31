@@ -1,8 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _PARTS = {
+    "rolestore_behind_test": "TestStoreContractBehind",
     "rolestore_closed_block_test": "TestARecordThatCannotBeReadIsNotAbsent",
     "rolestore_contract_test": "TestStoreContract",
+    "rolestore_copy_test": "TestTheCopyOfTheLeasesLeavesNoneOut",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
     "rolestore_records_test": "TestRecordsOfOthers",
     "rolestore_reread_test": "TestTheCopyOfTheLeasesIsReadAgain",
@@ -47,6 +49,7 @@ go_test(
         "contract_test.go",
         "export_test.go",
         "faults_test.go",
+        "held_test.go",
         "records_test.go",
         "rig_test.go",
         "seen_test.go",
@@ -64,6 +67,7 @@ go_test(
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/roles",
