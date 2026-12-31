@@ -16,9 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -73,7 +73,7 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	for login, names := range projectAccessAgentProjects {
 		caller := NewBrokerCaller(t)
 		token := apitest.LiveNamedToken(caller.Jkt)
-		token.ProjectScope, token.Projects = ciphertoken.ProjectScopePerson, names
+		token.ProjectScope, token.Projects = cipheroauth.ProjectScopePerson, names
 		broker.Says(projectAccessAgentToken(login), token)
 		fixture.agents[login] = caller
 	}
