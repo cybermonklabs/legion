@@ -24,6 +24,7 @@ import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
+import { takesText } from "../shell/keymap";
 import { quoteBlocks } from "../threads/quote-reply";
 import {
   answerRowId,
@@ -206,6 +207,18 @@ export default function ConversationTreeTab({
     afterOwnScroll.current();
   }, []);
 
+  const focusRowSoon = useCallback(
+    (id: string, scroll = false) => {
+      const from = document.activeElement;
+      requestAnimationFrame(() => {
+        const now = document.activeElement;
+        if (now !== null && now !== from && takesText(now)) return;
+        focusRow(id, scroll);
+      });
+    },
+    [focusRow]
+  );
+
   const select = useCallback(
     (id: string, scroll = true) => {
       setSelected(id);
@@ -342,11 +355,11 @@ export default function ConversationTreeTab({
         target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
       if (id !== undefined) {
         setSelected(id);
-        requestAnimationFrame(() => focusRow(id, true));
+        focusRowSoon(id, true);
       }
     }
   }, [
-    focusRow,
+    focusRowSoon,
     lines,
     maySettle,
     mayWrite,
@@ -860,7 +873,7 @@ export default function ConversationTreeTab({
       },
       closeMenu: (id: string) => {
         setMenuRow((now) => (now === id ? null : now));
-        requestAnimationFrame(() => focusRow(id, false));
+        focusRowSoon(id);
       },
       menuAct: (id: string, act: BulletAct) => {
         setMenuRow(null);
@@ -906,13 +919,13 @@ export default function ConversationTreeTab({
       stopAnswer: (id: string) => {
         setAnswering((now) => (now === id ? null : now));
         setSelected(id);
-        requestAnimationFrame(() => focusRow(id, false));
+        focusRowSoon(id);
       },
     }),
     [
       acts,
       deleteRow,
-      focusRow,
+      focusRowSoon,
       moveRow,
       openBeside,
       openUnder,
@@ -945,7 +958,7 @@ export default function ConversationTreeTab({
     const closeTo = (target: string | undefined) => {
       if (target === undefined) return;
       setSelected(target);
-      requestAnimationFrame(() => focusRow(target, false));
+      focusRowSoon(target);
     };
     return {
       keyDown: (key: string, event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1038,7 +1051,7 @@ export default function ConversationTreeTab({
         else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
-  }, [focusRow]);
+  }, [focusRowSoon]);
 
   useTreeKeys({
     acts,
