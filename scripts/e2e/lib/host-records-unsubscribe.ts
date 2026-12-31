@@ -230,7 +230,7 @@ const bareOf = (issue: string): string => topicOf(issue).slice(0, -2);
 interface AskedPlan {
   readonly name: string;
   readonly asks: readonly ("bare" | "all")[];
-  readonly endedBy: "the-agent" | "a-person" | "a-person-while-away";
+  readonly endedBy: "the-agent" | "a-person" | "a-person-while-away" | "the-agent-after-a-restart";
 }
 
 const ASKED_PLANS: readonly AskedPlan[] = [
@@ -239,6 +239,7 @@ const ASKED_PLANS: readonly AskedPlan[] = [
   { name: "asked-first-and-ended-by-a-person", asks: ["bare", "all"], endedBy: "a-person" },
   { name: "asked-last-and-ended-by-a-person", asks: ["all", "bare"], endedBy: "a-person" },
   { name: "asked-last-and-ended-while-away", asks: ["all", "bare"], endedBy: "a-person-while-away" },
+  { name: "asked-last-and-ended-after-a-restart", asks: ["all", "bare"], endedBy: "the-agent-after-a-restart" },
   { name: "never-asked-and-ended-by-the-agent", asks: ["all"], endedBy: "the-agent" },
   { name: "never-asked-and-ended-by-a-person", asks: ["all"], endedBy: "a-person" },
 ];
@@ -258,7 +259,9 @@ export async function topicsAskedByName(host: AskingSession): Promise<void> {
   };
   const isAsked = ({ asks }: AskedPlan): boolean => asks.includes("bare");
   const isAway = ({ endedBy }: AskedPlan): boolean => endedBy === "a-person-while-away";
-  const hasEnded = (plan: AskedPlan, stage: string): boolean => stage !== "before" && (stage !== "after-the-end" || !isAway(plan));
+  const isLate = ({ endedBy }: AskedPlan): boolean => endedBy === "the-agent-after-a-restart";
+  const hasEnded = (plan: AskedPlan, stage: string): boolean =>
+    stage !== "before" && (stage !== "after-the-end" || (!isAway(plan) && !isLate(plan))) && (stage !== "while-away" || !isLate(plan));
   interface Post {
     readonly stage: string;
     readonly plan: string;
@@ -322,7 +325,9 @@ export async function topicsAskedByName(host: AskingSession): Promise<void> {
   for (const { name, endedBy, issue } of plans) {
     if (endedBy === "the-agent") await host.unfollow(topicOf(issue));
     if (endedBy === "a-person") await askToEnd(host, issue);
-    if (endedBy !== "a-person-while-away") endedAfterMs[name] = await endsWithin(issue);
+    // Dispatch takes the topic out of the listener's record at once, so only the page tells that the session has carried a person's request out.
+    if (endedBy === "the-agent") endedAfterMs[name] = await endsWithin(issue);
+    if (endedBy === "a-person") endedAfterMs[name] = await confirmedAfterMs(host, issue);
   }
   note({ endedAfterMs });
   await sends("after-the-end");
@@ -333,10 +338,16 @@ export async function topicsAskedByName(host: AskingSession): Promise<void> {
   for (const { endedBy, issue } of plans) if (endedBy === "a-person-while-away") await askToEnd(host, issue);
   await sends("while-away");
   await host.comeBack();
-  for (const { name, endedBy, issue } of plans) if (endedBy === "a-person-while-away") endedAfterMs[name] = await endsWithin(issue);
+  for (const { name, endedBy, issue } of plans) if (endedBy === "a-person-while-away") endedAfterMs[name] = await confirmedAfterMs(host, issue);
+  await counts(["while-away"]);
+  for (const { name, endedBy, issue } of plans) {
+    if (endedBy !== "the-agent-after-a-restart") continue;
+    await host.unfollow(topicOf(issue));
+    endedAfterMs[name] = await endsWithin(issue);
+  }
   note({ endedAfterMs });
   await sends("after-a-restart");
-  await counts(["while-away", "after-a-restart"]);
+  await counts(["after-a-restart"]);
   await lists("after-a-restart");
 
   await host.leave();
@@ -359,17 +370,29 @@ export async function topicsAskedByName(host: AskingSession): Promise<void> {
     }
 }
 
+export interface GatedSession extends AskingSession {
+  readonly gate: ListenerGate;
+  /** Starts a turn in which the agent follows the topic, and does not wait for its end. */
+  asks(topic: string): Promise<unknown>;
+  /** A whole turn with these words. */
+  says(words: string): Promise<unknown>;
+}
+
 /**
  * The agent follows `X.>` and then asks for `X`. While the listener has not taken that yet, a person ends `X.>`. A message to `X` still comes, also
- * after a restart.
+ * after a restart, and `X.>` has ended. In one of the two orders the agent had ended `X` by its name before it asks for it again.
  */
-export async function askedWhileAPersonEnds(host: AskingSession & { readonly gate: ListenerGate; asks(topic: string): Promise<unknown> }): Promise<void> {
+export async function askedWhileAPersonEnds(host: GatedSession): Promise<void> {
+  for (const order of ["ended-before-and-asked-again", "never-asked-before"] as const) await asksWhileItEnds(host, order);
+}
+
+async function asksWhileItEnds(host: GatedSession, order: "ended-before-and-asked-again" | "never-asked-before"): Promise<void> {
   const { relay, gate } = host;
-  const issue = await relay.ensureIssue("UNSB", "Asked for while a person ends the wider follow");
-  const seen: Json = {};
+  const issue = await relay.ensureIssue("UNSB", order);
+  const seen: Json = { order };
   const note = (more: Json): void => {
     Object.assign(seen, more);
-    record(join(host.dir, "asked-while-a-person-ends.jsonl"), { at: Date.now(), ...more });
+    record(join(host.dir, "asked-while-a-person-ends.jsonl"), { at: Date.now(), order, ...more });
   };
   const comes = async (name: string): Promise<number> => {
     const words = `HOST-RECORDS-bare-${name}-${randomUUID()}`;
@@ -380,37 +403,52 @@ export async function askedWhileAPersonEnds(host: AskingSession & { readonly gat
   };
   await host.follow(topicOf(issue));
   if ((await comes("before")) === 0) throw new Refusal("A message did not come before the follow had ended");
+  if (order === "ended-before-and-asked-again") await host.says(`HOST-RECORDS-UNFOLLOW:${bareOf(issue)}`);
+  note({ followsBefore: await host.interests() });
 
+  // The conversation holds the tool's call before its answer. A heartbeat also sends the topics, so the request alone does not tell of the call.
+  const named = async (): Promise<number> => (await host.conversation()).split(`"${bareOf(issue)}`).length;
+  const namedBefore = await named();
+  const since = relay.deliveries.length;
+  let isDecided = false;
   gate.hold("follows");
   const isHeld = (): boolean => gate.roleCalls.some(({ path, held, topics }) => path === SUBSCRIBE && held === "request" && topics.includes(bareOf(issue)));
   try {
     const asked = host.asks(bareOf(issue));
     void asked.catch(() => undefined);
-    for (const end = Date.now() + 60_000; !isHeld() && Date.now() < end; await Bun.sleep(100));
+    let isCalled = false;
+    for (const end = Date.now() + 60_000; Date.now() < end; await Bun.sleep(100)) {
+      isCalled = isHeld() && (await named()) > namedBefore;
+      if (isCalled) break;
+    }
     note({ registrations: gate.roleCalls.filter(({ path }) => path === SUBSCRIBE).map((call) => ({ ...call })) });
-    if (!isHeld()) throw new Refusal(`The follow of the bare topic sent the listener no request to hold: ${JSON.stringify(seen)}`);
+    if (!isCalled) throw new Refusal(`The agent's follow of the bare topic was not held: ${JSON.stringify(seen)}`);
     await askToEnd(host, issue);
-    await Bun.sleep(QUIET_MS);
-    note({ followsWhileHeld: await host.interests() });
+    // The client gives a registration up after two tries of five seconds, so the hold ends well before that.
+    for (const end = Date.now() + 3_000; !isDecided && Date.now() < end; await Bun.sleep(50))
+      isDecided = relay.deliveries
+        .slice(since)
+        .some((row) => row.session === host.session && row.data.includes("subscription.removed") && row.data.includes(issue) && relay.answers(row).some(({ data }) => data === "done"));
+    note({ isDecided, followsWhileHeld: await host.interests() });
   } finally {
     gate.letGo();
   }
-  const from = Date.now();
-  let endedAfterMs: number | null = null;
-  for (; Date.now() - from < CARRIED_OUT_MS; await Bun.sleep(500))
-    if (!(await host.interests()).includes(topicOf(issue))) {
-      endedAfterMs = Date.now() - from;
-      break;
-    }
+  const endedAfterMs = await confirmedAfterMs(host, issue);
   await Bun.sleep(QUIET_MS);
   note({ endedAfterMs, follows: await host.interests() });
   note({ rows: await comes("after-the-end") });
   await host.leave();
   await host.comeBack();
   note({ rowsAfterARestart: await comes("after-a-restart"), followsAfterARestart: await host.interests(), page: (await listed(host, issue)) ?? null });
-  writeFileSync(join(host.dir, "asked-while-a-person-ends-conversation.txt"), await host.conversation());
-  assert(seen.rows > 0 && seen.rowsAfterARestart > 0, `A message to a topic that the agent asked for while a person ended the wider one never came: ${JSON.stringify(seen)}`);
-  assert(endedAfterMs !== null, `The follow that the person ended goes on: ${JSON.stringify(seen)}`);
+  writeFileSync(join(host.dir, `asked-while-a-person-ends-${order}-conversation.txt`), await host.conversation());
+  const said = JSON.stringify(seen);
+  assert(seen.rows > 0 && seen.rowsAfterARestart > 0, `A message to a topic that the agent asked for while a person ended the wider one never came: ${said}`);
+  assert(endedAfterMs !== null, `The follow that the person ended goes on: ${said}`);
+  assert(
+    [seen.follows, seen.followsAfterARestart].every((topics: string[]) => topics.includes(bareOf(issue)) && !topics.includes(topicOf(issue))),
+    `The listener holds other topics than the agent asked for: ${said}`
+  );
+  if (!isDecided) throw new Refusal(`The host did not take the removal during the hold: ${said}`);
 }
 
 /** The claim of the unsubscribe, the list of follows, and what the relay may save between them. */

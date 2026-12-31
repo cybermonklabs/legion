@@ -143,7 +143,12 @@ export class ListenerGate {
     const hold = this.held !== undefined && path.startsWith(this.held.path) ? this.held : undefined;
     if (hold?.keeps === "request") {
       call.held = "request";
-      if ((await hold.letGo.promise) === "dropped") {
+      let hasLeft = false;
+      answer.once("close", () => {
+        hasLeft = true;
+      });
+      // A registration whose client has given up would name topics that have ended since.
+      if ((await hold.letGo.promise) === "dropped" || (path === SUBSCRIBE && hasLeft)) {
         this.note({ ...call });
         answer.destroy();
         return;

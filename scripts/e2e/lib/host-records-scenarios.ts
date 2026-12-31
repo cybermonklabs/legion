@@ -1404,6 +1404,7 @@ export class Scenarios {
                 unfollow: (topic: string) => follow(this, host, topic, true),
                 conversation: () => host.stored("transcript"),
                 asks: (topic: string) => host.promptStarted(`HOST-RECORDS-FOLLOW:${topic}`),
+                says: async (words: string) => (await host.promptStarted(words))(),
               });
             } finally {
               gate.close();

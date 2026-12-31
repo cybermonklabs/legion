@@ -1268,6 +1268,7 @@ export class CodexScenarios {
               },
               unfollow: (topic) => host.follow(topic, true),
               asks: (topic) => host.prompt(`HOST-RECORDS-FOLLOW:${topic}`, false),
+              says: (words) => host.prompt(words),
               interests: () => host.interests(),
               shown: (words) => this.shown(host, words),
               rows: async (words) => host.shown(words).length,
