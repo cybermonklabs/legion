@@ -498,7 +498,7 @@ func restoreBackup(ctx context.Context, endpoint, dir string) (err error) {
 			return fmt.Errorf("restored ClickHouse fixture rows %v, want %v", rows, boot.Rows)
 		}
 	}
-	statements := []string{boot.Versions, "SYSTEM START VIEWS"}
+	statements := []string{boot.Versions[:strings.LastIndex(strings.TrimRight(boot.Versions, "\n"), "\n")], "SYSTEM START VIEWS"}
 	for _, view := range boot.Refresh {
 		statements = append(statements, "SYSTEM REFRESH VIEW "+view)
 	}
