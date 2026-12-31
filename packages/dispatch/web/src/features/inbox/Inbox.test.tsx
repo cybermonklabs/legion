@@ -3105,7 +3105,7 @@ test.each([
     const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
       if (answers === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
       if (answers === "out") return new Promise<never>(() => {});
-      return answersPage([answerEntry({ ask_id: "ask-done", event_id: undefined })]);
+      return answersPage([answerEntry({ answer_event_id: undefined, ask_id: "ask-done" })]);
     });
     const restoreLayout = layDismissedRows("inbox-list", false);
     const { queryClient, unmount } = renderInbox("/?section=needs-you&group=none");
@@ -3395,7 +3395,7 @@ test("Done's Project list, while a page of dismissed threads is out, says more r
   const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
     if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
-    if (input.cursor === "next") return nextPage.promise;
+    if (input.before === "next") return nextPage.promise;
     return Promise.resolve({
       ...threadsAnswer([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" })]),
       next_cursor: "next",
@@ -3407,7 +3407,7 @@ test("Done's Project list, while a page of dismissed threads is out, says more r
     const showMore = screen.queryByRole("button", { name: "Show more" });
     if (showMore !== null) await user.click(showMore);
     await waitFor(() =>
-      expect(listMyReplies.mock.calls.some(([input]) => input?.cursor === "next")).toBe(true)
+      expect(listMyReplies.mock.calls.some(([input]) => input?.before === "next")).toBe(true)
     );
     const listbox = await searchProjectsForNone(user, "REVD");
     expect(projectNote()).toEqual({ empty: false, failed: false, loading: false, more: true });
@@ -3932,14 +3932,14 @@ test("Show more in the Dismissed view keeps the focus while the next page is rea
   };
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const read = spyOn(api, "listMyReplies").mockImplementation((input) =>
-    input?.cursor === "next"
+    input?.before === "next"
       ? answer.promise
       : Promise.resolve({ ...firstPage, next_cursor: "next" })
   );
   const view = renderInbox("/?show=dismissed");
   try {
     const button = await screen.findByRole("button", { name: "Loading…" });
-    const nextReads = () => read.mock.calls.filter(([input]) => input?.cursor === "next").length;
+    const nextReads = () => read.mock.calls.filter(([input]) => input?.before === "next").length;
     expect(nextReads()).toBe(1);
     act(() => button.focus());
     await user.keyboard("{Enter}");
@@ -3964,7 +3964,7 @@ test("Show more in the Dismissed view, pressed from the keyboard, keeps the focu
   const nextPage = Promise.withResolvers<MyRepliesResponse>();
   const listReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
     if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
-    if (input.cursor === "next") return nextPage.promise;
+    if (input.before === "next") return nextPage.promise;
     return Promise.resolve({ ...threadsAnswer(dismissedThreads(40)), next_cursor: "next" });
   });
   const reads = [
@@ -3990,7 +3990,7 @@ test("Show more in the Dismissed view, pressed from the keyboard, keeps the focu
   );
   const nextReads = () =>
     listReplies.mock.calls.filter(
-      ([input]) => input?.state === "dismissed" && input.cursor === "next"
+      ([input]) => input?.state === "dismissed" && input.before === "next"
     ).length;
   try {
     await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
@@ -5589,7 +5589,7 @@ function listThreads(count: number, asks: readonly InboxRow[] = []): () => void 
 test("a bulk Dismiss lets the row it is taking away go though the hand-off parked the focus in it", async () => {
   const user = userEvent.setup();
   const reads = listThreads(12);
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
   const laidOut = layRowsDown(0);
   const moves = watchMoves();
@@ -5610,7 +5610,7 @@ test("a bulk Dismiss lets the row it is taking away go though the hand-off parke
     await waitFor(() => expect(landing).toHaveFocus());
   } finally {
     await act(async () => {
-      settle.resolve({ dismissed: 2 });
+      settle.resolve({ updated: 2 });
     });
     unmount();
     moves.restore();
@@ -5870,7 +5870,7 @@ test("a refused row Snooze rolls back its own ask alone: another ask whose Snooz
 test("after a refused bulk Dismiss, Clear selection lands on a row that came back and owes nothing", async () => {
   const user = userEvent.setup();
   const reads = listThreads(12);
-  const refusal = Promise.withResolvers<{ dismissed: number }>();
+  const refusal = Promise.withResolvers<{ updated: number }>();
   answerInboxDismisses().mockReturnValue(refusal.promise);
   const laidOut = layRowsDown(0);
   const { unmount } = renderInbox("/?group=none");
@@ -5912,7 +5912,7 @@ test("after a refused bulk Dismiss, Clear selection lands on a row that came bac
 test("the bar's Dismiss of the list's last threads lands the focus once, on the empty message, and never by the bar's landing and the list's own both", async () => {
   const user = userEvent.setup();
   const reads = listThreads(2);
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
   const real = HTMLElement.prototype.focus;
   const moves: { standing: boolean; to: string }[] = [];
@@ -5952,7 +5952,7 @@ test("the bar's Dismiss of the list's last threads lands the focus once, on the 
     ).toEqual(["Inbox list"]);
   } finally {
     await act(async () => {
-      settle.resolve({ dismissed: 2 });
+      settle.resolve({ updated: 2 });
     });
     unmount();
     focus.mockRestore();
@@ -5964,7 +5964,7 @@ test("beside the column, the reader's own Dismiss of the last row from the colum
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const reads = listThreads(1);
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
   const { unmount } = renderInbox();
   try {
@@ -5979,7 +5979,7 @@ test("beside the column, the reader's own Dismiss of the last row from the colum
     expect(document.activeElement).toBe(screen.getByTestId("inbox-list"));
   } finally {
     await act(async () => {
-      settle.resolve({ dismissed: 1 });
+      settle.resolve({ updated: 1 });
     });
     unmount();
     reads();
@@ -6033,7 +6033,7 @@ test("Inbox shows an alert when Mark all read is stopped", async () => {
   const reads = listThreads(1);
   const opened = spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {}));
   answerInboxReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   const { queryClient, unmount } = renderInbox("/?group=none");
   try {
@@ -7772,7 +7772,7 @@ test("a dismiss of the last row beside the column leaves the address naming no r
   const getIssue = mockIssueReads();
   const dismissed = answerInboxDismisses().mockImplementation(async () => {
     threads = [];
-    return { dismissed: 1 };
+    return { updated: 1 };
   });
   const { unmount } = renderInbox();
 
@@ -8097,7 +8097,7 @@ test("pointer Dismiss writes the displayed thread while the next pane has not co
       button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
     });
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
-    expect(dismiss.mock.calls[0]?.[0].threads).toEqual(["reply:c1"]);
+    expect(dismiss.mock.calls[0]?.[0].items?.map(({ id }) => id)).toEqual(["c1"]);
   } finally {
     unmount();
     dismiss.mockRestore();
@@ -8126,7 +8126,7 @@ test("Dismiss pressed from the keyboard on the drawn pane before a j move's pane
     act(() => drawn.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
-    expect(dismiss.mock.calls[0]?.[0].threads).toEqual(["reply:c1"]);
+    expect(dismiss.mock.calls[0]?.[0].items?.map(({ id }) => id)).toEqual(["c1"]);
     act(() => {
       for (const task of posted) if (!task.signal.aborted) task.run();
     });
@@ -8341,7 +8341,11 @@ test.each(["Enter", "o", "e", "x"] as const)(
         expect(within(shortRow(second)).getByRole("checkbox")).toBeChecked();
         expect(within(shortRow(first)).getByRole("checkbox")).not.toBeChecked();
       } else {
-        await waitFor(() => expect(dismiss?.mock.calls[0]?.[0].threads).toEqual([second]));
+        await waitFor(() =>
+          expect(dismiss?.mock.calls[0]?.[0].items?.map(({ id }) => `reply:${id}`)).toEqual([
+            second,
+          ])
+        );
       }
     } finally {
       unmount();
@@ -9010,7 +9014,7 @@ test("a live update that takes the open item away after the press redraw settled
   const getComment = mockCommentThreadReads([]);
   const dismiss = answerInboxDismisses().mockImplementation(async () => {
     served = rows.slice(1);
-    return { dismissed: 1 };
+    return { updated: 1 };
   });
   const stopFixup = emulateChromiumFocusFixup();
   const { queryClient, unmount } = renderInbox("/?item=reply:c1");
@@ -11421,7 +11425,7 @@ test("at the reading column's width the list box keeps its own overflow-anchor n
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const reads = listThreads(4);
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
   const laidOut = layListColumnDown();
   const { unmount } = renderInbox("/?group=none");
@@ -11462,7 +11466,7 @@ test("at the reading column's width the list box keeps its own overflow-anchor n
   } finally {
     unwatch();
     await act(async () => {
-      settle.resolve({ dismissed: 1 });
+      settle.resolve({ updated: 1 });
     });
     unmount();
     laidOut();
@@ -13334,7 +13338,7 @@ test("on a phone, another row's own Dismiss pressed while the bar's Snooze is ou
     await landing.promise;
     return { snoozed_until: until };
   });
-  const dismissed = Promise.withResolvers<{ dismissed: number }>();
+  const dismissed = Promise.withResolvers<{ updated: number }>();
   answerInboxDismisses().mockReturnValue(dismissed.promise);
   const { unmount } = renderInbox("/?group=none", { pane: false });
   try {
@@ -13357,7 +13361,7 @@ test("on a phone, another row's own Dismiss pressed while the bar's Snooze is ou
   } finally {
     await act(async () => {
       landing.resolve();
-      dismissed.resolve({ dismissed: 1 });
+      dismissed.resolve({ updated: 1 });
     });
     unmount();
     disarm();
@@ -13509,11 +13513,11 @@ for (const [host, column] of LIST_WIDTHS) {
     async function owedDismiss(user: UserEvent, scrollY = 0): Promise<OwedPress> {
       if (column) restores.push(widenToReadingPane());
       restores.push(listThreads(12));
-      const settle = Promise.withResolvers<{ dismissed: number }>();
+      const settle = Promise.withResolvers<{ updated: number }>();
       answerInboxDismisses().mockReturnValue(settle.promise);
       restores.push(() =>
         act(async () => {
-          settle.resolve({ dismissed: 2 });
+          settle.resolve({ updated: 2 });
         })
       );
       restores.push(layRowsDown(scrollY));

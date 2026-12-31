@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import type { Actor, InboxRow, Message } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -234,12 +234,29 @@ export function agentRowId(messageId: string): string {
   return `${THREAD_ROW_PREFIX.agent}${messageId}`;
 }
 
+export const MARKS_PATH = "/api/v2/me/marks";
+
+export type SentMark = Readonly<Record<string, unknown>>;
+
+export function marksSent(request: Request): Record<string, SentMark> {
+  const { items, ...rest } = request.postDataJSON() as {
+    readonly items: readonly (SentMark & { readonly id: string; readonly kind: string })[];
+  };
+  expect(rest, "a write of named rows names nothing beside them").toEqual({});
+  return Object.fromEntries(
+    items.map(({ id, kind, ...fields }) => [
+      kind === "message" ? agentRowId(id) : replyRowId(id),
+      fields,
+    ])
+  );
+}
+
 export function isThreadRow(rowId: string): boolean {
   return Object.values(THREAD_ROW_PREFIX).some((prefix) => rowId.startsWith(prefix));
 }
 
 export async function holdReadMarks(page: Page): Promise<void> {
-  for (const pattern of ["**/api/v1/me/threads/*/read", "**/api/v1/me/agents/*/state"]) {
+  for (const pattern of [`**${MARKS_PATH}/thread/*`, "**/api/v1/me/agents/*/state"]) {
     await page.route(pattern, (route) =>
       route.request().method() === "GET"
         ? route.fallback()

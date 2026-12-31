@@ -1,7 +1,7 @@
 import type { Result } from "../../../../web/src/api/paths";
 import type { AuthenticatedUser } from "../../../../web/src/api/types";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
-import { myInbox, myReplies } from "./threads";
+import { myInbox, myThreads } from "./threads";
 
 export const shellEndpoints: readonly Endpoint[] = [
   {
@@ -15,7 +15,7 @@ export const shellEndpoints: readonly Endpoint[] = [
     path: "/auth/whoami",
   },
   myInbox,
-  myReplies,
+  myThreads,
   getEndpoint(
     "/api/v1/credential-requests",
     (world, ask) => {

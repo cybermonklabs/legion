@@ -6,9 +6,10 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../../__tests__/network";
+import { answerRequests, threadsPage } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
+import type { MyRepliesResponse } from "../../../api/types";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
@@ -68,13 +69,13 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       return Response.json(pages.asks?.() ?? asksThreadBody);
     }),
     http.get("/api/v1/issues/:key/events", () => Response.json(eventsBody)),
-    http.get("/api/v1/me/replies", ({ request }) => {
-      if (new URL(request.url).searchParams.has("limit")) {
-        sent.limited += 1;
-        return Response.json(repliesLimitBody);
+    http.get("/api/v2/me/threads", ({ request }) => {
+      if (new URL(request.url).searchParams.has("state")) {
+        sent.unread += 1;
+        return threadsPage(repliesUnreadBody as unknown as MyRepliesResponse);
       }
-      sent.unread += 1;
-      return Response.json(repliesUnreadBody);
+      sent.limited += 1;
+      return threadsPage(repliesLimitBody as unknown as MyRepliesResponse);
     }),
     http.get("/api/v1/me/state", () => Response.json(meStateBody)),
     http.get("/api/v2/comments/:id/body", ({ params }) => {

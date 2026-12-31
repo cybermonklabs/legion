@@ -33,8 +33,8 @@ import { asUser } from "./users";
 
 const REPLACED = [
   /\/api\/v1\/inbox(\?|$)/,
-  /\/api\/v1\/me\/replies\?(.*&)?state=inbox(&|$)/,
-  /\/api\/v1\/me\/replies\?(.*&)?limit=1(&|$)/,
+  /\/api\/v2\/me\/threads\?(.*&)?state=inbox(&|$)/,
+  /\/api\/v2\/me\/threads\?(.*&)?limit=1(&|$)/,
   /\/me\/asks\/waiting-count/,
 ];
 const ONE_READ = /\/api\/v2\/me\/inbox(\?|$)/;

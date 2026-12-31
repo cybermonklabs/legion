@@ -10,11 +10,11 @@ import {
   createIssue,
   createProject,
   deleteComment,
-  dismissInbox,
   editComment,
   getInbox,
   handAskOn,
   listMyAnswers,
+  patchMarks,
   requestApproval,
   userHeaders,
   withOpenedAsk,
@@ -114,9 +114,9 @@ export async function answerEvents(askId: string): Promise<number[]> {
   const { rows } = await listMyAnswers({ limit: 200 });
   return (rows ?? []).flatMap((row) => {
     if (row.kind !== "answer" || row.ask_id !== askId) return [];
-    const eventId = row.event_id;
+    const eventId = row.answer_event_id;
     if (eventId === undefined)
-      throw new Error(`the answers read names no event_id on ${askId}'s answer`);
+      throw new Error(`the answers read names no answer_event_id on ${askId}'s answer`);
     return [eventId];
   });
 }
@@ -199,12 +199,7 @@ export async function seedDoneItems(): Promise<DoneItems> {
     "Should the mirror keep retrying?",
     "It stops after three attempts."
   );
-  const { dismissed } = await dismissInbox({
-    dismiss_through: new Date().toISOString(),
-    issue: threads.key,
-  });
-  if (dismissed !== 1)
-    throw new Error(`dismissing ${threads.key}'s one thread changed ${dismissed}`);
+  await dismissIssue(threads.key, 1);
   await seedDismissedThreads({ count: FILLERS, issueKey: fill.key, prefix: "Filler" });
 
   const thread = replyRowId(root);
@@ -297,12 +292,12 @@ async function blockAsk(block: string): Promise<string> {
 }
 
 async function dismissIssue(issueKey: string, count: number): Promise<void> {
-  const { dismissed } = await dismissInbox({
-    dismiss_through: new Date().toISOString(),
-    issue: issueKey,
+  const { updated } = await patchMarks({
+    filter: { issue: issueKey },
+    set: { dismissed_through: new Date().toISOString() },
   });
-  if (dismissed !== count) {
-    throw new Error(`dismissing ${issueKey}'s ${count} threads changed ${dismissed}`);
+  if (updated !== count) {
+    throw new Error(`dismissing ${issueKey}'s ${count} threads changed ${updated}`);
   }
 }
 

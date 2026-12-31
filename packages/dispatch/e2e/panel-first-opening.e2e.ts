@@ -15,6 +15,7 @@ import { paneScroller, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   holdReadMarks,
+  MARKS_PATH,
   seedAgentThread,
   seedCommentThread,
   THREAD_SESSION,
@@ -320,7 +321,7 @@ test("the Inbox's own keys wait while its Filter panel waits for the panels' scr
     await holdReadMarks(page);
     let dismissed = 0;
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname === "/api/v1/me/inbox/dismiss") dismissed += 1;
+      if (new URL(request.url()).pathname === MARKS_PATH) dismissed += 1;
     });
     await page.goto("/", { waitUntil: "commit" });
     await selectRow(page, thread);

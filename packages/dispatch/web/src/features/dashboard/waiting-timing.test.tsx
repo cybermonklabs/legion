@@ -137,7 +137,10 @@ function serve(store: Store): void {
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
-    spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
+    spyOn(api, "listMyReplies").mockImplementation(async () => ({
+      ...store.replies,
+      total: store.replies.rows?.length ?? 0,
+    })),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
     }),
@@ -390,7 +393,7 @@ test("Send hands the focus on once its write lands", async () => {
     await waitFor(() => expect(reread).toHaveBeenCalled());
     await afterFrameAndTasks();
     expect(item).toBeInTheDocument();
-    await act(async () => read.resolve({ ...store.replies, rows: [] }));
+    await act(async () => read.resolve({ ...store.replies, rows: [], total: 0 }));
     await expectCount(0);
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
@@ -513,7 +516,7 @@ test("Send whose reply lands past the write deadline hands the focus on once the
     await tick(2_000);
     expect(reread).toHaveBeenCalled();
     expect(item).toBeInTheDocument();
-    await act(async () => read.resolve({ ...store.replies, rows: [] }));
+    await act(async () => read.resolve({ ...store.replies, rows: [], total: 0 }));
     await tick(2_000);
     expect(item).not.toBeInTheDocument();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));

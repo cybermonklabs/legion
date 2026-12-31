@@ -64,7 +64,7 @@ test("a record the reader wrote in counts the writes of others past its thread's
   expect(recordMark(record("c1d04870"), reads())).toBe("2");
 });
 
-test("a record the reader wrote in draws no mark where me/replies lists no row for its thread, whatever the events say", () => {
+test("a record the reader wrote in draws no mark where me/threads lists no row for its thread, whatever the events say", () => {
   expect(recordMark(record("267776fd"), reads())).toBeUndefined();
   expect(recordMark(record("1d7c4317"), reads())).toBeUndefined();
 });
@@ -90,7 +90,7 @@ test("the open ask that waits on the reader counts by the reader's last read of 
   expect(recordMark(record("4b7efdcf"), reads())).toBe("1");
 });
 
-test("on a closed issue the open ask is a thread of me/replies again", () => {
+test("on a closed issue the open ask is a thread of me/threads again", () => {
   expect(recordMark(record("4b7efdcf"), reads({ issueOpen: false }))).toBeUndefined();
 });
 

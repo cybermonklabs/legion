@@ -1,12 +1,8 @@
 import type { InboxThreadKind } from "@legion/contracts";
 import { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
+import type { InboxThreadFilters } from "@legion/contracts/dispatch-api-v2";
 
-import type {
-  InboxReadRequest,
-  InboxThreadType,
-  MarkInboxReadPriority,
-  MyReplyRow,
-} from "../../api/types";
+import type { InboxThreadType, MarkInboxReadPriority, MyReplyRow } from "../../api/types";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
   INBOX_PRIORITY_VALUES,
@@ -19,7 +15,7 @@ import { fieldNarrows, type InboxFilters, inFieldFilter } from "./grouping";
 import { type InboxListRow, threadType } from "./list-row";
 import { selectionKeepsThreads } from "./sections";
 
-type FieldScope = Pick<InboxReadRequest, "priority" | "project" | "urgency">;
+type FieldScope = Pick<InboxThreadFilters, "priority" | "project" | "urgency">;
 
 export type InboxWriteScope =
   | (FieldScope & { readonly kind: [...typeof INBOX_THREAD_KINDS]; readonly type?: undefined })

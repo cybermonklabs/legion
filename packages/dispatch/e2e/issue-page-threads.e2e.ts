@@ -2,7 +2,7 @@
  *  What each thread of an issue lists under is the server's decision: which threads a person wrote
  *  in or no person wrote in (`person=`), each thread's last activity and its page position
  *  (`order=activity`, `before`, `remaining`), which threads the reader wrote in and has not read
- *  (`me/replies` and its read marks), the reader's last read of the issue and the event log past
+ *  (`me/threads` and its read marks), the reader's last read of the issue and the event log past
  *  it, and the records each write the rows send is stored as, which a recording would freeze. */
 
 import { randomUUID } from "node:crypto";
@@ -34,7 +34,7 @@ import {
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { replyRowId } from "./inbox-threads";
+import { MARKS_PATH, replyRowId } from "./inbox-threads";
 import {
   contentsPane,
   gotoIssue,
@@ -520,7 +520,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       const newest = threads.get(row.thread_id)?.records[0];
       expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
       let answered = false;
-      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`).then(
+      const marked = answerTo(page, "PATCH", `${MARKS_PATH}/thread/${row.thread_id}`).then(
         (response) => {
           answered = true;
           return response;
@@ -812,7 +812,7 @@ test("each row draws its kind, its first line, who is in it, its last activity a
       expect(styled, `the long first line ${at} is cut by a style`).toBe(false);
 
       if (width === rowWidths()[0]) {
-        const marked = answerTo(page, "PUT", `/api/v1/me/threads/${seed.messages.first}/read`);
+        const marked = answerTo(page, "PATCH", `${MARKS_PATH}/thread/${seed.messages.first}`);
         await openRow(page, key, seed.messages.first);
         await marked;
         await loadThreads(page, key);
@@ -1019,7 +1019,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
       expect(record, "the first message thread is in no page of All").toBeDefined();
       if (record === undefined) return;
       const marked =
-        width === rowWidths()[0] ? answerTo(page, "PUT", `/api/v1/me/threads/${first}/read`) : null;
+        width === rowWidths()[0] ? answerTo(page, "PATCH", `${MARKS_PATH}/thread/${first}`) : null;
       await openRow(page, key, first);
       opened.add(first);
       if (width < SIDE_BY_SIDE_FROM) {
@@ -1123,21 +1123,21 @@ test("an opened thread draws each reply under the entry it answers, with one box
         `an entry ${at} that is not the reader's carries Edit`
       ).toEqual([seed.comments.remark]);
 
-      const puts = reads.requests
-        .filter((sent) => sent.method === "PUT")
+      const marks = reads.requests
+        .filter((sent) => sent.method === "PATCH")
         .map(
           (sent) =>
-            /^\/api\/v1\/me\/threads\/([^/]+)\/read$/.exec(
+            /^\/api\/v2\/me\/marks\/thread\/([^/]+)$/.exec(
               new URL(sent.path, "http://dispatch").pathname
             )?.[1]
         )
         .filter((id) => id !== undefined);
       expect(
-        puts.filter((id) => !opened.has(id)),
+        marks.filter((id) => !opened.has(id)),
         `Threads ${at} writes a read mark for a thread it did not open`
       ).toEqual([]);
       if (marked !== null) {
-        expect(puts, "opening the first message thread writes no read mark").toContain(first);
+        expect(marks, "opening the first message thread writes no read mark").toContain(first);
       }
       reads.reset();
     }
@@ -1936,10 +1936,10 @@ const SIX_READS = {
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
   replies: (url: URL, key: string) =>
-    url.pathname === "/api/v1/me/replies" &&
+    url.pathname === "/api/v2/me/threads" &&
     url.searchParams.get("issue") === key &&
     url.searchParams.get("state") === "unread" &&
-    !url.searchParams.has("limit"),
+    url.searchParams.get("offset") === "0",
   state: (url: URL) => url.pathname === "/api/v1/me/state",
 } as const;
 
@@ -2086,11 +2086,11 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
         .map((sent) => new URL(sent.path, "http://dispatch"))
         .filter(
           (url) =>
-            url.pathname === "/api/v1/me/replies" &&
+            url.pathname === "/api/v2/me/threads" &&
             url.searchParams.get("state") === "unread" &&
-            url.searchParams.has("limit")
+            url.searchParams.get("limit") !== "200"
         ),
-      "the unread read carries a limit"
+      "the unread read asks for less than the route's largest page"
     ).toEqual([]);
     expect(
       threadReads(
@@ -2119,14 +2119,16 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
         await expect(threadRow(cold, thread).getByRole("link")).toBeVisible();
       });
       reads.reset();
-      const marked = answerTo(cold, "PUT", `/api/v1/me/threads/${thread}/read`);
+      const marked = answerTo(cold, "PATCH", `${MARKS_PATH}/thread/${thread}`);
       await threadRow(cold, thread).getByRole("link").click();
       await marked;
       const window = [...reads.requests];
       expect(
-        window.filter((sent) => sent.method === "PUT").map((sent) => sent.path),
+        window
+          .filter((sent) => sent.method === "PATCH" || sent.method === "PUT")
+          .map((sent) => sent.path),
         `opening row ${at + 1} sends other than its one read mark`
-      ).toEqual([`/api/v1/me/threads/${thread}/read`]);
+      ).toEqual([`${MARKS_PATH}/thread/${thread}`]);
       const gets = window.filter((sent) => sent.method === "GET");
       expectOpeningStatesReads(
         gets,
@@ -2137,7 +2139,7 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       expect(
         gets.filter((sent) => !isStatesRead(sent)).map(readKey),
         `opening row ${at + 1} sends other reads than the read mark's`
-      ).toEqual(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []);
+      ).toEqual(at === 0 ? [`GET /api/v2/me/threads?issue=${key}&limit=200`] : []);
       await cold.goBack();
       await expect(openedRecord(cold)).toHaveCount(0);
     }

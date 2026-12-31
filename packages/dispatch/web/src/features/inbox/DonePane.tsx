@@ -220,7 +220,8 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
   }
   const answer = entry.answer;
   const state = answerState(entry, replaced);
-  const agreed = entry.event_id !== undefined && view?.marks.byEvent.has(entry.event_id) === true;
+  const agreed =
+    entry.answer_event_id !== undefined && view?.marks.byEvent.has(entry.answer_event_id) === true;
   return (
     <li
       className={`border-t py-2 ${borderDefault}`}
@@ -297,7 +298,7 @@ function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
             key={
               entry.kind === "reply"
                 ? `reply:${entry.reply?.id}`
-                : `answer:${entry.event_id ?? entry.at}`
+                : `answer:${entry.answer_event_id ?? entry.at}`
             }
             replaced={answered.entries.slice(0, index).some((later) => later.kind === "answer")}
           />

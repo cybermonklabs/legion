@@ -480,8 +480,9 @@ export const dismissedThreadsQuery = () =>
     queryFn: ({ pageParam }) =>
       api.listMyReplies({
         kind: INBOX_THREAD_KINDS,
+        limit: 200,
         state: "dismissed",
-        ...(pageParam === undefined ? {} : { cursor: pageParam }),
+        ...(pageParam === undefined ? {} : { before: pageParam }),
       }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: MyRepliesResponse) => last.next_cursor,

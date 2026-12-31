@@ -9,6 +9,7 @@ import {
   agentRowId,
   asSession,
   holdReadMarks,
+  MARKS_PATH,
   replyRowId,
   seedAgentThread,
   seedCommentThread,
@@ -161,7 +162,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
       if (holding) await held.promise;
       await route.fulfill(REFUSAL).catch(() => undefined);
     });
-    const refuseDismisses = await refusePosts(page, "**/api/v1/me/inbox/dismiss");
+    const refuseDismisses = await refusePosts(page, `**${MARKS_PATH}`, WRITE_REFUSED, "PATCH");
 
     await createComment(
       seeded.thread.issueKey,
@@ -173,9 +174,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
 
     await selectRow(page, digest);
     const firstDismissSent = page.waitForRequest(
-      (request) =>
-        request.method() === "POST" &&
-        new URL(request.url()).pathname === "/api/v1/me/inbox/dismiss"
+      (request) => request.method() === "PATCH" && new URL(request.url()).pathname === MARKS_PATH
     );
     await page.locator(`[data-inbox-dismiss="${digest}"]`).first().click();
     await page.mouse.move(0, 0);
@@ -194,7 +193,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
       page.getByText("The clock test also passed on the slow runner.").first()
     ).toBeVisible();
 
-    const firstRefused = answeredPost(page, "/api/v1/me/inbox/dismiss", WRITE_REFUSED.status);
+    const firstRefused = answeredPost(page, MARKS_PATH, WRITE_REFUSED.status, "PATCH");
     refuseDismisses();
     await firstRefused;
     await expect(page.locator("[data-inbox-dismiss-refused]")).toContainText(WRITE_REFUSED.error);
@@ -202,7 +201,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: true, rows: both });
 
     await selectRow(page, audit);
-    const secondRefused = answeredPost(page, "/api/v1/me/inbox/dismiss", WRITE_REFUSED.status);
+    const secondRefused = answeredPost(page, MARKS_PATH, WRITE_REFUSED.status, "PATCH");
     await page.locator(`[data-inbox-dismiss="${audit}"]`).first().click();
     await page.mouse.move(0, 0);
     await secondRefused;

@@ -401,11 +401,11 @@ function stubThreadAndStaleApproval(): () => void {
     ],
   });
   answerRequests(
-    http.get("/api/v1/me/replies", () =>
+    http.get("/api/v2/me/threads", () =>
       Response.json({
-        limit: 0,
+        limit: 200,
         offset: 0,
-        rows: [
+        items: [
           {
             issue: { key: "CORE-1", title: issue.title },
             kind: "comment",

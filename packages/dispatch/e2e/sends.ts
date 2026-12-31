@@ -10,10 +10,15 @@ export async function navigateInApp(page: Page, path: string): Promise<void> {
   }, path);
 }
 
-export function answeredPost(page: Page, path: string, status: number) {
+export function answeredPost(
+  page: Page,
+  path: string,
+  status: number,
+  method: "PATCH" | "POST" = "POST"
+) {
   return page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
+      response.request().method() === method &&
       response.url().endsWith(path) &&
       response.status() === status
   );
@@ -21,7 +26,8 @@ export function answeredPost(page: Page, path: string, status: number) {
 
 export async function holdPosts(
   page: Page,
-  pattern: string
+  pattern: string,
+  method: "PATCH" | "POST" = "POST"
 ): Promise<{
   keys: () => (string | null)[];
   posts: () => number;
@@ -33,7 +39,7 @@ export async function holdPosts(
   const ends: Promise<void>[] = [];
   await page.route(pattern, async (route) => {
     const request = route.request();
-    if (request.method() !== "POST") return route.fallback();
+    if (request.method() !== method) return route.fallback();
     const { promise: ended, resolve: end } = Promise.withResolvers<void>();
     const onEnd = (settled: Request) => {
       if (settled !== request) return;
@@ -81,7 +87,8 @@ export const MESSAGE_REFUSED: Refusal = {
 export async function refusePosts(
   page: Page,
   pattern: string,
-  refusal: Refusal = WRITE_REFUSED
+  refusal: Refusal = WRITE_REFUSED,
+  method: "PATCH" | "POST" = "POST"
 ): Promise<() => void> {
   if (retriesUnderKey(refusal.status, refusal.code)) {
     throw new Error(
@@ -90,7 +97,7 @@ export async function refusePosts(
   }
   const { promise: held, resolve: refuse } = Promise.withResolvers<void>();
   await page.route(pattern, async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
+    if (route.request().method() !== method) return route.fallback();
     await held;
     return route.fulfill({
       body: JSON.stringify({ code: refusal.code, error: refusal.error }),

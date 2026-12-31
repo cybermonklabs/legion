@@ -155,7 +155,10 @@ function serve(store: Store): void {
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
-    spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
+    spyOn(api, "listMyReplies").mockImplementation(async () => ({
+      ...store.replies,
+      total: store.replies.rows?.length ?? 0,
+    })),
     spyOn(api, "listHandoffs").mockResolvedValue(handoffsBody as never),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "listProjects").mockResolvedValue([]),

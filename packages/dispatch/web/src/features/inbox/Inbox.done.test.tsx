@@ -183,14 +183,14 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
         answerEntry({
           ask_id: "ask-token",
           at: "2026-10-08T02:00:00Z",
-          event_id: 102,
+          answer_event_id: 102,
           question: "Ship the token one?",
           through_token: throughToken(["person", "approve"]),
         }),
         answerEntry({
           ask_id: "ask-plain",
           at: "2026-10-08T01:00:00Z",
-          event_id: 103,
+          answer_event_id: 103,
           question: "Ship the plain one?",
           through_token: throughToken(["person"]),
         }),
@@ -258,13 +258,13 @@ test("Answered by keeps the answers an agent made through the reader's approve t
         answerEntry({
           ask_id: "ask-token",
           at: "2026-10-08T02:00:00Z",
-          event_id: 102,
+          answer_event_id: 102,
           through_token: throughToken(["approve"]),
         }),
         answerEntry({
           ask_id: "ask-plain",
           at: "2026-10-08T01:00:00Z",
-          event_id: 103,
+          answer_event_id: 103,
           through_token: throughToken(["person"]),
         }),
       ]),
@@ -296,7 +296,7 @@ test("changing Answered by releases an excluded Done row under the reader's hand
         answerEntry({
           ask_id: "ask-token",
           at: "2026-10-08T02:00:00Z",
-          event_id: 102,
+          answer_event_id: 102,
           through_token: throughToken(["approve"]),
         }),
       ]),
@@ -318,7 +318,7 @@ test("changing Answered by releases an excluded Done row under the reader's hand
 
 test("a presses Agree and r presses Change answer on the focused answered row", async () => {
   const user = userEvent.setup();
-  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
   );
@@ -357,7 +357,7 @@ test("in Done, a after a press of the column's Agree takes the mark off, and r f
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
   let agreed = false;
-  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
   restores.push(
     spyOn(api, "listMyAgreements").mockImplementation(async () =>
       agreed
@@ -419,7 +419,7 @@ test("in Done, e on the issue link of an answered ask's thread moves the thread 
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
   doneReads({
-    answers: () => answersPage([answerEntry({ event_id: 101 })]),
+    answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
     dismissed: [
       dismissedAskThread("ask-1", "2026-10-08T02:00:00Z", { subject: "Which release path?" }),
     ],
@@ -441,7 +441,9 @@ test("in Done, e on the issue link of an answered ask's thread moves the thread 
     act(() => link.focus());
     await user.keyboard("e");
     await waitFor(() => expect(moved).toHaveBeenCalledTimes(1));
-    expect(moved.mock.calls[0]?.[0]).toMatchObject({ restore: true, threads: ["reply:ask-1"] });
+    expect(moved.mock.calls[0]?.[0]).toEqual({
+      items: [{ dismissed: false, id: "ask-1", kind: "thread" }],
+    });
   } finally {
     unmount();
     widthWas();
@@ -459,15 +461,17 @@ function changeReads(): AnswerAskInput[] {
   doneReads({
     answers: () =>
       answersPage([
-        ...(changed ? [answerEntry({ answer: holdAnswer, at: holdAnswer.at, event_id: 105 })] : []),
+        ...(changed
+          ? [answerEntry({ answer: holdAnswer, at: holdAnswer.at, answer_event_id: 105 })]
+          : []),
         answerEntry({
           ask_id: "ask-newer",
           at: "2026-10-08T05:00:00Z",
-          event_id: 104,
+          answer_event_id: 104,
           question: "Freeze billing?",
           ref: "/issues/CORE-1/asks/ask-newer",
         }),
-        answerEntry({ current: !changed, event_id: 101 }),
+        answerEntry({ current: !changed, answer_event_id: 101 }),
       ]),
   });
   restores.push(
@@ -600,11 +604,11 @@ test("a cancelled Change answer opens no form when the reader comes back to its 
   doneReads({
     answers: () =>
       answersPage([
-        answerEntry({ event_id: 101 }),
+        answerEntry({ answer_event_id: 101 }),
         answerEntry({
           ask_id: "ask-2",
           at: "2026-10-08T02:00:00Z",
-          event_id: 102,
+          answer_event_id: 102,
           question: "Freeze billing?",
           ref: "/issues/CORE-1/asks/ask-2",
         }),
@@ -644,7 +648,7 @@ test("a cancelled Change answer opens no form when the reader comes back to its 
 test("after leaving Done and coming back, the first Change answer opens its form", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
-  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
   restores.push(
     spyOn(api, "getAsk").mockImplementation(async (id) =>
       askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
@@ -722,7 +726,7 @@ test("the row's Change answer takes the reader into a form opened in the card an
 test("Change answer pressed again after a failed read of the question reads it again", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
-  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
   const getAsk = spyOn(api, "getAsk").mockRejectedValue(
     new ApiError(403, { code: "NOT_AUTHOR", error: "That question is not yours" })
   );
@@ -890,7 +894,7 @@ test("the record draws each answer's chosen options from their trees, its text, 
             ],
             text: "Go now.",
           },
-          event_id: 101,
+          answer_event_id: 101,
         }),
       ]),
     marks: {
@@ -961,7 +965,7 @@ test("the record draws each answer's chosen options from their trees, its text, 
 
 test("an answered item in Done draws the card's own head and no head above the card", async () => {
   const widthWas = widenToReadingPane();
-  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
   );
@@ -993,7 +997,7 @@ test("an answered item in Done draws the card's own head and no head above the c
     expect(head.getAttribute("data-ask-copy")).toBe(
       buildDispatchReference(
         answeredReferenceRoute(
-          answeredAsk([answerEntry({ event_id: 101 })])
+          answeredAsk([answerEntry({ answer_event_id: 101 })])
         ) as DispatchReferenceRoute
       )
     );
@@ -1030,7 +1034,7 @@ test.each(DONE_SURFACES)(
     const widthWas = widenToReadingPane();
     const issueReads: string[] = [];
     doneReads({
-      answers: () => answersPage([answerEntry({ event_id: 101 })]),
+      answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
       issue: async (key) => {
         issueReads.push(key);
         return CORE_1_READ;
@@ -1065,7 +1069,7 @@ test.each(DONE_SURFACES)(
     const ask = Promise.withResolvers<AskRead>();
     const issueReads: string[] = [];
     doneReads({
-      answers: () => answersPage([answerEntry({ event_id: 101 })]),
+      answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
       issue: (key) => {
         issueReads.push(key);
         return issue.promise;
@@ -1105,7 +1109,7 @@ test.each(DONE_SURFACES)(
   async (_, pane) => {
     const widthWas = widenToReadingPane();
     doneReads({
-      answers: () => answersPage([answerEntry({ event_id: 101 })]),
+      answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
       issue: async () => {
         throw new ApiError(503, { error: "The issue read was refused." });
       },
@@ -1141,7 +1145,7 @@ for (const [surface, pane] of DONE_SURFACES) {
       const user = userEvent.setup();
       const widthWas = widenToReadingPane();
       doneReads({
-        answers: () => answersPage([answerEntry({ event_id: 101 })]),
+        answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
         dismissed: dismissed ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [],
         issue: async () => CORE_1_READ,
       });
@@ -1207,12 +1211,12 @@ test("a mark made through a personal token draws no Agreed and leaves Agree unpr
   doneReads({
     answers: () =>
       answersPage([
-        answerEntry({ event_id: 101 }),
+        answerEntry({ answer_event_id: 101 }),
         answerEntry({
           answer: { ...SHIP_ANSWER, at: earlier, selected: ["Hold"] },
           at: earlier,
           current: false,
-          event_id: 100,
+          answer_event_id: 100,
         }),
       ]),
     marks: {
@@ -1359,7 +1363,7 @@ test("Show more reads the next page of answers and draws it", async () => {
     answerEntry({
       ask_id: `ask-${index}`,
       at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
-      event_id: 1000 + index,
+      answer_event_id: 1000 + index,
     })
   );
   const listMyAnswers = doneReads({
@@ -1369,7 +1373,7 @@ test("Show more reads the next page of answers and draws it", async () => {
     offset === 0
       ? answersPage(firstPage, 51, 0)
       : answersPage(
-          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", answer_event_id: 2000 })],
           51,
           50
         )
@@ -1413,7 +1417,7 @@ test("Show more pressed without a connection hands the focus on once the last pa
     answerEntry({
       ask_id: `ask-${index}`,
       at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
-      event_id: 1000 + index,
+      answer_event_id: 1000 + index,
     })
   );
   const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
@@ -1421,7 +1425,7 @@ test("Show more pressed without a connection hands the focus on once the last pa
     offset === 0
       ? answersPage(firstPage, 51, 0)
       : answersPage(
-          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", answer_event_id: 2000 })],
           51,
           50
         )
@@ -1460,7 +1464,7 @@ test("Done with nothing in it says what comes here", async () => {
 test("a refused read of the Agree marks holds each Agree and says the read failed", async () => {
   const user = userEvent.setup();
   doneReads({
-    answers: () => answersPage([answerEntry({ event_id: 101 })]),
+    answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
     marks: new Error("Dispatch is down"),
   });
   const agreements = answerAgreements();
@@ -1491,7 +1495,9 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
   restores.push(mockIssueReads());
   restores.push(
-    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([answerEntry({ event_id: 101 })]))
+    spyOn(api, "listMyAnswers").mockResolvedValue(
+      answersPage([answerEntry({ answer_event_id: 101 })])
+    )
   );
   const marks = spyOn(api, "listMyAgreements").mockImplementation(async () => {
     if (refuse) throw new Error("Dispatch is down");
@@ -1527,13 +1533,13 @@ function donePages(list: "answers" | "dismissed threads") {
     answerEntry({
       ask_id: `ask-${index}`,
       at: `2026-10-08T03:${minute(index)}:00Z`,
-      event_id: 1000 + index,
+      answer_event_id: 1000 + index,
     })
   );
   const lastAnswer = answerEntry({
     ask_id: "ask-last",
     at: "2026-10-07T00:00:00Z",
-    event_id: 2000,
+    answer_event_id: 2000,
   });
   const otherAnswer = answerEntry({ ask_id: "ask-other", at: "2026-10-09T00:00:00Z" });
   const threads = Array.from({ length: 50 }, (_, index) =>
@@ -1552,7 +1558,7 @@ function donePages(list: "answers" | "dismissed threads") {
     if (list === "answers") {
       return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
     }
-    if (input?.cursor === "next") return dismissedPage([lastThread]);
+    if (input?.before === "next") return dismissedPage([lastThread]);
     await firstRead();
     return { ...dismissedPage(threads), next_cursor: "next" };
   });
@@ -1701,7 +1707,7 @@ test.each(
 );
 
 test("Retry of a failed refresh of the Agree marks, pressed without a connection, is held and then hands the focus on", async () => {
-  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  doneReads({ answers: () => answersPage([answerEntry({ answer_event_id: 101 })]) });
   const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
   const line = () => document.querySelector<HTMLElement>("[data-done-marks-failed]");
   try {
@@ -1742,7 +1748,7 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
     answerEntry({
       ask_id: `ask-${index}`,
       at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
-      event_id: 1000 + index,
+      answer_event_id: 1000 + index,
     })
   );
   const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
@@ -1754,7 +1760,7 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
             answerEntry({
               ask_id: "ask-token",
               at: "2026-10-07T00:00:00Z",
-              event_id: 2000,
+              answer_event_id: 2000,
               through_token: throughToken(["approve"]),
             }),
           ],
@@ -1803,9 +1809,9 @@ test.each<[string, "open" | "resolved", string]>([
             ask_state: state,
             at: holdAnswer.at,
             current: false,
-            event_id: 102,
+            answer_event_id: 102,
           }),
-          answerEntry({ ask_state: state, current: false, event_id: 101 }),
+          answerEntry({ ask_state: state, current: false, answer_event_id: 101 }),
         ]),
     });
     restores.push(
@@ -1881,7 +1887,7 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
   doneReads({
-    answers: () => answersPage([answerEntry({ event_id: 101 })]),
+    answers: () => answersPage([answerEntry({ answer_event_id: 101 })]),
     dismissed: [
       dismissedAskThread("ask-1", "2026-10-08T02:00:00Z", { subject: "Which release path?" }),
     ],
@@ -1946,11 +1952,11 @@ test("the drawer's card of an answered ask is one card: its one head band holds 
   doneReads({
     answers: () =>
       answersPage([
-        answerEntry({ event_id: 101 }),
+        answerEntry({ answer_event_id: 101 }),
         answerEntry({
           ask_id: "ask-plain",
           at: "2026-10-08T01:00:00Z",
-          event_id: 103,
+          answer_event_id: 103,
           question: "Ship the plain one?",
           ref: "/issues/CORE-1/asks/ask-plain",
         }),
@@ -2084,7 +2090,12 @@ function answeredWithDismissedThread({ around = false }: { around?: boolean } = 
   const thread = dismissedAskThread("ask-1", "2026-10-08T04:00:00Z");
   let dismissed: MyReplyRow[] = [thread];
   const other = (askId: string, at: string, eventId: number) =>
-    answerEntry({ ask_id: askId, at, event_id: eventId, ref: `/issues/CORE-1/asks/${askId}` });
+    answerEntry({
+      ask_id: askId,
+      at,
+      answer_event_id: eventId,
+      ref: `/issues/CORE-1/asks/${askId}`,
+    });
   const answers = around
     ? [
         other("ask-0", "2026-10-08T06:00:00Z", 100),

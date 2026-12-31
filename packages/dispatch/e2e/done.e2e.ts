@@ -495,7 +495,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     await expectMarks(
       seed.browser,
       [{ change: null, current: true, event: browserEvent }],
-      `${at}: the browser answer: the agree route returns the mark on that answer's event_id`
+      `${at}: the browser answer: the agree route returns the mark on that answer's answer_event_id`
     );
     await page.reload();
     await showDoneRow(page, seed.browser);
@@ -533,7 +533,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     await expectMarks(
       seed.browser,
       [{ change: null, current: true, event: browserEvent }],
-      `${at}: the browser answer: the a key's mark is on that answer's event_id`
+      `${at}: the browser answer: the a key's mark is on that answer's answer_event_id`
     );
 
     const [proxyEvent] = await answerEvents(seed.proxy);
@@ -549,7 +549,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     await expectMarks(
       seed.proxy,
       [{ change: null, current: true, event: proxyEvent }],
-      `${at}: the approve-token answer: the route returns the mark on that answer's event_id`
+      `${at}: the approve-token answer: the route returns the mark on that answer's answer_event_id`
     );
     const beforeAgree = walkedRows.get(page) ?? [];
     expect(
@@ -662,7 +662,7 @@ async function changeAndKeepPlace(
   await expectMarks(
     askId,
     [{ change: newEvent, current: false, event: oldEvent }],
-    `${what}: the route returns the old mark on the old answer's event_id, followed by the change`
+    `${what}: the route returns the old mark on the old answer's answer_event_id, followed by the change`
   );
 }
 
@@ -958,10 +958,10 @@ test("Done's Show more reaches the next answers and dismissed threads, even afte
       const read = page.waitForRequest((request) => {
         const url = new URL(request.url());
         return next === "answers"
-          ? url.pathname === "/api/v1/me/answers" && url.searchParams.get("offset") === "50"
-          : url.pathname === "/api/v1/me/replies" &&
+          ? url.pathname === "/api/v2/me/answers" && url.searchParams.get("offset") === "50"
+          : url.pathname === "/api/v2/me/threads" &&
               url.searchParams.get("state") === "dismissed" &&
-              url.searchParams.has("cursor");
+              url.searchParams.has("before");
       });
       await expect(showMore).toHaveText("Show more");
       await showMore.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));

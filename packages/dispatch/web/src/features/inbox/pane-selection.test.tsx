@@ -423,7 +423,7 @@ for (const [order, title] of [
     const getIssue = mockIssueReads();
     const getComment = mockCommentThreadReads([]);
     const threads = holdThreadsRead();
-    const dismiss = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
+    const dismiss = answerInboxDismisses().mockResolvedValue({ updated: 1 });
     const { queryClient, unmount } = renderInbox("/?item=reply:c1");
     const cancel = spyOn(queryClient, "cancelQueries");
     try {

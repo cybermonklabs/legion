@@ -453,7 +453,7 @@ test("beside the list, the reader's own Dismiss from the column's head takes a t
   const user = userEvent.setup();
   const width = widenToReadingPane();
   const reads = threadAboveAsk();
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   const dismisses = answerInboxDismisses().mockReturnValue(settle.promise);
   const { queryClient, unmount } = renderInbox();
   try {
@@ -474,7 +474,7 @@ test("beside the list, the reader's own Dismiss from the column's head takes a t
     );
   } finally {
     await act(async () => {
-      settle.resolve({ dismissed: 1 });
+      settle.resolve({ updated: 1 });
     });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     unmount();
@@ -488,7 +488,7 @@ test("below the column's width, the bar's Dismiss of the open thread whose box h
   const user = userEvent.setup();
   const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const reads = threadAboveAsk();
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   const dismisses = answerInboxDismisses().mockReturnValue(settle.promise);
   const { queryClient, unmount } = renderInbox("/?group=none");
   try {
@@ -512,7 +512,7 @@ test("below the column's width, the bar's Dismiss of the open thread whose box h
     expect(screen.queryByText(LEFT_LINE)).toBeNull();
   } finally {
     await act(async () => {
-      settle.resolve({ dismissed: 1 });
+      settle.resolve({ updated: 1 });
     });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     unmount();
@@ -1268,7 +1268,7 @@ test("beside the list, the reader's own Dismiss from the column's head takes an 
   const user = userEvent.setup();
   const width = widenToReadingPane();
   const reads = ownAnsweredAskThread();
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   const dismisses = answerInboxDismisses().mockReturnValue(settle.promise);
   const { unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
   try {
@@ -1283,7 +1283,7 @@ test("beside the list, the reader's own Dismiss from the column's head takes an 
     expect(screen.queryByText(LEFT_LINE)).toBeNull();
   } finally {
     await act(async () => {
-      settle.resolve({ dismissed: 1 });
+      settle.resolve({ updated: 1 });
     });
     unmount();
     width();

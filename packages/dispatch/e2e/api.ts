@@ -7,6 +7,7 @@ import {
   type InboxThreadKind,
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
+import type { MyReplyRow, MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
 import type { DeclineAskInput } from "../web/src/api/client";
@@ -568,35 +569,62 @@ export function search(query: string, options: ApiOptions = {}) {
   return get("/api/v1/search", { query: { q: query } }, options);
 }
 
-export function listMyAnswers(
-  page: Query<"/api/v1/me/answers", "get"> = {},
+export async function listMyAnswers(
+  query: Query<"/api/v2/me/answers", "get"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/me/answers", { query: page }, options);
+  const { items, ...page } = await get("/api/v2/me/answers", { query }, options);
+  return { ...page, rows: items ?? [] };
 }
 
-export function listMyReplies(
-  page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
+const THREADS_PAGE = 200;
+
+export function nextDismissedPage({ items }: Pick<MyThreadsV2, "items">): string | undefined {
+  const last = items?.length === THREADS_PAGE ? items.at(-1) : undefined;
+  return last === undefined ? undefined : `${last.dismissed_at},${last.thread_id}`;
+}
+
+export async function listMyReplies(
+  {
+    kind = ["reply"],
+    ...query
+  }: Pick<Query<"/api/v2/me/threads", "get">, "artifact" | "issue" | "state"> & {
     kind?: readonly InboxThreadKind[];
   } = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/me/replies", { query: { ...page, kind: page.kind?.join(",") } }, options);
+  const rows: MyReplyRow[] = [];
+  let before: string | undefined;
+  for (;;) {
+    const place = query.state === "dismissed" ? { before } : { offset: rows.length };
+    const { items } = await getAnswering<MyThreadsV2, "/api/v2/me/threads">(
+      "/api/v2/me/threads",
+      {
+        query: {
+          ...query,
+          ...place,
+          kind: [kind.join(",") as InboxThreadKind],
+          limit: THREADS_PAGE,
+        },
+      },
+      options
+    );
+    rows.push(...(items ?? []));
+    before = nextDismissedPage({ items });
+    if (items?.length !== THREADS_PAGE) return { rows, total: rows.length };
+  }
 }
 
 export function markThreadRead(threadId: string, readThrough: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v1/me/threads/{id}/read",
-    { body: { read_through: readThrough }, params: { id: threadId } },
+  return patch(
+    "/api/v2/me/marks/{kind}/{id}",
+    { body: { read_through: readThrough }, params: { id: threadId, kind: "thread" } },
     options
   );
 }
 
-export function dismissInbox(
-  body: Body<"/api/v1/me/inbox/dismiss", "post">,
-  options: ApiOptions = {}
-) {
-  return post("/api/v1/me/inbox/dismiss", { body }, options);
+export function patchMarks(body: Body<"/api/v2/me/marks", "patch">, options: ApiOptions = {}) {
+  return patch("/api/v2/me/marks", { body }, options);
 }
 
 export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiOptions = {}) {

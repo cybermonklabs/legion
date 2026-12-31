@@ -1478,7 +1478,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
     // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
     // threads the reader dismissed (`dismissedThreadsQuery`).
-    if (sent.pathname === `${api}/me/replies`) {
+    if (sent.pathname === "/api/v2/me/threads") {
       return (
         sent.searchParams.get("issue") === data.key ||
         (done &&
@@ -1500,7 +1500,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (done) {
       return (
-        sent.pathname === `${api}/me/answers` ||
+        sent.pathname === "/api/v2/me/answers" ||
         sent.pathname === `${api}/me/agreements` ||
         askReads.has(path) ||
         path === issueRead ||

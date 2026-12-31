@@ -2,11 +2,17 @@ import {
   INBOX_DISMISS_ROW_PREFIXES,
   inboxThreadRow,
 } from "@legion/contracts/dispatch-api-constants";
-import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
+import type {
+  InboxThreadFilters,
+  MarkItemV2,
+  MarkSetV2,
+  MarkUpdatesV2,
+  MeInboxCounts,
+} from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { inboxDismissByTypeRequest, inboxDismissRequest } from "../../api/client";
+import { inboxDismissByTypeRequest, inboxMarksRequest, isThreadGone } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -15,9 +21,8 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import type {
-  InboxDismissRequest,
   InboxDismissResponse,
-  InboxDismissSeen,
+  InboxTypedDismissRequest,
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
@@ -30,21 +35,29 @@ import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKey
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { withUnreadTaken } from "./one-read";
-import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
+import { inboxWriteScope, inWriteScope } from "./write-scope";
+
+type DismissMark = Extract<MarkItemV2, { kind: "message" | "thread" }>;
 
 export interface InboxDismissRow {
   readonly id: string;
-  readonly seen: InboxDismissSeen;
+  readonly mark: DismissMark;
 }
 
 export function dismissThreadRow(thread: MyReplyRow): InboxDismissRow {
   const row = inboxThreadRow(thread);
   return {
     id: rowId({ kind: "thread", thread }),
-    seen:
+    mark:
       row.kind === "agent"
-        ? { newest_reply: row.reply.id, unread_replies: row.unread_reply_ids }
-        : { version: row.version },
+        ? {
+            dismissed: true,
+            id: row.thread_id,
+            kind: "message",
+            newest_reply: row.reply.id,
+            unread_replies: row.unread_reply_ids,
+          }
+        : { dismissed: true, id: row.thread_id, kind: "thread", version: row.version },
   };
 }
 
@@ -62,34 +75,44 @@ export type InboxDismissInput =
   | { readonly filters: InboxFilters; readonly restore?: boolean; readonly through: string };
 
 export type InboxDismissBody =
-  | (Pick<InboxDismissRequest, "restore" | "seen_replies" | "threads"> & {
-      readonly type?: undefined;
-    })
-  | (InboxWriteScope & { readonly dismiss_through: string; readonly restore?: boolean });
+  | InboxTypedDismissRequest
+  | { readonly items: DismissMark[] }
+  | { readonly filter: InboxThreadFilters; readonly set: MarkSetV2 };
 
 export function inboxDismissBody(input: InboxDismissInput): InboxDismissBody {
-  if (!("rows" in input)) {
-    const restore = input.restore === true ? { restore: true } : {};
-    return { ...inboxWriteScope(input.filters), dismiss_through: input.through, ...restore };
+  const restoring = input.restore === true;
+  if ("rows" in input) {
+    return {
+      items: input.rows.map(({ mark }) =>
+        restoring ? { dismissed: false, id: mark.id, kind: mark.kind } : mark
+      ),
+    };
   }
-  const threads = input.rows.map(({ id }) => id);
-  if (input.restore === true) return { restore: true, threads };
+  const scope = inboxWriteScope(input.filters);
+  if (scope.type !== undefined) {
+    return {
+      ...scope,
+      dismiss_through: input.through,
+      ...(restoring ? { restore: true } : {}),
+    };
+  }
   return {
-    seen_replies: Object.fromEntries(input.rows.map(({ id, seen }) => [id, seen])),
-    threads,
+    filter: scope,
+    set: { dismissed_through: input.through, ...(restoring ? { dismissed: false } : {}) },
   };
 }
 
-export function dismissesThread(thread: MyReplyRow, body: InboxDismissBody): boolean {
-  if (!("dismiss_through" in body)) {
-    return (body.threads ?? []).includes(rowId({ kind: "thread", thread }));
+export function dismissesThread(thread: MyReplyRow, input: InboxDismissInput): boolean {
+  if ("rows" in input) {
+    const id = rowId({ kind: "thread", thread });
+    return input.rows.some((row) => row.id === id);
   }
   const at =
-    body.restore === true
+    input.restore === true
       ? (thread.dismissed_at ?? thread.reply.created_at)
       : thread.reply.created_at;
-  if (compareTimestamps(at, body.dismiss_through) > 0) return false;
-  return inWriteScope(thread, body);
+  if (compareTimestamps(at, input.through) > 0) return false;
+  return inWriteScope(thread, inboxWriteScope(input.filters));
 }
 
 function threadsOf(count: number): string {
@@ -126,11 +149,20 @@ export function dismissStoppedText(
   });
 }
 
+interface KeptDismissBody {
+  readonly items?: readonly Pick<DismissMark, "dismissed">[];
+  readonly restore?: boolean;
+  readonly set?: MarkSetV2;
+  readonly threads?: readonly string[];
+}
+
 export function dismissKeptText(
-  body: Partial<InboxDismissRequest> | undefined,
+  body: KeptDismissBody | undefined,
   kept: Pick<KeptSurfaceWrite, "method" | "refusal" | "refused">
 ): string {
-  return keptNote(kept, dismissalOf(body?.threads?.length, body?.restore === true), DISMISS_MADE);
+  const rows = body?.items ?? body?.threads;
+  const restore = body?.restore === true || (body?.set ?? body?.items?.[0])?.dismissed === false;
+  return keptNote(kept, dismissalOf(rows?.length, restore), DISMISS_MADE);
 }
 
 function dismissSubject(restore: boolean): string {
@@ -144,11 +176,11 @@ interface DroppedRow {
 
 function withoutRows(
   answer: MyRepliesResponse,
-  body: InboxDismissBody
+  input: InboxDismissInput
 ): { answer: MyRepliesResponse; dropped: readonly DroppedRow[] } {
   const dropped: DroppedRow[] = [];
   const rows = (answer.rows ?? []).filter((row, at) => {
-    if (!dismissesThread(row, body)) return true;
+    if (!dismissesThread(row, input)) return true;
     dropped.push({ at, row });
     return false;
   });
@@ -221,7 +253,11 @@ export function useInboxDismiss({
     });
   };
 
-  const write = useKeyedWrite<InboxDismissResponse, InboxDismissInput, DismissRollback>({
+  const write = useKeyedWrite<
+    InboxDismissResponse | MarkUpdatesV2,
+    InboxDismissInput,
+    DismissRollback
+  >({
     drawnFor: show === undefined ? undefined : dismissSubject(show === "done"),
     holds: () => ({ endsOn: inboxThreadsWritten, keys: [inboxKey, dismissedKey, countKey] }),
     inline: true,
@@ -238,6 +274,7 @@ export function useInboxDismiss({
               error.message
             )
       );
+      if (isThreadGone(error)) void queryClient.invalidateQueries({ queryKey: myRepliesKey });
       if (rollback === undefined) return;
       queryClient.setQueryData<MyRepliesResponse>(inboxKey, (current) =>
         current === undefined ? current : withRows(current, rollback.inbox)
@@ -261,14 +298,13 @@ export function useInboxDismiss({
           queryClient.cancelQueries({ queryKey })
         )
       );
-      const body = inboxDismissBody(input);
       const restoring = input.restore === true;
       let inbox: readonly DroppedRow[] = [];
       let dismissed: readonly (readonly DroppedRow[])[] = [];
       if (restoring) {
         const pages = queryClient.getQueryData<DismissedPages>(dismissedKey);
         if (pages !== undefined) {
-          const applied = pages.pages.map((page) => withoutRows(page, body));
+          const applied = pages.pages.map((page) => withoutRows(page, input));
           dismissed = applied.map(({ dropped }) => dropped);
           queryClient.setQueryData<DismissedPages>(dismissedKey, {
             ...pages,
@@ -278,7 +314,7 @@ export function useInboxDismiss({
       } else {
         const answer = queryClient.getQueryData<MyRepliesResponse>(inboxKey);
         if (answer !== undefined) {
-          const applied = withoutRows(answer, body);
+          const applied = withoutRows(answer, input);
           inbox = applied.dropped;
           queryClient.setQueryData(inboxKey, applied.answer);
         }
@@ -309,7 +345,9 @@ export function useInboxDismiss({
     },
     request: (input) => {
       const body = inboxDismissBody(input);
-      return body.type === undefined ? inboxDismissRequest(body) : inboxDismissByTypeRequest(body);
+      return "items" in body || "filter" in body
+        ? inboxMarksRequest(body)
+        : inboxDismissByTypeRequest(body);
     },
     subject: (input) => dismissSubject(input.restore === true),
     target: () => "inbox:dismiss",
@@ -323,7 +361,7 @@ export function useInboxDismiss({
         : {
             alert: kept.alert,
             discard: kept.discard,
-            note: dismissKeptText(kept.body as Partial<InboxDismissRequest> | undefined, kept),
+            note: dismissKeptText(kept.body as KeptDismissBody | undefined, kept),
             retry: kept.retry,
           },
     pending,

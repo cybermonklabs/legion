@@ -1,6 +1,6 @@
 /** @stack real every row writes a record through the API and reads it back on a page the server
  * builds from that write - Done's answered asks are its `/me/answers` over the asks alice
- * answered and replied on, the Reply thread is its `/me/replies` - and each key, address and
+ * answered and replied on, the Reply thread is its `/me/threads` - and each key, address and
  * party draws with the title and name the server's issue summaries and agent registry answer
  */
 import { answerAsk, createAsk, createComment } from "./api";

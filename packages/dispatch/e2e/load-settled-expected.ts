@@ -14,12 +14,12 @@ const PAGE_LOAD: readonly RouteCount[] = [
   { count: 1, route: "/api/v1/issues/:id/results" },
   { count: 1, route: "/api/v1/issues/:id/subscribers" },
   { count: 1, route: "/api/v1/me/agents/state" },
-  { count: 1, route: "/api/v1/me/replies" },
   { count: 1, route: "/api/v1/me/state" },
   { count: 1, route: "/api/v1/projects" },
   { count: 1, route: "/api/v1/projects/:id/architecture-sources" },
   { count: 1, route: "/api/v1/reference-targets" },
   { count: 1, route: "/api/v2/me/inbox" },
+  { count: 1, route: "/api/v2/me/threads" },
 ];
 
 /**

@@ -13,7 +13,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../../__tests__/network";
+import { answerRequests, threadsPage } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
@@ -239,8 +239,8 @@ function answerServer(start: Partial<Server>): Server {
     }),
     http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
     http.get("/api/v1/issues/:key/events", () => Response.json(server.events)),
-    http.get("/api/v1/me/replies", ({ request }) =>
-      new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)
+    http.get("/api/v2/me/threads", ({ request }) =>
+      new URL(request.url).searchParams.has("state") ? threadsPage(server.replies) : undefined
     ),
     http.get("/api/v1/comments/:id", async ({ params }) => {
       const id = String(params.id);
@@ -342,6 +342,7 @@ describe("live updates (R14)", () => {
       drawn.server.replies = {
         ...REPLIES,
         rows: (REPLIES.rows ?? []).filter((row) => row.thread_id !== TEXT.comment.id),
+        total: REPLIES.total - 1,
       };
       return own as never;
     });

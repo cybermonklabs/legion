@@ -16,13 +16,14 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import {
   agentMessagesQuery,
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
   myInboxCountQuery,
+  myRepliesKey,
   myRepliesOwnerQuery,
   userAgentStateQuery,
   whoAmIQuery,
@@ -265,7 +266,7 @@ test.each([
   const client = seeded(rows);
   mockCommentReads();
   spy("listMyReplies", threadsRead(rows.slice(1)));
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<{ updated: number }>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
   const narrow = pane ? widenToReadingPane() : undefined;
   renderInbox(client, { pane });
@@ -289,7 +290,7 @@ test.each([
     expect(next).toHaveFocus();
   } finally {
     stopFocusFixup();
-    await act(async () => answer.resolve({ dismissed: 1 }));
+    await act(async () => answer.resolve({ updated: 1 }));
     cleanup();
     narrow?.();
     client.clear();
@@ -320,9 +321,31 @@ test("Mark read keeps the focus while the mark is sent", async () => {
   }
 });
 
+test("a Mark read refused because its thread is gone reads the threads again", async () => {
+  const user = userEvent.setup();
+  answerThreadReads().mockRejectedValue(
+    new ApiError(404, { code: "THREAD_NOT_FOUND", error: "no thread has the id comment-1" })
+  );
+  mockCommentReads();
+  const row = commentRow("comment-1", "The retry budget");
+  const client = seeded([row]);
+  const reread = spyOn(client, "invalidateQueries");
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ThreadRowCard thread={row} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await user.click(await screen.findByRole("button", { name: "Mark read" }));
+
+  expect(await screen.findByText("no thread has the id comment-1")).toBeInTheDocument();
+  expect(reread).toHaveBeenCalledWith({ queryKey: myRepliesKey });
+});
+
 test("a Mark read the reader stopped says what Retry does, not a message's words", async () => {
   answerThreadReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/threads/comment-1/read", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks/thread/comment-1", new TypeError("Failed to fetch"))
   );
   mockCommentReads();
   const client = seeded([]);
@@ -342,7 +365,7 @@ test("a Mark read the reader stopped says what Retry does, not a message's words
 
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("this thread's read mark", "saved", {
-        method: "PUT",
+        method: "PATCH",
         stopped: new SendStoppedError(),
       })
     );
@@ -353,7 +376,7 @@ test("a Mark read the reader stopped says what Retry does, not a message's words
 
 test("a Mark read's Retry marks what the stopped press marked, not the row's newer reply", async () => {
   const mark = answerThreadReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/threads/comment-1/read", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks/thread/comment-1", new TypeError("Failed to fetch"))
   );
   mockCommentReads();
   const client = seeded([]);
