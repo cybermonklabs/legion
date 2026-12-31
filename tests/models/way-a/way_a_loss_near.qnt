@@ -762,7 +762,7 @@ module wayALossNearNamed {
 
 
 
-  pure def scriptEnd(x: str): int = if (x == "refilled") 15 else if (x == "late") 13
+  pure def scriptEnd(x: str): int = if (x == "refilled") 15 else if (x == "nearRestored") 24 else if (x == "late") 13
     else if (x == "lateRead") 16 else if (x == "recovers") 8 else if (x == "belowLimit") 18
     else if (x == "usedAgain") 20 else if (x == "behindWide") 9 else if (x == "behindPass") 22
     else if (x == "behindOwed") 31 else if (x == "behindAged") 50 else 21
@@ -1043,6 +1043,30 @@ module wayALossNearNamed {
 
 
 
+
+  action restoredBehindScript: bool = any {
+    all { script == 18, tick(1) },
+    all { script == 19 or script == 20, publish("B") },
+    all { script == 21, handle("r1", "s1", false) },
+    all { script == 22, rsLooksStale("r1") },
+    all { script == 23, writePlace("r1") },
+  }
+  action beforeNearRecovery: bool = any {
+    goesOn, goesOn, minuteGoesOn, followTail(bkt.owner), formerLearns, formerLands, recovers, recovers, takes,
+    timePasses,
+  }
+  action startNearRestored: bool = startIn("restoredBehind", "nearRestored")
+  action stepNearRestored: bool = all {
+    if (script < 8) both else if (script < 18) nearBehind else if (script < scriptEnd(start)) restoredBehindScript
+    else if (log.id == 1) beforeNearRecovery else if (not(rs.logRecovery.drawn)) beforeDraw else afterRecovery,
+    script' = script + 1, start' = start,
+  }
+
+  val nearRestoredSeen: bool = script > scriptEnd(start) and log.id > 1 and rs.logRecovery.drawn and bkt.plog == log.id
+
+
+
+
   val staleReadSeen: bool = rsg.oldRead != Set()
   val staleInPassSeen: bool = rsg.oldInPass
   val needlessStopSeen: bool = bkt.sign and rsg.oldSign.contains(ghost.signLog)
@@ -1113,6 +1137,26 @@ module wayALossNearStartOrders {
       .then(rsHandled("r2", "s2")).then(logCut(5)).then(secondTakeover)
   run rsNoteThirdSignedOrder = rsNoteThird.expect(rsStartSigned(5))
   run rsNoteThirdUntoldOrder = rsNoteThird.expect(rsSignUntold(5))
+
+
+
+
+
+  action rsReadsUpTo(r: str, s: str, n: int): bool =
+    if (nodes.get(r).sc.get(s) <= n) rsHandled(r, s) else unchangedAll
+  action rsTwoLosses(older: bool): bool =
+    rsListsPassed("restoredCases").then(r2Takes).then(publish("B")).then(publish("B"))
+      .then(if (older) rsHandled("r2", "s1") else unchangedAll).then(rsComesBack(4)).then(rsAlive("r2")).then(wk("r2"))
+      .then(if (older) unchangedAll else rsReadsUpTo("r2", "s1", 4).then(rsReadsUpTo("r2", "s1", 4))
+        .then(rsReadsUpTo("r2", "s1", 4)).then(rsReadsUpTo("r2", "s2", 3)).then(rsReadsUpTo("r2", "s2", 3)))
+      .then(followTail("r2")).then(logCut(if (older) 2 else 3)).then(publish("B")).then(publish("B"))
+      .then(if (older) rsReadsUpTo("r2", "s1", 3).then(rsReadsUpTo("r2", "s1", 3)) else unchangedAll)
+      .then(ownerSends("r2", "s1")).then(logCut(if (older) 3 else 4)).then(storeFrom("r2")).then(followTail("r2"))
+  val rsLaterNoted: bool = bkt.sign and SignOnlyAfterLoss and log.id == 2 and bkt.note == utime(6)
+  run rsNoteOlderSignedOrder = rsTwoLosses(true).expect(rsLaterNoted and PlaceReadLossTold)
+  run rsNoteOlderUntoldOrder = rsTwoLosses(true).expect(rsLaterNoted and not(StoredReadLossTold))
+  run rsNoteNewerSignedOrder = rsTwoLosses(false).expect(rsLaterNoted and PlaceReadLossTold)
+  run rsNoteNewerUntoldOrder = rsTwoLosses(false).expect(rsLaterNoted and not(StoredReadLossTold))
 
 
   action rsUntoldTwice: bool =
@@ -1423,7 +1467,8 @@ module wayALossNearStartOrders {
 
 
 
-  action rsAges: bool = rewrite("s1").then(rewrite("s2")).then(ageLog).then(ageLog).then(ageLog).then(ageLog)
+  action rsFourEnd: bool = ageLog.then(ageLog).then(ageLog).then(ageLog)
+  action rsAges: bool = rewrite("s1").then(rewrite("s2")).then(rsFourEnd)
   action rsAlive(r: str): bool = reconnect(r).then(readIds(r))
 
   def rsAgedGaps(s: str): Set[Copy] = copiesOf(s).filter(c => c.reason == "stood_still" and c.gapLog != 0)
@@ -1469,20 +1514,85 @@ module wayALossNearStartOrders {
 
 
 
-  action rsEnded: bool =
+  action rsEndedRecord: bool =
     rsOnlyS2In("agedPass").then(publish("B")).then(rsPass("s1")).then(publish("B")).then(rsPass("s1")).then(logCut(4))
       .then(publish("B")).then(publish("B")).then(rsPass("s1")).then(rsLooksStale("r1")).then(writePlace("r1"))
-      .then(pause("r1")).then(tick(MAXAGE)).then(rsAges).then(rsAlive("r2")).then(takeover("r2"))
-      .then(rsOldRows("r2")).then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2")).then(rsHandled("r2", "s2"))
-      .then(secondTakeover).then(rsOldRows("r1")).then(ownerReadsBoth("r1")).then(ownerReadsBoth("r1"))
-      .then(ownerWrites("r1"))
+  action rsEndedTaken: bool =
+    rsEndedRecord.then(pause("r1")).then(tick(MAXAGE)).then(rsAges).then(rsAlive("r2")).then(takeover("r2"))
+      .then(rsOldRows("r2"))
+  action rsEndedNext: bool =
+    secondTakeover.then(rsOldRows("r1")).then(ownerReadsBoth("r1")).then(ownerReadsBoth("r1")).then(ownerWrites("r1"))
+  action rsEnded: bool =
+    rsEndedTaken.then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2")).then(rsHandled("r2", "s2")).then(rsEndedNext)
+
   run rsEndedToldOrder = rsEnded.expect(rsAgedGood and PlaceReadLossTold and SESSIONS.forall(s => rsAgedOnce(s, 4))
-    and rsOpenEach and bkt.pseq == 8 and bkt.look._1 == 8)
+    and rsOpenEach and bkt.pseq == 8 and bkt.look._1 == 8 and Set(5, 6).forall(q => held("s2", ent(q).uid)))
   run rsEndedSignedOrder = rsEnded.expect(rsStartSigned(6))
   run rsEndedUntoldOrder = rsEnded.expect(rsNoStop and not(PlaceReadLossTold) and bkt.pseq == 8)
   run rsEndedStaysOrder =
     rsEnded.expect(rsNoStop and bkt.pseq == 6 and bkt.look._1 == 3 and nodes.get("r1").stretch != Set())
   run rsEndedTwiceOrder = rsEnded.expect(rsNoStop and not(GapOnce) and rsAgedGaps("s2").size() == 2)
+
+
+
+  action rsSinceAgain: bool =
+    rsEndedTaken.then(rsSinceOr("r2", "s1")).then(rsSinceOr("r2", "s2")).then(rsHandled("r2", "s2"))
+      .then(rsHandled("r2", "s2")).then(rsEndedNext)
+  run rsSinceAgainToldOrder = rsSinceAgain.expect(rsAgedGood and PlaceReadLossTold and rsOpenGapsOf("s1").size() == 1
+    and rsOpenGapsOf("s2").size() == 2 and bkt.pseq == 8)
+  run rsSinceAgainTwiceOrder =
+    rsSinceAgain.expect(rsNoStop and not(GapOnce) and rsOpenGapsOf("s1").size() == 2 and bkt.pseq == 8)
+
+
+  action rsEndedDone(r: str): bool =
+    val me = nodes.get(r)
+    if (owns(r) and not(bkt.sign) and rsListEnded(me) and rsSumDue(me)) rsSumCompared(r) else unchangedAll
+  def rsHeardOf(place: int): bool = AtLeastOnce and PlaceReadLossTold and bkt.pseq >= place
+  def rsNeverHeardOf(place: int): bool = rsNoStop and not(PlaceReadLossTold) and bkt.pseq == place
+
+
+
+
+
+  action rsOlderGap: bool =
+    rsListsPassed("agedPass").then(addRecord("rewrite", "s1", Set("A"), ses.get("s1"))).then(rsPass("s1"))
+      .then(rsPass("s2")).then(wk("r1")).then(rsLeadMoves).then(publish("B")).then(rsPass("s1")).then(rsCopy("s2"))
+      .then(wk("r1")).then(pause("r1")).then(tick(MAXAGE)).then(rsAges).then(rsLeadMoves).then(rsAlive("r2"))
+      .then(takeover("r2")).then(rsOldRows("r2")).then(ownerReadsBoth("r2")).then(ownerWrites("r2"))
+      .then(rsFallsBehind("r2", "s2")).then(tick(1)).then(publish("B")).then(logCut(6)).then(publish("B"))
+      .then(publish("B")).then(rsReadsOld("r2", "s1")).then(rsHandled("r2", "s1")).then(rsLooksStale("r2"))
+      .then(writePlace("r2")).then(secondTakeover).then(rsEndedDone("r1")).then(ownerReadsBoth("r1"))
+      .then(ownerReadsBoth("r1")).then(ownerWrites("r1"))
+  run rsOlderGapToldOrder = rsOlderGap.expect(rsHeardOf(8))
+  run rsOlderGapUntoldOrder = rsOlderGap.expect(rsNeverHeardOf(8))
+
+
+
+
+  action rsNextPass: bool =
+    pause("r1").then(resume("r2")).then(tick(LIFE)).then(rsAlive("r2")).then(takeover("r2"))
+      .then(ownerReads("r2", "s2")).then(ownerReads("r2", "s2")).then(ownerWrites("r2")).then(ownerEndsMark("r2", "s2"))
+  action rsMarkStandsIn: bool =
+    rsEndedRecord.then(pause("r1")).then(tick(AGE71 - HOUR)).then(rewrite("s1")).then(rewrite("s2"))
+      .then(rsLeadMoves).then(rsAlive("r2")).then(takeover("r2")).then(ownerReadsBoth("r2")).then(ownerReadsBoth("r2"))
+      .then(rowOr("r2", "s1")).then(rowOr("r2", "s2")).then(pause("r2")).then(tick(MAXAGE - AGE71 + HOUR))
+      .then(rsFourEnd).then(resume("r1")).then(rsAlive("r1")).then(takeover("r1")).then(ownerReads("r1", "s1"))
+      .then(ownerReads("r1", "s1")).then(rsSinceOr("r1", "s1")).then(rsEndedDone("r1")).then(ownerWrites("r1"))
+      .then(if (bkt.sign) unchangedAll else rsNextPass)
+  run rsMarkStandsInToldOrder = rsMarkStandsIn.expect(rsHeardOf(6))
+  run rsMarkStandsInUntoldOrder = rsMarkStandsIn.expect(rsNeverHeardOf(8) and rsOpenGapsOf("s2") == Set())
+
+
+  action rsStartEnded: bool =
+    rsOnlyS2In("agedPass").then(tick(HOUR)).then(rsAlive("r1")).then(publish("B")).then(rsPass("s1")).then(logCut(3))
+      .then(publish("B")).then(publish("B")).then(rsPass("s1")).then(rsLooksStale("r1")).then(writePlace("r1"))
+      .then(pause("r1")).then(tick(MAXAGE - HOUR)).then(rewrite("s1")).then(rewrite("s2"))
+      .then(ageLog).then(ageLog).then(ageLog).then(rsAlive("r2")).then(takeover("r2")).then(rsOldRows("r2"))
+      .then(ownerReadsBoth("r2")).then(ownerReadsBoth("r2")).then(ownerWrites("r2")).then(tick(MIN))
+      .then(ownerWrites("r2"))
+  run rsStartEndedSignedOrder = rsStartEnded.expect(rsStartSigned(5))
+  run rsStartEndedUntoldOrder = rsStartEnded.expect(rsNeverHeardOf(7))
+
 
 
 
@@ -1648,7 +1758,46 @@ module wayALossNearValueOrders {
     and log.id == 2 and bkt.plog == 2 and bkt.pseq == place
   def valueLossSilent(place: int): bool = rsUnseenAt(place) and rsNoGaps and not(StoredReadLossTold) and log.id == 2
   run valueLaterLossSignedOrder = valueLaterLoss.expect(valueLossSigned(5))
-  run valueLaterLossUnseenOrder = valueLaterLoss.expect(valueLossSilent(7))
+
+
+  run valueLaterLossLateOrder =
+    valueLaterLoss.expect(rsUnseenAt(7) and rsNoGaps and log.id == 2).then(followTail("r2")).expect(valueLossSigned(7))
+
+
+
+
+
+
+
+  action valueFollows(r: str): bool =
+    val me = nodes.get(r)
+    if (mbox.copies.exists(c => c.at > me.fpos and c.st <= me.funtil and not(hidden(c)))) followTail(r)
+    else unchangedAll
+  action valueGapLater(s: str): bool =
+    val a = rs.records.get(s)
+    val moved = a.gaps.map(g => { ...g, since: g.since + 5000, openStart: false })
+    all {
+      rs' = { ...rs, records: rs.records.set(s, { ...a, gaps: moved }) },
+      env' = env, log' = log, mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost,
+      backup' = backup, rsg' = rsg, ses' = ses, priv' = priv,
+    }
+  action valueReached(form: str): bool =
+    rsListsPassed("valueCases").then(rsNextForBoth("B")).then(wk("r1")).then(rsComesBack(3)).then(valueGoesOn)
+      .then(if (form == "younger") rsSignIn("s2") else unchangedAll).then(publish("B")).then(rsCopy("s1"))
+      .then(if (form == "younger") unchangedAll else rsSignIn("s2"))
+      .then(if (form == "later") valueGapLater("s2") else unchangedAll).then(valueFollows("r1")).then(logCut(3))
+      .then(publish("B")).then(rsHandled("r1", "s2")).then(valuePlaced("r1")).then(publish("B")).then(valueRound("r1"))
+  action valueReachedLow: bool =
+    rsListsPassed("valueCases").then(publish("B")).then(rsCopy("s1")).then(publish("B")).then(rsCopy("s1"))
+      .then(rsComesBack(4)).then(valueGoesOn).then(rsSignIn("s2")).then(valueFollows("r1")).then(logCut(2))
+      .then(publish("B")).then(publish("B")).then(publish("B")).then(valueRound("r1"))
+  val valueReachEnd: bool = not(bkt.sign) and log.id == 2 and bkt.pseq == 5
+  def valueReachesNot(form: str): bool = valueReachEnd and not(StoredReadLossTold) and rsReadsTold(form)
+  run valueReachedToldOrder = valueReached("told").expect(
+    valueReachEnd and StoredReadLossTold and rsg.readOwes.exists(x => not(rsReadLossTold(x))))
+  run valueReachedYoungerOrder = valueReached("younger").expect(valueReachesNot("by-time"))
+  run valueReachedLaterOrder = valueReached("later").expect(valueReachesNot("any-start"))
+  run valueReachedBelowOrder = valueReachedLow.expect(valueReachesNot("any-number"))
 
 
   action valuePlaceOnly: bool =
@@ -1779,6 +1928,7 @@ module wayALossNearValueOrders {
       .then(valueGoesOn).then(rsSignIn("s2")).then(tick(1)).then(logCut(2)).then(publish("B")).then(publish("B"))
       .then(if (nodes.get("r1").sc.get("s1") < 3) rsPass("s1") else unchangedAll).then(rsCopy("s1")).then(rsBucketBack)
   action valueAbovePlace(place: str): bool = valueAboveBack(place).then(valueDraw)
+
 
 
 
