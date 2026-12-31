@@ -229,6 +229,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 			events = append(events, *event)
 		}
 	}
+	var changedRepo *string
 	if repoNamed {
 		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
 		if err != nil {
@@ -237,6 +238,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if event != nil {
 			events = append(events, *event)
+			changedRepo = repo
 		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -244,9 +246,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(r.Context(), events...)
-	if repoNamed {
-		s.recordProjectRepository(r.Context(), repo)
-	}
+	s.recordProjectRepository(r.Context(), changedRepo)
 	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
