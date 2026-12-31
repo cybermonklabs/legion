@@ -1900,13 +1900,17 @@ func resultReadMarkKeys(t *testing.T, ctx context.Context, pool *store.Pool, num
 	return keys
 }
 
+// The branch keys a parent's pull request under the parent when a result's commit read finds it, so
+// the mark of that read is the parent's from the start. A row main stored under the fork keeps its
+// mark through its move, as on main.
 func TestAResultReadMarkFollowsAParentPullsStoredKey(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 3)
 	const (
-		number = 22415
-		sha    = "38a8ce3c5f0000000000000000000000000000a1"
+		number  = 22415
+		sha     = "38a8ce3c5f0000000000000000000000000000a1"
+		forkRow = 22416
 	)
 	payload := parentPullJSON(number, issue+": Fix the popup", "legion/"+issue, sha, "open")
 	before := newFakeGitHub(t)
@@ -1919,35 +1923,38 @@ func TestAResultReadMarkFollowsAParentPullsStoredKey(t *testing.T) {
 	if err != nil || written != 1 {
 		t.Fatalf("result read-through stored %d heads, want one: %v", written, err)
 	}
-	forkHead, held := readParentRow(t, ctx, pool, forkRepo, number)
-	beforeKeys := resultReadMarkKeys(t, ctx, pool, number)
-	if !held || forkHead.url != parentURL(number) || !slices.Equal(beforeKeys, []string{forkRepo}) {
-		t.Fatalf("before move: fork head=%+v held=%t marks=%v", forkHead, held, beforeKeys)
+	parentHead, present := readParentRow(t, ctx, pool, parentRepo, number)
+	if _, held := readParentRow(t, ctx, pool, forkRepo, number); held || !present || parentHead.url != parentURL(number) {
+		t.Fatalf("after the read: fork row %t, parent row %t %+v; want the parent's row alone", held, present, parentHead)
 	}
-	if _, present := readParentRow(t, ctx, pool, parentRepo, number); present {
-		t.Fatal("a parent row already exists before the move")
+	if keys := resultReadMarkKeys(t, ctx, pool, number); !slices.Equal(keys, []string{parentRepo}) {
+		t.Fatalf("the result read of %s#%d left marks at %v, want %s", parentRepo, number, keys, parentRepo)
 	}
-	t.Logf("before installation removal: stored=%s pull=%s mark_keys=%v", forkHead.repo, forkHead.url, beforeKeys)
 
+	storeForkKeyedRow(t, ctx, pool, forkRow, parentURL(forkRow), "open", issue, time.Now().Add(-time.Hour))
+	if _, err := pool.Exec(ctx, `insert into pull_request_commit_read_heads (repo, number) values (lower($1), $2)`, forkRepo, forkRow); err != nil {
+		t.Fatalf("mark %s#%d as read from a result's commit: %v", forkRepo, forkRow, err)
+	}
 	after := newFakeGitHub(t)
 	after.answerInstallation(parentRepo, http.StatusNotFound)
 	serveForkOf(t, after, forkRepo, parentRepo)
 	servePulls(t, after, &parentReads{}, map[string]map[string]any{
-		fmt.Sprintf("%s#%d", parentRepo, number): payload,
+		fmt.Sprintf("%s#%d", parentRepo, forkRow): parentPullJSON(forkRow, "the work", "legion/work", fmt.Sprintf("%040x", forkRow), "open"),
 	})
 	reconcile := NewReconcile(pool, after.newTestClient(), events.NewBroker(), attributor)
 	moves, _, err := reconcile.moveParentPullRequests(ctx)
 	if err != nil || moves != 1 {
 		t.Fatalf("reconcile moved %d rows, want one: %v", moves, err)
 	}
-	parentHead, present := readParentRow(t, ctx, pool, parentRepo, number)
-	if _, stillFork := readParentRow(t, ctx, pool, forkRepo, number); stillFork || !present || parentHead.headSHA != sha || parentHead.readViaText() != forkRepo {
-		t.Fatalf("after move: fork exists=%t parent present=%t parent=%+v", stillFork, present, parentHead)
+	moved, present := readParentRow(t, ctx, pool, parentRepo, forkRow)
+	if _, stillFork := readParentRow(t, ctx, pool, forkRepo, forkRow); stillFork || !present || moved.readViaText() != forkRepo {
+		t.Fatalf("after move: fork exists=%t parent present=%t parent=%+v", stillFork, present, moved)
 	}
-	afterKeys := resultReadMarkKeys(t, ctx, pool, number)
-	t.Logf("after reconcile without signed intake: movers=%d stored=%s read_via=%s mark_keys=%v", moves, parentHead.repo, parentHead.readViaText(), afterKeys)
-	if !slices.Equal(afterKeys, []string{parentRepo}) {
-		t.Errorf("moving the pull head to %s left result-read marks at %v, want %s", parentRepo, afterKeys, parentRepo)
+	if keys := resultReadMarkKeys(t, ctx, pool, forkRow); !slices.Equal(keys, []string{parentRepo}) {
+		t.Errorf("moving %s#%d to %s left result-read marks at %v, want %s", forkRepo, forkRow, parentRepo, keys, parentRepo)
+	}
+	if keys := resultReadMarkKeys(t, ctx, pool, number); !slices.Equal(keys, []string{parentRepo}) {
+		t.Errorf("the move pass changed the marks of %s#%d to %v, want %s", parentRepo, number, keys, parentRepo)
 	}
 }
 
