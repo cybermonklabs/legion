@@ -284,7 +284,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 			return err
 		case sent && len(d.News) > 0:
 			return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
-				return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), []byte(words.Payload), r.now().UTC())
+				return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), d.News, r.now().UTC())
 			}}
 		case sent:
 			return nil
