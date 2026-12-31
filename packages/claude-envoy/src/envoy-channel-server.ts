@@ -1015,7 +1015,12 @@ interface ChannelWaitingMark {
 
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): ChannelWaitingMark
-  notice(content: string, addressed?: string, identity?: HandledIdentity): Promise<void>
+  notice(
+    content: string,
+    addressed?: string,
+    identity?: HandledIdentity,
+    session?: string,
+  ): Promise<void>
   /** Shows a notice that asks nothing of the model and wakes no idle session. */
   status(content: string, line?: StatusLine): Promise<void>
 }
@@ -2208,7 +2213,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
     markWaitingPersonMessages() {
       return markWaitingMessages({ ...personQueuePart, input })
     },
-    notice(content, addressed, identity) {
+    notice(content, addressed, identity, session = input.identity.id) {
       return queued(async () => {
         if (input.stopping?.() === true) return
         if (addressed !== undefined && addressed !== input.identity.id) {
@@ -2216,7 +2221,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
             `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
           )
         }
-        const card = { content, ...(identity === undefined ? {} : { identity }) }
+        const card = { content, ...(identity === undefined ? { session } : { identity }) }
         if (input.notifier.card !== undefined) await input.notifier.card(card)
         else await input.notifier.notification(card)
       })
@@ -2614,8 +2619,8 @@ function recordedDeliveryPath(context: RecordedDeliveryContext): ChannelDelivery
   return {
     enqueue: (frame, lifetime) => (vars.recordDelivery ?? legacyDelivery).enqueue(frame, lifetime),
     inbox: () => (vars.recordDelivery ?? legacyDelivery).inbox(),
-    notice: (content, addressed, identity) =>
-      (vars.recordDelivery ?? legacyDelivery).notice(content, addressed, identity),
+    notice: (content, addressed, identity, session) =>
+      (vars.recordDelivery ?? legacyDelivery).notice(content, addressed, identity, session),
     status: (content, line) => (vars.recordDelivery ?? legacyDelivery).status(content, line),
     markWaitingPersonMessages: () =>
       (vars.recordDelivery ?? legacyDelivery).markWaitingPersonMessages(),
@@ -2716,10 +2721,14 @@ function installChannelSetup<Host extends object, Mod>(
     sessionStderr,
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
   const turnStop = recordedTurnStop({ options, vars, stopHost })
-  const showNotice = async (notice: string, addressed?: string): Promise<void> => {
+  const showNotice = async (
+    notice: string,
+    addressed?: string,
+    session = identity.id,
+  ): Promise<void> => {
     while (!vars.shuttingDown) {
       try {
-        return await delivery.notice(notice, addressed)
+        return await delivery.notice(notice, addressed, undefined, session)
       } catch (error) {
         if (!(error instanceof StartupDeferral)) throw error
       }
@@ -3575,13 +3584,19 @@ function installRelay(
     await refusalOf(ledger.released(topics, settledShortKeys))
   }
 
+  const listenerLine = (began: number, isOver: boolean): StatusLine => ({
+    of: "listener",
+    session: identity.id,
+    outage: began,
+    isOver,
+  })
   const inboundOutage = inboundUnavailableWithTopics(
-    (outage) => {
+    (outage, began) => {
       const { line, told, wakes } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
       const text = inboundUnavailableNoticeText(outage, retrying)
-      const shown = wakes ? showNotice(text) : showStatus(text)
+      const shown = wakes ? showNotice(text) : showStatus(text, listenerLine(began, false))
       shown.catch((noticeError: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
@@ -3589,11 +3604,11 @@ function installRelay(
       })
     },
     {
-      restored: ({ kind }) => {
+      restored: ({ kind }, began) => {
         const { line, told, wakes } = INBOUND_RESTORED_LINES[kind]
         sessionStderr(line)
         const text = inboundRestoredNoticeText(kind)
-        const shown = wakes ? showNotice(text) : showStatus(text)
+        const shown = wakes ? showNotice(text) : showStatus(text, listenerLine(began, true))
         shown.catch((noticeError: unknown) => {
           sessionStderr(
             `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
@@ -3766,8 +3781,9 @@ function installRecordRestore(
     if (outage === undefined) {
       outage = recordsOutage({
         ...(removalLoses === undefined ? {} : { removalLoses }),
-        show: (text, isOver) => {
-          showStatus(text, { of: "records", isOver }).catch((error: unknown) => {
+        show: (text, isOver, began) => {
+          const line = { of: "records", session: sessionId, outage: began, isOver } as const
+          showStatus(text, line).catch((error: unknown) => {
             sessionStderr(
               `envoy-channel: the session could not be told whether its records answer — ${messageFor(error)}\n`,
             )
@@ -3930,7 +3946,7 @@ function installRecordRestore(
         save: async (removal) => {
           await active.append([active.record("removal", removal)])
         },
-        tell: (text) => showNotice(text),
+        tell: (text) => showNotice(text, undefined, sessionId),
         log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
       },
       savedRemovals(opened.view),
@@ -4106,6 +4122,8 @@ function installRoleRecord(
       if (claim.holder === sessionID) return "pending"
       showNotice(
         `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claim.holder} holds it.`,
+        undefined,
+        sessionID,
       ).catch((error: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told that it does not have the role ${role} — ${messageFor(error)}\n`,
