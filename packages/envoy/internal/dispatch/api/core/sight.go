@@ -106,6 +106,11 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
+func IssueKeySeen(ctx context.Context) func(key string) bool {
+	seen := ProjectSeen(ctx)
+	return func(key string) bool { return seen(LegionProjectOf(key)) }
+}
+
 // SeenProjects narrows a read's project filter, nil for every project, to the projects the caller
 // sees. It answers a filter that withholds nothing unchanged, and never nil where rows are hidden.
 func SeenProjects(ctx context.Context, named []string) []string {

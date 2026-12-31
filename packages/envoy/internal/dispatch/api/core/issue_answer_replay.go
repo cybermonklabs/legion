@@ -21,29 +21,6 @@ import (
 
 const keptRefusalText = "this request was refused when it was first sent: send it under a new Idempotency-Key to read why"
 
-func ProjectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) ([]byte, error) {
-	if !ViewerHidesRows(ctx) {
-		return reply, nil
-	}
-	links := func(reply []byte, hides func(string) bool) ([]byte, error) {
-		sight := keptIssueSight{hides: hides}
-		reply, err := replaceMember(reply, "blocked_by", sight.keys)
-		if err != nil {
-			return nil, err
-		}
-		return replaceMember(reply, "needs", sight.keys)
-	}
-	var keys []string
-	if _, err := links(reply, func(key string) bool { keys = append(keys, key); return false }); err != nil {
-		return nil, err
-	}
-	hidden, err := HiddenIssueKeys(ctx, q, keys)
-	if err != nil || len(hidden) == 0 {
-		return reply, err
-	}
-	return links(reply, func(key string) bool { return hidden[key] })
-}
-
 func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
 	body, err := withoutKeptIssueEligibility(ctx, body)
 	if err != nil {

@@ -4,6 +4,8 @@ body: |-
   `blocked_by`, `needs`, and the blockers and needs of a child name the issues that the reader may see.
   A blocker that the reader may not see still blocks: `eligible` stays as it is.
   A write that sends `blocked_by`, `needs`, `needs_add` or `needs_remove` changes the links that its writer may see and keeps the others.
+  Its answer names the links that its writer may see, and the limit of 20 blockers counts those.
+  A write that only takes blockers away is taken above the limit too.
 time: 2026-12-31T02:15:00Z
 custom:
     Issue: private-project-names

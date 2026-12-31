@@ -58,8 +58,8 @@ func (s *Server) IssueRefKeys(ctx context.Context, ref string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	seen := ProjectSeen(ctx)
-	return slices.DeleteFunc(keys, func(key string) bool { return !seen(LegionProjectOf(key)) }), nil
+	seen := IssueKeySeen(ctx)
+	return slices.DeleteFunc(keys, func(key string) bool { return !seen(key) }), nil
 }
 
 func validateIssueRef(ref string) error {

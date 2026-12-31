@@ -11,8 +11,8 @@ func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSumma
 	if !core.ViewerHidesRows(ctx) {
 		return
 	}
-	sees := core.ProjectSeen(ctx)
-	issueSummaryKeys(issues).Withhold(func(key string) bool { return !sees(core.LegionProjectOf(key)) })
+	sees := core.IssueKeySeen(ctx)
+	issueSummaryKeys(issues).Withhold(func(key string) bool { return !sees(key) })
 }
 
 func issueSummaryKeys(issues []displaymodel.IssueSummary) core.IssueKeyProjection {

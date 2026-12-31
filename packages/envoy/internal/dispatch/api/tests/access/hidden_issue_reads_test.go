@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -234,6 +235,53 @@ func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {
 			t.Errorf("GET %s answers an outsider the child %+v, want it with the blocker %s alone", target, waiting, reads.belowHidden)
 		}
 	}
+}
+
+func TestTheLimitOfBlockersCountsTheOnesItsWriterSees(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	public := make([]string, contracts.MaxIssueBlockers+1)
+	for index := range public {
+		title := fmt.Sprintf("Blocker %d in the open", index)
+		public[index] = apitest.CreatedIssue(t, title, reads.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": apitest.SightSeen, "title": title, "force": true})).Key
+	}
+	const limit = contracts.MaxIssueBlockers
+	target := "/api/v2/issues/" + reads.waitingChild
+	patch := func(login string, fields map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, target, fields, login)
+	}
+	read := func(login string) []string {
+		return apitest.DecodeAnswer[struct {
+			BlockedBy []string `json:"blocked_by"`
+		}](t, []byte(reads.read(t, target, login))).BlockedBy
+	}
+	const secondTitle = "A second hidden blocker"
+	second := apitest.CreatedIssue(t, secondTitle, apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.SightHidden, "title": secondTitle, "force": true}, apitest.SightControl)).Key
+	hidden := []string{reads.Hidden.Issue, second}
+	apitest.RequireTaken(t, "a member of HIDDEN adds a second hidden blocker", patch(apitest.SightControl, map[string]any{"needs_add": []string{second}}), http.StatusOK)
+	apitest.RequireTaken(t, "an outsider writes one blocker less than the limit", patch(apitest.SightOutsider, map[string]any{"blocked_by": public[:limit-1]}), http.StatusOK)
+	apitest.RequireTaken(t, "an outsider adds the last blocker that the limit leaves them",
+		patch(apitest.SightOutsider, map[string]any{"needs_add": public[limit-1 : limit]}), http.StatusOK)
+	requireHeld := func(what string, want int) {
+		t.Helper()
+		held := read(apitest.SightControl)
+		if len(held) != want || !slices.Contains(held, hidden[0]) || !slices.Contains(held, hidden[1]) {
+			t.Errorf("%s: a member of HIDDEN reads %v, want %d blockers with both hidden ones", what, held, want)
+		}
+	}
+	if seen := read(apitest.SightOutsider); len(seen) != limit {
+		t.Errorf("at the limit an outsider reads %d blockers, want %d", len(seen), limit)
+	}
+	requireHeld("beside the outsider's full list", limit+2)
+	apitest.RequireRefusal(t, "an outsider adds one more", patch(apitest.SightOutsider, map[string]any{"needs_add": public[limit:]}),
+		"BLOCKED_BY_INPUT", fmt.Sprintf("(%d/%d)", limit+1, limit))
+	apitest.RequireTaken(t, "a member of HIDDEN takes one of their many away", patch(apitest.SightControl, map[string]any{"needs_remove": public[:1]}), http.StatusOK)
+	requireHeld("after a member took one away", limit+1)
+	apitest.RequireRefusal(t, "that member adds one", patch(apitest.SightControl, map[string]any{"needs_add": public[limit:]}),
+		"BLOCKED_BY_INPUT", fmt.Sprintf("(%d/%d)", limit+2, limit))
+	requireHeld("after the refused one", limit+1)
 }
 
 func TestAWriteOfTheBlockersKeepsTheOnesItsWriterDoesNotSee(t *testing.T) {

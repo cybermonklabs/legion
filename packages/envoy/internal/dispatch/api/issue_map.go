@@ -134,7 +134,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		return issueMapRows{nodes: nodes}, nil
 	}
 
-	sees := core.ProjectSeen(ctx)
+	sees := core.IssueKeySeen(ctx)
 	var links []issueMapLink
 	outsideKeys := map[string]bool{}
 	second := &pgx.Batch{}
@@ -151,7 +151,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 				return fmt.Errorf("issue map priority row names unwalked issue %q", cardKey)
 			}
 			node := &nodes[i]
-			if source != nil && !sees(core.LegionProjectOf(*source)) {
+			if source != nil && !sees(*source) {
 				source = nil
 			}
 			node.Priority, node.ResolvedPriority, node.PriorityFrom = priority, resolved, source
@@ -165,7 +165,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 			if err := rows.Scan(&link.Waiter, &link.Target); err != nil {
 				return err
 			}
-			if !sees(core.LegionProjectOf(link.Target)) {
+			if !sees(link.Target) {
 				continue
 			}
 			links = append(links, link)

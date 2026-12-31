@@ -466,12 +466,15 @@ func waitsOfParent(child, parent string) [2]waitPath {
 	}
 }
 
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project, caller string, waits IssueWaitsInput) error {
+func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project, caller string, waits IssueWaitsInput, removed []string) error {
 	targets := waits.targets
 	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, waits); err != nil {
 		return err
 	}
 	if err := assertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, targets); err != nil {
+		return err
+	}
+	if err := removeBlockers(ctx, tx, issue, removed); err != nil {
 		return err
 	}
 	if len(targets) == 0 {
@@ -564,7 +567,7 @@ func mergeNeeds(seen, adds, removes []string) (issueNeedsChange, error) {
 			change.Removed = append(change.Removed, key)
 		}
 	}
-	if count := len(seen) + len(change.Added) - len(change.Removed); count > contracts.MaxIssueBlockers {
+	if count := len(seen) + len(change.Added) - len(change.Removed); len(change.Added) > 0 && count > contracts.MaxIssueBlockers {
 		return issueNeedsChange{}, apiform.CountExceeded(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
 	}
 	return change, nil

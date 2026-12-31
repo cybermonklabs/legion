@@ -1091,10 +1091,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if waitsProvided {
-			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets); err != nil {
-				return IssueWriteResult{}, err
-			}
-			if err := removeBlockers(ctx, tx, key, blockersMoved.Removed); err != nil {
+			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets, blockersMoved.Removed); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1527,10 +1524,6 @@ func (s *Server) PrepareIssueWrite(
 				reply, err := json.Marshal(displaymodel.WithAdvice(IssuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
 				if err != nil {
 					return fmt.Errorf("encode the checked admission reply: %w", err)
-				}
-				reply, err = ProjectAdmissionLinks(ctx, tx, reply)
-				if err != nil {
-					return err
 				}
 				admissionReply = reply
 				point := IssueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}
