@@ -80,17 +80,30 @@ func (m migration) refuse(out io.Writer, err error) error {
 	return nil
 }
 
-// staleRecords refuses each record whose file the candidate does not have.
+// staleRecords refuses each record whose file the candidate does not have as a regular file.
 func staleRecords(candidate string) error {
 	var problems []error
 	for _, record := range acceptedMigrations {
-		listed, err := git("ls-tree", "--name-only", "-z", candidate, "--", record.path)
+		listed, err := git("ls-tree", "--full-tree", "-z", candidate, "--", record.path)
 		if err != nil {
 			return err
 		}
-		if len(listed) == 0 {
-			problems = append(problems, fmt.Errorf("record %d names %s, which candidate %s does not have: delete the record", record.version, record.path, candidate))
+		if !listsRegularFile(string(listed), record.path) {
+			problems = append(problems, fmt.Errorf("record %d names %s, which candidate %s does not have as a regular file: delete the record", record.version, record.path, candidate))
 		}
 	}
 	return errors.Join(problems...)
+}
+
+// listsRegularFile reports whether the output of git ls-tree -z lists path itself as a regular file:
+// a blob of mode 100644 or 100755, not a directory, a symbolic link or a submodule.
+func listsRegularFile(listed, path string) bool {
+	for entry := range strings.SplitSeq(strings.TrimSuffix(listed, "\x00"), "\x00") {
+		info, name, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(info)
+		if name == path && len(fields) == 3 && fields[1] == "blob" && (fields[0] == "100644" || fields[0] == "100755") {
+			return true
+		}
+	}
+	return false
 }
