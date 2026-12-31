@@ -124,6 +124,30 @@ func TestAChangeOfKindNeverWritesARowItDidNotLock(t *testing.T) {
 	}
 }
 
+// TestATransferNeverGivesAProjectToARowItDidNotLock: newbie's first sign-in commits their full row
+// after the transfer's OwnerAllowed found no row to lock and before its read of their kind. The
+// transfer refuses them as an owner (ErrOwnerNotAllowed), as it did where one statement locked and
+// read the row, and PRIV keeps its owner: a change of newbie's kind that took the row meanwhile would
+// read no project of theirs and could make them restricted before the transfer committed.
+func TestATransferNeverGivesAProjectToARowItDidNotLock(t *testing.T) {
+	t.Parallel()
+	database := seedAccess(t)
+	err := inTx(t, database, func(tx pgx.Tx) error {
+		_, _, err := SetOwner(t.Context(), &signInBeforeTheRead{Tx: tx, signIn: func() {
+			if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'full')`, newbie); err != nil {
+				t.Errorf("commit the person's first sign-in: %v", err)
+			}
+		}}, events.NewBroker(), "PRIV", newbie, model.Actor{Kind: "user", ID: olga})
+		return err
+	})
+	if !errors.Is(err, ErrOwnerNotAllowed) {
+		t.Errorf("the transfer to a person whose row it did not lock answered %v, want ErrOwnerNotAllowed", err)
+	}
+	if _, _, owner := ownerChanges(t, database, "PRIV"); owner != olga {
+		t.Errorf("PRIV's owner is %q after the transfer to a person whose row it did not lock, want %q as before", owner, olga)
+	}
+}
+
 type signInBeforeTheRead struct {
 	pgx.Tx
 	signIn func()
