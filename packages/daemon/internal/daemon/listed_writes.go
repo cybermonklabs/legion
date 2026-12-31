@@ -118,10 +118,6 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	}
 	if replayStatus {
 		if w.taskIssues.finishedListedStatusReplay(recorded.Key, listed.Seq) {
-			events, err = w.withoutTakenListedStops(ctx, *recorded, events, listed.Seq)
-			if err != nil {
-				return nil, todoProof{}, err
-			}
 		} else {
 			replay, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
 			if err != nil || len(replay) > 0 {
