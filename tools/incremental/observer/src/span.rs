@@ -502,6 +502,15 @@ pub struct Spans {
 }
 
 impl Spans {
+    /// What belongs to no unit, and how many units there are.
+    pub fn sizes(&self) -> String {
+        let one = &self.targets[SHARED];
+        let mut text = format!(" targets {} nobodys-items {}", self.targets.len(), one.items.len());
+        text += &format!(" nobodys-places {} nobodys-away {}", one.own_places.len(), one.away.len());
+        text += &format!(" nobodys-looks {} nobodys-gaps {}", one.own_looks.len(), one.gaps.len());
+        text + &format!(" lines {} openers {} programs {}", self.lines.len(), self.openers.len(), self.programs.len())
+    }
+
     /// `name` tells its lists from those of every other. `by_family` says that the client answers for what one family of
     /// processes hands to another.
     pub fn new(mark: Option<&Path>, by_family: bool, name: String) -> Self {

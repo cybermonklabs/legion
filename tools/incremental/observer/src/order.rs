@@ -128,6 +128,11 @@ thread_local! {
 }
 
 impl Order {
+    pub fn sizes(&self) -> String {
+        let all = self.all();
+        format!(" order-last {} order-changing {}", all.of.len(), all.changing.len())
+    }
+
     fn all(&self) -> MutexGuard<'_, Last> {
         self.all.lock().unwrap_or_else(|held| held.into_inner())
     }
@@ -150,6 +155,7 @@ impl Order {
 
     /// This thread of the recorder begins to read a call.
     pub fn comes(&self, call: &Call) {
+        let _took = crate::world::held::Part::new(13);
         let changes = changes_names(call);
         let heard = Arc::new(Heard {
             call: *call,

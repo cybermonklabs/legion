@@ -115,6 +115,18 @@ pub enum Turn {
 const LINKS: usize = 40;
 
 impl Names {
+    pub fn sizes(&self) -> String {
+        let of = [
+            self.turned.len(),
+            self.plain.len(),
+            self.seen.len(),
+            self.dirs.len(),
+            self.swapped.len(),
+            self.stamped.len(),
+        ];
+        format!(" turned {} plain {} seen {} dirs {} swapped {} stamped {}", of[0], of[1], of[2], of[3], of[4], of[5])
+    }
+
     /// Says how many units began or ended until now, before anybody asks.
     pub fn at(&mut self, now: usize) -> &mut Self {
         self.now = (now, mem::tick());
@@ -233,6 +245,7 @@ impl Names {
         self.plain.remove(name);
         self.seen.remove(name);
         if turn == Turn::Moves {
+            let _took = crate::world::held::Part::new(22);
             self.plain.retain(|dir, _| !below(dir, name));
             self.seen.retain(|dir, _| !below(dir, name));
         }
@@ -270,7 +283,10 @@ impl Names {
     /// Whether the way to a directory goes through a link by now, though it is at its own text: where it was moved, and a link
     /// to it was put in its place, or in the place of one above it.
     fn is_by_link(&self, dir: &[u8]) -> bool {
-        ups(dir).any(|up| self.turned.get(up) == Some(&true)) && mem::realpath(dir).as_deref() != Some(dir)
+        ups(dir).any(|up| self.turned.get(up) == Some(&true)) && {
+            let _took = crate::world::held::Part::new(11);
+            mem::realpath(dir).as_deref() != Some(dir)
+        }
     }
 
     /// Looks at a directory that was at its own text the last time, whenever that was.
@@ -281,6 +297,7 @@ impl Names {
     }
 
     fn look_at(&mut self, dir: &[u8]) -> Option<(Vec<u8>, bool)> {
+        let _took = crate::world::held::Part::new(10);
         let there = answer::directory(dir);
         #[cfg(test)]
         let there = tests::NEXT_LOOK.take().or(there);
@@ -326,13 +343,17 @@ impl Names {
 /// times one after the other, and it gives them one after the other too. So the look can have the new time of the change and the old one of
 /// the write, as after a move, and the next one has both.
 fn is_a_name(dir: &[u8], found: &Directory) -> bool {
+    let since = std::time::Instant::now();
     // Whoever is at it can lose the processor in between.
     let looks = (0..50).map(|turn| {
         std::thread::sleep(Duration::from_micros(if turn == 0 { 0 } else { 40 }));
         answer::directory(dir)
     });
     let mut others = looks.skip_while(|now| now.as_ref() == Some(found));
-    others.next().flatten().is_some_and(|now| found.is_in_the_middle_of(&now))
+    let is = others.next().flatten().is_some_and(|now| found.is_in_the_middle_of(&now));
+    crate::world::held::slept(since);
+    crate::world::held::part(23, since);
+    is
 }
 
 #[cfg(test)]
