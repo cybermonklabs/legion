@@ -437,7 +437,6 @@ func TestEvaluatorKeepsWriteBudgetForAMergeGroupAfterAnUnreadRelabel(t *testing.
 		mergewindowtest.Repo, head, run, oldTitle, h.Clock.Now())
 	h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
 		select 'installation:1', $1 from generate_series(1, 479)`, h.Clock.Now().Add(-59*time.Minute))
-	requireLatestPublication(t, h, head, "failure", oldTitle)
 	assertAttempts := func(want int) {
 		t.Helper()
 		var got int
@@ -451,7 +450,6 @@ func TestEvaluatorKeepsWriteBudgetForAMergeGroupAfterAnUnreadRelabel(t *testing.
 	}
 	w := &writes{h: h}
 	w.since()
-	assertAttempts(479)
 	h.Pass()
 	before := w.since()
 

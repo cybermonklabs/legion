@@ -601,8 +601,8 @@ When the check is required, the merger waits for it to pass or for the next read
 A pull request already in the merge queue stays there.
 To see every settlement at the head commit through GitHub's REST API, use `check_name=merge-window&filter=all`.
 With `check_name=merge-window` alone, GitHub returns the latest result.
-On an issue whose plan assigns no delivery reviewer, the merger tells the architect if the base
-requires an approving review. Nothing holds the head that merges to the head a
+On an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review,
+the merger also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
 The merger's own merge of the base, below, is no exception: its new head needs no new review, and
 the merger merges it once the checks the repository requires pass. Where the base's own rules

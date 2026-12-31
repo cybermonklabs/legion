@@ -382,11 +382,11 @@ func TestEvaluatorReplacesOnlyTheLegacyUnreadSuccessDuringRetention(t *testing.T
 	t.Parallel()
 	const oldTitle = "Could not judge, holds nothing: GitHub not read since 2026-12-20T10:29:59Z"
 	for _, tc := range []struct {
-		name, previousTitle, current, want string
-		kind                               VerdictKind
-		stay, kept, waits                  bool
+		name, previousTitle, current, want, title string
+		kind                                      VerdictKind
+		stay, kept, waits                         bool
 	}{
-		{name: "queue_stay", previousTitle: oldTitle, current: "success", kind: Free, stay: true, want: "action_required"},
+		{name: "queue_stay", previousTitle: oldTitle, current: "success", kind: Free, stay: true, want: "action_required", title: "Not judged: #2 waits for its place in the merge queue"},
 		{name: "cap_keep", previousTitle: oldTitle, current: "success", kind: Free, kept: true, want: "action_required"},
 		{name: "peer_wait", previousTitle: oldTitle, current: "action_required", kind: NotJudged, waits: true, want: "action_required"},
 		{name: "same_head_confirmed_queued", previousTitle: oldTitle, current: "success", kind: Queued, stay: true, want: "success"},
@@ -418,7 +418,40 @@ func TestEvaluatorReplacesOnlyTheLegacyUnreadSuccessDuringRetention(t *testing.T
 			if len(got) != 1 || got[0].verdict.Conclusion != tc.want || tc.want == "action_required" && !got[0].revokes {
 				t.Fatalf("creates=%+v patches=%+v, want %s to replace %q", creates, patches, tc.want, tc.previousTitle)
 			}
+			if got[0].stay {
+				t.Errorf("the replacement of %q counts as a kept queue stay", tc.previousTitle)
+			}
+			if tc.title != "" && got[0].verdict.Title != tc.title {
+				t.Errorf("title = %q, want %q", got[0].verdict.Title, tc.title)
+			}
 		})
+	}
+}
+
+// TestEvaluatorGivesAnUnreadQueueWaitTheFullWriteAllowance checks that a failure which told its
+// pull request to wait for the queue or for a lower layer is replaced within the full write
+// allowance once the window cannot judge it, and any other failure within half of it.
+func TestEvaluatorGivesAnUnreadQueueWaitTheFullWriteAllowance(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		title string
+		half  bool
+	}{
+		{title: "Not judged: the code owners of #1", half: true},
+		{title: "Held by #2", half: true},
+		{title: queueCapPrefix + "#1 waits for a place in a queue capped at 3"},
+		{title: layerWaitPrefix + "2, a layer below it, to enter first"},
+	} {
+		v := HeadVerdict{Head: "head", Conclusion: "action_required", Title: "Not judged: #1 waits for its checks",
+			PullRequests: []PullRequestVerdict{{Number: 1, Kind: NotJudged}}}
+		rows := map[string]verdictRow{v.Head: {id: 17, conclusion: "failure", title: tc.title, confirmed: true}}
+		creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, nil)
+		if len(creates) != 1 || len(patches) != 0 {
+			t.Fatalf("%q: creates=%+v patches=%+v, want one new run", tc.title, creates, patches)
+		}
+		if got := creates[0].halfBound(false); got != tc.half {
+			t.Errorf("%q: held to half of the write allowance = %t, want %t", tc.title, got, tc.half)
+		}
 	}
 }
 

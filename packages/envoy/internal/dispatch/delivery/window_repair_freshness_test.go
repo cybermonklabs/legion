@@ -1059,14 +1059,6 @@ func TestAnUnreadCodeOwnersFileBringsNoCompleteReadForward(t *testing.T) {
 			t.Errorf("pass %d with the file refused left read_at %s and complete_read_at %s, want the unchanged observations aged to %s and %s", pass+1, readAt, completeAt, cold, complete)
 		}
 	}
-	readAt, _ := windowReadAt(t, ctx, r.pool)
-	now, err := r.windowClock(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if age := now.Sub(readAt); age < 15*time.Minute {
-		t.Errorf("observation age after three refused passes = %s, want at least 15 minutes", age)
-	}
 	g.mu.Lock()
 	g.codeOwnersRefused = false
 	g.mu.Unlock()

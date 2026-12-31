@@ -13,6 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// The copy of the merge-window check run: its titles, and each pull request's line of its
+// summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix,
+// queueCapPrefix, layerWaitPrefix and gaveWayPrefix, action_required as notJudgedPrefix is).
 const (
 	heldPrefix      = "Held by "
 	notJudgedPrefix = "Not judged: "
