@@ -477,6 +477,9 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	text := scrapeGitHubQuota(t, registry)
 	for _, want := range []string{
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="core",source="response",class="primary"} %d`, now.Add(-2*time.Second).Unix()),
+		// The 429 names neither X-RateLimit-Remaining: 0 nor Retry-After, and its body is never read,
+		// so the refusal rule leaves it unclassified; the refusal of a token no installation registered
+		// is counted under installation="unknown".
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="202",resource="unknown",source="response",class="unclassified"} %d`, now.Add(-time.Second).Unix()),
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="unknown",resource="unknown",source="response",class="secondary"} %d`, now.Unix()),
 	} {
@@ -618,6 +621,8 @@ func TestGitHubQuotaDispatchKeepsOnlyHeaderEvidenceOnInterruptedREST(t *testing.
 		used      int
 		class     string
 	}{
+		// A 403 is a refusal unless its body is one of GitHub's non-rate messages; this body stops
+		// short, so the headers alone class it, and they name no limit: unclassified.
 		{"body prefix alone", 75, 25, "unclassified"},
 		{"independently exhausted budget", 0, 100, "primary"},
 	} {
@@ -696,6 +701,8 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 			case 2:
 				body = refusal
 			case 3:
+				// Budget left, so the rule reads the class from the message; with
+				// X-RateLimit-Remaining: 0 it would be primary.
 				body = secondary
 				header = quotaFixtureHeaders("graphql", 25, 100, now.Add(time.Hour))
 			case 4:
