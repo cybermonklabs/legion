@@ -667,28 +667,47 @@ func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 
 func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 	t.Parallel()
+	refusing := func(code apicode.Code) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			core.WriteError(w, r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil)), code, "another write was first")
+		}
+	}
 	for name, failure := range map[string]struct {
 		write          http.HandlerFunc
+		reversed       int64
 		status         int
 		code, waitsFor string
 	}{
-		"answers nothing": {func(http.ResponseWriter, *http.Request) {}, http.StatusInternalServerError, "INTERNAL", ""},
-		"lost to another write": {func(w http.ResponseWriter, r *http.Request) {
-			core.WriteError(w, r, apicode.WriteConflict, "the graph changed")
-		}, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"answers nothing":                        {func(http.ResponseWriter, *http.Request) {}, 0, http.StatusInternalServerError, "INTERNAL", ""},
+		"lost to another write":                  {refusing(apicode.WriteConflict), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to another write after one landed": {refusing(apicode.WriteConflict), 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to a change of the issue's checks": {refusing(apicode.IssueChecksChanged), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
-			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
-			path, client := w.Propose(t, "Publish the chart title", apitest.E4Rename(t, issue, "Published chart"))
+			first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "First chart")
+			second := w.NewChild(t, "Second chart", first)
+			path, client := w.Propose(t, "Publish the chart titles",
+				apitest.E4Rename(t, first, "First public chart"), apitest.E4Rename(t, second, "Second public chart"))
 			plan := w.ReadPlan(t, path)
-			apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
-			apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+			apitest.RequireCommandStatus(t, "approve both rows",
+				w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
+			reversed := func() int64 {
+				t.Helper()
+				return apitest.CountRows(t, w.Db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, plan.Run)
+			}
 
 			canonical := (*api.ServerGoingWritesForTest(w.Server))
 			failing := http.NewServeMux()
-			failing.HandleFunc("/", failure.write)
+			failing.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+				if reversed() < failure.reversed {
+					canonical.ServeHTTP(rw, r)
+					return
+				}
+				failure.write(rw, r)
+			})
 			send := func() *httptest.ResponseRecorder {
 				req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
 				req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-after-a-failure")
@@ -697,19 +716,87 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 				return res
 			}
 			(*api.ServerGoingWritesForTest(w.Server)) = failing
-			broken := send()
+			broken, repeated := send(), send()
 			(*api.ServerGoingWritesForTest(w.Server)) = canonical
 			if broken.Code != failure.status || broken.Header().Get("Retry-After") != failure.waitsFor {
 				t.Errorf("the reversal whose write %s: HTTP %d, Retry-After %q, %s, want %d and %q",
 					name, broken.Code, broken.Header().Get("Retry-After"), broken.Body, failure.status, failure.waitsFor)
 			}
 			apitest.WantCode(t, broken, failure.code)
+			if got := reversed(); got != failure.reversed {
+				t.Errorf("the reversal whose write %s left %d rows reversed, want %d", name, got, failure.reversed)
+			}
+			if failure.reversed != 0 {
+				for _, refusal := range []string{broken.Body.String(), repeated.Body.String()} {
+					if strings.Contains(refusal, "nothing was applied") || !strings.Contains(refusal, second) || strings.Contains(refusal, first) {
+						t.Errorf("the refusal has to name %s, which stays reversed, and not %s: %s", second, first, refusal)
+					}
+				}
+			}
 			again := send()
 			if again.Code != http.StatusOK || apitest.Replayed(again) {
 				t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, apitest.Replayed(again))
 			}
-			apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
+			apitest.E4IssueTitle(t, w.Alice, first, "", "First chart")
+			apitest.E4IssueTitle(t, w.Alice, second, "", "Second chart")
 		})
+	}
+}
+
+func TestAReversalThatLostToAnotherWriteShowsNoRowThatItLeftAloneOrHides(t *testing.T) {
+	t.Parallel()
+	loses := func(landed int64, before, meanwhile string) string {
+		t.Helper()
+		const project = "VAULT"
+		w := testserver.NewCommandWitness(t)
+		first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "First chart")
+		second := testserver.CreateTestIssue(t, w.Bob, project, "Second chart")
+		apitest.SeedExec(t, w.Db, "make the second project private", `update projects set owner = $1, visibility = 'private' where key = $2`, apitest.CommandWitnessBob, project)
+		testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessAlice, "full", project)
+		path, client := w.Propose(t, "Publish the chart titles",
+			apitest.E4Rename(t, first, "First public chart"), apitest.E4Rename(t, second, "Second public chart"))
+		plan := w.ReadPlan(t, path)
+		apitest.RequireCommandStatus(t, "approve both rows",
+			w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+		apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
+		reversed := func() int64 {
+			t.Helper()
+			return apitest.CountRows(t, w.Db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, plan.Run)
+		}
+		if before != "" {
+			apitest.SeedExec(t, w.Db, "before the reversal", before, second)
+		}
+
+		canonical := (*api.ServerGoingWritesForTest(w.Server))
+		losing := http.NewServeMux()
+		losing.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+			if reversed() < landed {
+				canonical.ServeHTTP(rw, r)
+				return
+			}
+			if meanwhile != "" {
+				apitest.SeedExec(t, w.Db, "after the first row", meanwhile, second)
+			}
+			core.WriteError(rw, r, apicode.WriteConflict, "the graph changed")
+		})
+		(*api.ServerGoingWritesForTest(w.Server)) = losing
+		refusal := apitest.ReverseCommand(w.Alice, path)
+		apitest.RequireCommandStatus(t, "the reversal that lost to another write", refusal, http.StatusServiceUnavailable)
+		code, message := testserver.RefusalOf(t, refusal)
+		if code != apicode.WriteConflict.Name() || message == "" || strings.Contains(message, "nothing was applied") {
+			t.Errorf("the reversal that lost to another write is refused as %s %q", code, message)
+		}
+		if got := reversed(); got != landed {
+			t.Errorf("the reversal went over %d rows before it lost, want %d", got, landed)
+		}
+		return message
+	}
+	plain := loses(0, "", "")
+	if got := loses(1, `update issues set title = 'Third chart' where key = $1`, ""); got != plain {
+		t.Errorf("a reversal that left a changed title alone says %q, want what one says that reached no row: %q", got, plain)
+	}
+	if got := loses(1, "", `delete from project_access where project_key = split_part($1, '-', 1) and principal = '`+apitest.CommandWitnessAlice+`'`); got != plain {
+		t.Errorf("a reversal that put back an issue out of its caller's sight says %q, want what one says that reached no row: %q", got, plain)
 	}
 }
 
