@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -274,7 +275,7 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 					apitest.RequireTaken(t, "approve the close's Verification", twin.Serve(rig.class.Request(t, http.MethodPost,
 						"/api/v1/artifacts/"+verification+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
 				}
-				testserver.PublishRoleHolders(t, twin.Handler, issue, []api.IssueRoleHolderForTest{{Role: "reviewer", Session: apitest.BrokerTestSession}})
+				testserver.PublishRoleHolders(t, twin.Handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: apitest.BrokerTestSession}})
 				result := apitest.RecordResultAsSession(t, twin.Handler, issue, apitest.BrokerTestSession,
 					apitest.ResultBody("k1", "pass", fmt.Sprintf("%040d", matrixUnruledChecksStatusChange), map[string]any{"role": "reviewer"}))
 				if result.Role != "reviewer" || result.CheckArtifactID != verification {
