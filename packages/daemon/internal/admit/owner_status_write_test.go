@@ -106,6 +106,12 @@ type ownerRig struct {
 	engine    *workflow.Engine
 	mirrored  bool
 	logged    map[string]int64
+	notices   map[string][]loggedStop
+}
+
+type loggedStop struct {
+	by         string
+	bySeq, seq int64
 }
 
 func (r *ownerRig) nextSeq(key string) int64 {
@@ -113,17 +119,51 @@ func (r *ownerRig) nextSeq(key string) int64 {
 	return max(issue(r.t, r.pool, key).LastDispatchSeq, r.logged[key]) + 1
 }
 
-func (r *ownerRig) stopNotice(key, by string, bySeq int64) {
+func (r *ownerRig) logStopNotice(key, by string, bySeq int64) int64 {
 	r.t.Helper()
+	for _, notice := range r.notices[key] {
+		if notice.by == by && notice.bySeq == bySeq {
+			return notice.seq
+		}
+	}
 	seq := r.nextSeq(key)
 	if r.logged == nil {
-		r.logged = map[string]int64{}
+		r.logged, r.notices = map[string]int64{}, map[string][]loggedStop{}
 	}
 	r.logged[key] = seq
+	r.notices[key] = append(r.notices[key], loggedStop{by: by, bySeq: bySeq, seq: seq})
+	return seq
+}
+
+func (r *ownerRig) stopNotice(key, by string, bySeq int64) {
+	r.t.Helper()
+	seq := r.logStopNotice(key, by, bySeq)
 	if result, err := applyRankedFact(r.t, r.t.Context(), r.pool, "dispatch", fmt.Sprintf("%s-%d-stopped-by-%s", key, seq, by),
 		intake.StopReached{Issue: key, By: by, Cause: record.StopBacklog, BySeq: bySeq, Seq: seq}, r.engine, r.admission); err != nil || result.Refusal != nil {
 		r.t.Fatalf("deliver Dispatch's notice on %s at %d of the stop of %s at %d: refusal %+v, error %v", key, seq, by, bySeq, result.Refusal, err)
 	}
+}
+
+func (r *ownerRig) holdFromLog(key string) {
+	r.t.Helper()
+	recorded := maybeIssue(r.t, r.pool, key)
+	if recorded == nil || recorded.StoppedBy == "" || recorded.StoppedBy == key || recorded.StopSeq > 0 {
+		return
+	}
+	var seq int64
+	for _, notice := range r.notices[key] {
+		if notice.by == recorded.StoppedBy {
+			seq = max(seq, notice.seq)
+		}
+	}
+	if seq == 0 {
+		return
+	}
+	inTx(r.t, r.pool, func(tx pgx.Tx) {
+		if _, err := record.NewStore().HoldStopSeq(r.t.Context(), tx, key, recorded.StoppedBy, seq); err != nil {
+			r.t.Fatalf("hold %s at the notice of the stop of %s its log shows at %d: %v", key, recorded.StoppedBy, seq, err)
+		}
+	})
 }
 
 func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig {
@@ -197,6 +237,9 @@ func withRootHistory(recorded *record.Issue, fact intake.DispatchIssue) intake.D
 
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.t.Helper()
+	if fact.Status == "todo" {
+		r.holdFromLog(fact.Key)
+	}
 	fact = withRootHistory(maybeIssue(r.t, r.pool, fact.Key), fact)
 	if r.mirrored {
 		applyMirrored(r.t, r.pool, r.admission, eventID, fact, r.engine)

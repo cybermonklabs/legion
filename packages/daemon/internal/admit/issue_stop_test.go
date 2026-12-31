@@ -473,6 +473,7 @@ func TestAnAlreadyAppliedTodoCannotClearALaterAncestorsStop(t *testing.T) {
 		t.Fatalf("premise: the child's first todo left Dispatch showing %s at %d, want todo at %d", got.DispatchStatus, got.LastDispatchSeq, move.Seq)
 	}
 	rig.personMove(ownerRoot, "backlog", true)
+	rig.noticesOfStop(ownerRoot, stopDescendants()...)
 	stopped := issue(t, rig.pool, ownerChild)
 	if stopped.StoppedBy != ownerRoot || stopped.LastDispatchSeq != move.Seq || stopped.DispatchStatus != move.Status {
 		t.Fatalf("premise: the later ancestor stop left stopped_by=%q and Dispatch %s at %d, want its ancestor stop and the same todo",

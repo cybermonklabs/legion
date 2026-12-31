@@ -179,6 +179,7 @@ func TestAStopReachesADescendantOnceWhetherItsWalkOrDispatchsNoticeComesFirst(t 
 		t.Parallel()
 		r := newStopWalkRig(t)
 		seq := r.backlog(ownerRoot)
+		r.logStopNotice(stopOutside, ownerRoot, seq)
 		r.resume(stopOutside)
 		before := r.stand(stopOutside)
 		r.notice(stopOutside, ownerRoot, seq)
@@ -222,14 +223,14 @@ func TestAStopReachesADescendantOnceWhetherItsWalkOrDispatchsNoticeComesFirst(t 
 		}
 		r.unchanged("after the walk and the leave of the root whose stop's notice it took first", ownerSibling, before)
 	})
-	t.Run("control: Dispatch's notice first, the descendant's own todo, then the walk of another stop", func(t *testing.T) {
+	t.Run("control: Dispatch's notice first, the descendant's own todo, then the walk and the notice of another stop", func(t *testing.T) {
 		t.Parallel()
 		r := newStopWalkRig(t)
 		r.notice(stopOutside, ownerRoot, issue(t, r.pool, ownerRoot).LastDispatchSeq+1)
 		r.resume(stopOutside)
 		before := r.stand(stopOutside)
-		r.backlog(ownerChild)
-		r.stoppedBy("after the walk of the stop of "+ownerChild, stopOutside, ownerChild, before)
+		r.notice(stopOutside, ownerChild, r.backlog(ownerChild))
+		r.stoppedBy("after the walk and the notice of the stop of "+ownerChild, stopOutside, ownerChild, before)
 	})
 	t.Run("a person's stop whose event does not show its own move applies with no claim", func(t *testing.T) {
 		t.Parallel()
