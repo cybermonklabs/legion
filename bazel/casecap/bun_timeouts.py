@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tomllib
 from collections import defaultdict
+from itertools import islice
 from pathlib import Path, PurePosixPath
 
 from bazel_patterns import manifest_of, path_of
@@ -420,6 +421,24 @@ def applies(path, directory, words):
 
 
 _BUN_BINARY = "$(rlocationpath @bun//:bun)"
+_TEST_NAME = re.compile(r"[._](?:test|spec)\.[cm]?[jt]sx?$")
+
+
+def path_words(words):
+    """The words of a Bun command that Bun reads as paths (a first `./`, `../` or `/`, or `.` or
+    `..` alone), and its other words. Bun runs the one file such a word names, or the test files
+    under the directory it names; it reads another word as a filter that a path holds."""
+    paths, rest = [], []
+    args = iter(words)
+    for word in args:
+        flag, equals, _ = word.partition("=")
+        if flag in VALUE_FLAGS and not equals:
+            rest += [word, *islice(args, 1)]
+        elif not word.startswith("-") and (word.startswith(("./", "../", "/")) or word in (".", "..")):
+            paths.append(word)
+        else:
+            rest.append(word)
+    return paths, rest
 
 
 def bun_command(graph, name, wrappers=()):
@@ -439,18 +458,20 @@ def bun_command(graph, name, wrappers=()):
 
 def files_run(graph, name, manifest_text, tracked, wrappers=()):
     """The tracked files the Bun runner `name` runs, read from its command as this check reads a
-    capped command (command_words, then applies), or None where the test files of its data count
-    as run (bazel/test-inventory.sh).
+    capped command (command_words, then path_words and applies), or None where the test files of
+    its data count as run (bazel/test-inventory.sh).
 
     A `bun test` command, or `bun run` of a script that is one literal `bun test`, runs the files
-    of its srcs and data that applies picks: those its path filters name, or Bun's test file names
-    under its directory where it names none, less its ignore patterns. A file it names that the
-    target does not declare is not in its sandbox, so this target does not run it. Another command
-    that runs Bun (a type check, a lint) is no test run: it reads only the declared files it names.
-    A command that runs a shell script may run the test files of its data, as
-    codegraph-text-test.sh does, so it gives None; so does a capped run whose command this module
-    cannot read, which graph_commands reports. manifest_text(path) is the text of the package.json
-    at path, or None. wrappers are the service wrappers that start `name` (bun_command)."""
+    of its srcs and data that its words pick, less its ignore patterns: the file, or the test files
+    under the directory, that a path word names; the files whose path holds a filter word, as
+    applies reads it; or Bun's test file names under its directory where it names neither. A file
+    it names that the target does not declare is not in its sandbox, so this target does not run
+    it. Another command whose first word is `bun` (a type check, a lint) is no test run: it reads
+    only the declared files it names. A command whose first word is another program, such as a
+    shell script, may run the test files of its data, as codegraph-text-test.sh does, so it gives
+    None; so does a capped run whose command this module cannot read, which graph_commands
+    reports. manifest_text(path) is the text of the package.json at path, or None. wrappers are
+    the service wrappers that start `name` (bun_command)."""
     if not graph.listed(name, "tags", r"\bbun-runner\b"):
         return None
     found = bun_command(graph, name, wrappers)
@@ -465,7 +486,20 @@ def files_run(graph, name, manifest_text, tracked, wrappers=()):
         if graph.listed(name, "tags", r"\bbun-case-cap\b"):
             return None
         return {posixpath.normpath(posixpath.join(directory, word)) for word in command} & declared
-    return {path for path in declared if applies(path, directory, words)}
+    paths, rest = path_words(words)
+    if not paths:
+        return {path for path in declared if applies(path, directory, words)}
+    filters, excludes, preloads = track_words(rest)
+    targets = [posixpath.normpath(posixpath.join(directory, path)) for path in paths]
+
+    def named(path):
+        rel = posixpath.relpath(path, directory or ".")
+        if any(fnmatch.fnmatch(rel, pattern) for pattern in excludes):
+            return False
+        return rel in preloads or any(path == target or _TEST_NAME.search(path) and (
+            target == "." or path.startswith(target + "/")) for target in targets)
+
+    return {path for path in declared if named(path) or filters and applies(path, directory, rest)}
 
 
 def effective(calls, command_default, target, *, previous):

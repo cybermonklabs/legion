@@ -454,7 +454,8 @@ class FilesRunTest(TestCase):
     """The test files a Bun runner runs, as bazel/test-inventory.sh counts them."""
 
     TRACKED = {"pkg/package.json", "pkg/a.test.ts", "pkg/b.test.ts", "pkg/e2e/c.test.ts", "pkg/src/main.ts",
-               "pkg/tsconfig.json", "pkg/check.sh", "other/d.test.ts"}
+               "pkg/tsconfig.json", "pkg/check.sh", "other/d.test.ts", "pkg/xa.test.ts", "pkg/setup.ts",
+               "pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/helper.ts", "pkg/other/sub/c.test.ts"}
     MANIFEST = json.dumps({"scripts": {"test": "bun test --path-ignore-patterns=e2e/**", "lint": "biome check ."}})
     CAPPED = ("bun-runner", "bun-case-cap")
 
@@ -480,6 +481,33 @@ class FilesRunTest(TestCase):
         file named in bun_args and missing from srcs and data never runs."""
         self.assertEqual(self.runs(["bun", "test", "a.test.ts", "e2e/c.test.ts"], ["//pkg:a.test.ts"]),
                          {"pkg/a.test.ts"})
+
+    def test_a_path_word_names_one_file_or_the_test_files_of_one_directory(self):
+        """Bun reads a word that starts with ./, ../ or / as a path, not as a filter a path holds:
+        it runs that one file, whatever its name, or the test files under that directory."""
+        files = ["//pkg:a.test.ts", "//pkg:xa.test.ts", "//pkg:sub/a.test.ts", "//pkg:sub/b.test.ts",
+                 "//pkg:sub/helper.ts", "//pkg:other/sub/c.test.ts", "//other:d.test.ts"]
+        for words, run in (
+            (["./a.test.ts"], {"pkg/a.test.ts"}),
+            (["./sub"], {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts"}),
+            (["./sub/"], {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts"}),
+            (["./sub/helper.ts"], {"pkg/sub/helper.ts"}),
+            (["../other/d.test.ts"], {"other/d.test.ts"}),
+            (["."], {"pkg/a.test.ts", "pkg/xa.test.ts", "pkg/sub/a.test.ts", "pkg/sub/b.test.ts",
+                     "pkg/other/sub/c.test.ts"}),
+            (["./sub", "--path-ignore-patterns", "sub/b.test.ts"], {"pkg/sub/a.test.ts"}),
+            (["./a.test.ts", "--path-ignore-patterns=a.test.ts"], set()),
+            (["./a.test.ts", "other"], {"pkg/a.test.ts", "pkg/other/sub/c.test.ts"}),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(self.runs(["bun", "test", *words], files), run)
+        self.assertEqual(self.runs(["bun", "test", "./a.test.ts", "./sub/b.test.ts"], ["//pkg:a.test.ts"]),
+                         {"pkg/a.test.ts"})
+
+    def test_the_value_of_a_flag_is_no_path_word(self):
+        data = ["//pkg:a.test.ts", "//pkg:xa.test.ts", "//pkg:setup.ts"]
+        self.assertEqual(self.runs(["bun", "test", "--preload", "./setup.ts", "a.test.ts"], data),
+                         {"pkg/a.test.ts", "pkg/xa.test.ts"})
 
     def test_a_script_run_finds_test_files_in_its_directory_less_its_ignore_patterns(self):
         data = ["//pkg:a.test.ts", "//pkg:b.test.ts", "//pkg:e2e/c.test.ts", "//pkg:src/main.ts", "//other:d.test.ts"]
