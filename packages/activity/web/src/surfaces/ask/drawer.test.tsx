@@ -504,6 +504,39 @@ test.each([
   }
 );
 
+// Fails if a cancel that answers with a question a withdrawal already ended keeps the earlier
+// answers of its scope on screen.
+test.each([
+  { code: "access_denied", discards: true },
+  { code: accessUnverified, discards: true },
+  // Control: another failure keeps them.
+  { code: "source_unavailable", discards: false },
+])(
+  "a cancelled follow-up that had ended with $code discards the saved answers: $discards",
+  async ({ code, discards }) => {
+    let following = false;
+    replaceFetch(({ path }) => {
+      if (!following) return json({ id: firstJob, status: "complete", elapsedMs: 900, answer });
+      return path === "/api/ask/cancel"
+        ? json({
+            id: secondJob,
+            status: "failed",
+            elapsedMs: 300,
+            error: { code, message: accessMessage },
+          })
+        : json({ id: secondJob, status: "reading", elapsedMs: 100 });
+    });
+    const page = renderDrawer({ selection });
+    ask("How many issues are in scope?");
+    await page.findByText(answer.text);
+    following = true;
+    ask("Which of those issues merged?", "Send follow-up");
+    fireEvent.click(await page.findByRole("button", { name: "Cancel question" }));
+    expect((await page.findByRole("alert")).textContent).toBe(accessMessage);
+    expect(page.queryByText(answer.text) !== null).toBe(!discards);
+  }
+);
+
 // Fails if the refusal of the saved answers' check stays on screen above the next question's own.
 test("a question asked after the saved answers are refused shows the refusal once", async () => {
   let held = false;

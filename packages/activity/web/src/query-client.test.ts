@@ -98,3 +98,27 @@ test("a client without the refusal rule keeps earlier rows after a refusal", asy
   const after = await scenario(new QueryClient(), refusalOf("access_denied"));
   expect(after.refused.data).toEqual({ rows: ["DEMO-1"] });
 });
+
+test("the client drops saved answers after a refusal only while a provider shows it", async () => {
+  const client = activityQueryClient();
+  /** Saves an answer, has a read outside it refused, and tells whether the answer is still saved. */
+  const kept = async () => {
+    client.setQueryData(["left"], { rows: ["DEMO-3"] });
+    const refusal = refusalOf("access_denied")();
+    await readActivityResponse(refusal, answerSchema, "Invalid rows.").catch(() => undefined);
+    return client.getQueryData(["left"]) !== undefined;
+  };
+  expect(await kept()).toBe(true);
+  client.mount();
+  expect(await kept()).toBe(false);
+  // Two providers show the client, and one of them goes away.
+  client.mount();
+  client.unmount();
+  expect(await kept()).toBe(false);
+  // The last provider goes away.
+  client.unmount();
+  expect(await kept()).toBe(true);
+  client.mount();
+  expect(await kept()).toBe(false);
+  client.unmount();
+});
