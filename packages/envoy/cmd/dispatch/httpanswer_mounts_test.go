@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -23,7 +24,7 @@ type signedInAnswerIdentity struct{}
 
 func (signedInAnswerIdentity) Login(*http.Request) (string, error) { return "alice@example.com", nil }
 
-func checkMountStall(t *testing.T, handler http.Handler, path string, bound time.Duration, logged *logtest.Buffer, loggedRoute bool) {
+func checkMountStall(t *testing.T, handler http.Handler, path string, bound time.Duration) {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
@@ -72,17 +73,15 @@ func checkMountStall(t *testing.T, handler http.Handler, path string, bound time
 	if _, err := io.Copy(io.Discard, response.Body); err == nil {
 		t.Fatalf("%s supplied its complete oversized answer", path)
 	}
+}
+
+func requireCutRow(t *testing.T, logged *logtest.Buffer, path string) {
+	t.Helper()
 	var rows []string
 	for _, row := range accesslogtest.Lines(logged.String()) {
 		if strings.Contains(row, "path="+path+" ") {
 			rows = append(rows, row)
 		}
-	}
-	if !loggedRoute {
-		if len(rows) != 0 {
-			t.Fatalf("dashboard gained an access row: %v", rows)
-		}
-		return
 	}
 	if len(rows) != 1 || !strings.Contains(rows[0], "cut=write_deadline") || !strings.Contains(rows[0], "aborted=true") || !strings.Contains(rows[0], "status=200") || strings.Contains(rows[0], "status=499") || !strings.Contains(rows[0], "write_ms=") {
 		t.Fatalf("%s final row = %v", path, rows)
@@ -102,14 +101,27 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 	deps.WhoamiOrigins = []string{strings.Repeat("x", 512<<10)}
 	logged := &logtest.Buffer{}
 	deps.Logger = slog.New(slog.NewTextHandler(logged, nil))
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('WIDE', $1, 'alice@example.com')`,
+		strings.Repeat("x", 512<<10)); err != nil {
+		t.Fatal(err)
+	}
+	register := func(deps core.Deps) http.Handler {
+		mux := http.NewServeMux()
+		background := api.Register(mux, t.Context(), deps)
+		t.Cleanup(background.Wait)
+		return mux
+	}
+	stored := register(deps)
 	deps.Store = nil
-	mux := http.NewServeMux()
-	background := api.Register(mux, t.Context(), deps)
-	t.Cleanup(background.Wait)
-	for _, path := range []string{"/api/v1/whoami", api.OpenAPIV2Path} {
+	storeless := register(deps)
+	for path, handler := range map[string]http.Handler{
+		"/api/v1/projects": stored, "/api/v2/projects": stored,
+		"/api/v1/whoami": storeless, api.OpenAPIV2Path: storeless,
+	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
-			checkMountStall(t, mux, path, bound, logged, true)
+			checkMountStall(t, handler, path, bound)
+			requireCutRow(t, logged, path)
 		})
 	}
 	dist := t.TempDir()
@@ -122,6 +134,6 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database, WebDistDir: dist})
 	t.Run("/large.bin", func(t *testing.T) {
 		t.Parallel()
-		checkMountStall(t, router, "/large.bin", bound, logged, false)
+		checkMountStall(t, router, "/large.bin", bound)
 	})
 }

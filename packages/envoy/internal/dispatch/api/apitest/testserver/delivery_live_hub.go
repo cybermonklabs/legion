@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,7 +37,7 @@ type HubRig struct {
 	Database *store.Store
 	Deps     core.Deps
 	Hub      *core.DeliveryHubForTest
-	Relay    *core.EventStreamRelayForTest
+	Relay    *events.EventStreamRelay
 	hubStore *store.Store
 	Clock    *FakeHubClock
 

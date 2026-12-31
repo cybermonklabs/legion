@@ -37,7 +37,35 @@ func lastListingLine(t *testing.T, logged *apitest.LogBuffer, count int) string 
 	return lines[count-1]
 }
 
-// TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound proves that the unpaged listing is
+type pacedListing struct {
+	http.ResponseWriter
+	ctx                      context.Context
+	beforeHeader, afterFlush time.Duration
+}
+
+func (w *pacedListing) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *pacedListing) WriteHeader(status int) {
+	w.pause(w.beforeHeader)
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *pacedListing) FlushError() error {
+	if err := http.NewResponseController(w.ResponseWriter).Flush(); err != nil {
+		return err
+	}
+	w.pause(w.afterFlush)
+	return nil
+}
+
+func (w *pacedListing) pause(d time.Duration) {
+	select {
+	case <-w.ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+// TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound proves that each streamed listing is
 // an answer of its own kind under the server's answer boundary: its writes end at its own bound,
 // counted from its start (Deps.IssueStreamBound, which DISPATCH_ISSUE_STREAM_BOUND sets, 130 s
 // unset), and not at the whole-answer bound. A reader that keeps reading gets the whole listing
@@ -48,102 +76,120 @@ func lastListingLine(t *testing.T, logged *apitest.LogBuffer, count int) string 
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	const issues = 300
+	const issues, versions = 300, 320
 	seedSmallStreamIssues(t, database, "OWN", issues)
 	setIssueStreamBlockSize(served, 20)
+	seedProjectArtifactStreamHistory(t, handler, database, "OWNA")
+	apitest.SeedExec(t, database, "double the document's history, with long summaries", `
+		insert into artifact_versions (artifact_id, number, markdown, authors, summary, created_at)
+		select artifact_id, number + 160, markdown, authors, repeat('Summary ', 256), created_at
+		from artifact_versions
+		where artifact_id = (select artifact_id from artifact_versions where number = 160)`)
 	logged := apitest.CaptureLog(t)
-	const path = "/api/v1/issues?project=OWN"
 	options := httpanswer.Options{Bounds: httpanswer.Bounds{Whole: listingAnswerWhole}}
-
-	t.Run("a slow reader finishes past the whole-answer bound", func(t *testing.T) {
-		setIssueStreamBound(served, 10*time.Second)
-		setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, _ pgx.Tx) error {
-			if fetch >= 2 {
-				select {
-				case <-ctx.Done():
-				case <-time.After(100 * time.Millisecond):
-				}
-			}
-			return nil
+	paced := func(beforeHeader, afterFlush time.Duration) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler.ServeHTTP(&pacedListing{ResponseWriter: w, ctx: r.Context(), beforeHeader: beforeHeader, afterFlush: afterFlush}, r)
 		})
-		defer setIssueStreamBeforeFetch(served, nil)
-		server, _ := apitest.AnswerSocketServer(t, handler, options)
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("X-Dispatch-User", "alice")
-		began := time.Now()
-		response, err := server.Client().Do(request)
-		if err != nil {
-			t.Fatalf("request the listing: %v", err)
-		}
-		body, readErr := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		took := time.Since(began)
-		var parsed []displaymodel.IssueSummary
-		if response.StatusCode != http.StatusOK || readErr != nil || json.Unmarshal(body, &parsed) != nil || len(parsed) != issues {
-			t.Fatalf("a slow reader's listing answered %d with %d bytes (%v) after %s, want all %d issues: the listing was cut, as a whole answer is at its %s bound",
-				response.StatusCode, len(body), readErr, took, issues, listingAnswerWhole)
-		}
-		if took < 2*listingAnswerWhole {
-			t.Fatalf("the paced listing took %s, under twice the %s whole-answer bound, so it does not show the bound left it alone", took, listingAnswerWhole)
-		}
-		line := lastListingLine(t, logged, 1)
-		if aborted, _ := horizontest.Field(line, "aborted"); aborted == "true" {
-			t.Fatalf("the finished listing's line is aborted: %s", line)
-		}
-		requireStreamPoolClean(t, database, 0)
-	})
+	}
+	lines := 0
 
-	t.Run("a stalled reader is cut at the listing's bound from its start", func(t *testing.T) {
-		const bound = 3 * time.Second
-		const firstRead = 2 * time.Second
-		setIssueStreamBound(served, bound)
-		setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, _ pgx.Tx) error {
-			if fetch == 1 {
-				select {
-				case <-ctx.Done():
-				case <-time.After(firstRead):
-				}
+	for _, listing := range []struct {
+		name, path string
+		afterFlush time.Duration
+		entries    int
+		read       func([]byte) (int, error)
+	}{
+		{"issues", "/api/v1/issues?project=OWN", listingAnswerWhole / 5, issues, func(body []byte) (int, error) {
+			var parsed []displaymodel.IssueSummary
+			err := json.Unmarshal(body, &parsed)
+			return len(parsed), err
+		}},
+		{"artifacts", "/api/v1/projects/OWNA/artifacts", 5 * listingAnswerWhole / 2, versions, func(body []byte) (int, error) {
+			var parsed []struct {
+				Versions []json.RawMessage `json:"versions"`
 			}
-			return nil
-		})
-		defer setIssueStreamBeforeFetch(served, nil)
-		server, closed := apitest.AnswerSocketServer(t, handler, options)
-		sent := time.Now()
-		reader := bufio.NewReaderSize(apitest.SendAnswerRequest(t, server, path), 256)
-		if status, err := reader.ReadString('\n'); err != nil || !strings.Contains(status, "200") {
-			t.Fatalf("status line = %q (%v), want 200", status, err)
-		}
-		for {
-			header, err := reader.ReadString('\n')
+			err := json.Unmarshal(body, &parsed)
+			longest := 0
+			for _, artifact := range parsed {
+				longest = max(longest, len(artifact.Versions))
+			}
+			return longest, err
+		}},
+	} {
+		t.Run(listing.name+": a slow reader finishes past the whole-answer bound", func(t *testing.T) {
+			setIssueStreamBound(served, 10*time.Second)
+			server, _ := apitest.AnswerSocketServer(t, paced(0, listing.afterFlush), options)
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+listing.path, nil)
 			if err != nil {
-				t.Fatalf("read a header: %v", err)
+				t.Fatal(err)
 			}
-			if header == "\r\n" {
-				break
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set("Accept-Encoding", "identity")
+			began := time.Now()
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatalf("request the listing: %v", err)
 			}
-		}
-		if _, err := reader.ReadByte(); err != nil {
-			t.Fatalf("read the first body byte: %v", err)
-		}
-		cut := testwait.Receive(t, "the stalled listing's connection to close", closed).Sub(sent)
-		if cut < bound {
-			t.Fatalf("the stalled listing was cut %s after its request, before its own %s bound", cut, bound)
-		}
-		if cut > bound+time.Second {
-			t.Fatalf("the stalled listing was cut %s after its request, more than a second past its %s bound: its end was counted from its first write, %s after its start", cut, bound, firstRead)
-		}
-		line := lastListingLine(t, logged, 2)
-		if aborted, _ := horizontest.Field(line, "aborted"); aborted != "true" {
-			t.Errorf("the cut listing's line is not aborted: %s", line)
-		}
-		if status, _ := horizontest.Field(line, "status"); status == "499" {
-			t.Errorf("the cut listing logged status=499 (client close), want the server's cut: %s", line)
-		}
-		requireStreamPoolClean(t, database, 0)
-	})
+			body, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			took := time.Since(began)
+			entries, parseErr := listing.read(body)
+			if response.StatusCode != http.StatusOK || readErr != nil || parseErr != nil || entries != listing.entries {
+				t.Fatalf("a slow reader's listing answered %d with %d bytes and %d of %d entries (read: %v, parse: %v) after %s: the listing was cut, as a whole answer is at its %s bound",
+					response.StatusCode, len(body), entries, listing.entries, readErr, parseErr, took, listingAnswerWhole)
+			}
+			if took < 2*listingAnswerWhole {
+				t.Fatalf("the paced listing took %s, under twice the %s whole-answer bound, so it does not show the bound left it alone", took, listingAnswerWhole)
+			}
+			lines++
+			line := lastListingLine(t, logged, lines)
+			if aborted, _ := horizontest.Field(line, "aborted"); aborted == "true" {
+				t.Fatalf("the finished listing's line is aborted: %s", line)
+			}
+			requireStreamPoolClean(t, database, 0)
+		})
+
+		t.Run(listing.name+": a stalled reader is cut at the listing's bound from its start", func(t *testing.T) {
+			const bound = 3 * time.Second
+			const firstWrite = 2 * time.Second
+			setIssueStreamBound(served, bound)
+			server, closed := apitest.AnswerSocketServer(t, paced(firstWrite, 0), options)
+			sent := time.Now()
+			reader := bufio.NewReaderSize(apitest.SendAnswerRequest(t, server, listing.path), 256)
+			if status, err := reader.ReadString('\n'); err != nil || !strings.Contains(status, "200") {
+				t.Fatalf("status line = %q (%v), want 200", status, err)
+			}
+			for {
+				header, err := reader.ReadString('\n')
+				if err != nil {
+					t.Fatalf("read a header: %v", err)
+				}
+				if header == "\r\n" {
+					break
+				}
+			}
+			if _, err := reader.ReadByte(); err != nil {
+				t.Fatalf("read the first body byte: %v", err)
+			}
+			cut := testwait.Receive(t, "the stalled listing's connection to close", closed).Sub(sent)
+			if cut < bound {
+				t.Fatalf("the stalled listing was cut %s after its request, before its own %s bound", cut, bound)
+			}
+			if cut > bound+time.Second {
+				t.Fatalf("the stalled listing was cut %s after its request, more than a second past its %s bound: its end was counted from its first write, %s after its start", cut, bound, firstWrite)
+			}
+			lines++
+			line := lastListingLine(t, logged, lines)
+			if aborted, _ := horizontest.Field(line, "aborted"); aborted != "true" {
+				t.Errorf("the cut listing's line is not aborted: %s", line)
+			}
+			if status, _ := horizontest.Field(line, "status"); status == "499" {
+				t.Errorf("the cut listing logged status=499 (client close), want the server's cut: %s", line)
+			}
+			requireStreamPoolClean(t, database, 0)
+		})
+	}
 }
 
 // TestAStreamedListingAnswersAnErrorBeforeItsFirstWriteAsAWholeAnswer proves that the unpaged

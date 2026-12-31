@@ -8,10 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
@@ -110,46 +107,6 @@ type CreateMessageInputForTest = CreateMessageInput
 
 var ErrLiveSocketClosedForTest = errLiveSocketClosed
 
-var EventGapRereadDueForTest = (*eventGapReread).due
-
-type EventGapRereadForTest = eventGapReread
-
-var EventGapRereadScheduleForTest = (*eventGapReread).schedule
-
-var EventGapRereadStopForTest = (*eventGapReread).stop
-
-func EventGapRereadTimerForTest(v *eventGapReread) clock.Timer { return v.timer }
-
-func EventGapRereadWaitForTest(v *eventGapReread) time.Duration { return v.wait }
-
-const EventRelayGapMinForTest = eventRelayGapMin
-
-const EventRelayRetryForTest = EventRelayRetry
-
-func EventStreamRelayAfterReadForTest(v *EventStreamRelay) *func(safe int64, gap events.Gap) {
-	return &v.afterRead
-}
-
-func EventStreamRelayAroundPageForTest(v *EventStreamRelay) *func() (ended func()) {
-	return &v.aroundPage
-}
-
-func EventStreamRelayClockForTest(v *EventStreamRelay) *clock.Clock { return &v.clock }
-
-func EventStreamRelayGapFallbackForTest(v *EventStreamRelay) *time.Duration { return &v.gapFallback }
-
-func EventStreamRelayLagEveryForTest(v *EventStreamRelay) *time.Duration { return &v.lagEvery }
-
-var EventStreamRelayMeasureLagForTest = (*EventStreamRelay).measureLag
-
-func EventStreamRelayStartingForTest(v *EventStreamRelay) chan struct{} { return v.starting }
-
-func EventStreamRelayStartsReadForTest(v *EventStreamRelay) int { return v.startsRead }
-
-var EventStreamRelayWindowForTest = (*EventStreamRelay).window
-
-var GapRereadNowForTest = gapRereadNow
-
 func HubGenerationConnsForTest(v *hubGeneration) map[deliveryLiveConn]map[string]*deliverySub {
 	return v.conns
 }
@@ -208,10 +165,6 @@ func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 const OwnAgentReplyLockRootForTest = ownAgentReplyLockRoot
 
 var ReadOwnerCommentsAmongForTest = readOwnerCommentsAmong
-
-type RelayGenerationForTest = relayGeneration
-
-func RelayGenerationWakeForTest(v *relayGeneration) chan struct{} { return v.wake }
 
 func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 

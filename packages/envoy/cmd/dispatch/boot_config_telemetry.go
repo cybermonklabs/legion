@@ -41,7 +41,7 @@ func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *sett
 	password, _, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
 	problems.file(passwordErr)
 	var readPassword string
-	var readPasswordErr error
+	var readPasswordErr *settingFileError
 	if reader != "" {
 		readPassword, _, readPasswordErr = fileSetting(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD")
 		problems.file(readPasswordErr)
