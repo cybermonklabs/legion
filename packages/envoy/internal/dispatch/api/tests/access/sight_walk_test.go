@@ -57,8 +57,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/people":              "everyone who has signed in, no project's row",
 	"GET /api/v1/users":               "everyone who has signed in, no project's row",
 	"GET /api/v2/users":               "everyone who has signed in, no project's row",
-	"GET /api/v1/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
-		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
 	"GET /api/v2/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
 		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
@@ -79,7 +77,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
 		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
-	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/exclusion-roster": "read by the one service DISPATCH_EXCLUSION_ROSTER_READERS names for the project: the control viewer is refused 403 " +
 		"SERVICE_CALLER_REQUIRED; TestProjectExclusionRosterAdmitsOnlyTheProjectReader reads it as that service while the project is private",
@@ -100,13 +97,9 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/agents/{session_id}/stream/history":                     "the walk's server has no agent conversation relay; " + sightAgentRoutesHeldBy,
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "the walk's path names no file of HIDDEN's agent; " + sightAgentRoutesHeldBy,
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "the walk's path names no file of HIDDEN's agent; " + sightAgentRoutesHeldBy,
-	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 	"GET /api/v1/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
 	"GET /api/v2/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
-	"GET /api/v1/ci-reconcile/passes": "the CI reconcile passes, which the walk's server does not record; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
 	"GET /api/v2/ci-reconcile-passes": "the CI reconcile passes, which the walk's server does not record; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
