@@ -1643,7 +1643,7 @@ func NewSweepCutoffForTest(f SweepCutoffFieldsForTest) *SweepCutoff {
 }
 
 func NewTaskNoticeMessageForTest(f TaskNoticeMessageFieldsForTest) *TaskNoticeMessage {
-	return &TaskNoticeMessage{Body: f.Body, dedupeID: f.DedupeID, Session: f.Session, sourceID: f.SourceID, sourceSeq: f.SourceSeq}
+	return &TaskNoticeMessage{Body: f.Body, DedupeID: f.DedupeID, Session: f.Session, sourceID: f.SourceID, sourceSeq: f.SourceSeq}
 }
 
 const OwnedPodSessionsStatementForTest = ownedPodSessionsStatement

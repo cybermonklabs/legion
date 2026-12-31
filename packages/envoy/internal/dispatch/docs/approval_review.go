@@ -35,9 +35,6 @@ const (
 	ReviewKindParentOwner = reviewbasis.ParentOwner
 )
 
-// ReviewKinds are the kinds that may be recorded on an artifact review.
-var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview, ReviewKindParentOwner}
-
 const recordedParentApprovalSQL = reviewbasis.RecordedParentApprovalSQL
 const currentParentSQL = reviewbasis.CurrentParentSQL
 

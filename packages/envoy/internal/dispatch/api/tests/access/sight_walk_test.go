@@ -103,6 +103,22 @@ var sightBlindExempt = map[string]string{
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 	"GET /api/v2/agents/{session_id}/comments": "the walk's HIDDEN session holds no conversation, so the list is empty at every value; " +
 		"TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds holds it, with a member of the project as the control",
+	"GET /api/v1/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/ci-reconcile/passes": "the CI reconcile passes, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/ci-reconcile-passes": "the CI reconcile passes, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": "the merge queue's entries past its cap, by number, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/merge-window/decisions": "the merge window's decisions on pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
