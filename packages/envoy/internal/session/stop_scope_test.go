@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -16,22 +17,24 @@ import (
 )
 
 type stopScopeRig struct {
-	r     *SessionRegistry
-	known *KnownSessions
-	clock *clocktest.Fake
+	r       *SessionRegistry
+	known   *KnownSessions
+	clock   *clocktest.Fake
+	machine string
 }
 
 const stopScopeSession, stopScopePrincipal, stopScopeTopic = "ses_stop_scope", "person:ada@example.com", "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+const stopScopeTitle = "a session that follows an issue of PRIV"
 
 func newStopScopeRig(t *testing.T) stopScopeRig {
 	t.Helper()
 	clock := clocktest.New(time.Now())
-	return stopScopeRig{r: openBindingRegistry(t, setupNATS(t), WithSessionClock(clock.Now)), known: openKnown(t, clock.Now), clock: clock}
+	return stopScopeRig{r: openBindingRegistry(t, setupNATS(t), WithSessionClock(clock.Now)), known: openKnown(t, clock.Now), clock: clock, machine: "edge-a"}
 }
 
 func (s stopScopeRig) registersLive(t *testing.T, admission string, projects ...string) {
 	t.Helper()
-	entry := SessionEntry{MachineID: "edge-a", Projects: projects, BrokerToken: true, AdmissionToken: admission}
+	entry := SessionEntry{MachineID: s.machine, Title: stopScopeTitle, Projects: projects, BrokerToken: true, AdmissionToken: admission}
 	if _, _, err := s.r.PutWithin(testwait.Context(t), stopScopeSession, entry, nil); err != nil {
 		t.Fatalf("write the live entry of registration %s: %v", admission, err)
 	}
@@ -41,7 +44,7 @@ func (s stopScopeRig) registers(t *testing.T, admission string, projects ...stri
 	t.Helper()
 	s.registersLive(t, admission, projects...)
 	record := scoped(stopScopeSession, stopScopePrincipal, projects)
-	record.Topics = []string{stopScopeTopic}
+	record.Title, record.Topics = stopScopeTitle, []string{stopScopeTopic}
 	if err := register(t, s.known, record); err != nil {
 		t.Fatalf("record registration %s: %v", admission, err)
 	}
@@ -49,6 +52,13 @@ func (s stopScopeRig) registers(t *testing.T, admission string, projects ...stri
 		record, held := s.known.Get(stopScopeSession)
 		return held && slices.Equal(record.ScopeProjects(), projects)
 	})
+}
+
+func (s stopScopeRig) requireTitleAndTopic(t *testing.T) {
+	t.Helper()
+	if record := storedRecord(t, s.known, stopScopeSession); record.Title != stopScopeTitle || !slices.Equal(record.Topics, []string{stopScopeTopic}) {
+		t.Errorf("the record is titled %q and holds topics %v, want %q and [%s], as the registration of PRIV asked", record.Title, record.Topics, stopScopeTitle, stopScopeTopic)
+	}
 }
 
 func (s stopScopeRig) refreshes(t *testing.T) ClaimRegistration {
@@ -153,11 +163,11 @@ func TestAClaimThatEndsAfterAStopLeavesTheLaterClaimsScope(t *testing.T) {
 	s.requireScope(t, "PRIV")
 }
 
-// TestAClaimPausedAfterItsLookAtTheEntryLeavesTheScopeOfWhatCameNext: a claim whose token names INFRA
-// and PRIV has read the session's entry and is about to write its scope on the record, which names PRIV
-// alone. What comes next names PRIV alone too, so it finds the record as it would write it. The claim
-// then goes on, and the record stays one of PRIV, which a token of INFRA alone does not see, with the
-// topics that the session follows there.
+// TestAClaimPausedAfterItsLookAtTheEntryLeavesTheScopeOfWhatCameNext: a claim whose token names INFRA,
+// or INFRA and PRIV, has read the session's entry and is about to write its scope on the record, which
+// names PRIV alone. What comes next names PRIV alone too, so it finds the record as it would write it.
+// The claim then goes on, and the record stays one of PRIV, which a token of INFRA alone does not see,
+// with the title and the topics that the session has there.
 func TestAClaimPausedAfterItsLookAtTheEntryLeavesTheScopeOfWhatCameNext(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -175,21 +185,26 @@ func TestAClaimPausedAfterItsLookAtTheEntryLeavesTheScopeOfWhatCameNext(t *testi
 		}},
 		{"a later registration", true, func(t *testing.T, s stopScopeRig) { s.registers(t, "admission-b", "PRIV") }},
 		{"a later registration that finds its record right and writes none", true, func(t *testing.T, s stopScopeRig) { s.registersLive(t, "admission-b", "PRIV") }},
+		{"a later registration, and then one of another machine", true, func(t *testing.T, s stopScopeRig) {
+			s.registers(t, "admission-b", "PRIV")
+			s.machine = "edge-b"
+			s.registers(t, "admission-c", "PRIV")
+		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			s := newStopScopeRig(t)
-			s.registers(t, "admission-a", "PRIV")
-			if !row.registered {
-				s.claimsKnown(t, s.claimsLive(t, "PRIV"), "PRIV")
-			}
-			paused := s.claimsLive(t, "INFRA", "PRIV")
-			s.claimsKnownPausing(t, paused, func() { row.next(t, s) }, "INFRA", "PRIV")
-			s.requireScope(t, "PRIV")
-			if record := storedRecord(t, s.known, stopScopeSession); !slices.Equal(record.Topics, []string{stopScopeTopic}) {
-				t.Errorf("the record holds topics %v, want [%s], which the registration of PRIV asked for", record.Topics, stopScopeTopic)
-			}
-		})
+		for _, claimed := range [][]string{{"INFRA"}, {"INFRA", "PRIV"}} {
+			t.Run(fmt.Sprintf("%s/a claim of %v", row.name, claimed), func(t *testing.T) {
+				t.Parallel()
+				s := newStopScopeRig(t)
+				s.registers(t, "admission-a", "PRIV")
+				if !row.registered {
+					s.claimsKnown(t, s.claimsLive(t, "PRIV"), "PRIV")
+				}
+				paused := s.claimsLive(t, claimed...)
+				s.claimsKnownPausing(t, paused, func() { row.next(t, s) }, claimed...)
+				s.requireScope(t, "PRIV")
+				s.requireTitleAndTopic(t)
+			})
+		}
 	}
 }
 
@@ -390,10 +405,8 @@ func TestAnExpiryWriteBetweenAClaimsTwoLooksLeavesTheRecordItsTopics(t *testing.
 				t.Fatalf("the claim looked at the entry %d times, want its write, its second look and that look's write", looks)
 			}
 			s.requireScope(t, "PRIV")
+			s.requireTitleAndTopic(t)
 			record := storedRecord(t, s.known, stopScopeSession)
-			if !slices.Equal(record.Topics, []string{stopScopeTopic}) {
-				t.Errorf("the record holds topics %v, want [%s], which the registration of PRIV asked for", record.Topics, stopScopeTopic)
-			}
 			if record.Expiry == nil || !slices.Contains(record.Expiry.Follows, follow) || len(record.Expiry.Notices) != notices {
 				t.Errorf("the record's expiry facts are %+v, want the follow %+v and %d notices", record.Expiry, follow, notices)
 			}
@@ -713,7 +726,8 @@ func TestAClaimRecordsItsProjectsAfterARenewalSetTheEntrysTimeBack(t *testing.T)
 
 // TestACredentialThatNamesNoProjectTakesTheScopeAloneOffTheRecord: a session is registered for PRIV,
 // and a role claim with a token that names no project ends, or the session stops after one. The record
-// is left with no scope, which every token that is held to projects is refused by, and keeps its topics.
+// is left with no scope, which every token that is held to projects is refused by, and keeps its title
+// and its topics.
 func TestACredentialThatNamesNoProjectTakesTheScopeAloneOffTheRecord(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -728,10 +742,10 @@ func TestACredentialThatNamesNoProjectTakesTheScopeAloneOffTheRecord(t *testing.
 			s := newStopScopeRig(t)
 			s.registers(t, "admission-a", "PRIV")
 			row.end(t, s, s.claimsLive(t))
-			record := storedRecord(t, s.known, stopScopeSession)
-			if record.ScopeRecorded() || !slices.Equal(record.Topics, []string{stopScopeTopic}) {
-				t.Errorf("the record is scoped to %v (recorded %t) and holds topics %v; want no scope and [%s]", record.ScopeProjects(), record.ScopeRecorded(), record.Topics, stopScopeTopic)
+			if record := storedRecord(t, s.known, stopScopeSession); record.ScopeRecorded() {
+				t.Errorf("the record is scoped to %v, want no scope", record.ScopeProjects())
 			}
+			s.requireTitleAndTopic(t)
 		})
 	}
 }
