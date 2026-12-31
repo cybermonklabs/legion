@@ -69,7 +69,6 @@ harness_test(
     tags = ["block-network"],
 )
 
-# The load plan's literals, read back from a real server with standard_conforming_strings on and off.
 tool_harness_test(
     name = "card_questions_literal_test",
     size = "small",
