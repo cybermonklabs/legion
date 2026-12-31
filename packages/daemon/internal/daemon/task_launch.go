@@ -268,16 +268,26 @@ func taskSlotName(agent string) string {
 	return agent
 }
 
-// expectPlanAgents records the slots that the issue's own team runs the open tasks of its plan in, as
-// runSelectedTask names them (store.ExpectPlanAgents). The first pod replacement of the issue then gives every
+// expectPlanAgents records the slots that the issue's own team runs the open tasks of its plan in, taken or not,
+// as runSelectedTask names them (store.ExpectPlanAgents). The first pod replacement of the issue then gives every
 // planned task its slot, rather than one replacement for each new task agent.
 func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
 	if w.bootStore == nil {
 		return
 	}
+	planned := map[string]dispatch.WorkflowTask{}
+	if snapshot.Plan != nil {
+		for _, task := range snapshot.Plan.Tasks {
+			planned[task.ID] = task
+		}
+	}
 	agents := map[claim.Agent]claim.Role{}
 	for _, slot := range snapshot.Tasks {
 		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if definition, ok := planned[slot.ID]; !found && ok {
+			// A task no team took yet: its first attempt runs the plan's definition under the slot's key.
+			attempt, found = dispatch.WorkflowAttempt{TaskKey: slot.Key, Definition: definition}, true
+		}
 		if slot.Cancelled || slot.ClosedAt != nil || !found || attempt.Report != nil ||
 			attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
 			continue
