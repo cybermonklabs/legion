@@ -222,6 +222,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, c clock.C
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
 	shutdown(c, server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, cmp.Or(boot.HTTPDrain, httpDrainWithin(grace)), exitDeadline, shutdownProbes(boot.ShutdownProbe))
+	time.Sleep(5 * time.Second)
 	closeAccessLines(lines, max(0, min(accessDrainBound, exitDeadline.Sub(c.Now()))))
 	select {
 	case err := <-serveErr:
