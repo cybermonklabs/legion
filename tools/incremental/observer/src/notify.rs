@@ -1,7 +1,7 @@
 //! Watches through seccomp user notification: the kernel holds each stopped call, the recorder reads what it asks for and
 //! tells the kernel to go on. Nothing traces the work for that, so the work can trace.
 
-use crate::child::{self, Keeper};
+use crate::child::{Child, can_listen};
 use crate::guard::{self, ERESTARTNOINTR, Guard, Told, wake};
 use crate::mem;
 use crate::world::{Call, World};
@@ -63,12 +63,11 @@ pub fn works() -> bool {
     asked == 0
         && usize::from(sizes[0]) == size_of::<Notif>()
         && usize::from(sizes[1]) == size_of::<Answer>()
-        && child::can_listen()
+        && can_listen()
 }
 
 /// The threads that serve the stops of one process and of all that it starts.
 pub struct Watching {
-    pub keeper: Keeper,
     /// None in it where the work did not start.
     shared: Arc<OnceLock<Option<Shared>>>,
     threads: Vec<(i32, JoinHandle<()>)>,
@@ -248,7 +247,7 @@ impl Watching {
     /// Where the system gives no more threads, those that are there already end with what this began.
     pub fn new(threads: usize) -> std::io::Result<Self> {
         guard::can_wake();
-        let mut watching = Self { keeper: Keeper::new()?, shared: Arc::default(), threads: Vec::new() };
+        let mut watching = Self { shared: Arc::default(), threads: Vec::new() };
         for _ in 0..threads.max(1) {
             let shared = watching.shared.clone();
             let (say, said) = std::sync::mpsc::channel();
@@ -277,19 +276,15 @@ impl Watching {
     }
 
     /// Waits for the first process. Gives how it ended, and whether another one lives on.
-    pub fn wait(&mut self, pid: i32) -> (i32, bool) {
-        let ended = child::wait(pid);
-        // Nothing is started from the keeper any more.
-        self.keeper.end();
+    pub fn wait(&mut self, process: &mut Child) -> (i32, bool) {
+        let ended = process.wait();
         let Some(Some(shared)) = self.shared.get() else { return (ended, false) };
         // Only processes of the work hold the filter: on Linux 6.6 also one that has ended and that nobody buried, on 6.18 not.
-        // Those that were given to this process are buried before each look, also where the filter is let go at once: else they
-        // stay here.
+        // Its keeper buries what it started.
         let by = Instant::now() + LINGER;
         let mut pause = Duration::from_micros(50);
         // The kernel lets go of the filter a moment after a thread has ended.
         loop {
-            mem::bury();
             if is_over(shared.listener, pause) || Instant::now() > by {
                 break;
             }
@@ -303,7 +298,6 @@ impl Watching {
 /// Ends the threads. A process that still has the filter gets an error at its next stop.
 impl Drop for Watching {
     fn drop(&mut self) {
-        self.keeper.end();
         if let Some(shared) = self.shared.get_or_init(|| None) {
             shared.done.store(true, SeqCst);
         }

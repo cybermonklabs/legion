@@ -91,7 +91,6 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
             round.drain(..).for_each(|(tid, status)| {
                 if !WIFSTOPPED(status) && tid == first {
                     ended = Some((child::code(status), Instant::now()));
-                    crate::mem::disown(first);
                 }
                 stopped(tid, status, world, &mut behind);
             });

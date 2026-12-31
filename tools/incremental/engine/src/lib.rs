@@ -15,6 +15,7 @@ pub mod clock;
 pub mod decide;
 pub mod drive;
 pub mod engine;
+pub mod errors;
 pub mod facts;
 pub mod file;
 pub mod foreseen;
