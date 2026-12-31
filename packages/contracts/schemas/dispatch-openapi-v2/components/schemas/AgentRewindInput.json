@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "cursor": {
+      "type": "string"
+    },
+    "seq": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "cursor",
+    "seq"
+  ],
+  "type": "object"
+}
