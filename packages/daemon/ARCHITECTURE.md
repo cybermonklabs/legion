@@ -52,7 +52,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
-  A report that still has no answer a minute after it was saved goes to the daemon in the middle of the turn.
+  A report without an answer goes to the daemon in the middle of the turn too, one to two minutes after it was saved.
   A saved wait holds an end back in the same way, unless the daemon says that it takes no waits.
   A saved file that cannot be read holds an end back until the daemon has refused the file.
   When no agent runs, the launcher itself sends the saved reports and the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
