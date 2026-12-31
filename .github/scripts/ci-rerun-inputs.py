@@ -174,8 +174,7 @@ class Inputs:
             env.pop('CI_COMPARISON_KIND', None)
             env.pop('GITHUB_TOKEN', None)
             with self.bazel_session(source, bazel_output, env) as (bazel, startup):
-                known, missing = self.inventory(source, known, bazel, startup, env)
-                absent.update(missing)
+                known = set(known)
                 if not known & labels:
                     return {}
                 output = scratch / 'hashes.json'
