@@ -83,7 +83,7 @@ func TestANeedByAMovedFixsBlockBelongsToTheNextChange(t *testing.T) {
 				w.Tasks = append(w.Tasks, TaskSlot{ID: task.ID, Key: task.TaskKey()})
 				w.bySlug[task.ID] = i
 			}
-			if held := w.currentChangeUnfinished(); held != tc.held {
+			if held, _ := w.currentChangeUnfinished(); held != tc.held {
 				t.Fatalf("the next change is held %t, want %t: fix key %s, need key %s", held, tc.held, fix.TaskKey(), fix.BlockID)
 			}
 		})
