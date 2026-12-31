@@ -12,7 +12,8 @@
 # DISK_SIZES_DIRS (default 1000000) is the number of directories in the large path, and DISK_SIZES_PERCENT (default 92)
 # how full the disk is made. It must be above the project's `high_percent`.
 #
-# Exit 0: the report is right. Exit 1: it is not. Exit 2: UNKNOWN, the run did not show the case.
+# Exit 0: the report is right. Exit 1: it is not. Exit 2: UNKNOWN, the run did not show the case, or NOT REMOVED, the
+# report is right and something that the run made is still there.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -42,16 +43,22 @@ judge() {
     end'
 }
 
+runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
+pod() { env "$DISK_SIZES_POD" "$1" "$issue"; }
 finish() {
-  local status=$?
+  local status=$? left=''
   trap '' INT TERM HUP
   if [ -n "$full" ]; then
-    echo 'rm -rf /legion/aaa-disk-sizes /legion/zzz-disk-sizes; rm -f /legion/{scratch/tmp,go/build,scratch/cache,scratch/bun/install/cache}/disk-sizes.probe' |
-      pod run || printf 'the files of this run are still in the pod of %s\n' "$issue" >&2
+    echo 'rm -rf /legion/{aaa,zzz}-disk-sizes /legion/{scratch/tmp,go/build,scratch/cache,scratch/bun/install/cache}/disk-sizes.probe' |
+      pod run || left="the files of this run in the pod of $issue"
   fi
   if [ -e "$dir/manifest.json" ]; then
     runner capture --label end >/dev/null || true
-    runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
+    runner cleanup --abort || left="${left:+$left, and }the issue in $dir/manifest.json"
+  fi
+  if [ -n "$left" ]; then
+    printf 'NOT REMOVED %s\n' "$left" >&2
+    [ "$status" != 0 ] || status=2
   fi
   exit "$status"
 }
@@ -94,19 +101,18 @@ self_test() {
   expect "UNKNOWN the report has no list" 'null'
   expect "UNKNOWN the disk does not have the 13 paths" . 'del(.others[0])'
   expect "UNKNOWN the name of the large path" . '.large.path = "/legion/zzz"'
+  for code in 0 1; do
+    mkdir "$work/$code"
+    printf '%s\n' '#!/bin/sh' "[ \"\$1\" != run ] || cat >/dev/null" "exit $code" >"$work/$code/bun"
+    chmod +x "$work/$code/bun"
+  done
+  : >"$work/manifest.json"
   # ends WANTED-STATUS STATUS-OF-THE-RUN STATUS-OF-THE-POD STATUS-OF-THE-RUNNER
   ends() {
-    local wanted=$1 run=$2 pod_status=$3 runner_status=$4 said=0
-    (
-      dir=$work issue=X full=yes
-      pod() { cat >/dev/null; return "$pod_status"; }
-      runner() { return "$runner_status"; }
-      trap finish EXIT
-      exit "$run"
-    ) 2>/dev/null || said=$?
-    [ "$said" = "$wanted" ] || { printf 'FAIL self-test finish %s, want exit %s, got %s\n' "$*" "$wanted" "$said" >&2; faults=1; }
+    local said=0 dir=$work issue=X full=yes DISK_SIZES_POD=$work/$3/bun PATH=$work/$4:$PATH
+    (trap finish EXIT; exit "$2") 2>/dev/null || said=$?
+    [ "$said" = "$1" ] || { printf 'FAIL self-test finish %s, got exit %s\n' "$*" "$said" >&2; faults=1; }
   }
-  : >"$work/manifest.json"
   ends 0 0 0 0
   ends 2 0 1 0
   ends 2 0 0 1
@@ -133,8 +139,6 @@ dirs=${DISK_SIZES_DIRS:-1000000} links=20 percent=${DISK_SIZES_PERCENT:-92}
 self_test >/dev/null || unknown "the judge does not see its own faults"
 trap - EXIT
 
-runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
-pod() { env "$DISK_SIZES_POD" "$1" "$issue"; }
 # within SECONDS WHAT COMMAND...: repeats the command until it succeeds.
 within() {
   local until=$((SECONDS + $1)) what=$2

@@ -174,17 +174,30 @@ func (w sizeWalk) run(ctx context.Context) walkResult {
 	defer func() { _ = handle.Close() }()
 	freeable := measuringEach(w.freeableThere(handle, &result))
 	defer endEach(freeable)
-	resting := w.round(ctx, handle, freeable, 1, &result)
-	others := measuringEach(w.targets(ctx, handle, &result))
-	defer endEach(others)
-	resting = append(resting, w.round(ctx, handle, others, 0, &result)...)
+	resting := w.round(ctx, handle, freeable, nil, 1, &result)
+	late, others := w.lateFirst(w.targets(ctx, handle, &result))
+	listed := measuringEach(slices.Concat(late, others))
+	defer endEach(listed)
+	resting = w.round(ctx, handle, listed, resting, 0, &result)
 	for len(resting) > 0 && ctx.Err() == nil {
-		resting = w.round(ctx, handle, resting, 0, &result)
+		resting = w.round(ctx, handle, resting, nil, 0, &result)
 	}
 	w.keepEach(freeable, &result)
+	w.keepEach(listed[:len(late)], &result)
 	result.freeable = len(result.Sizes)
-	w.keepEach(others, &result)
+	w.keepEach(listed[len(late):], &result)
 	return result
+}
+
+func (w sizeWalk) lateFirst(targets []walkTarget) (late, others []walkTarget) {
+	for _, target := range targets {
+		if slices.Contains(w.freeable, target) {
+			late = append(late, target)
+		} else {
+			others = append(others, target)
+		}
+	}
+	return late, others
 }
 
 func (w sizeWalk) limit(ctx context.Context, within time.Duration) (context.Context, func()) {
@@ -231,8 +244,7 @@ func lstatInside(root *dirHandle, target walkTarget) (os.FileInfo, error) {
 	return child.Lstat(target.inside)
 }
 
-func (w sizeWalk) round(ctx context.Context, root *dirHandle, going []*measuring, others int, result *walkResult) []*measuring {
-	var resting []*measuring
+func (w sizeWalk) round(ctx context.Context, root *dirHandle, going, resting []*measuring, others int, result *walkResult) []*measuring {
 	for at, m := range going {
 		if ctx.Err() != nil {
 			if m.next == nil {
@@ -240,7 +252,7 @@ func (w sizeWalk) round(ctx context.Context, root *dirHandle, going []*measuring
 			}
 			return nil
 		}
-		switch whole := w.turn(ctx, root, m, len(going)-at+others, result.At); {
+		switch whole := w.turn(ctx, root, m, len(going)-at+len(resting)+others, result.At); {
 		case whole && m.err != nil:
 			result.miss(w.pathOf(m.target), unreadReason(m.err))
 		case whole && m.out.unread != "":

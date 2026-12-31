@@ -17,5 +17,6 @@ It runs a script in the issue's pod as a user that may write in `/legion`, and i
 The script exits 0 when the report is right and 1 when it is not.
 It exits 2 when the run did not show the case, for example because no report came, or because the walk measured the large path whole within its minute.
 Then give a larger `DISK_SIZES_DIRS`.
+It also exits 2, with `NOT REMOVED` and what is left, when the report is right and the script could not remove its files or its issue.
 `scripts/e2e/disk-sizes.sh --self-test` gives the judge a good report and one report for each fault that it must name.
 Each run starts with the same check.

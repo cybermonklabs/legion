@@ -171,11 +171,13 @@ A sweep that reaches the low mark sends none.
 The size walk measures each directory two levels under `/legion`, each regular file beside those directories in a child of `/legion`, and, whole, each child of `/legion` that holds no directory of its own.
 It measures the directories that hold what a sweep can free first (`/legion/scratch/tmp`, `/legion/go/build`, `/legion/scratch/cache` and `/legion/scratch/bun`, from `ReclaimableRoots`), and only then lists `/legion` and measures the rest in the order of their names.
 The walk has one minute.
-Each of the first four that is there gets an equal share of the time that is left, with one more share for all the others together, and then each of the others gets an equal share of the rest, so time that one path does not use goes to the paths after it.
+One of those four that first appears during the walk is measured before the rest.
+Each path gets an equal share of the time that is left: that time divided by the number of paths that are not measured whole yet, where all that `/legion` still has to be listed for count as one.
+So time that one path does not use goes to the others.
 A path that is not measured whole when its share is over rests, and the walk goes on with the next.
 When the walk has been at every path, it goes on with the ones that rest, each where it stopped, again with equal shares, until each is whole or the minute is over.
-So a volume that the walk can measure in one minute is measured whole.
-Where more than fifty paths rest at once, each further one is cut short at the end of its share.
+No more than fifty paths rest at once, and each further one is cut short at the end of its share.
+So a volume that the walk can measure in one minute is measured whole, unless more than fifty of its paths need more than their share.
 A path that is cut short is told as at least the bytes counted until then, with `what was left when its time was over` as the read that the walk could not make.
 Where it measured more than fifty, it keeps the ones that a sweep can free, then the ones that were cut short, then the largest of the others as it goes, fifty in all, still in the order it measured them, and counts the rest, and the report carries those fifty and that count (`walkResult.keep`, `packages/daemon/internal/launcher/volumewalk.go`).
 Each size is the apparent size of the files under the directory it names, or of the one file it names (a file's length, whatever blocks it holds), and a file linked under more than one name is counted under each name, as bun links its install cache into a workspace's `node_modules`, so the sizes can sum past the used bytes that same notice gives (`measureTree`, `packages/daemon/internal/launcher/volumewalk.go`).
