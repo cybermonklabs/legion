@@ -31,7 +31,6 @@ import {
 } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
-import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { pressOfWrite } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
@@ -246,6 +245,7 @@ export function AgentConversationPage({
   const {
     conversation,
     crowded,
+    fromLauncherLog,
     hasReplayOrCommands,
     history,
     pictureReports,
@@ -639,7 +639,7 @@ export function AgentConversationPage({
           }
           replayCount={replays}
           replayedIds={replayedIds}
-          reportsSaved={agent?.capabilities?.includes("acp") === true}
+          reportsSaved={fromLauncherLog || agent?.capabilities?.includes("acp") === true}
           resetKey={sessionId}
           rowsSince={rowsSince}
           sendAgain={{ pending: sendingAgain, press: onSend }}

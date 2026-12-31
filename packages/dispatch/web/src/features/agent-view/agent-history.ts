@@ -682,6 +682,10 @@ function directTop(top: HistoryTop): PageableTop | undefined {
       : undefined;
 }
 
+export function isLauncherLog(conversation: string | undefined): boolean {
+  return conversation?.startsWith("log:") === true;
+}
+
 export function rowsSince(
   history: AgentHistory,
   messages: readonly AgentStreamMessage[],
@@ -690,7 +694,9 @@ export function rowsSince(
 ): number | undefined {
   if (history.beforeReplay !== undefined || history.pendingGap !== undefined) return undefined;
   const first = conversation === `session:${sessionID}`;
-  if (!first && conversation?.startsWith("reset:") !== true) return undefined;
+  if (!first && !isLauncherLog(conversation) && conversation?.startsWith("reset:") !== true) {
+    return undefined;
+  }
   let since: number | undefined =
     first && history.top.kind === "start" ? Number.NEGATIVE_INFINITY : undefined;
   if (since === undefined) {

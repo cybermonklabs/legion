@@ -31,6 +31,7 @@ import {
   type HistoryPageRead,
   type HistoryPress,
   historyTopControl,
+  isLauncherLog,
   type PageableGap,
   pageNeedsReplay,
   pauseHistory,
@@ -102,6 +103,7 @@ export interface AgentStreamState {
   readonly crowded: boolean;
   readonly history: AgentHistoryView;
   readonly rowsSince: number | undefined;
+  readonly fromLauncherLog: boolean;
   readonly pictureReports: PictureReadReports;
 }
 
@@ -637,6 +639,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   return {
     conversation: heard.conversation,
     crowded: heard.responding === false && heard.crowded,
+    fromLauncherLog: isLauncherLog(heard.conversationId),
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {
       control,
