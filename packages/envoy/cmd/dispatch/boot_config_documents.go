@@ -3,10 +3,9 @@ package main
 import "strings"
 
 type documentsBootConfig struct {
-	SpecRoots       string
-	TextTreeFillOff bool
-	VersionPassOff  bool
-	// CreateHeldPlanFields is DISPATCH_CREATE_HELD_PLAN_FIELDS (pmdoc.CreateHeldPlanFields).
+	SpecRoots            string
+	TextTreeFillOff      bool
+	VersionPassOff       bool
 	CreateHeldPlanFields bool
 }
 
