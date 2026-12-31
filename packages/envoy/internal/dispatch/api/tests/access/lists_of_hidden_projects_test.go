@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -162,15 +163,9 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
 			"/api/v2/settings/new-issue", map[string]any{"label": "filed-by-hand", "session": apitest.SightHiddenSession}, apitest.BrokerTestPerson), http.StatusOK)
 	})
-	atSignIn := func(login string) listReader {
-		return listReader{name: login + " at the sign-in", get: func(t *testing.T, target string) *httptest.ResponseRecorder {
-			t.Helper()
-			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login)
-		}}
-	}
-	members := []listReader{atSignIn(apitest.SightControl),
+	members := []listReader{signedIn(rig, apitest.SightControl),
 		agentReading(t, rig, "the project's agent", apitest.SightControl, apitest.SightHidden, apitest.SightSeen)}
-	others := []listReader{atSignIn(apitest.SightOutsider),
+	others := []listReader{signedIn(rig, apitest.SightOutsider),
 		agentReading(t, rig, "an outsider's agent", apitest.SightOutsider),
 		agentReading(t, rig, "a member's agent with a token for another project", apitest.SightControl, apitest.SightSeen)}
 	written := func(of string) []string {
@@ -359,10 +354,13 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 		}
 	})
 	seen := []string{"seen-in-a-document", "seen-in-a-question"}
-	every := append([]string{"document-with-its-project", "document-without-its-project", "question-without-its-project", "without-a-definition"}, seen...)
-	readers := []listReader{agentReading(t, rig, "an outsider's agent", apitest.SightOutsider, apitest.SightSeen),
+	ofBoth := append([]string{"document-with-its-project", "document-without-its-project", "question-without-its-project"}, seen...)
+	every := append([]string{"without-a-definition"}, ofBoth...)
+	others := []listReader{agentReading(t, rig, "an outsider's agent", apitest.SightOutsider, apitest.SightSeen),
 		agentReading(t, rig, "the reader's own agent with a token for another project", apitest.SightControl, apitest.SightSeen)}
-	require := func(when string, want []string) {
+	members := []listReader{signedIn(rig, apitest.SightControl),
+		agentReading(t, rig, "the reader's own agent with a token for both projects", apitest.SightControl, apitest.SightHidden, apitest.SightSeen)}
+	require := func(when string, readers []listReader, want []string) {
 		t.Helper()
 		target := "/api/v2/words?reader=" + url.QueryEscape(apitest.SightControl)
 		for _, page := range []struct {
@@ -386,20 +384,21 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 			}
 		}
 	}
-	require("while HIDDEN is private", seen)
+	require("while HIDDEN is private", others, seen)
+	require("while HIDDEN is private", members, ofBoth)
 	refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/words?reader="+url.QueryEscape(apitest.SightControl), nil, apitest.SightOutsider)
 	if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "READER_WORDS_FORBIDDEN") || strings.Contains(refused.Body.String(), "in-a-document") {
 		t.Errorf("%s asks for another person's words: %d %s, want 403 READER_WORDS_FORBIDDEN", apitest.SightOutsider, refused.Code, refused.Body.String())
 	}
 	f.HiddenNoLonger(t)
-	require("while every project is public", every)
+	require("while every project is public", slices.Concat(others, members), every)
 }
 
 func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: trace}), nil)
-	statements := func(target string) (judged, all int) {
+	statements := func(target, condition string) (judged, all int) {
 		t.Helper()
 		for range 2 {
 			trace.Take()
@@ -412,26 +411,37 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		}
 		for _, sent := range trace.Take() {
 			all++
-			if strings.Contains(sent.Sql, "->'sees'") {
+			if strings.Contains(sent.Sql, condition) {
 				judged++
 			}
 		}
 		return judged, all
 	}
-	targets := []string{"/api/v1/settings/project-default-assignees", "/api/v1/settings/architecture-sources",
-		"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider)}
+	// A person's nodes are always held to the project of a check's result, so only the rule for a node tells their hiding
+	// form. Whether the page is shown is a statement of its own.
+	const ofAProject, ofANode = "->'sees'", access.Marker + "StoreNodeClause"
+	lists := []struct {
+		target, condition string
+		judged            int
+	}{
+		{"/api/v1/settings/project-default-assignees", ofAProject, 1},
+		{"/api/v1/settings/architecture-sources", ofAProject, 1},
+		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1},
+		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", ofANode, 2},
+		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 2},
+	}
 	private := map[string]int{}
-	for _, target := range targets {
-		judged, all := statements(target)
-		if judged != 1 {
-			t.Errorf("%s judges %d statements while a project is private, want its list alone", target, judged)
+	for _, list := range lists {
+		judged, all := statements(list.target, list.condition)
+		if judged != list.judged {
+			t.Errorf("%s judges %d statements while a project is private, want %d", list.target, judged, list.judged)
 		}
-		private[target] = all
+		private[list.target] = all
 	}
 	f.HiddenNoLonger(t)
-	for _, target := range targets {
-		if judged, all := statements(target); judged != 0 || all != private[target] {
-			t.Errorf("%s sends %d statements and judges %d while every project is public, want %d and none", target, all, judged, private[target])
+	for _, list := range lists {
+		if judged, all := statements(list.target, list.condition); judged != 0 || all != private[list.target] {
+			t.Errorf("%s sends %d statements and judges %d while every project is public, want %d and none", list.target, all, judged, private[list.target])
 		}
 	}
 }
