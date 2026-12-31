@@ -118,7 +118,7 @@ func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, lo
 	t.Helper()
 	return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/agents/"+privateAgent+"/messages", map[string]any{
 		"body": "On your block", "delivery": "btw", "in_reply_to": f.message, "in_reply_to_block": "b1",
-	}, login, "block-reply-"+login)
+	}, login, keyFor("block-reply", login))
 }
 
 func (f *agentRoutesFixture) deliver(t *testing.T, sight *testserver.SightFixture, agent, message, reply string) {
@@ -174,6 +174,10 @@ func (f *agentRoutesFixture) get(t *testing.T, path, login string) *httptest.Res
 func (f *agentRoutesFixture) post(t *testing.T, path, login, key string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, path, body, login, key)
+}
+
+func keyFor(parts ...string) string {
+	return strings.NewReplacer("/", ".", "@", ".").Replace(strings.Join(parts, "-"))
 }
 
 var perRequestValues = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[0-9:.]+Z|"cursor":"[^"]*"`)
@@ -321,7 +325,7 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			send := func(agent, login string) *httptest.ResponseRecorder {
 				t.Helper()
 				return apitest.WantStatus(t, "send "+agent+" a message", f.post(t, fmt.Sprintf(messages, agent), login,
-					strings.Trim(version, "/")+"-"+login+"-"+agent, map[string]any{"body": "A question from " + login, "delivery": "btw"}), http.StatusCreated)
+					keyFor(version, login, agent), map[string]any{"body": "A question from " + login, "delivery": "btw"}), http.StatusCreated)
 			}
 			if member := send(privateAgent, apitest.SightControl).Body.String(); !strings.Contains(member, plantedWord+" title") || !strings.Contains(member, attempt) {
 				t.Errorf("a member's send answers %s, want the settled attempt with the agent's title", member)

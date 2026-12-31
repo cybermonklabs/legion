@@ -580,10 +580,12 @@ func sessionOutOfSight(session, viewer string) string {
 	return `((` + session + `) is distinct from (` + viewer + `::jsonb->>'session') and (exists (
 		select from session_projects placed
 		where placed.session_id = (` + session + `) and ` + access.HiddenPrivateProjectClause("placed.project_key", viewer) + `
+		offset 0
 	) or exists (
 		select from route_roster_session_projects listener
 		cross join lateral jsonb_array_elements_text(listener.projects -> (` + session + `)) listed (project_key)
 		where listener.id and ` + access.HiddenPrivateProjectClause("listed.project_key", viewer) + `
+		offset 0
 	)))`
 }
 

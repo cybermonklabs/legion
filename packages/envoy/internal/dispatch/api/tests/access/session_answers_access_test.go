@@ -113,7 +113,7 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 		})
 	}
 	t.Run("placed nowhere", requireMessage)
-	testserver.CreateProjectDocument(t, f.Handler, "OPEN", "Public handbook", "# Handbook\n")
+	apitest.CreateInteractionIssue(t, f.Handler, "OPEN", "Public handbook", "Review in the open.")
 	apitest.SeedExec(t, f.Database, "place the session in OPEN",
 		`insert into session_projects (session_id, project_key) values ($1, 'OPEN')`, apitest.AnswersSession)
 	t.Run("placed in a public project", requireMessage)
