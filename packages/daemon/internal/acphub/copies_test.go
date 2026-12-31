@@ -41,15 +41,16 @@ func TestTheLinesOfACopyGoOnlyToItsOwnClient(t *testing.T) {
 		}
 		r.names("copy", "child")
 		r.words("child", "a word of the copy's subagent")
-		if answer := asker.answer(asker.ask(acp.AgentMethodSessionPrompt, map[string]any{"sessionId": "copy", "prompt": []acp.ContentBlock{acp.TextBlock("Why?")}})); string(answer.Result) != `{"stopReason":"end_turn"}` {
-			t.Fatalf("the prompt to the copy answered %s (%v)", answer.Result, answer.Error)
-		}
-		r.words(session, "a word for all")
+		prompt := asker.ask(acp.AgentMethodSessionPrompt, map[string]any{"sessionId": "copy", "prompt": []acp.ContentBlock{acp.TextBlock("Why?")}})
 		for _, want := range []string{"first words", "", "a word of the copy's subagent"} {
 			if l := parsed(t, asker.next().Params); l.Update.Content.Text != want || l.Meta.Line != 0 {
 				t.Fatalf("the client of the copy got %+v, want %q without a number", l, want)
 			}
 		}
+		if answer := asker.answer(prompt); string(answer.Result) != `{"stopReason":"end_turn"}` {
+			t.Fatalf("the prompt to the copy answered %s (%v)", answer.Result, answer.Error)
+		}
+		r.words(session, "a word for all")
 		for name, c := range map[string]*client{"the client of the copy": asker, "another client": watcher} {
 			if l := c.line(); l.Update.Content.Text != "a word for all" || l.Meta.Line != 1 {
 				t.Errorf("%s got %+v, want the word for all as line 1", name, l)

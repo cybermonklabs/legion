@@ -256,10 +256,12 @@ func TestAMessageThatCarriedACommandGoesInOnceOverARestart(t *testing.T) {
 			if !strings.Contains(turn.Text(), "Do it.") {
 				return turn.Reply("OK")
 			}
+			time.Sleep(10 * time.Millisecond)
 			turn.Show()
 			return turn.Hold()
 		}
 		writer.prompt("m-2", "Do it.")
+		pass(50 * time.Millisecond)
 		r.dies()
 		pass(time.Minute)
 		writer = r.viewAs(ana, "write")
@@ -267,7 +269,8 @@ func TestAMessageThatCarriedACommandGoesInOnceOverARestart(t *testing.T) {
 		if got := r.prompts(); len(got) != 2 || strings.Contains(got[1], "Do it.") {
 			t.Fatalf("the program got %q, want m-2 once and then the interrupted work", got)
 		}
-		wantReasons(t, r, launcherwire.EndReasonInterrupted)
+		wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted)
+		pass(time.Second)
 		if err := r.end(); err != nil {
 			t.Fatal(err)
 		}

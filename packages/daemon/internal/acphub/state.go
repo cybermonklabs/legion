@@ -98,8 +98,6 @@ func same(a, b json.RawMessage) bool {
 	return bytes.Equal(a, b) || json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
-// followMode keeps the mode of a program that names it in two kinds of update the same in both: Claude
-// Code sends only the settings after session/set_mode.
 func (h *Hub) followMode(settings fields) {
 	var options []acp.SessionConfigOption
 	held, sent := h.state[topic{session: h.session, kind: modeUpdate}]
