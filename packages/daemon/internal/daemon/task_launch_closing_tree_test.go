@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -40,6 +42,40 @@ func TestAReplacedTaskWorkerOfAMovedChildStartsInTheTreeItsIssueMovedTo(t *testi
 		t.Errorf("the launch answered %v, stopped %d processes and started workers in trees %v; the claim is in tree %s, stored in tree %s; want <nil>, the ready worker's process alone, and one worker, the claim and its row in tree %s",
 			err, len(f.r.rt.CallsOf("Stop")), movedTaskTrees(starts), f.m.Claim().Tree, stored, closingTreeMovedTo)
 	}
+}
+
+// A task start in a tree whose cleanup has begun starts nothing. The child moves, and the cleanup of the
+// tree it left begins, while Dispatch confirms the start of the new process that replaces the session of
+// the child's ready worker: after the launch read the child's tree for the start. The last check before the
+// start refuses the tree, and a later pass of the launch starts the worker in the tree the child moved to.
+func TestATaskStartInATreeWhoseCleanupHasBegunStartsNothing(t *testing.T) {
+	t.Parallel()
+	f := newClosingTreeLaunch(t)
+	f.client.moveAt, f.client.moveTo, f.client.closes = 2, closingTreeMovedTo, custodyTestIssue
+
+	err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot)
+	starts := movedTaskStarts(f.r.rt, f.earlier)
+	t.Logf("the first launch answered %v after %d confirmations; the claim is %s in tree %s", err, f.client.count(), f.m.Claim().State, f.m.Claim().Tree)
+	if !errors.Is(err, errTaskLaunchHeld) || len(starts) != 0 {
+		t.Fatalf("with the cleanup of tree %s begun at the start's confirmation the launch answered %v and started workers in trees %v, want the held start and no worker",
+			custodyTestIssue, err, movedTaskTrees(starts))
+	}
+	for pass := 1; pass <= 4; pass++ {
+		f.snapshot.Attempts[0].Launches = f.client.launches(closingTreeAgent, &f.place)
+		err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot)
+		starts := movedTaskStarts(f.r.rt, f.earlier)
+		t.Logf("pass %d answered %v; workers started in trees %v; the claim is %s in tree %s", pass, err, movedTaskTrees(starts), f.m.Claim().State, f.m.Claim().Tree)
+		if len(starts) == 0 {
+			continue
+		}
+		if trees := movedTaskTrees(starts); slices.ContainsFunc(trees, func(tree string) bool { return tree != closingTreeMovedTo }) ||
+			f.storedTree(t) != closingTreeMovedTo {
+			t.Errorf("after the refused start workers started in trees %v and the claim is stored in tree %s, want each in tree %s",
+				trees, f.storedTree(t), closingTreeMovedTo)
+		}
+		return
+	}
+	t.Errorf("four passes after the refused start started no worker for the task")
 }
 
 type closingTreeLaunch struct {

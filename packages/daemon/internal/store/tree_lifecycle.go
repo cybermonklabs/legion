@@ -294,6 +294,20 @@ func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error
 	return live, nil
 }
 
+// TreeClosing reports whether the cleanup of a tree has begun: its lifecycle is reserved for cleanup, or
+// its cleanup is confirmed. A tree with no lifecycle is not closing.
+func (s *Store) TreeClosing(ctx context.Context, project, tree string) (bool, error) {
+	var closing bool
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select exists (select 1 from tree_lifecycles
+			where project = $1 and tree = $2 and cleanup_started)`, project, tree).Scan(&closing)
+	})
+	if err != nil {
+		return false, fmt.Errorf("read the lifecycle of tree %s: %w", tree, err)
+	}
+	return closing, nil
+}
+
 func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (string, error) {
 	var home string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
