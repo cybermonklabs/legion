@@ -127,27 +127,27 @@ commit() {
   git commit -qm "$1"
 }
 commit floor
-git tag legion-envoy-v56.2.3
+git tag legion-envoy-v59.4.0
 commit published
-git tag -a -m 'published release' legion-envoy-v57.0.0
-git tag legion-envoy-v57.0.1
+git tag -a -m 'published release' legion-envoy-v60.0.0
+git tag legion-envoy-v60.0.1
 git tag -a -m 'published release' claude-envoy-v1.0.0
 published=$(git rev-parse HEAD)
 commit prerelease
-git tag legion-envoy-v58.0.0
+git tag legion-envoy-v61.0.0
 git tag claude-envoy-v1.1.0
 commit draft
-git tag legion-envoy-v59.0.0
+git tag legion-envoy-v62.0.0
 git tag claude-envoy-v1.2.0
 commit reserved
-git tag legion-envoy-v60.0.0
+git tag legion-envoy-v63.0.0
 git tag claude-envoy-v1.3.0
 git tag claude-envoy-v2.0.0-rc.1
 reserved=$(git rev-parse HEAD)
 git push -q origin main --tags
-git checkout -q -b unmerged legion-envoy-v56.2.3
+git checkout -q -b unmerged legion-envoy-v59.4.0
 commit unmerged
-git tag legion-envoy-v61.0.0
+git tag legion-envoy-v64.0.0
 git checkout -q -b feature main
 commit feature
 
@@ -200,11 +200,11 @@ refuses() {
 }
 
 releases <<'EOF'
-legion-envoy-v56.2.3 public
-legion-envoy-v57.0.0 public
-legion-envoy-v58.0.0 prerelease
-legion-envoy-v59.0.0 draft
-legion-envoy-v61.0.0 public
+legion-envoy-v59.4.0 public
+legion-envoy-v60.0.0 public
+legion-envoy-v61.0.0 prerelease
+legion-envoy-v62.0.0 draft
+legion-envoy-v64.0.0 public
 claude-envoy-v1.0.0 public
 claude-envoy-v1.1.0 prerelease
 claude-envoy-v1.2.0 draft
@@ -214,16 +214,16 @@ EOF
 run envoy_script build-dispatch-build.sh --previous-release --resolve
 expect 'previous build: the newest public release in the merge base history' "$status $out" "0 $published"
 run envoy_script build-dispatch-build.sh --previous-release --resolve-tag
-expect 'previous build: the chosen tag, not the bare tag at its commit' "$status $out" '0 legion-envoy-v57.0.0'
+expect 'previous build: the chosen tag, not the bare tag at its commit' "$status $out" '0 legion-envoy-v60.0.0'
 run envoy_script build-released-scalar-client.sh --previous-release --resolve
 expect 'previous scalar client: the chosen commit' "$status $out" "0 $published"
 run envoy_script build-released-scalar-client.sh --previous-release --out "$TMPDIR/scalar"
 expect 'previous scalar client: builds' "$status" 0
-expect 'previous scalar client: keeps the chosen tag' "$(cat "$TMPDIR/scalar/RELEASE" 2>/dev/null)" legion-envoy-v57.0.0
+expect 'previous scalar client: keeps the chosen tag' "$(cat "$TMPDIR/scalar/RELEASE" 2>/dev/null)" legion-envoy-v60.0.0
 expect 'previous scalar client: builds the chosen source' "$(cat "$GO_CALLS")" './cmd/released-scalar-client-probe published'
 run retention
 expect 'retention pair: finds a release' "$status" 0
-expect 'retention pair: builds only the first public release' "$(cat "$BUILDER_CALLS")" legion-envoy-v57.0.0
+expect 'retention pair: builds only the first public release' "$(cat "$BUILDER_CALLS")" legion-envoy-v60.0.0
 expect 'retention pair: names the build it chose' "$(readlink "$work/retention/retention")" "$published"
 run live_stop claude-released-plugin
 expect 'live stop: the newest public stable release and its peeled commit' "$status $out" "0 claude-envoy-v1.0.0 $published token=unset"
@@ -234,10 +234,10 @@ expect 'provider tag: accepted as a valid full release version tag' "$status $ou
 run envoy_script proxy-chain-check.sh compat
 expect 'proxy chain: the newest public tag, merged or not' "$(cat "$GO_CALLS")" './cmd/cipher unmerged'
 releases <<'EOF'
-legion-envoy-v57.0.0 public
-legion-envoy-v58.0.0 prerelease
-legion-envoy-v59.0.0 draft
-legion-envoy-v61.0.0 draft
+legion-envoy-v60.0.0 public
+legion-envoy-v61.0.0 prerelease
+legion-envoy-v62.0.0 draft
+legion-envoy-v64.0.0 draft
 EOF
 run envoy_script proxy-chain-check.sh compat
 expect 'proxy chain: passes over unpublished tags' "$(cat "$GO_CALLS")" './cmd/cipher published'
@@ -254,10 +254,10 @@ refuses 'live stop with no public release' live_stop claude-released-plugin
 
 for state in forbidden unavailable malformed spoofed-502 spoofed-bare spoofed-multiline spoofed-no-parens; do
   releases <<EOF
-legion-envoy-v57.0.0 public
-legion-envoy-v60.0.0 $state
-legion-envoy-v61.0.0 $state
-legion-envoy-v59.0.0 $state
+legion-envoy-v60.0.0 public
+legion-envoy-v63.0.0 $state
+legion-envoy-v64.0.0 $state
+legion-envoy-v62.0.0 $state
 claude-envoy-v1.0.0 public
 claude-envoy-v1.3.0 $state
 EOF
@@ -270,32 +270,32 @@ EOF
   expect "$state read: no older release is built" "$(cat "$GO_CALLS" "$BUILDER_CALLS")" ''
 done
 
-for bad_tag in 'legion-envoy-v66.0.0#x' '../foo' 'legion-envoy-v66.0.0?x=1' 'legion-envoy-v01.0.0' \
+for bad_tag in 'legion-envoy-v69.0.0#x' '../foo' 'legion-envoy-v69.0.0?x=1' 'legion-envoy-v01.0.0' \
   'claude-envoy-v2.0.0-rc.1' 'envoy-infra-aws-v1.0.0-infra8591.0' 'widget-v1.0.0'; do
   releases <<'EOF'
-legion-envoy-v66.0.0 public
-legion-envoy-v57.0.0 public
+legion-envoy-v69.0.0 public
+legion-envoy-v60.0.0 public
 EOF
-  refuses "malformed tag $bad_tag" bash -c 'printf "%s\n%s\n" "$2" legion-envoy-v57.0.0 | bash "$1"' _ \
+  refuses "malformed tag $bad_tag" bash -c 'printf "%s\n%s\n" "$2" legion-envoy-v60.0.0 | bash "$1"' _ \
     "$repo/packages/envoy/scripts/newest-public-release.sh" "$bad_tag"
   expect "malformed tag $bad_tag: prints nothing" "$out" ''
   expect "malformed tag $bad_tag: calls no gh api" "$(cat "$GH_CALLS")" ''
 done
 
 releases <<'EOF'
-legion-envoy-v57.0.0 forbidden
 legion-envoy-v60.0.0 forbidden
-legion-envoy-v61.0.0 forbidden
+legion-envoy-v63.0.0 forbidden
+legion-envoy-v64.0.0 forbidden
 claude-envoy-v1.3.0 forbidden
 EOF
-run envoy_script build-dispatch-build.sh --commit legion-envoy-v60.0.0 --resolve
+run envoy_script build-dispatch-build.sh --commit legion-envoy-v63.0.0 --resolve
 expect 'explicit build ref: a bare tag resolves' "$status $out" "0 $reserved"
-run envoy_script build-released-scalar-client.sh --commit legion-envoy-v60.0.0 --resolve
+run envoy_script build-released-scalar-client.sh --commit legion-envoy-v63.0.0 --resolve
 expect 'explicit scalar ref: a bare tag resolves' "$status $out" "0 $reserved"
 run envoy_script build-released-scalar-client.sh --commit "$reserved" --out "$TMPDIR/scalar"
-expect 'explicit scalar commit: takes its tag' "$status $(cat "$TMPDIR/scalar/RELEASE" 2>/dev/null)" '0 legion-envoy-v60.0.0'
+expect 'explicit scalar commit: takes its tag' "$status $(cat "$TMPDIR/scalar/RELEASE" 2>/dev/null)" '0 legion-envoy-v63.0.0'
 : >"$GO_CALLS"
-run envoy_script proxy-chain-check.sh compat --old-client-ref legion-envoy-v60.0.0
+run envoy_script proxy-chain-check.sh compat --old-client-ref legion-envoy-v63.0.0
 expect 'explicit old client ref: builds that ref' "$(cat "$GO_CALLS")" './cmd/cipher reserved'
 run live_stop claude-bridge-live
 expect 'live stop without the released plugin check: selects none' "$status $out" '0  token=unset'
