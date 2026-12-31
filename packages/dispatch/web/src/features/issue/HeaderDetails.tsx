@@ -128,7 +128,7 @@ export function HeaderDetailsPanel({ children }: { children: ReactNode }): React
 
 export function HeaderDetailsRows({ children }: { children: ReactNode }): ReactNode {
   return (
-    <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-2 xl:any-pointer-coarse:gap-y-4 @min-[56rem]:grid-cols-2">
+    <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-2 @min-[56rem]:grid-cols-2">
       {children}
     </dl>
   );

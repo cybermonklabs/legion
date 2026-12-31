@@ -166,7 +166,7 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
   const tmux = asker.origin?.tmux;
   return (
     <PaletteScope name="page">
-      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pb-1 md:pb-2 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:pt-1">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pb-1 md:pb-2 xl:any-pointer-coarse:pt-1">
         <CopyWordsButton
           label={`Copy session ID ${asker.id}`}
           marks={pageChrome}
