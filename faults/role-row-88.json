@@ -1,0 +1,350 @@
+[
+ {
+  "case": "H2, 3",
+  "build": "names the time of the newest try and not of the first not now",
+  "test": "H2, 3: the connection changes every 50 seconds, and after two minutes one line names the time of the first not now",
+  "files": [
+   "src/__tests__/native-role-cases-more.test.ts"
+  ],
+  "was": "s-role90:2",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "since: entry.since ?? now,",
+    "to": "since: now,"
+   }
+  ]
+ },
+ {
+  "case": "G4",
+  "build": "takes it for saved, so that the agent never hears of the loss",
+  "test": "is an error at once, until the host has saved it",
+  "files": [
+   "src/__tests__/native-role.test.ts"
+  ],
+  "was": "old:131",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "  if (word !== \"not-now\" && !refused) {",
+    "to": "  if (word !== \"not-now\") {"
+   }
+  ]
+ },
+ {
+  "case": "H2",
+  "build": "counts anew on each connection, and never says a word",
+  "test": "H2: a new connection each 50 seconds does not hide it",
+  "files": [
+   "src/__tests__/native-role.test.ts"
+  ],
+  "was": "old:130",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "{ ...entry, place: { ...entry.place, old: true } }",
+    "to": "{ ...entry, since: undefined, place: { ...entry.place, old: true } }"
+   }
+  ]
+ },
+ {
+  "case": "R19, 2",
+  "build": "gives what came later before the messages that the host has put off",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "s-role90:0",
+  "fitted": true,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "  const entries = row.entries.map((other, at) =>\n    at === index ? { ...entry, place: { kind: \"put-off\" as const, at: now }, refused } : other\n  );",
+    "to": "  const entries = [...row.entries.filter((other) => other !== entry), { ...entry, place: { kind: \"put-off\" as const, at: now }, refused }];"
+   }
+  ]
+ },
+ {
+  "case": "R12",
+  "build": "starts the fourth",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:19",
+  "fitted": true,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "const index = reached(row.entries.slice(0, from)).findIndex((entry) => !isOpen(entry));",
+    "to": "const index = row.paused && row.entries.some(isWaiting) ? reached(row.entries).findIndex(isWaiting) : reached(row.entries.slice(0, from)).findIndex((entry) => !isOpen(entry));"
+   }
+  ]
+ },
+ {
+  "case": "R12",
+  "build": "gives the third before the second",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:20",
+  "fitted": true,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "const index = reached(row.entries.slice(0, from)).findIndex((entry) => !isOpen(entry));",
+    "to": "const index = row.paused && from > 0 && row.entries.filter((entry) => !isOpen(entry)).length > 1 ? row.entries.findIndex((entry, at) => at > 0 && !isOpen(entry)) : reached(row.entries.slice(0, from)).findIndex((entry) => !isOpen(entry));"
+   }
+  ]
+ },
+ {
+  "case": "R12",
+  "build": "holds up the other role",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:21",
+  "fitted": true,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "export const PUT_OFF_MS = 5_000;\n",
+    "to": "export const PUT_OFF_MS = 5_000;\nlet allUntil = 0;\nexport function resetAll(): void {\n  allUntil = 0;\n}\n"
+   },
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "  const isBehindBreak =",
+    "to": "  allUntil = now + PUT_OFF_MS;\n  const isBehindBreak ="
+   },
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "  const { from, at } = row.pause === \"whole-row\"",
+    "to": "  if (now < allUntil) return { row, at: allUntil };\n  const { from, at } = row.pause === \"whole-row\""
+   },
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "export function newHandOver(): HandOver {\n",
+    "to": "import { resetAll } from \"./row\";\nexport function newHandOver(): HandOver {\n  resetAll();\n"
+   }
+  ]
+ },
+ {
+  "case": "R15",
+  "build": "takes the refusal for a not now",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:26",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "  if (word !== \"not-now\" && !refused) {",
+    "to": "  if (word !== \"not-now\" && word !== \"never\" && typeof word === \"string\" && !refused) {"
+   }
+  ]
+ },
+ {
+  "case": "R16",
+  "build": "starts them in another order",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:28",
+  "fitted": true,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "const index = reached(row.entries.slice(0, from)).findIndex((entry) => !isOpen(entry));",
+    "to": "const index = reached(row.entries.slice(0, from)).findLastIndex((entry) => !isOpen(entry));"
+   }
+  ]
+ },
+ {
+  "case": "R17",
+  "build": "waits until all calls have ended",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:30",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "entries.slice(first).some(isOpen)",
+    "to": "entries.some(isOpen)"
+   }
+  ]
+ },
+ {
+  "case": "C7",
+  "build": "counts the 16 anew",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:51",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "entries.filter(isOpen).length >= HOST_CALLS_MAX",
+    "to": "entries.filter(({ place }) => place.kind === \"open\" && !place.old).length >= HOST_CALLS_MAX"
+   }
+  ]
+ },
+ {
+  "case": "C7",
+  "build": "gives the first again from memory",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:52",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "const isBehindBreak = entry.place.old || row.entries.slice(0, index).some(isGone);",
+    "to": "const isBehindBreak = row.entries.slice(0, index).some(isGone);"
+   }
+  ]
+ },
+ {
+  "case": "A3",
+  "build": "gives the host the two",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:74",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "return isWaiting(entry) ? [] :",
+    "to": "return isWaiting(entry) ? [entry] :"
+   }
+  ]
+ },
+ {
+  "case": "P6",
+  "build": "goes on with the page",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:92",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "return isWaiting(entry) ? [] :",
+    "to": "return isWaiting(entry) ? [entry] :"
+   },
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "    isStale: true,",
+    "to": "    isStale: false,"
+   }
+  ]
+ },
+ {
+  "case": "P12",
+  "build": "gives the second from memory",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:101",
+  "fitted": true,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "const isBehindBreak = entry.place.old || row.entries.slice(0, index).some(isGone);",
+    "to": "const isBehindBreak = entry.place.old;"
+   },
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "const index = reached(row.entries.slice(0, from)).findIndex((entry) => !isOpen(entry));",
+    "to": "const index = row.entries.slice(0, from).findIndex((entry) => !isOpen(entry) && !isGone(entry));"
+   }
+  ]
+ },
+ {
+  "case": "R12",
+  "build": "asks again without a pause",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:22",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "PUT_OFF_MS = 5_000",
+    "to": "PUT_OFF_MS = 0"
+   }
+  ]
+ },
+ {
+  "case": "R16",
+  "build": "waits for the first answer",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:27",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "HOST_CALLS_MAX = 16",
+    "to": "HOST_CALLS_MAX = 1"
+   }
+  ]
+ },
+ {
+  "case": "R16",
+  "build": "has 17 open",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:29",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "HOST_CALLS_MAX = 16",
+    "to": "HOST_CALLS_MAX = 17"
+   }
+  ]
+ },
+ {
+  "case": "H1",
+  "build": "stops the role at once",
+  "test": "",
+  "files": [
+   "src/__tests__/native-role-mail-runs.test.ts"
+  ],
+  "was": "old:35",
+  "fitted": false,
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/row.ts",
+    "from": "HOST_CALLS_MAX = 16",
+    "to": "HOST_CALLS_MAX = 1"
+   }
+  ]
+ }
+]

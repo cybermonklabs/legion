@@ -1,0 +1,306 @@
+[
+ {
+  "case": "rule 11",
+  "build": "looks no more once the 12 minutes are over",
+  "test": "one that it has released is this session's again after an hour",
+  "files": [
+   "src/__tests__/native-role-cases-slow-look.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  return isGivenUp && isQuiet && rests.read <= now;\n",
+    "to": "  return false && isGivenUp && isQuiet && rests.read <= now;\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 8",
+  "build": "looks no more once the 12 minutes are over, and a done has come after a look that crossed it",
+  "test": "rule 8: a late done for a release that a look has crossed",
+  "files": [
+   "src/__tests__/native-role-cases-old-release.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  return isGivenUp && isQuiet && rests.read <= now;\n",
+    "to": "  return false && isGivenUp && isQuiet && rests.read <= now;\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 8",
+  "build": "looks no more once the 12 minutes are over, and the claim_again to a release has come too late to count",
+  "test": "rule 8: a late claim_again for a release that a look has crossed",
+  "files": [
+   "src/__tests__/native-role-cases-old-release.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  return isGivenUp && isQuiet && rests.read <= now;\n",
+    "to": "  return false && isGivenUp && isQuiet && rests.read <= now;\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 11",
+  "build": "looks slowly only at a role that it has held, and not at one whose claim it never heard of",
+  "test": "rule 11: a claim has won unseen",
+  "files": [
+   "src/__tests__/native-role-cases-slow-look.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const isGivenUp = lastClaim > 0 && (!isWanted(lease) || isBarred(lease));\n",
+    "to": "  const isGivenUp = lease.wasHeld && lastClaim > 0 && (!isWanted(lease) || isBarred(lease));\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 11",
+  "build": "looks also at a role that it never claimed",
+  "test": "rule 11: a role that the host has only asked about",
+  "files": [
+   "src/__tests__/native-role-cases-slow-look.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const isGivenUp = lastClaim > 0 && (!isWanted(lease) || isBarred(lease));\n",
+    "to": "  const isGivenUp = lastClaim >= 0 && (!isWanted(lease) || isBarred(lease));\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 11",
+  "build": "does not look at a role that its rights do not reach",
+  "test": "one that it is denied is this session's again after an hour",
+  "files": [
+   "src/__tests__/native-role-cases-slow-look.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const isGivenUp = lastClaim > 0 && (!isWanted(lease) || isBarred(lease));\n",
+    "to": "  const isGivenUp = lastClaim > 0 && !isWanted(lease) && !isBarred(lease);\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 11",
+  "build": "tells the host each new holder that a slow look names",
+  "test": "one that it has lost gets one look each fourth heartbeat",
+  "files": [
+   "src/__tests__/native-role-cases-slow-look.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (read.isSlowLook && !namesUs) return { lease: without, tell: [] };\n",
+    "to": ""
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 11",
+  "build": "takes the look that names this process for any other answer, and releases nothing",
+  "test": "one that it has released is this session's again after an hour",
+  "files": [
+   "src/__tests__/native-role-cases-slow-look.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (read.isSlowLook && !namesUs) return { lease: without, tell: [] };\n",
+    "to": "  if (read.isSlowLook) return { lease: without, tell: [] };\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 11",
+  "build": "repeats a slow look without an answer after seconds, and tells the host silent",
+  "test": "the looks at one that it has released have no answer for an hour",
+  "files": [
+   "src/__tests__/native-role-cases-slow-look.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "isDue ? { ...before, slowLookAfter: before.lastCall } : before;",
+    "to": "isDue ? { ...before, looks: { ...before.looks, beat: before.lastCall } } : before;"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 11",
+  "build": "looks every 15 minutes in place of every 5",
+  "test": "one that it has released is this session's again after an hour",
+  "files": [
+   "src/__tests__/native-role-cases-slow-look.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "const SLOW_LOOK_MS = 5 * 60_000;",
+    "to": "const SLOW_LOOK_MS = 15 * 60_000;"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 11",
+  "build": "looks with each heartbeat",
+  "test": "one that it has released gets one look each fourth heartbeat",
+  "files": [
+   "src/__tests__/native-role-cases-slow-look.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "const SLOW_LOOK_MS = 5 * 60_000;",
+    "to": "const SLOW_LOOK_MS = 60_000;"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 5",
+  "build": "sends a slow look in a pause that the service has named for it",
+  "test": "rule 5: a look is told to wait 20 minutes",
+  "files": [
+   "src/__tests__/native-role-cases-slow-look.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  return isGivenUp && isQuiet && rests.read <= now;\n",
+    "to": "  return isGivenUp && isQuiet;\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "E3, rule 11",
+  "build": "looks slowly at once at a role that it has only claimed, beside the release that waits for receipts",
+  "test": "E3: the host wants a role again whose release has not gone out, over a break",
+  "files": [
+   "src/__tests__/native-role-cases-end.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const isQuiet = claimedAt === NEVER && now - lookedAt",
+    "to": "  const isQuiet = claimedAt !== undefined && now - lookedAt"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "section 2, rule 2",
+  "build": "lets a look at that session from before the refusal end the wish: the refusal names a live session that has handed the role back",
+  "test": "a refusal in the name of a live session that has handed the role back keeps the wish open, and an older look at that session ends it no more",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "    const isLeftToKnown = word.isLeftToKnown || (isOfWord && decides);\n",
+    "to": "    const isLeftToKnown = word.isLeftToKnown || (isLook && !word.isAnswered);\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "section 2, rule 2",
+  "build": "lets a look at another session from before the refusal end the wish: the refusal names a live session that has handed the role back",
+  "test": "a refusal in the name of a live session that has handed the role back keeps the wish open, and an older look at another session ends it no more",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "    const isLeftToKnown = word.isLeftToKnown || (isOfWord && decides);\n",
+    "to": "    const isLeftToKnown = word.isLeftToKnown || (isLook && !word.isAnswered);\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "section 2, rule 2",
+  "build": "lets a look at another session from before the refusal end the wish: the refusal names another process of this session",
+  "test": "a refusal in the name of another process of this session keeps the wish open, and an older look at another session ends it no more",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "    const isLeftToKnown = word.isLeftToKnown || (isOfWord && decides);\n",
+    "to": "    const isLeftToKnown = word.isLeftToKnown || (isLook && !word.isAnswered);\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "section 2, rule 2",
+  "build": "ends a pending wish with an older look, whoever that one names",
+  "test": "a refusal in the name of a live session that has handed the role back",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (read.isSlowLook && !namesUs) return { lease: without, tell: [] };\n",
+    "to": "  if (read.isSlowLook && !namesUs) return { lease: without, tell: [] };\n  if (!before.word.isAnswered && hasHeard(before, \"pending\") && call < before.lastClaim) return concluded({ ...without, word: { ...before.word, isAnswered: true }, claim: undefined }, now, random);\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 8",
+  "build": "looks no more once the 12 minutes are over, and a late claim_again has answered a receipt from before the release",
+  "test": "rule 8: a late claim_again answers a receipt from before the release",
+  "files": [
+   "src/__tests__/native-role-cases-old-release.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  return isGivenUp && isQuiet && rests.read <= now;\n",
+    "to": "  return false && isGivenUp && isQuiet && rests.read <= now;\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 8",
+  "build": "looks no more once the 12 minutes are over, and a look from before the release has named the lease that came back after it",
+  "test": "rule 8: a look from before the release arrives only once the release is done",
+  "files": [
+   "src/__tests__/native-role-cases-old-release.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  return isGivenUp && isQuiet && rests.read <= now;\n",
+    "to": "  return false && isGivenUp && isQuiet && rests.read <= now;\n"
+   }
+  ],
+  "expects": null
+ }
+]

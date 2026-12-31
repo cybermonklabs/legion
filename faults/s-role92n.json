@@ -1,0 +1,192 @@
+[
+ {
+  "case": "P8",
+  "build": "waits for a push, also while the service pushes to nobody that it does not count as live",
+  "test": "P8: no heartbeat reaches the service",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/heartbeat.ts",
+    "from": "  const readsRoleMail = isUnpushed && now >= state.roleMailAt;\n",
+    "to": "  const readsRoleMail = false;\n"
+   },
+   {
+    "file": "packages/envoy-client/src/native/heartbeat.ts",
+    "from": "    ...(isUnpushed ? [state.roleMailAt] : []),\n",
+    "to": ""
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "P8",
+  "build": "waits for a push, and holds back what came in the hour until a heartbeat is answered",
+  "test": "P8: an hour without heartbeat answers",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/heartbeat.ts",
+    "from": "  const readsRoleMail = isUnpushed && now >= state.roleMailAt;\n",
+    "to": "  const readsRoleMail = false;\n"
+   },
+   {
+    "file": "packages/envoy-client/src/native/heartbeat.ts",
+    "from": "    ...(isUnpushed ? [state.roleMailAt] : []),\n",
+    "to": ""
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "P8",
+  "build": "reads the mail each 90 seconds also while the heartbeats are answered",
+  "test": "P8: no heartbeat reaches the service",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/heartbeat.ts",
+    "from": "  const isUnpushed = standsNone && state.up && !isEnd;\n",
+    "to": "  const isUnpushed = state.up && !isEnd;\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "P8",
+  "build": "reads the mail twice as often as it may",
+  "test": "P8: no heartbeat reaches the service",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/heartbeat.ts",
+    "from": "roleMailAt: now + SESSION_HEARTBEAT_MS };",
+    "to": "roleMailAt: now + SESSION_HEARTBEAT_MS / 2 };"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "P8",
+  "build": "reads the mail each two minutes",
+  "test": "P8: no heartbeat reaches the service",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/heartbeat.ts",
+    "from": "roleMailAt: now + SESSION_HEARTBEAT_MS };",
+    "to": "mailAt: now + 120_000 };"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "P8",
+  "build": "reads the mail of one role only",
+  "test": "P8: no heartbeat reaches the service",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/native-mail.ts",
+    "from": "      readRoleMail: () => this.#roles.tell({ kind: \"push\" }),",
+    "to": "      readRoleMail: () => this.#roles.tellFirst({ kind: \"push\" }),"
+   },
+   {
+    "file": "packages/envoy-client/src/native/mail-roles.ts",
+    "from": "  tell(event: RoleEvent): void {\n",
+    "to": "  tellFirst(event: RoleEvent): void {\n    [...this.#actors.values()][0]?.on(event);\n  }\n\n  tell(event: RoleEvent): void {\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "P8",
+  "build": "sends that read in a pause that the service has named for it",
+  "test": "P8: no heartbeat is answered, a read of the mail",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/role.ts",
+    "from": "        if ((event.epoch ?? held) === held) this.#set({ mail: pushed(mail) });\n",
+    "to": "        if ((event.epoch ?? held) === held) this.#set({ mail: pushed(mail) });\n        if (event.epoch === undefined) this.#set({ readWait: undefined });\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "P8",
+  "build": "reads the mail only while no heartbeat is answered: a refused one counts for one that stands",
+  "test": "each heartbeat is refused with",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/heartbeat.ts",
+    "from": "  const standsNone = state.silent || state.refused || state.unfit !== undefined;\n",
+    "to": "  const standsNone = state.silent || state.unfit !== undefined;\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "P8",
+  "build": "reads the mail only while no heartbeat is answered: one that is not sent counts for one that stands",
+  "test": "each heartbeat is unsent",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/heartbeat.ts",
+    "from": "  const standsNone = state.silent || state.refused || state.unfit !== undefined;\n",
+    "to": "  const standsNone = state.silent || state.refused;\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "P8",
+  "build": "reads the mail only while no heartbeat is answered",
+  "test": "each heartbeat is",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/heartbeat.ts",
+    "from": "  const standsNone = state.silent || state.refused || state.unfit !== undefined;\n",
+    "to": "  const standsNone = state.silent;\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "P8",
+  "build": "one whose connection never reads the mail of its roles",
+  "test": "P8: no heartbeat reaches the service",
+  "files": [
+   "src/__tests__/native-role-cases-connection.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/native-mail.ts",
+    "from": "      readRoleMail: () => this.#roles.tell({ kind: \"push\" }),",
+    "to": "      readRoleMail: () => {},"
+   }
+  ]
+ }
+]

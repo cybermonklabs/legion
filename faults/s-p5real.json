@@ -1,0 +1,16 @@
+[
+ {
+  "case": "P5",
+  "build": "waits on the real clock with AbortSignal.timeout",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/actor.ts",
+    "from": "this.#cancelTimer = this.#clock.setTimer(at - this.#clock.now(), () => {",
+    "to": "const real = (ms: number, run: () => void) => {\n      const signal = AbortSignal.timeout(Math.max(0, ms));\n      signal.addEventListener(\"abort\", run);\n      return () => signal.removeEventListener(\"abort\", run);\n    };\n    this.#cancelTimer = real(at - this.#clock.now(), () => {"
+   }
+  ],
+  "test": "P5: unanswered calls back off and report their own silence across other progress",
+  "files": ["src/__tests__/native-role-cases-connection.test.ts"],
+  "expects": null
+ }
+]

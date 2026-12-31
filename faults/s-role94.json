@@ -1,0 +1,379 @@
+[
+ {
+  "case": "rule 15",
+  "build": "lets a look from before the answer end the wish while a later claim was told to wait",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "const isWaiting = isOpen || shown.call <= putOffBy;",
+    "to": "const isWaiting = isOpen;"
+   }
+  ],
+  "test": "rule 15: a look is answered after",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 15",
+  "build": "counts each claim that was told to wait for five seconds, also for a newer look",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "const isWaiting = isOpen || shown.call <= putOffBy;",
+    "to": "const isWaiting = isOpen || putOffBy > 0;"
+   }
+  ],
+  "test": "rule 15: a look goes out after the claim was told to wait",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 15",
+  "build": "counts a claim that was told to wait also for a look five seconds after it",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "return isWaiting && shown.at < at + PLACE_MS;",
+    "to": "return isWaiting && (shown.call <= putOffBy || shown.at < at + PLACE_MS);"
+   }
+  ],
+  "test": "rule 15: a look goes out five seconds after a claim",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "counts only the claims of the host's last word",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "function claimsOut({ claims, shown }: Lease)",
+    "to": "function claimsOut({ claims, shown, word }: Lease)"
+   },
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "claims.filter(({ at, isOpen, putOffBy = 0 }) => {",
+    "to": "claims.filter(({ call, at, isOpen, putOffBy = 0 }) => {\n    if (call <= word.after) return false;"
+   }
+  ],
+  "test": "it is from the host's word before",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "forgets the claims of the connection before",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "function claimsOut({ claims, shown }: Lease)",
+    "to": "function claimsOut({ claims, shown, cutAfter }: Lease)"
+   },
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "claims.filter(({ at, isOpen, putOffBy = 0 }) => {",
+    "to": "claims.filter(({ call, at, isOpen, putOffBy = 0 }) => {\n    if (call <= cutAfter) return false;"
+   }
+  ],
+  "test": "it is from the connection before",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "counts only the last claim",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "function claimsOut({ claims, shown }: Lease)",
+    "to": "function claimsOut({ claims, shown, lastClaim }: Lease)"
+   },
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "claims.filter(({ at, isOpen, putOffBy = 0 }) => {",
+    "to": "claims.filter(({ call, at, isOpen, putOffBy = 0 }) => {\n    if (call !== lastClaim) return false;"
+   }
+  ],
+  "test": "it is from the connection before",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "counts no claim by force without an epoch",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "function claimsOut({ claims, shown }: Lease)",
+    "to": "function claimsOut({ claims, shown }: Lease)"
+   },
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "claims.filter(({ at, isOpen, putOffBy = 0 }) => {",
+    "to": "claims.filter(({ mode, at, isOpen, putOffBy = 0 }) => {\n    if (mode === \"hard\") return false;"
+   }
+  ],
+  "test": "it is by force without an epoch",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "counts no claim by force with an epoch",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "function claimsOut({ claims, shown }: Lease)",
+    "to": "function claimsOut({ claims, shown }: Lease)"
+   },
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "claims.filter(({ at, isOpen, putOffBy = 0 }) => {",
+    "to": "claims.filter(({ mode, at, isOpen, putOffBy = 0 }) => {\n    if (mode === \"hard\") return false;"
+   }
+  ],
+  "test": "it is by force with an epoch",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "takes each refusal for the answer to every claim before it",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "shown: shownBy(before, claim),",
+    "to": "shown: { call, at: Number.POSITIVE_INFINITY },"
+   }
+  ],
+  "test": "it is from the connection before, and the next claim is refused",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "takes only a look for the answer to an older claim",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "    shown: shownBy(before, claim),\n",
+    "to": ""
+   }
+  ],
+  "test": "its repeat 5 seconds later is refused",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "asks nobody once the five seconds are over",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "if (youngest !== undefined) return { call: READ, at: youngest.at + PLACE_MS };\n  ",
+    "to": ""
+   }
+  ],
+  "test": "it is from the connection before",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "tells the host of a loss while its wish is held open",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "(isNews && !word.isLeftToKnown && !canWinFrom(lease))",
+    "to": "(isNews && !canWinFrom(lease))"
+   }
+  ],
+  "test": "it is from the connection before, and the next claim is refused",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "holds the wish open also after a not_allowed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "if (answer.result === \"refused\" && answer.reason === \"not_allowed\") {\n    return notAllowed(settled",
+    "to": "if (answer.result === \"refused\" && answer.reason === \"not_allowed\" && claimsOut(settled).length === 0) {\n    return notAllowed(settled"
+   }
+  ],
+  "test": "it is from the connection before, the next claim is not allowed",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "lets a later claim hold a wish open that a slow held has answered",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "const canStillBeWon = !word.wasGranted && claimsOut(lease).length > 0;",
+    "to": "const canStillBeWon = claimsOut(lease).length > 0;"
+   }
+  ],
+  "test": "rule 2: such a slow held",
+  "files": [
+   "src/__tests__/native-role-cases-claim-ends.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "names another holder while the wish is held open",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "const isOpen = word.isLeftToKnown || canWinFrom(lease)",
+    "to": "const isOpen = canWinFrom(lease)"
+   }
+  ],
+  "test": "rule 2: the host has lost its old hold to B since it asked again, a look names C",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "ends the wish though the look names an epoch that is over",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "const isHeldOpen = source === \"look\" && lease.word.isLeftToKnown;",
+    "to": "const isHeldOpen = false;"
+   }
+  ],
+  "test": "rule 2: the next claim is refused",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "believes in the last holder though the look names an epoch that is over",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "return { ...lease, word, known: { kind: \"unknown\" } };",
+    "to": "return { ...lease, word };"
+   }
+  ],
+  "test": "rule 2: the host has lost its old hold to B since it asked again, the look after",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 2",
+  "build": "tells a new wish the new name for the lost of the wish before",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "(isOpen || said.word !== word.number)",
+    "to": "isOpen"
+   }
+  ],
+  "test": "rule 2: the host knows the role as lost to B, C is known by then",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "section 2",
+  "build": "tells a loss by the refusal of a claim from before the host's last word",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "const isNews = toldLostBy !== undefined || source === \"claim of the wish\";",
+    "to": "const isNews = toldLostBy !== undefined || source !== \"look\";"
+   }
+  ],
+  "test": "section 2: a claim from before the host's last word is refused in B's name, B lets go, and the host hears of its hold alone",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "K23, twelfth",
+  "build": "waits 15 seconds for a claim without an answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "at: youngest.at + PLACE_MS }",
+    "to": "at: youngest.at + 3 * PLACE_MS }"
+   }
+  ],
+  "test": "K23, 12:",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "K23, thirteenth",
+  "build": "goes by its old choice after the look that decides between answers that contradict each other",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "(epoch === newest && call > toldBy);",
+    "to": "(epoch === newest &&\n      call > toldBy &&\n      !(toldBy > lastClaim && isKept(lease, lease.known)));"
+   }
+  ],
+  "test": "K23, 13:",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "K21, eighth",
+  "build": "takes the role from another session by force and does not tell the host",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "if (known.kind === \"ours\") return change(lease, now, mail, heldNow(lease));",
+    "to": "if (known.kind === \"ours\")\n    return change(lease, now, mail, word.kind === \"take\" ? undefined : heldNow(lease));"
+   }
+  ],
+  "test": "K21, 8:",
+  "files": [
+   "src/__tests__/native-role-cases-claims.test.ts"
+  ],
+  "expects": null
+ }
+]

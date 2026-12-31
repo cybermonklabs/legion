@@ -1,0 +1,147 @@
+[
+ {
+  "case": "S1",
+  "build": "signs in only once: a connection without rights is closed and not followed",
+  "test": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-links.ts",
+    "from": "const isKept = link !== undefined || follow !== undefined;",
+    "to": "const isKept = link !== undefined;"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-role-links.test.ts"
+  ]
+ },
+ {
+  "case": "A4",
+  "build": "keeps the header from the start",
+  "test": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-link.ts",
+    "from": "export class MailLink {",
+    "to": "const FIRST = new WeakMap<object, string>();\nexport class MailLink {"
+   },
+   {
+    "file": "packages/envoy-client/src/native/mail-link.ts",
+    "from": "    this.#authority.set(ROLE_AUTHORITY_HEADER, encodeRoleRequestAuthority({ scope: rights }));",
+    "to": "    const first = FIRST.get(options.presence) ?? encodeRoleRequestAuthority({ scope: rights });\n    FIRST.set(options.presence, first);\n    this.#authority.set(ROLE_AUTHORITY_HEADER, first);"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-role-links.test.ts"
+  ]
+ },
+ {
+  "case": "A5",
+  "build": "makes up a statement",
+  "test": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-links.ts",
+    "from": "    const { connection, rights, follow, refresh } = signedIn;",
+    "to": "    const { connection, follow, refresh } = signedIn;\n    const rights = signedIn.rights ?? { scope: \"named\" as const, read_only: false, approve_only: false, projects: [\"ACME\"], binding_generation: 0, on_behalf_of: \"person:someone\" };"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-role-links.test.ts"
+  ]
+ },
+ {
+  "case": "A10",
+  "build": "looks at the rights only once the connection is in use",
+  "test": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/broker-sign-in.ts",
+    "from": "isTaken = current();",
+    "to": "isTaken = true;"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-broker-sign-in.test.ts"
+  ]
+ },
+ {
+  "case": "P14",
+  "build": "pauses for exactly 30 seconds",
+  "test": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-dial.ts",
+    "from": "(most / 2) * (1 + this.random())",
+    "to": "AGAIN_MAX_MS"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-role-links.test.ts"
+  ]
+ },
+ {
+  "case": "P14",
+  "build": "doubles its pauses up to 5 minutes",
+  "test": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-dial.ts",
+    "from": "const AGAIN_MAX_MS = 30_000",
+    "to": "const AGAIN_MAX_MS = 300_000"
+   },
+   {
+    "file": "packages/envoy-client/src/native/mail-dial.ts",
+    "from": "2 ** Math.min(this.#tries, 5)",
+    "to": "2 ** Math.min(this.#tries, 9)"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-role-links.test.ts"
+  ]
+ },
+ {
+  "case": "P14",
+  "build": "has an attempt without a bound",
+  "test": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-dial.ts",
+    "from": "const cancel = this.clock.setTimer(DIAL_MS, expire);",
+    "to": "const cancel = () => {};"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-role-links.test.ts"
+  ]
+ },
+ {
+  "case": "P14, third run",
+  "build": "dials again without a pause",
+  "test": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-links.ts",
+    "from": "else if (isLost) await this.#dial.pause();",
+    "to": ""
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-role-links.test.ts"
+  ]
+ },
+ {
+  "case": "P15",
+  "build": "cuts in the middle of a character",
+  "test": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/presence.ts",
+    "from": "      fitted = plain.slice(0, read);",
+    "to": "      fitted = new TextDecoder().decode(new TextEncoder().encode(plain).slice(0, most));"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-presence.test.ts"
+  ]
+ }
+]

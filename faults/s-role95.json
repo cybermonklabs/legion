@@ -1,0 +1,60 @@
+[
+ {
+  "case": "G5, second",
+  "build": "gives the gap after the messages of the page that shows it",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "  const state = putGap(before, page.gap_at);\n  const isDropped = after !== 0n && state !== before;",
+    "to": "  const shown = putGap(before, page.gap_at);\n  const isDropped = after !== 0n && shown !== before;\n  const state = isDropped ? shown : before;"
+   },
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "    state: {\n      ...state,\n      ...put({",
+    "to": "    state: putGap({\n      ...state,\n      ...put({"
+   },
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "      isStale: false,\n    },\n    refusals,",
+    "to": "      isStale: false,\n    }, page.gap_at),\n    refusals,"
+   }
+  ],
+  "test": "G5, 2:",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "G5, ninth",
+  "build": "reads no page from the start where a gap waits as the connection breaks",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "    endedInRead: NONE,\n    reading: false,\n    next: undefined,\n    owed: true,\n    isStale: true,",
+    "to": "    endedInRead: NONE,\n    reading: false,\n    next: undefined,\n    owed: !state.held || !state.entries.some(({ item }) => item.kind === \"gap\"),\n    isStale: true,"
+   }
+  ],
+  "test": "has 16 messages open and has not heard of the gap",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "expects": null
+ },
+ {
+  "case": "K23, eleventh",
+  "build": "claims each second while the role is pending",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "const at = now + claimPause(length, random);\n  const claim",
+    "to": "const at = now + claimPause(length, random) / 20;\n  const claim"
+   }
+  ],
+  "test": "and the host hears a word soon and few claims go",
+  "files": [
+   "src/__tests__/native-role-cases-holders.test.ts"
+  ],
+  "expects": null
+ }
+]

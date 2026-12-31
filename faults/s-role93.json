@@ -1,0 +1,252 @@
+[
+ {
+  "case": "rule 10, gap",
+  "build": "gives the page that shows a new gap and then reads from the start",
+  "test": "the mailbox is lost between two pages, one message is stored below the place",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "if (after !== 0n && (isDropped || state.owed)) {",
+    "to": "if (after !== 0n && state.owed) {"
+   },
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "      next: end,\n      owed: false,\n",
+    "to": "      next: isDropped ? undefined : end,\n      owed: isDropped,\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 10, gap",
+  "build": "gives the page that shows a new gap and then reads from the start: four old messages before 25 new ones",
+  "test": "four messages wait when the mailbox is lost",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "if (after !== 0n && (isDropped || state.owed)) {",
+    "to": "if (after !== 0n && state.owed) {"
+   },
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "      next: end,\n      owed: false,\n",
+    "to": "      next: isDropped ? undefined : end,\n      owed: isDropped,\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 10, gap",
+  "build": "goes on after a page that shows a new gap",
+  "test": "the host takes a minute to save the gap before 250 messages",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "const isDropped = after !== 0n && state !== before;",
+    "to": "const isDropped = false;"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 10, gap",
+  "build": "drops each page until the host has saved the gap",
+  "test": "the host takes a minute to save the gap before 250 messages",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "const isDropped = after !== 0n && state !== before;",
+    "to": "const isDropped = after !== 0n && (page.gap_at ?? 0) > before.savedGap;"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 10, gap",
+  "build": "sorts by number across the loss",
+  "test": "a message with a high number still waits when the mailbox is lost",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "item.kind === \"gap\" || heldAtGap.has(item.mail.copy) ?",
+    "to": "item.kind === \"gap\" ?"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 10, gap",
+  "build": "gives the gap before what it holds",
+  "test": "a message with a high number still waits when the mailbox is lost",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "const row = put(state, [{ key, item: { kind: \"gap\", at } }], () => false);",
+    "to": "const row = put(state, [{ key, item: { kind: \"gap\", at } }], (one) => one.kind === \"gap\");"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 10, gap",
+  "build": "forgets with the page what it holds",
+  "test": "a message is put off while the page that shows the gap is out",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "const again = { ...state, reading: false, next: undefined, owed: true };",
+    "to": "const again = { ...cut(state), entries: state.entries.filter(({ item }) => item.kind === \"gap\") };"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 10, gap",
+  "build": "counts a message as held that the library has given up since",
+  "test": "a message that was held when it was shown comes again in the place of its number",
+  "files": [
+   "src/__tests__/native-hand-over.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "    entries.map(({ key }) => key).filter((key) => state.heldAtGap.has(key))\n",
+    "to": "    [...state.heldAtGap]\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 10, gap",
+  "build": "reads from the start at once after each page with a new gap",
+  "test": "G5, 6: page after page shows a new gap",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/role.ts",
+    "from": "(length === 0 ? 0 : claimPause(length, inputs.random))",
+    "to": "0"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 10, gap",
+  "build": "waits before the first read from the start too",
+  "test": "G5, 6: page after page shows a new gap",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/role.ts",
+    "from": "(length === 0 ? 0 : claimPause(length, inputs.random))",
+    "to": "claimPause(length + 1, inputs.random)"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 10, gap",
+  "build": "waits longer after each such page, also after a quiet minute",
+  "test": "G5, 6: page after page shows a new gap",
+  "files": [
+   "src/__tests__/native-role-cases-gaps.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/role.ts",
+    "from": "const { length } = rowAt(drops, now);",
+    "to": "const { length } = drops;"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 15",
+  "build": "believes no look that names this session once the claim is 12 minutes old",
+  "test": "K23, 8: a claim has won and its answer is lost",
+  "files": [
+   "src/__tests__/native-role-cases-claims.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const said = saidBy(without, answer);\n",
+    "to": "  const isOld = before.claims.every(({ at }) => read.at - at >= CLAIM_CAN_ARRIVE_MS);\n  const isLost = namesUs && isOld && epochOf(before) === undefined;\n  const said: Answer = isLost ? { known: { kind: \"nobody\" }, isClaim: false } : saidBy(without, answer);\n"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "K8",
+  "build": "names no epoch in the claim by force that follows the refusal in the old session's name",
+  "test": "K8, 6: the new session signs in under another principal",
+  "files": [
+   "src/__tests__/native-role-cases-moves.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/role.ts",
+    "from": "            ...(call.seen === undefined ? {} : { if_epoch: call.seen }),\n",
+    "to": ""
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 11",
+  "build": "takes a slow look for answered where a new connection comes in the moment in which it has gone out",
+  "test": "a new connection comes in the moment in which a slow look has gone out",
+  "files": [
+   "src/__tests__/native-role-orders.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "slowLookAfter !== undefined && lastRead.call <= slowLookAfter;",
+    "to": "slowLookAfter !== undefined && lastRead.at < now;"
+   }
+  ],
+  "expects": null
+ },
+ {
+  "case": "rule 11",
+  "build": "takes a slow look that is owed without a connection for something that the role waits for, and tells the host silent",
+  "test": "rule 11: a heartbeat comes right after a slow look, the connection breaks, and the role is not silent",
+  "files": [
+   "src/__tests__/native-role.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const waiting = dues.filter(({ at, isSlowLook }) => at <= now && !isSlowLook);",
+    "to": "  const waiting = dues.filter(({ at }) => at <= now);"
+   }
+  ],
+  "expects": null
+ }
+]
