@@ -163,67 +163,85 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 
-	exec(`update embeddings set covers = array['obsolete'] where kind <> 'issue' and hashtext(split_part(id, '#', 1)) % 2 = 0`)
-	const everyTwentieth = ` and abs(hashtext(split_part(id, '#', 1))) % 20 = `
-	const isFirst = ` and id = (select min(f.id) from embeddings f where f.kind = e.kind and split_part(f.id, '#', 1) = split_part(e.id, '#', 1))`
-	planted := exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+	for round := range 3 {
+		exec(`update embeddings set covers = array['obsolete'] where kind <> 'issue' and hashtext(split_part(id, '#', 1)) % 2 = 0`)
+		const everyTwentieth = ` and abs(hashtext(split_part(id, '#', 1))) % 20 = `
+		const isFirst = ` and id = (select min(f.id) from embeddings f where f.kind = e.kind and split_part(f.id, '#', 1) = split_part(e.id, '#', 1))`
+		planted := exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		select kind, split_part(id, '#', 1) || '#planted', 'planted', 'planted', 'planted', model, embedding, now(), array['obsolete'], project_key from embeddings e where kind <> 'issue'` + everyTwentieth + `1` + isFirst)
-	deleted := exec(`delete from embeddings e where kind <> 'issue'` + everyTwentieth + `3` + isFirst)
-	changed := exec(`update embeddings e set text_snapshot = 'planted text', content_hash = 'planted', embedded_hash = 'planted' where kind <> 'issue'` + everyTwentieth + `5` + isFirst)
-	exec(`truncate meaning_vectors`)
-	exec(`truncate meaning_vectors_repeat_queue`)
-	exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
-	restartWindowMembershipRepair(ctx, t, database)
-	deadlocks := func() (n int64) {
-		if err := database.Pool.QueryRow(ctx, `select deadlocks from pg_stat_database where datname = current_database()`).Scan(&n); err != nil {
-			t.Fatal(err)
+		deleted := exec(`delete from embeddings e where kind <> 'issue'` + everyTwentieth + `3` + isFirst)
+		changed := exec(`update embeddings e set text_snapshot = 'planted text', content_hash = 'planted', embedded_hash = 'planted' where kind <> 'issue'` + everyTwentieth + `5` + isFirst)
+		exec(`truncate meaning_vectors`)
+		exec(`truncate meaning_vectors_repeat_queue`)
+		exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
+		restartWindowMembershipRepair(ctx, t, database)
+		deadlocks := func() (n int64) {
+			if err := database.Pool.QueryRow(ctx, `select deadlocks from pg_stat_database where datname = current_database()`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
 		}
-		return n
-	}
-	before := deadlocks()
+		before := deadlocks()
 
-	servers := []*dispatchProcess{start("server A"), start("server B")}
-	began := time.Now()
-	var filledAt, repairedAt time.Duration
-	writes, refusedWrites := 0, 0
-	until("the fill and the repair to end", func() bool {
-		if filledAt == 0 && upkeepSQLBool(t, database, filled) {
-			filledAt = time.Since(began)
-		}
-		if repairedAt == 0 && upkeepSQLBool(t, database, repaired) {
-			repairedAt = time.Since(began)
-		}
-		if filledAt > 0 && repairedAt > 0 {
-			return true
-		}
-		body, _ := json.Marshal(map[string]string{"body": text(fmt.Sprintf("write %d", writes))})
-		if answer, err := servers[writes%2].trySend(http.MethodPost, "/api/v1/issues/"+issues[3+writes%20]+"/comments", string(body), asUser(dispatchTestLogin)); err != nil || answer.status >= 300 {
-			refusedWrites++
-			if refusedWrites < 4 {
-				t.Logf("TEST servers: a write answered %d %.300s, %v", answer.status, answer.body, err)
+		servers := []*dispatchProcess{start("server A"), start("server B")}
+		began := time.Now()
+		var filledAt, repairedAt time.Duration
+		writes, refusedWrites, samples, together := 0, 0, 0, 0
+		places := map[string]bool{}
+		until("the fill and the repair to end", func() bool {
+			if filledAt == 0 && upkeepSQLBool(t, database, filled) {
+				filledAt = time.Since(began)
+			}
+			if repairedAt == 0 && upkeepSQLBool(t, database, repaired) {
+				repairedAt = time.Since(began)
+			}
+			if filledAt > 0 && repairedAt > 0 {
+				return true
+			}
+			samples++
+			var place string
+			var going bool
+			if err := database.Pool.QueryRow(ctx, `select f.kind || f.id, f.kind <> '' and not f.done and r.completed_at is null and exists (select from embedding_window_membership_owed)
+			from meaning_vectors_fill f, embedding_window_membership_repair r`).Scan(&place, &going); err != nil {
+				t.Fatal(err)
+			}
+			if going {
+				together++
+				places[place] = true
+			}
+			body, _ := json.Marshal(map[string]string{"body": text(fmt.Sprintf("write %d", writes))})
+			if answer, err := servers[writes%2].trySend(http.MethodPost, "/api/v1/issues/"+issues[3+writes%20]+"/comments", string(body), asUser(dispatchTestLogin)); err != nil || answer.status >= 300 {
+				refusedWrites++
+				if refusedWrites < 4 {
+					t.Logf("TEST servers: a write answered %d %.300s, %v", answer.status, answer.body, err)
+				}
+			}
+			writes++
+			upkeepRequire(t, touchItem(t, database, writes))
+			return false
+		})
+		atEnd := differences()
+		waitFor("the servers to empty their queues", settled, upkeep.OwnSources)
+		waitFor("the owners' repairs to end", `select not exists (select from meaning_vectors_owner_repairs)`)
+		after := differences()
+		left := lines(`select kind || ' ' || count(*) from embeddings where covers = array['obsolete'] or id like '%#planted' or content_hash = 'planted' group by kind`)
+		time.Sleep(1500 * time.Millisecond)
+		seen := map[string]int{}
+		watched := regexp.MustCompile(`"message":"(dispatch: (?:meaning vector fill|window membership)[^"]*)"|(40P01|55P03|deadlock)`)
+		for _, server := range servers {
+			for _, found := range watched.FindAllStringSubmatch(server.Output.String(), -1) {
+				seen[found[1]+found[2]]++
 			}
 		}
-		writes++
-		upkeepRequire(t, touchItem(t, database, writes))
-		return false
-	})
-	atEnd := differences()
-	waitFor("the servers to empty their queues", settled, upkeep.OwnSources)
-	waitFor("the owners' repairs to end", `select not exists (select from meaning_vectors_owner_repairs)`)
-	after := differences()
-	left := lines(`select kind || ' ' || count(*) from embeddings where covers = array['obsolete'] or id like '%#planted' or content_hash = 'planted' group by kind`)
-	time.Sleep(1500 * time.Millisecond)
-	seen := map[string]int{}
-	watched := regexp.MustCompile(`"msg":"(dispatch: (?:meaning vector fill|window membership)[^"]*)"|(40P01|55P03|deadlock)`)
-	for _, server := range servers {
-		for _, found := range watched.FindAllStringSubmatch(server.Output.String(), -1) {
-			seen[found[1]+found[2]]++
+		t.Logf("TEST servers round %d: both under way in %d of %d samples, with the fill at %d places; %d windows to remove, %d to add, %d with another text; the fill ended after %s, the repair after %s; %d API writes (%d refused); at the end of both %v; after the queues %v; planted windows left %v; deadlocks %d; log lines %v",
+			round, together, samples, len(places), planted, deleted, changed, filledAt.Round(time.Millisecond), repairedAt.Round(time.Millisecond), writes, refusedWrites, atEnd, after, left, deadlocks()-before, seen)
+		if len(atEnd)+len(after)+len(left) != 0 || deadlocks() != before || slices.Contains([]int64{planted, deleted, changed}, 0) || together == 0 {
+			t.Error("the fill beside the repair left differences, deadlocks, no planted change or no time together")
 		}
-	}
-	t.Logf("TEST servers: %d windows to remove, %d to add, %d with another text; the fill ended after %s, the repair after %s; %d API writes (%d refused); at the end of both %v; after the queues %v; planted windows left %v; deadlocks %d; log lines %v",
-		planted, deleted, changed, filledAt.Round(time.Millisecond), repairedAt.Round(time.Millisecond), writes, refusedWrites, atEnd, after, left, deadlocks()-before, seen)
-	if len(atEnd)+len(after)+len(left) != 0 || deadlocks() != before || slices.Contains([]int64{planted, deleted, changed}, 0) {
-		t.Error("the fill beside the repair left differences, deadlocks or no planted change")
+		for _, server := range servers {
+			server.Terminate(t)
+			server.WaitExit(t, "SIGTERM")
+		}
 	}
 }
 
