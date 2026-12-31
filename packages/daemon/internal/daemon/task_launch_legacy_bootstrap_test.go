@@ -154,6 +154,8 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		over         string
 		bootWake     bool
 		daemonStop   bool
+		retried      bool
+		cluster      string
 	}{
 		{name: "first_import", delivery: true},
 		// The boot found the release restart unfinished: its wake goes through the supervisor, which posts it again
@@ -186,6 +188,10 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "left_sandbox_deleted_by_a_later_release_after_a_start_elsewhere", laterDelete: true, unproved: "elsewhere"},
 		{name: "daemon_stopped_left_sandbox_deleted_by_a_later_release_after_a_start_elsewhere", laterDelete: true, daemonStop: true,
 			unproved: "elsewhere"},
+		{name: "daemon_stopped_left_sandbox_retried_and_deleted_on_its_cluster", delivery: true, laterDelete: true, daemonStop: true,
+			retried: true, cluster: "same"},
+		{name: "daemon_stopped_left_sandbox_retried_and_deleted_on_another_cluster", laterDelete: true, daemonStop: true,
+			unproved: "elsewhere", cluster: "other"},
 		{name: "deleted_sandbox_with_forecast_absent", delivery: true, release: "no_forecast"},
 		{name: "deleted_sandbox_before_release_interruption", continuation: true, delivery: true, release: "interrupted"},
 		{name: "deleted_sandbox_before_an_unrelated_release", delivery: true, release: "superseded"},
@@ -416,7 +422,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					recordDeletedImportSandbox(t, st, r, current, tc.release)
 				} else {
 					recordRelease(now.Add(-time.Hour), finishedAt, now.Add(-50*time.Minute), deleted)
-					if tc.unproved == "elsewhere" {
+					if tc.unproved == "elsewhere" || tc.retried {
 						// The issue's implementer started after the release, on the cluster the daemon then ran on, and its
 						// process ended there before the later release, which deleted that cluster's Sandbox of the issue.
 						worker := owner
@@ -438,6 +444,16 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					}
 					if tc.laterDelete {
 						recordLaterSandboxDeletion(t, st, r.project, owner.Issue, now.Add(-40*time.Minute), now.Add(-35*time.Minute), now.Add(-30*time.Minute))
+					}
+					if tc.cluster != "" {
+						later := "crd-a/legion"
+						if tc.cluster == "other" {
+							later = "crd-b/legion"
+						}
+						if _, err := st.Pool().Exec(ctx, `update project_releases set cluster = case when id = (select min(id) from project_releases)
+							then $1 else $2 end`, "crd-a/legion", later); err != nil {
+							t.Fatal(err)
+						}
 					}
 				}
 			}
