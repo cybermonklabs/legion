@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -123,6 +124,9 @@ type openOptions struct {
 	sizes               PoolSizes
 	leaseCallers        *LeaseCallers
 	idleSessionEnded    func(EndedSession)
+	applicationName     string
+	hasApplicationName  bool
+	noStatementTimeout  bool
 	locking             pgmigrate.Locking
 	indexBuildBudget    time.Duration
 	hasIndexBuildBudget bool
@@ -154,6 +158,26 @@ func WithLocking(locking pgmigrate.Locking) OpenOption {
 // sitting idle in a transaction. A process reads that at its next statement on the connection.
 func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
 	return func(options *openOptions) { options.idleSessionEnded = ended }
+}
+
+// WithApplicationName selects the root connection identity after DSN, environment and service
+// expansion, which each separate pool puts before its own name (separateConfig). An empty value
+// clears that identity, and each separate pool then goes by its own name alone.
+func WithApplicationName(application string) OpenOption {
+	return func(options *openOptions) {
+		options.applicationName = application
+		options.hasApplicationName = true
+	}
+}
+
+// WithNoStatementTimeout sets statement_timeout to 0 in the root connection's startup parameters
+// after DSN, environment and service expansion, in place of the role's default and of any spelling
+// of the setting the supplied configuration carries. A separate pool that sends a statement_timeout
+// of its own keeps it.
+func WithNoStatementTimeout() OpenOption {
+	return func(options *openOptions) {
+		options.noStatementTimeout = true
+	}
 }
 
 // WithDecorator opens the pool under decorators, as NewPool does.
@@ -225,6 +249,12 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
+	if options.hasApplicationName {
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", options.applicationName)
+	}
+	if options.noStatementTimeout {
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "statement_timeout", "0")
+	}
 	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
@@ -267,6 +297,8 @@ var sessionSettings = map[string]string{
 	"bytea_output":                  "hex",
 	"extra_float_digits":            "3",
 	idleTransactionSetting:          strconv.FormatInt(IdleTransactionTimeout.Milliseconds(), 10),
+	"standard_conforming_strings":   "on",
+	"client_encoding":               "UTF8",
 }
 
 func applySessionSettings(config *pgx.ConnConfig) {
@@ -288,6 +320,10 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	if err := refuseQueryMode(config.ConnConfig); err != nil {
+		return nil, err
+	}
+	observeIndexBuildErrors(&config.ConnConfig.Config)
 	config.AfterConnect = scanTimestampsInUTC
 	advisorystore.TracePool(config)
 	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
@@ -306,11 +342,26 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	if err := refuseQueryMode(config); err != nil {
+		return nil, err
+	}
+	observeIndexBuildErrors(&config.Config)
 	advisorystore.TraceConn(config)
 	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
+}
+
+// ErrQueryModeRefused is the refusal of a database address by the default_query_exec_mode that it sets.
+var ErrQueryModeRefused = errors.New("which Dispatch refuses: the store judges each statement of a batch by its text, and only cache_statement, the default, has Postgres parse the whole batch before a statement of it runs. Remove the parameter")
+
+func refuseQueryMode(config *pgx.ConnConfig) error {
+	mode := config.DefaultQueryExecMode
+	if mode == pgx.QueryExecModeCacheStatement {
+		return nil
+	}
+	return fmt.Errorf("%s sets default_query_exec_mode=%s, %w", DSNSetting, strings.ReplaceAll(mode.String(), " ", "_"), ErrQueryModeRefused)
 }
 
 func scanTimestampsInUTC(_ context.Context, conn *pgx.Conn) error {
@@ -546,11 +597,14 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 
 func (s *Store) migrationRun() pgmigrate.Locking {
 	run := s.locking.ForRun()
-	run.GiveWayTo, run.GiveWayKey = IndexBuildApplication, OwedIndexLockKey
+	run.GiveWayTo = IndexBuildApplication
+	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, MeaningGraphBuildsKey, IndexRetirementLockKey}
 	return run
 }
 
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
+	ctx, endRun := s.guardMigrationRun(ctx)
+	defer endRun()
 	run := s.migrationRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
@@ -629,6 +683,7 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 const migrationLockName = "the migration advisory lock"
 
 func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, name string) error {
+	ensureMigrationRunKey(ctx)
 	started := time.Now()
 	pause := migrationLockBackoff.Next(0)
 	waited := false
@@ -680,7 +735,7 @@ func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn f
 const keyUnlock = "select pg_advisory_unlock($1)"
 
 func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
+	err := duty.FreeSessionLockThenReset(conn, resetLent, keyUnlock, key)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -796,10 +851,10 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	}
 	if migration.Name == documentBlockPositionMigration {
 		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
-		return ran, err
+		return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
-	return ran, err
+	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 }
 
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {

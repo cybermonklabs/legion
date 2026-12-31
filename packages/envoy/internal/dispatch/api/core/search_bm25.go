@@ -807,8 +807,8 @@ func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, e
 	batch.Queue(parameters.bm25Count(), searchBM25CountArguments(parameters, engine)...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&matched)
 	})
-	if reset != "" {
-		store.QueueExec(batch, "set the capped count's settings back", reset)
+	for _, setting := range reset {
+		store.QueueExec(batch, "set the capped count's settings back", setting)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err

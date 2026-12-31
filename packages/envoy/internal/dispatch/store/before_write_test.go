@@ -155,6 +155,9 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 func TestAWriteIsCheckedOnceBeforeItWaitsForItsTurn(t *testing.T) {
 	t.Parallel()
 	database, issue := openTestStore(t), turnIssues(1)[0]
+	if _, err := database.Pool.Exec(turnBackground(t), `create table checked_writes (id int)`); err != nil {
+		t.Fatalf("make the table of the checked write: %v", err)
+	}
 	process := newTurnProcess(t, database, "write-checked", defaultTurnLimits)
 	release := holdOutside(t, database, issue)
 	first := process.start(turnBackground(t), "the write at the lock", lockEach(issue))
@@ -173,7 +176,13 @@ func TestAWriteIsCheckedOnceBeforeItWaitsForItsTurn(t *testing.T) {
 		t.Fatalf("a write that its check refuses got %v while its issue is busy, want the refusal at once", err)
 	}
 	checks.Store(0)
-	write := process.start(checked(nil), "the checked write", lockEach(issue))
+	write := process.start(checked(nil), "the checked write", func(ctx context.Context, tx pgx.Tx) error {
+		if err := LockOwner(ctx, tx, issue); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into checked_writes values (1)`)
+		return err
+	})
 	process.awaitCounts("the checked write behind it", turnCounts{inLine: 1, inMemory: 1})
 	release()
 	for _, each := range []struct {

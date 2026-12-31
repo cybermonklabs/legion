@@ -13,17 +13,14 @@ import (
 
 const searchAuthorWordsFunction = "search_author_words"
 
-const searchAuthorCountSavepoint = "search_author_count"
-
-var searchAuthorCountScan = func() []string {
-	scan := []string{"savepoint " + searchAuthorCountSavepoint}
+var searchAuthorCountScan, searchAuthorCountReset = func() (set, reset []string) {
+	reset = []string{searchCountWorkMemReset}
 	for _, setting := range searchBM25PlanSettings {
-		scan = append(scan, "set local "+setting.name+" to default")
+		set = append(set, "set local "+setting.name+" to default")
+		reset = append(reset, "set local "+setting.name+" = "+setting.value)
 	}
-	return append(scan, searchCountWorkMem, searchCustomPlans)
+	return append(set, searchCountWorkMem, searchCustomPlans), reset
 }()
-
-const searchAuthorCountReset = "rollback to savepoint " + searchAuthorCountSavepoint
 
 func (p SearchParameters) countsAuthorFirst() bool {
 	return p.Author != "" && !p.missingIndexes.Has(store.SearchAuthorIndex) && !p.missingIndexes.Has(searchBM25CountIndex)

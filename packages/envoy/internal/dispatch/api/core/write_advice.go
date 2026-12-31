@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -307,21 +306,18 @@ func (s *Server) boundAdvice() string {
 	return store.StatementTimeoutSetting(cmp.Or(s.Deps.AdviceBound, adviceBound))
 }
 
-var readSavepoints atomic.Uint64
-
 func ReadOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (readErr, lostErr error) {
-	savepoint := "read_on_savepoint_" + strconv.FormatUint(readSavepoints.Add(1), 10)
-	if _, err := tx.Exec(ctx, "savepoint "+savepoint); err != nil {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return nil, err
 	}
-	readErr = read(tx)
-	end := "rollback to savepoint " + savepoint + "; release savepoint " + savepoint
-	_, err := tx.Exec(ctx, end)
+	readErr = read(savepoint)
+	err = store.RollbackAndRelease(ctx, savepoint)
 	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		if readErr == nil {
 			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
 		}
-		_, err = tx.Exec(ctx, end)
+		err = store.RollbackAndRelease(ctx, savepoint)
 	}
 	return readErr, err
 }
@@ -393,26 +389,18 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
 	defer rows.Close()
+	seen := IssueKeySeen(ctx)
 	var gates []displaymodel.SupersededApprovalGate
 	for rows.Next() {
 		var gate displaymodel.SupersededApprovalGate
 		if err := rows.Scan(&gate.Issue, &gate.Step); err != nil {
 			return nil, err
 		}
-		gates = append(gates, gate)
+		if seen(gate.Issue) {
+			gates = append(gates, gate)
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	issues := make([]string, len(gates))
-	for at, gate := range gates {
-		issues[at] = gate.Issue
-	}
-	seen, err := SeenIssueKeys(ctx, q, issues)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(gates, func(gate displaymodel.SupersededApprovalGate) bool { return !slices.Contains(seen, gate.Issue) }), nil
+	return gates, rows.Err()
 }
 
 func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*displaymodel.SupersededApproval, error) {

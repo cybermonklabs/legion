@@ -49,6 +49,13 @@ func RetiredIndexRebuildsForTest() []string {
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
 
+// ConnForTest is the connection that tx runs on, which a transaction of a Pool refuses to hand out.
+// What a test sends there reaches no record of the transaction.
+func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
+
+// PgxPoolForTest is the pool behind s, for a test that compares the one a tracer names.
+func (s SeparatePool) PgxPoolForTest() *pgxpool.Pool { return s.pool }
+
 // WithoutOwableIndexesEnv, set to 1 in a test process, has each template storetest builds drop
 // every index of the store's owable set (Store.OwableIndexes) once it is built, under a name of its
 // own, and has each database storetest hands out read once opened, failing its test where one of
@@ -231,13 +238,19 @@ func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, fu
 	if observe == nil {
 		return nil, func(results pgx.BatchResults) (pgx.BatchResults, error) { return results, nil }
 	}
-	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) (pgx.BatchResults, error) {
+	read := func(results pgx.BatchResults) error {
 		state, err := scanRequestViewerState(results.QueryRow(), sql)
 		if err != nil {
+			return err
+		}
+		observe(ctx, state)
+		return nil
+	}
+	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL, Fn: read}}, func(results pgx.BatchResults) (pgx.BatchResults, error) {
+		if err := read(results); err != nil {
 			_ = results.Close()
 			return nil, err
 		}
-		observe(ctx, state)
 		return results, nil
 	}
 }
@@ -249,7 +262,11 @@ func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 	if p.request == nil {
 		return nil
 	}
-	return p.pool.AcquireAllIdle(ctx)
+	idle := p.pool.AcquireAllIdle(ctx)
+	for _, conn := range idle {
+		lend(conn)
+	}
+	return idle
 }
 
 // SessionUseStatementsForTest returns what RecordSessionUse sends of a session that it knows: the limits of its
@@ -319,7 +336,7 @@ var productionPoolSizes = PoolLimits{
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
 }
 
-var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 3, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
 
@@ -338,9 +355,12 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // budget never opens a pool its roles do not open, and never grows one. A budget can hold a pool
 // below the floor its setting accepts (PoolRow.FloorFor), since minimumPoolSizes is what a test
 // process needs to make progress, not what a deployment needs to serve: the outbox at 1 below its
-// 2, and the lease pool at 3 below the lease callers its roles declare, whose callers take turns
-// (LeaseCallers.Complete). The shared pool's minimum, 3, is the pool its setting's floor opens in
-// every process, and the background index builds' pool is never scaled (unscaledConnections).
+// 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
+// (LeaseCallers.Complete). Three lease connections already avoid a deadlock: each of the two
+// intakes' take-overs holds one and needs a second. The fourth lets them finish while a long leased
+// pass, such as the key fill, keeps one. The shared pool's minimum, 3, is the pool its setting's
+// floor opens in every process, and the background index builds' pool is never scaled
+// (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
 	least := MinBudget()
 	if budget < least {

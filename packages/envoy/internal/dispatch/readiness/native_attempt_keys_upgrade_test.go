@@ -139,14 +139,16 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			t.Fatalf("fill with origin-only triggers = %v, want ENABLE ALWAYS refusal", err)
 		}
 
-		exec(t, old, `begin;
+		if err := storetest.RunScript(ctx, old.Pool, `begin;
 			set local lock_timeout = '500ms';
 			alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_insert;
 			alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_update;
 			alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_delete;
 			truncate public.workflow_task_attempt_keys, public.workflow_task_attempt_keys_fill;
 			insert into public.workflow_task_attempt_keys_fill default values;
-			commit;`)
+			commit;`); err != nil {
+			t.Fatalf("enable the triggers and empty the projection: %v", err)
+		}
 		requireAttemptKeyProgress(t, ctx, old, "", "", "", "", false)
 		requireAttemptKeyRows(t, ctx, old.Pool, attemptKeysProjection)
 		requireAttemptKeyReadiness(t, ctx, old, attemptKeysPass)
@@ -211,7 +213,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 				config.ConnConfig.Tracer = trace
 			})
 			filled := startAttemptKeyCall(t, ctx, traced.FillWorkflowTaskAttemptKeys)
-			writerPID := writer.Conn().PgConn().PID()
+			writerPID := store.BackendPID(writer)
 			refusal := testwait.UntilBeforeAnswer(t, "the busy batch to roll back", "the fill", filled, func() (*pgconn.PgError, bool) {
 				var blocked bool
 				if err := old.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
@@ -684,7 +686,7 @@ func waitForAttemptKeyFill(t *testing.T, ctx context.Context, database *store.St
 		var pid uint32
 		if err := database.Pool.QueryRow(ctx, `select coalesce((select pid from pg_stat_activity
 			where datname = current_database() and application_name = $1 and $2::integer = any(pg_blocking_pids(pid))), 0)`,
-			attemptKeysMigrator, holder.Conn().PgConn().PID()).Scan(&pid); err != nil {
+			attemptKeysMigrator, store.BackendPID(holder)).Scan(&pid); err != nil {
 			t.Fatalf("read the backfill's blocker: %v", err)
 		}
 		return pid, pid != 0
@@ -694,7 +696,7 @@ func waitForAttemptKeyFill(t *testing.T, ctx context.Context, database *store.St
 func requireAttemptKeyWait(t *testing.T, holder pgx.Tx, migratorPID uint32, filled <-chan error) {
 	t.Helper()
 	if err, early := storetest.WaitForQueuedBehind(t, holder, migratorPID, filled); early {
-		t.Fatalf("backfill finished before waiting for backend %d: %v", holder.Conn().PgConn().PID(), err)
+		t.Fatalf("backfill finished before waiting for backend %d: %v", store.BackendPID(holder), err)
 	}
 }
 

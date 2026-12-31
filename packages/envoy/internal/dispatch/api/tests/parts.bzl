@@ -327,6 +327,10 @@ _PARTS = {
         ["plan_deliveries"],
         check = _SKIPS_CHECK,
     ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
         check = _SKIPS_CHECK,
@@ -555,6 +559,7 @@ _PARTS = {
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
         plain = True,
+        tags = _ALONE,
     ),
     "norace_test": _part(
         ["norace"],
@@ -570,6 +575,7 @@ _PARTS = {
             "DISPATCH_BENCH_OUT",
             "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
+            "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
             "DISPATCH_PRIORITIES_CORPUS_URL",
             "DISPATCH_PRIORITIES_HEAVY",

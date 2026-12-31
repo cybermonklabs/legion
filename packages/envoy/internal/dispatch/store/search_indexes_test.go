@@ -1356,9 +1356,7 @@ func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 			notices = append(notices, notice.Message)
 		}
 	})
-	if _, err := recording.Pool.Exec(ctx, `do $$ begin raise notice 'the record sees a notice'; end $$`); err != nil {
-		t.Fatalf("raise the notice that shows the record works: %v", err)
-	}
+	execScript(t, ctx, recording, "raise the notice that shows the record works", `do $$ begin raise notice 'the record sees a notice'; end $$`)
 	mu.Lock()
 	seen := slices.Clone(notices)
 	notices = nil
@@ -1382,17 +1380,9 @@ const killedBuildChildEnv, killedBuildIndexEnv = "STORE_KILLED_SEARCH_INDEX_BUIL
 func TestASearchIndexBuildsSessionNeverChecksForItsClient(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	opened := openTestStore(t)
-	config := opened.Pool.Config()
-	config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool whose sessions check for their client: %v", err)
-	}
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the checking pool to come back, so the pool closes", pool.Close)
+	store := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
 	})
-	store := &Store{Pool: NewPool(pool), storeSettings: opened.storeSettings}
 	conns, err := store.backgroundBuildConns()
 	if err != nil {
 		t.Fatal(err)

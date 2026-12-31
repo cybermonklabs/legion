@@ -28,7 +28,8 @@ export function* branches(
   }
 }
 
-/** @internal One share of the orders of a start, by their first event. All shares together leave none out. */
+/** @internal One share of the orders of a start, by their first event, and by their second one too where there are more shares than
+ * events: `of` is a multiple of the number of events then. All shares together leave none out. */
 export interface Share {
   readonly part: number;
   readonly of: number;
@@ -66,9 +67,12 @@ export function searchOrders(
     return true;
   };
   const first: Front = { world: startAt(start), order: [] };
-  const own = new Set(EVENTS.filter((_event, at) => at % of === part - 1));
-  const next = (before: Front) =>
-    [...branches(before, before === first ? own : undefined)].filter(isNew);
+  const firsts = Math.min(of, EVENTS.length);
+  const own = [
+    EVENTS.filter((_event, at) => at % firsts === (part - 1) % firsts),
+    EVENTS.filter((_event, at) => at % (of / firsts) === Math.floor((part - 1) / firsts)),
+  ];
+  const next = (before: Front) => [...branches(before, own[before.order.length])].filter(isNew);
   let front: readonly Front[] = [first].filter(isNew);
   for (let level = 1; level < depth - 1; level += 1) {
     front = front.flatMap((before) =>

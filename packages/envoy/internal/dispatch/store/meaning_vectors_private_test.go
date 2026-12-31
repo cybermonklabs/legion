@@ -30,6 +30,7 @@ func namesHoldingKey(t *testing.T, db *Store, key string) []string {
 			union all select 'policy ' || polname, coalesce(pg_get_expr(polqual, polrelid), '') || coalesce(pg_get_expr(polwithcheck, polrelid), '') from pg_policy
 			union all select 'function', proname::text from pg_proc
 			union all select 'comment', description from pg_description
+			union all select 'first try of ' || index_name, table_name from public.index_build_declarations
 		)
 		select distinct at || ': ' || text from held where position(lower($1) in lower(text)) > 0 order by 1`, key)
 	if err != nil {
@@ -363,7 +364,7 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 				var waits bool
 				if err := db.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
 					and query ilike 'create index concurrently%' || $1 || '%' and $2 = any(pg_blocking_pids(pid)))`,
-					building.partition, writer.Conn().PgConn().PID()).Scan(&waits); err != nil {
+					building.partition, BackendPID(writer)).Scan(&waits); err != nil {
 					t.Fatal(err)
 				}
 				return waits, waits

@@ -1468,7 +1468,7 @@ func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWith
 	then := w.Comment(t, "The marigold bed needs water.")
 	changed := w.Comment(t, "The basil bed needs shade.")
 	cut := w.Cut(t)
-	time.Sleep(5 * time.Millisecond)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time())
 	written := w.Comment(t, "A second marigold bed went in by the gate.")
 	w.Edit(t, "/api/v1/comments/"+changed, "The basil and marigold beds need shade.")
 	w.Fill(t, cut)
@@ -1969,7 +1969,7 @@ func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 	}{
 		{name: "a meaning statement its bound ends", ended: meaning},
 		{name: "one of a search that asks for the vector arms, on a hedged server", header: "on",
-			ended: "rollback to " + core.MeaningItemSavepointForTest, hedge: 100 * time.Millisecond},
+			ended: "rollback to savepoint sp_2; release savepoint sp_2", hedge: 100 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := testserver.NewHedgeWorld(t, row.hedge)

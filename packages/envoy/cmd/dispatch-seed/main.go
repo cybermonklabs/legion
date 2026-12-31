@@ -37,16 +37,16 @@
 // consumer's admission page of the project at --scale 1 is at least production INFRA's
 // (sizes.admissionPage).
 //
-// Every connection the seed opens runs with no statement_timeout: the URL it gives store.Open
-// carries statement_timeout=0 as a startup parameter (openSeedStore), which overrides the role's
-// default, and every pool the store opens copies it. The role that migrates the database gets a
-// 30 s default (migration 20261224031500_role_statement_timeout), which bounds a server's
-// statements, while the seed is a one-off bulk load of a database it alone writes, whose
+// The seed opens every connection with statement_timeout=0: openSeedStore opens its store with
+// store.WithNoStatementTimeout, which sends that startup parameter in place of the role's
+// default, and every pool the store opens copies it. The role that migrates
+// the database gets a 30 s default (migration 20261224031500_role_statement_timeout), which bounds
+// a server's statements, while the seed is a one-off bulk load of a database it alone writes, whose
 // statements grow with --scale.
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [--application-name <name>] [--profile expert-press] [--scale <f>] [--no-migrate]
 //	go run ./cmd/dispatch-seed --database-url-file <file> --stored-questions < asks.jsonl
 //
 // --stored-questions reads asks from stdin and writes each one's question, with its event, the
@@ -61,7 +61,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -69,6 +68,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -91,6 +91,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
+	applicationName := flags.String("application-name", "", "root Postgres application name; omitted keeps the connection settings, explicitly empty clears it")
 	databaseURLFile := flags.String("database-url-file", "", "a file holding the --database-url value, so no password reaches the command line")
 	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version and its parts, as an ask written before the cap holds it; nothing else is written, and the Dispatch that serves the database writes the search windows of the parts")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
@@ -109,6 +110,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
+	var application *string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "application-name" {
+			application = applicationName
+		}
+	})
 	urlFlag := "--database-url"
 	if *databaseURLFile != "" {
 		if *databaseURL != "" {
@@ -134,7 +141,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Sizes: sizes, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, ApplicationName: application, Sizes: sizes, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -168,12 +175,15 @@ func runStoredQuestions(ctx context.Context, flags *flag.FlagSet, urlFlag, datab
 }
 
 // Options are one run of the seed: the database it fills, how much it writes (Sizes), whether it
-// brings the database to the current schema itself, and where it reports.
+// brings the database to the current schema itself, and where it reports. A nil ApplicationName
+// preserves the expanded connection settings; a nonnil value selects the root name, including an
+// explicitly empty name.
 type Options struct {
-	DatabaseURL string
-	Sizes       sizes
-	Migrate     bool
-	Out         io.Writer
+	DatabaseURL     string
+	ApplicationName *string
+	Sizes           sizes
+	Migrate         bool
+	Out             io.Writer
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -196,7 +206,11 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	database, err := openSeedStore(ctx, options.DatabaseURL)
+	var opts []store.OpenOption
+	if options.ApplicationName != nil {
+		opts = append(opts, store.WithApplicationName(*options.ApplicationName))
+	}
+	database, err := openSeedStore(ctx, options.DatabaseURL, opts...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -284,7 +298,10 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 		if err != nil {
 			return err
 		}
-		if _, err := database.Pool.Exec(ctx, statements); err != nil {
+		if err := database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+			_, err := conn.Exec(ctx, statements)
+			return err
+		}); err != nil {
 			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
 		}
 		made = append(made, object)
@@ -330,26 +347,8 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 
 var seedTables = []string{"projects", "issues"}
 
-func openSeedStore(ctx context.Context, databaseURL string) (*store.Store, error) {
-	unbounded, err := withNoStatementTimeout(databaseURL)
-	if err != nil {
-		return nil, err
-	}
-	return store.Open(ctx, unbounded)
-}
-
-func withNoStatementTimeout(databaseURL string) (string, error) {
-	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
-		return databaseURL + " statement_timeout=0", nil
-	}
-	parsed, err := url.Parse(databaseURL)
-	if err != nil {
-		return "", errors.New("--database-url does not parse as a postgres:// URL")
-	}
-	query := parsed.Query()
-	query.Set("statement_timeout", "0")
-	parsed.RawQuery = query.Encode()
-	return parsed.String(), nil
+func openSeedStore(ctx context.Context, databaseURL string, opts ...store.OpenOption) (*store.Store, error) {
+	return store.Open(ctx, databaseURL, append(opts, store.WithNoStatementTimeout())...)
 }
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
