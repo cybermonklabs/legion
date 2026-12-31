@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { inConversation } from "./host-records-claude-cut-off";
@@ -5716,17 +5716,28 @@ export async function claudeTerminalsThatExchangeSessions(scenarios: Scenarios, 
 
 /**
  * The person types `/reload-plugins`, once in the first session and once after a `/clear`. The plugin's own configuration starts the server here, as it
- * does for a person. The row tells whether the plugin and its server are new afterwards, and whether messages show.
+ * does for a person. The row tells whether the plugin and its server are new afterwards, and whether messages show. In the third case the plugin's file
+ * changes first, as an update changes it.
  */
-async function pluginsReloaded(scenarios: Scenarios, dir: string, isAfterAClear: boolean): Promise<void> {
+type Reload = "in-the-first-session" | "after-a-clear" | "with-a-changed-plugin";
+
+async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload): Promise<void> {
   const { model, relay } = scenarios;
-  const own = join(dir, isAfterAClear ? "after-a-clear" : "in-the-first-session");
+  const isAfterAClear = which === "after-a-clear";
+  const own = join(dir, which);
   const host = scenarios.host(own, true);
   host.pluginData = PLUGIN_DIR_DATA;
   host.startsOwnServer = true;
   reportsItsSessions(host, own);
-  await host.start();
+  const plugin = which === "with-a-changed-plugin" ? join(host.root, "plugin-of-its-own") : scenarios.rig.plugin;
+  if (plugin !== scenarios.rig.plugin) cpSync(scenarios.rig.plugin, plugin, { recursive: true });
+  const serversNow = (): Json[] =>
+    serversOf(host).map(({ pid, started, exe, argv }) => ({ pid, started, exe, script: argv.find((each) => each.endsWith("/envoy-channel.js")) ?? null, listens: serverStanding(pid)?.listens ?? [] }));
+  const log = join(host.root, "claude-debug.log");
+  const logLines = (): string[] => (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []);
+  await host.start(false, plugin);
   await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const first = serversNow();
   let session = host.id;
   if (isAfterAClear) {
     await host.prompt("/clear");
@@ -5737,7 +5748,6 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, isAfterAClear:
     if (!(await soon(() => model.requests.slice(from).some((request) => reads(request, words)), SHOWS_WITHIN_MS))) throw new Refusal("A message does not show after the /clear");
     await orRefuse("The terminal stays busy", async () => !(await isBusy(host)));
   }
-  const serversNow = (): Json[] => serversOf(host).map(({ pid, started, argv }) => ({ pid, started, script: argv.find((each) => each.endsWith("/envoy-channel.js")) ?? null, listens: serverStanding(pid)?.listens ?? [] }));
   const pluginNow = async (): Promise<string | null> => {
     const [socket] = serverStandings(host).flatMap(({ listens }) => listens);
     return socket === undefined ? null : pluginAt(socket);
@@ -5746,6 +5756,8 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, isAfterAClear:
   if (before.servers.length !== 1 || before.plugin === null) throw new Refusal(`The session has no server with a plugin before the reload: ${JSON.stringify(before)}`);
   const asked = model.requests.length;
   const switchesBefore = jsonl(readFileSync(join(own, SWITCHES), "utf8")).length;
+  const linesBefore = logLines().length;
+  if (plugin !== scenarios.rig.plugin) appendFileSync(join(plugin, "hooks/mod.ts"), "\nexport const changed = 1\n");
   const typedAt = Date.now();
   await host.prompt("/reload-plugins");
   const servers: Json[] = [];
@@ -5785,35 +5797,43 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, isAfterAClear:
   of.pluginData = host.pluginData;
   const transcript = await of.stored("transcript");
   const seen = {
-    isAfterAClear,
+    which,
     session,
+    first,
     screen: screen.split("\n").filter((line) => /reload|plugin|unknown/i.test(line)).map((line) => line.trim().slice(0, 200)).slice(-6),
     events: jsonl(readFileSync(join(own, SWITCHES), "utf8")).slice(switchesBefore).map(({ hook_event_name, source, session_id }) => ({ hook_event_name, source, session_id })),
     before,
     after,
-    isServerTheSame: before.servers[0]!.pid === after.servers[0]?.pid && before.servers[0]!.started === after.servers[0]?.started,
-    isPluginTheSame: before.plugin === after.plugin,
+    isServerTheSame: after.servers.length === 1 && before.servers[0]!.pid === after.servers[0]?.pid && before.servers[0]!.started === after.servers[0]?.started,
+    holder: after.plugin === null ? "none" : after.plugin === before.plugin ? "same" : "new",
+    log: logLines()
+      .slice(linesBefore)
+      .filter((line) => /claude-envoy|hooks module|\bmods?\b|reload/i.test(line))
+      .map((line) => line.slice(0, 220))
+      .slice(0, 40),
     servers,
     refusals: [...new Set(refusals)],
     messages: Object.fromEntries(
       Object.entries(words).map(([name, each]) => [
         name,
-        { readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - sentAt, rows: matching(transcript, session, each).length, most: whatTheAgentHad(scenarios, each, asked) },
+        { readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - sentAt, rows: matching(transcript, session, each).length, most: whatTheAgentHad(scenarios, each, asked),
+          isDone: relay.deliveries.filter(({ data }) => String(data).includes(each)).some((copy) => relay.answers(copy).some(({ data }) => data === "done")) },
       ])
     ),
   };
   record(join(dir, "plugins-reloaded.jsonl"), { at: Date.now(), ...seen });
   const said = JSON.stringify(seen);
-  if (!/reloaded/i.test(screen) || /unknown (?:command|skill)/i.test(screen)) throw new Refusal(`The terminal does not say that it reloaded its plugins: ${said}`);
-  for (const [name, { readAfterMs, rows, most }] of Object.entries(seen.messages)) {
+  for (const [name, { readAfterMs, rows, most, isDone }] of Object.entries(seen.messages)) {
     assert(readAfterMs !== null && rows > 0, `${name} never shows after the reload: ${said}`);
     assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${name} twice after the reload: ${said}`);
+    assert(isDone, `${name} shows after the reload and is never settled: ${said}`);
   }
+  if (!/Reloaded: \d+ plugins?\b/.test(screen) || /errors? during load|reload failed|did not load/i.test(screen)) throw new Refusal(`The terminal does not say that it reloaded its plugins: ${said}`);
 }
 
 export async function claudePluginsReloaded(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
   onlyInATerminal(isTerminal);
-  await sideBySide([false, true].map((isAfterAClear) => () => pluginsReloaded(scenarios, dir, isAfterAClear)), 1);
+  await sideBySide((["in-the-first-session", "after-a-clear", "with-a-changed-plugin"] as const).map((which) => () => pluginsReloaded(scenarios, dir, which)), 1);
 }
 
 const SLEEPS_MS = 12_000;

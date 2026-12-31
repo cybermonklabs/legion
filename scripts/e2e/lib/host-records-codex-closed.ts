@@ -207,6 +207,7 @@ async function closedInADelivery(scenarios: CodexScenarios, dir: string, kind: K
     assert.deepEqual(recorded, { first: 1, last: 1 }, `A message that showed is not on its record after the close: ${said}`);
     assert.deepEqual(seen.shownAfterTheStart, { first: 1, last: 1 }, `A message that showed comes again at the next start: ${said}`);
     assert.equal(seen.message.times, 1, `The message under way does not come to one end: ${said}`);
+    if (kind === "a-side-question") assert.equal(seen.message.asked, 1, `The side question is asked again: ${said}`);
     assert(idle.tookMs < STOPS_WITHIN_MS, `The server takes ${idle.tookMs} ms to stop with nothing under way: ${said}`);
     if (!wasUnderWay) throw new Refusal(`The message was not on its way when the server stopped: ${said}`);
     assert(busy.tookMs < STOPS_WITHIN_MS, `The server takes ${busy.tookMs} ms to stop while a message is under way: ${said}`);
