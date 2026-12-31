@@ -191,9 +191,7 @@ func TestAGrandchildHandedOverBesideItsParentTakesTheDecisionKeptOnIt(t *testing
 				if key == grand {
 					handOverParent = child
 				}
-				applyMirrored(t, pool, admission, "handover-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets",
-					Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: key, Parent: handOverParent, Rank: "B",
-					HandedOver: handed, DaemonActor: true}, admission.engine)
+				applyMirrored(t, pool, admission, "handover-"+key, handOverEvent(key, handOverParent, 2), admission.engine)
 				if got := issue(t, pool, key); got.Tree != key {
 					t.Fatalf("%s = %#v, want a tree of its own", key, got)
 				}
