@@ -150,6 +150,8 @@ func init() {
 	ReadRowDrives["GET /api/v2/openapi"] = apitest.RowDrive{
 		Target: "/api/v2/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
+	read("/issues/{key}/attestations", "/issues/$issue/attestations",
+		`\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`)
 	referencedBy := "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment&session=$session"
 	read("/reference-rows", "/reference-rows"+referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`)
 	read("/reference-row-count", "/reference-row-count"+referencedBy,
@@ -158,7 +160,6 @@ func init() {
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
 		{"/ci-verification", "/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
 		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
-		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		ReadRowDrives["GET /api/v1"+both.pattern] = apitest.RowDrive{Target: "/api/v1" + both.target, Statement: apitest.StatementOf(both.sql)}

@@ -302,7 +302,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 				t.Errorf("%s answers %d, want 200, an attestation of the issue it names: %s",
 					route.Method+" "+target, response.Code, apitest.FirstLine(response.Body.String()))
 			}
-			if after := apitest.AsJSON(t, apitest.ListedAttestations(t, handler, "/api/v1", owned.issue)); after != owned.attestations {
+			if after := apitest.AsJSON(t, apitest.ListedAttestations(t, handler, owned.issue)); after != owned.attestations {
 				t.Errorf("%s changed %s's attestations:\nbefore %s\nafter  %s", route.Method+" "+target, owned.issue, owned.attestations, after)
 			}
 			continue
@@ -866,7 +866,7 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	attested := apitest.NamedAttestationPath("/api/v1", issue.Key, owned.deployRepo+"/7")
 	apitest.RequireAttestationResponse(t, apitest.SessionRequest(t, handler, http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
 	owned.attestationKey = strings.TrimPrefix(attested, "/api/v1/issues/"+issue.Key+"/pull-request-attestations/")
-	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, "/api/v1", issue.Key))
+	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, issue.Key))
 	owned.goingRun = apitest.StartCommandBarRun(t, handler, "alice")
 	if stopped := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.CommandBarRuns+"/"+owned.goingRun+"/state",
 		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {

@@ -163,27 +163,26 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 		"admission":{"cap":1,"active":[],"waiting":[%[3]q,%[2]q],"blocked":[{"issue":%[2]q,"blockedBy":[%[3]q,%[4]q,%[5]q]}]},
 		"issues":{%[2]q:{"key":%[2]q,"phase":"implementing"}}}`,
 		apitest.SightSeen, f.Seen.Issue, f.Hidden.Issue, unheld, foreign))
-	for _, path := range []string{"/api/v1/issues/" + f.Seen.Issue + "/legion", "/api/v2/issues/" + f.Seen.Issue + "?include=legion"} {
-		named := func(login string) []string {
-			read := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
-			if read.Code != http.StatusOK {
-				t.Fatalf("GET %s as %s: %d %s", path, login, read.Code, read.Body.String())
-			}
-			var blockers []string
-			for _, key := range []string{f.Hidden.Issue, unheld, foreign} {
-				if strings.Contains(read.Body.String(), key) {
-					blockers = append(blockers, key)
-				}
-			}
-			return blockers
+	path := "/api/v2/issues/" + f.Seen.Issue + "?include=legion"
+	named := func(login string) []string {
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		if read.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", path, login, read.Code, read.Body.String())
 		}
-		if control := named(apitest.SightControl); !slices.Equal(control, []string{f.Hidden.Issue, unheld, foreign}) {
-			t.Fatalf("GET %s as %s, who sees HIDDEN, names %v, want all three blockers", path, apitest.SightControl, control)
-		}
-		for _, login := range []string{apitest.SightOutsider, apitest.SightRestricted} {
-			if blockers := named(login); !slices.Equal(blockers, []string{foreign}) {
-				t.Errorf("GET %s as %s names %v, want only %s, the key of no project", path, login, blockers, foreign)
+		var blockers []string
+		for _, key := range []string{f.Hidden.Issue, unheld, foreign} {
+			if strings.Contains(read.Body.String(), key) {
+				blockers = append(blockers, key)
 			}
+		}
+		return blockers
+	}
+	if control := named(apitest.SightControl); !slices.Equal(control, []string{f.Hidden.Issue, unheld, foreign}) {
+		t.Fatalf("GET %s as %s, who sees HIDDEN, names %v, want all three blockers", path, apitest.SightControl, control)
+	}
+	for _, login := range []string{apitest.SightOutsider, apitest.SightRestricted} {
+		if blockers := named(login); !slices.Equal(blockers, []string{foreign}) {
+			t.Errorf("GET %s as %s names %v, want only %s, the key of no project", path, login, blockers, foreign)
 		}
 	}
 	for _, held := range []struct {
