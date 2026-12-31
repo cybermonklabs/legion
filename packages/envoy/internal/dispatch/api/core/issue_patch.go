@@ -647,9 +647,12 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 	if dependencyWrite || setsTreeFields {
+		if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
+			return IssueWriteResult{}, err
+		}
 		write := issueTreesOf(key, read, changesGraph || setsTreeFields)
 		write.TreesAlone = !dependencyWrite
-		if trees, err = scope.lockDependencies(ctx, tx, key, callerProject, targets, parentKey, write); err != nil {
+		if trees, err = scope.lockDependencies(ctx, tx, key, write); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
