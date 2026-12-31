@@ -1931,7 +1931,7 @@ test.each(["answers", "dismissed threads"] as const)(
       await waitFor(() => expect(pages.listed()).toBe("51"));
       pages.state.first = "down";
       await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
-      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      await waitFor(() => expect(pages.line()).toHaveTextContent(DONE_NOT_REFRESHED));
       const retry = within(pages.line() as HTMLElement).getByRole("button", { name: "Retry" });
       act(() => {
         onlineManager.setOnline(false);
@@ -1942,7 +1942,7 @@ test.each(["answers", "dismissed threads"] as const)(
 
       act(() => onlineManager.setOnline(true));
       await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
-      expect(pages.line()).toHaveTextContent("Dispatch is down");
+      expect(pages.line()).toHaveTextContent(DONE_NOT_REFRESHED);
       expect(document.activeElement).toBe(retry);
 
       pages.state.first = "loads";
@@ -1964,7 +1964,7 @@ test("Done narrowed to one agent says nothing of a failed refresh of the answers
   const lines = () =>
     document.querySelectorAll(
       "[data-done-answers-failed], [data-done-dismissed-failed], [data-done-marks-failed]"
-    ).length;
+    ).length + screen.queryAllByText(DONE_NOT_REFRESHED).length;
   try {
     await waitFor(() => expect(pages.listed()).toBe("51"));
     spyOn(api, "listMyReplies").mockImplementation(async (input) => {
@@ -1974,7 +1974,7 @@ test("Done narrowed to one agent says nothing of a failed refresh of the answers
     spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
     pages.state.first = "down";
     await act(() => client.invalidateQueries());
-    await waitFor(() => expect(lines()).toBe(3));
+    await waitFor(() => expect(lines()).toBe(2));
     shown.unmount();
 
     shown = renderInbox("/?show=done&agent=session-1", { client });

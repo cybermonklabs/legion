@@ -4440,7 +4440,7 @@ test("Pin keeps the focus, and the page, when the read after it gets no answer",
     await screen.findByText("Could not refresh this issue. Showing what was last loaded.");
     await afterFrameAndTasks();
     expectKept("this issue", pin, "Pin");
-    expect(pin).toHaveAttribute("aria-pressed", "true");
+    expect(pin).toHaveAccessibleName("Unpin issue");
   } finally {
     view.unmount();
     stopFocusFixup();
