@@ -8,7 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
+// InsertTellTx records left as told, with commentID where a comment tells it, and deletes the
+// record of its writes and failed tries (merge_bot_tell_attempts). It answers false where
+// merge_bot_tells holds left already.
 func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, commentID string) (bool, error) {
+	if _, err := tx.Exec(ctx, `delete from merge_bot_tell_attempts where repo=$1 and number=$2 and head=$3 and staging=$4`,
+		left.Repo, left.Number, left.Head, left.Staging); err != nil {
+		return false, err
+	}
 	tag, err := tx.Exec(ctx, `
 		insert into merge_bot_tells (repo, number, head, staging, comment_id)
 		values ($1, $2, $3, $4, nullif($5, ''))
@@ -17,19 +24,37 @@ func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, com
 	return tag.RowsAffected() == 1, err
 }
 
+// RecordTellFailureTx records failure, the error of the merge bot's try at telling left at at,
+// unless merge_bot_tells holds left already. UntoldLeft reads a departure that failed after the
+// ones that never failed, the least recent failure first, so departures that fail again and
+// again cannot keep a new one out of its limit. Where refused, GitHub refused the comment for
+// good: UntoldLeft answers left no more, and the bot writes its comment no more.
+func RecordTellFailureTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, at time.Time, failure string, refused bool) error {
+	_, err := tx.Exec(ctx, `
+		insert into merge_bot_tell_attempts (repo, number, head, staging, failed_at, failure, refused_at)
+		select $1::text, $2::int, $3::text, $4::uuid, $5::timestamptz, $6::text, case when $7::boolean then $5::timestamptz end
+		where not exists (select from merge_bot_tells where repo=$1 and number=$2 and head=$3 and staging=$4)
+		on conflict (repo, number, head, staging) do update set failed_at=excluded.failed_at, failure=excluded.failure,
+			refused_at=coalesce(merge_bot_tell_attempts.refused_at, excluded.refused_at)`,
+		left.Repo, left.Number, left.Head, left.Staging, at, failure, refused)
+	return err
+}
+
 // ClaimTellPostTx records at as the time of the merge bot's write of left's comment on its pull
 // request, before the bot sends that write. It refuses, and records nothing, where merge_bot_tells
-// holds left already, or where an earlier write was sent less than settle before at, since GitHub's
-// list of comments may not show the comment of that write yet: retryAt is then when that write is
-// settled. It locks the row of left's writes for the rest of tx.
+// holds left already, where GitHub refused an earlier write for good (RecordTellFailureTx), or
+// where an earlier write was sent less than settle before at, since GitHub's list of comments may
+// not show the comment of that write yet: retryAt is then when that write is settled. It locks the
+// row of left's writes for the rest of tx.
 func ClaimTellPostTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, at time.Time, settle time.Duration) (claimed bool, retryAt time.Time, err error) {
 	if _, err := tx.Exec(ctx, `insert into merge_bot_tell_attempts (repo, number, head, staging) values ($1, $2, $3, $4)
 		on conflict (repo, number, head, staging) do nothing`, left.Repo, left.Number, left.Head, left.Staging); err != nil {
 		return false, time.Time{}, err
 	}
 	var attempted *time.Time
-	if err := tx.QueryRow(ctx, `select attempted_at from merge_bot_tell_attempts
-		where repo=$1 and number=$2 and head=$3 and staging=$4 for update`, left.Repo, left.Number, left.Head, left.Staging).Scan(&attempted); err != nil {
+	var refused bool
+	if err := tx.QueryRow(ctx, `select attempted_at, refused_at is not null from merge_bot_tell_attempts
+		where repo=$1 and number=$2 and head=$3 and staging=$4 for update`, left.Repo, left.Number, left.Head, left.Staging).Scan(&attempted, &refused); err != nil || refused {
 		return false, time.Time{}, err
 	}
 	var told bool
@@ -46,13 +71,9 @@ func ClaimTellPostTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, 
 }
 
 // RecordTellPostTx records commentID, a comment on left's pull request, as the comment that tells
-// left, and deletes the record of its writes. It answers false where merge_bot_tells holds left
-// already.
+// left, and deletes the record of its writes (InsertTellTx). It answers false where
+// merge_bot_tells holds left already.
 func RecordTellPostTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, commentID string) (bool, error) {
-	if _, err := tx.Exec(ctx, `delete from merge_bot_tell_attempts where repo=$1 and number=$2 and head=$3 and staging=$4`,
-		left.Repo, left.Number, left.Head, left.Staging); err != nil {
-		return false, err
-	}
 	return InsertTellTx(ctx, tx, left, commentID)
 }
 
@@ -80,11 +101,18 @@ func ForkToldTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (bool
 }
 
 var untoldLeftQuery = `with departures as materialized(
- select * from merge_bot_staging_left where repo=$1 and told_at is null order by staging,number limit $2
+ select l.*,a.failed_at from merge_bot_staging_left l
+ left join merge_bot_tell_attempts a on a.repo=l.repo and a.staging=l.staging and a.number=l.number and a.head=l.head
+ where l.repo=$1 and l.told_at is null and a.refused_at is null
+ order by a.failed_at nulls first,l.staging,l.number limit $2
 ), units as materialized(
  select * from merge_bot_stagings where repo=$1 and verdict in ('unknown','stalled')
  and cardinality(told_members)<case when jsonb_typeof(members)='array' then jsonb_array_length(members) else 0 end
- order by id limit $2
+), unit_members as materialized(
+ select s.id as unit,m,a.failed_at from units s cross join lateral jsonb_array_elements(s.members) m
+ left join merge_bot_tell_attempts a on a.repo=s.repo and a.staging=s.id and a.number=(m->>'number')::int and a.head=m->>'head'
+ where not (m->>'number')::int=any(s.told_members) and a.refused_at is null
+ order by a.failed_at nulls first,s.id,(m->>'number')::int limit $2
 )
 select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,l.detail,l.retry_after,l.named_pull_requests,
  case when l.tester='build' then coalesce((select case when p.sent_at is not null and exists (
@@ -94,16 +122,16 @@ select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,
  from merge_bot_staging_pushes p where p.repo=l.repo and p.staging=l.staging order by p.n desc limit 1),0) else 0 end
 from(
  select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,''::text as detail,
- case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil("s.ended_at", memberCooldownLevel("s.repo", "l.number", "l.head", "s.ended_at", "s.id")) + ` else null end as retry_after,l.named_pull_requests,s.tester
+ case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil("s.ended_at", memberCooldownLevel("s.repo", "l.number", "l.head", "s.ended_at", "s.id")) + ` else null end as retry_after,l.named_pull_requests,s.tester,l.failed_at
  from departures l left join merge_bot_stagings s on s.repo=l.repo and s.id=l.staging
  union all
  select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(s.departure_issues->>(m->>'number'),m->'rank'->>'issue_key',''),s.verdict,
  coalesce((select p.run from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id order by p.n desc limit 1),0),
  '','',s.unknown_reason,case when s.verdict='stalled' then ` + stagingCooldownUntil("s.ended_at", memberCooldownLevel("s.repo", "(m->>'number')::int", "m->>'head'", "s.ended_at", "s.id")) + ` else null end,
  case when s.verdict='stalled' or s.unknown_names_only_members then
- array(select (other->>'number')::int from jsonb_array_elements(s.members) other where other->>'number'<>m->>'number') end,s.tester
- from units s cross join lateral jsonb_array_elements(s.members) m where not (m->>'number')::int=any(s.told_members)
-) l order by l.staging,l.number limit $2`
+ array(select (other->>'number')::int from jsonb_array_elements(s.members) other where other->>'number'<>m->>'number') end,s.tester,u.failed_at
+ from unit_members u join units s on s.id=u.unit
+) l order by l.failed_at nulls first,l.staging,l.number limit $2`
 
 func (s *Store) UntoldLeft(ctx context.Context, repo string, limit int) ([]mergebot.StagingLeft, error) {
 	rows, err := s.pool.Query(ctx, untoldLeftQuery, repo, limit)

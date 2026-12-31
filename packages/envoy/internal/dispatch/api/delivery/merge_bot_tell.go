@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,12 +52,54 @@ func (t *MergeBotTeller) WithPullRequestComments(comments PullRequestComments) *
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	var told bool
+	var err error
 	if left.IssueKey == "" && left.Reason != mergebot.LeftFromFork {
-		return t.tellPullRequest(ctx, left)
+		told, err = t.tellPullRequest(ctx, left)
+	} else {
+		told, err = docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
+			return t.tellUnderSchema(ctx, left)
+		})
 	}
-	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
-		return t.tellUnderSchema(ctx, left)
-	})
+	if err != nil {
+		err = errors.Join(err, t.recordTellFailure(ctx, left, err))
+	}
+	return told, err
+}
+
+func (t *MergeBotTeller) recordTellFailure(ctx context.Context, left mergebot.StagingLeft, failure error) error {
+	refused := gitHubRefusedTell(failure)
+	tx, err := t.s.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := mergebotstore.RecordTellFailureTx(ctx, tx, left, t.s.Clock().Now(), failure.Error(), refused); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if refused {
+		t.s.Log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the departure comment for good; the bot writes it no more",
+			"repo", left.Repo, "number", left.Number, "head", left.Head, "staging", left.Staging, "error", failure)
+	}
+	return nil
+}
+
+func gitHubRefusedTell(err error) bool {
+	if errors.Is(err, githubapp.ErrNoPullRequestsWrite) {
+		return true
+	}
+	var status *githubapp.StatusError
+	if !errors.As(err, &status) || status.ProxyNotForwarded {
+		return false
+	}
+	switch status.Status {
+	case http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
 }
 
 func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
