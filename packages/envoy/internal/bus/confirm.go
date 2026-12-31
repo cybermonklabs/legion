@@ -112,7 +112,9 @@ func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject st
 	if err := c.flushWithin(ctx, conn, remaining); err != nil {
 		return flushFailed{subject: subject, err: err}
 	}
-	return confirmPublished(ctx, conn, subject, before)
+	err := confirmPublished(ctx, conn, subject, before)
+	c.reportedPublishDenial(conn, err)
+	return err
 }
 
 func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {

@@ -295,3 +295,34 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 		})
 	}
 }
+
+func TestALateRecordOfARefusalTheFlushReportedAnswersNoRequestSentAfterIt(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.CONSUMER.LIST.envoy"
+	conn := answeringServer(t, subject, "")
+	client := &Client{Conn: conn}
+	callbacks := make(chan error, 1)
+	conn.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		select {
+		case callbacks <- err:
+		default:
+		}
+	})
+	ctx, cancel := clock.WithShownDeadline(t.Context())
+	defer cancel()
+
+	earlier := time.Now()
+	_, err := client.requestConfirmed(ctx, subject, nil)
+	first := testwait.Receive(t, "the first request's refusal at the connection's error handler", callbacks)
+	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, first) {
+		t.Fatalf("the first request answered %v, want its own refusal %v from its flush", err, first)
+	}
+	later := time.Now()
+	client.onAsyncError(conn, first)
+	if denial := client.deniedPublish(subject, later); denial != nil {
+		t.Fatalf("a request sent after the first request had its refusal took that refusal from its late record: %v", denial)
+	}
+	if denial := client.deniedPublish(subject, earlier); !errors.Is(denial, first) {
+		t.Fatalf("control: a request sent before the refusal was reported took %v, want the late record of %v", denial, first)
+	}
+}
