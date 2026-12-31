@@ -2542,11 +2542,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		checked, rules := m.sourceVerdict(msg, checked, refusal)
 		m.takeExpiry(run, streamID, msg, checked, rules.reason)
 		if refusal != "" {
-			role := ""
-			if rules.source != nil {
-				role = rules.source.role
-			}
-			m.refuse(run, streamID, msg, role, rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules))
+			m.refuse(run, streamID, msg, "", rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules))
 			continue
 		}
 		if m.answersRepeat(run, streamID, msg) {
