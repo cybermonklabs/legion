@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 )
 
 func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testing.T) {
@@ -31,24 +30,25 @@ func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testi
 
 	thread := postCopies{kind: "message", id: message, by: "alice", posts: 1, quotes: 1, edited: true}
 	node := postCopies{kind: "message", id: message, by: "alice", posts: 1, edited: true}
+	threadAndNode := postCopies{kind: "message", id: message, by: "alice", posts: 2, quotes: 1, edited: true}
 	rows := []struct {
 		read, path string
 		post       postCopies
 		gone       func(t *testing.T, response *httptest.ResponseRecorder)
 	}{
-		{read: "1.8 GET /api/v1/issues/{key}/messages", path: "/api/v1/issues/" + f.Issue + "/messages", post: thread},
+		{read: "1.8 GET /api/v2/issues/{key}/messages", path: "/api/v2/issues/" + f.Issue + "/messages", post: thread},
 		{read: "1.9 GET /api/v1/issues/{key}/messages/{id}", path: "/api/v1/issues/" + f.Issue + "/messages/" + message, post: thread},
-		{read: "1.10 GET /api/v1/messages/{id}", path: "/api/v1/messages/" + message, post: thread},
-		{read: "1.11 GET /api/v1/agents/{session_id}/messages", path: "/api/v1/agents/" + apitest.AnswersSession + "/messages", post: thread},
-		{read: "1.7 GET /api/v1/messages/{id}/blocks", path: "/api/v1/messages/" + message + "/blocks", post: node},
+		{read: "1.10 GET /api/v2/messages/{id}", path: "/api/v2/messages/" + message, post: thread},
+		{read: "1.11 GET /api/v2/agents/{session_id}/messages", path: "/api/v2/agents/" + apitest.AnswersSession + "/messages", post: thread},
+		{read: "1.7 GET /api/v2/messages/{id}?include=blocks", path: "/api/v2/messages/" + message + "?include=blocks", post: threadAndNode},
 		{
-			read: "1.23 GET /api/v1/references?from=, an edge ending at the message",
-			path: "/api/v1/references?" + url.Values{"from": {"dispatch://" + f.Issue + "/message/" + plain.ID}}.Encode(),
+			read: "1.23 GET /api/v2/references?from=, an edge ending at the message",
+			path: "/api/v2/references?" + url.Values{"from": {"dispatch://" + f.Issue + "/message/" + plain.ID}}.Encode(),
 			post: node,
 		},
 		{
-			read: "1.23 GET /api/v1/references?to=, a block of the message",
-			path: "/api/v1/references?" + url.Values{"to": {reference + "#b-b1"}}.Encode(),
+			read: "1.23 GET /api/v2/references?to=, a block of the message",
+			path: "/api/v2/references?" + url.Values{"to": {reference + "#b-b1"}}.Encode(),
 			post: postCopies{kind: "message", id: message, by: "alice"},
 			gone: func(t *testing.T, response *httptest.ResponseRecorder) {
 				t.Helper()
@@ -58,15 +58,15 @@ func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testi
 			},
 		},
 		{
-			read: "1.5 GET /api/v1/messages/{id}/history",
-			path: "/api/v1/messages/" + message + "/history",
+			read: "1.5 GET /api/v2/messages/{id}/corrections",
+			path: "/api/v2/messages/" + message + "/corrections",
 			post: postCopies{kind: "message", id: message, by: "alice"},
 			gone: func(t *testing.T, response *httptest.ResponseRecorder) {
 				t.Helper()
 				if response.Code != http.StatusOK {
 					t.Fatalf("the history after the delete: status=%d body=%s", response.Code, response.Body.String())
 				}
-				history := apitest.DecodeBody[conversations.PostHistoryReadForTest](t, response)
+				history := apitest.DecodeBody[testserver.PostCorrections](t, response)
 				if history.DeletedAt == nil || history.DeletedBy == nil || history.DeletedBy.ID != "alice" {
 					t.Fatalf("the history's mark after the delete = %v by %v, want alice's delete", history.DeletedAt, history.DeletedBy)
 				}

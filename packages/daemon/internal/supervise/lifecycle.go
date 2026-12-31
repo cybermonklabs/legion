@@ -66,6 +66,7 @@ type reviveSession struct {
 	// an asked fresh session or an exempt spawn is a start written after the stop.
 	liftsStop      bool
 	retryAdmission bool
+	charged        bool
 }
 
 func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, session reviveSession, admitted func()) error {
@@ -154,7 +155,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if admitted != nil {
 		admitted()
 	}
-	return m.launchAfter(ctx, false, exempt, requested, place, noEnd)
+	return m.launchAfter(ctx, session.charged, exempt, requested, place, noEnd)
 }
 
 func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {
@@ -223,6 +224,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 	}
 	if errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		m.log.Warn("supervise: the tree's cleanup is reserved and the retired process is stopped; ending the claim's session for the tree's close", "error", err)
+		m.askEnd(daemonAsked("close", "the tree's cleanup is reserved"))
 		return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 	}
 	if !wait.OnlyRoutine(err) {

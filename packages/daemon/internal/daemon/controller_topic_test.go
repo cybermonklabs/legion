@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -184,11 +185,10 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
 	var queued string
-	testwait.Eventually(t, "the failing root architect's notice queued on its own issue", func() bool {
-		err := pool.QueryRow(context.Background(), "select payload::text from outbox where issue = $1 and kind = $2",
-			failing, string(record.OutboxKindNotice)).Scan(&queued)
-		return err == nil
-	})
+	if err := pool.QueryRow(t.Context(), "select payload::text from outbox where issue = $1 and kind = $2",
+		failing, string(record.OutboxKindNotice)).Scan(&queued); err != nil {
+		t.Fatalf("read the architect's failure notice after the refused launch committed: %v", err)
+	}
 	payload = record.Notice{}
 	if err := json.Unmarshal([]byte(queued), &payload); err != nil {
 		t.Fatalf("decode the queued notice %q: %v", queued, err)
@@ -221,9 +221,9 @@ func runOutDispatch(t *testing.T, project string) string {
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case servedBootCall(t, w, r, project):
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+failed && r.URL.RawQuery == "exclude=artifacts":
