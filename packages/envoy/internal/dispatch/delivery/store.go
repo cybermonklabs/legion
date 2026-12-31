@@ -436,13 +436,28 @@ func CountUnfetchablePullRequests(ctx context.Context, pool *store.Pool) (int, e
 	return count, err
 }
 
-func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryPullRequest, error) {
+// ListPartialPullRequests lists the partial rows the repair may read at now: each row that is not
+// unfetchable and whose back-off (backOffPartialPullRequest) has ended.
+func ListPartialPullRequests(ctx context.Context, pool *store.Pool, now time.Time) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
 		where partial and unfetchable_at is null
+			and (attribution_retry_after is null or attribution_retry_after <= $1)
 		order by repo, number
-	`)
+	`, now)
+}
+
+const partialBackOff = `
+	update delivery_pull_requests
+	set attribution_gone_since = coalesce(attribution_gone_since, $3),
+		attribution_retry_after = $3::timestamptz + least(interval '1 day',
+			greatest(interval '15 minutes', $3::timestamptz - coalesce(attribution_gone_since, $3)))
+	where repo = $1 and number = $2 and partial and unfetchable_at is null`
+
+func backOffPartialPullRequest(ctx context.Context, pool *store.Pool, repo string, number int, now time.Time) error {
+	_, err := pool.Exec(ctx, partialBackOff, repo, number, now)
+	return err
 }
 
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale)`
