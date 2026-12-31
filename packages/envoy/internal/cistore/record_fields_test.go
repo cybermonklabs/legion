@@ -666,7 +666,7 @@ func TestSealRecordClearsSettledHashWhenAnExistingSnapshotMoves(t *testing.T) {
 			if tc.generationMoved {
 				st.Generation++
 			}
-			raw, err := sealRecord(verifyRecordKey, &st, tc.existing, hash, 7)
+			raw, err := sealRecord(verifyRecordKey, &st, tc.existing, hash, 7, maxRecordBytes)
 			if err != nil {
 				t.Fatalf("seal the record: %v", err)
 			}

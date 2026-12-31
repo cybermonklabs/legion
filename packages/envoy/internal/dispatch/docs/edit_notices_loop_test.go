@@ -106,7 +106,7 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	leases := excerptLeases(t, counted)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, wake, 0) })
 	waitFor(t, 10*time.Second, "the sweep's boot pass to take its lease and give it back", func() bool {
-		return counter.Count() > 0 && leases.Stat().AcquiredConns() == 0
+		return counter.Count() > 0 && storetest.OpenedLeases(t, leases).Stat().AcquiredConns() == 0
 	})
 
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -148,7 +148,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	taken, release := make(chan struct{}), make(chan struct{})
 	held := make(chan bool, 1)
 	go func() {
-		held <- duty.Exclusive(context.Background(), logger, leases, editNoticeLease, time.Time{}, 0, func(context.Context) {
+		held <- duty.Exclusive(context.Background(), logger, leases, EditNoticesLease, time.Time{}, 0, func(context.Context) {
 			close(taken)
 			<-release
 		})
@@ -160,7 +160,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	sweeper := newEditNoticeSweeper(t, database, logger, fake)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil, 0) })
 	waitFor(t, 20*time.Second, "the sweep to find the lease held twice", func() bool {
-		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", editNoticeLease) >= 2
+		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", EditNoticesLease) >= 2
 	})
 	if edits := humanEdits(t, database, document); len(edits) != 0 {
 		t.Fatalf("the sweep sent %d notices while the lease was held elsewhere; want none", len(edits))

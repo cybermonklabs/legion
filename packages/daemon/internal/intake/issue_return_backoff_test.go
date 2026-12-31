@@ -90,12 +90,12 @@ func TestADispatchEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnc
 	if err := json.Unmarshal(example, &envelope); err != nil {
 		t.Fatal(err)
 	}
-	run := consumerRun{spec: spec, pool: testpg.ForProject(migratedPool(t)), names: &issueNames{}, remade: &remadeFailures{}, warned: &issueWarnings{}}
+	run := consumerRun{spec: spec, pool: testpg.ForProject(migratedPool(t)), names: &issueNames{}, remade: &remadeFailures{}, warned: &issueWarnings{}, progress: &consumerProgress{}}
 	first := newDelivery(t, dispatchConsumerName(spec.Project), envelope.Topic, example, 1, spec.Clock.Now())
 	returned := deliverUntilReconciled(t, &spec, first, func(delivery *fakeDelivery) {
 		consumers := Consumers{spec: spec}
 		run.spec = spec
-		if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, run, &consumerProgress{}) {
+		if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, run) {
 			t.Fatal("the issue receiver passed over the event")
 		}
 	})
@@ -187,7 +187,7 @@ func TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce(t *testing.T) 
 			run := consumerRun{spec: spec, pool: testpg.ForProject(migratedPool(t)), names: &issueNames{}, remade: &remadeFailures{}, warned: &issueWarnings{}}
 			delivery := newDelivery(t, dispatchConsumerName(spec.Project), envelope.Topic, example, 1, spec.Clock.Now().Add(-tc.age))
 			consumers := Consumers{spec: spec}
-			if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, run, &consumerProgress{}) || len(offered) != 1 {
+			if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, run) || len(offered) != 1 {
 				t.Fatalf("the issue receiver passed over the notification; offered %v", offered)
 			}
 			if reads != tc.reads {
