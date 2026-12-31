@@ -196,7 +196,8 @@ func TestTheTestReachesNothingButItsContainers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := http.DefaultClient.Do(request)
+	client := &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+	response, err := client.Do(request)
 	if err == nil {
 		_ = response.Body.Close()
 		t.Errorf("fetched https://example.com (%s): this test reaches the internet", response.Status)

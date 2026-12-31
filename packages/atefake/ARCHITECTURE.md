@@ -86,7 +86,7 @@ Inside them, four differences remain:
 
 The fixture is a module of the root `go.work`, so Go and Bazel select one version of each dependency across it and the shipped modules.
 The daemon module requires it for the tests of its Agent Substrate client, with the same fork replacement as the fixture's `go.mod`.
-Bazel imports the Control stubs with `go_deps.module` and an `archive_override` of the same Go module zip that the fixture's `go.mod` selects; the override's patch exports the fork files that `TestCopiesMatchTheFork` reads.
+Bazel finds the Control stubs through `go_deps.from_file` on the root `go.work`, and an `archive_override` fetches the same Go module zip that the fixture's `go.mod` selects; the override's patch exports the fork files that `TestCopiesMatchTheFork` reads.
 The descriptor pin test checks the generated schema linked by each build against the same fork cut.
 
 `.dispatch/architecture/daemon-supervision.md` at the repository root is the note that lists this package.
