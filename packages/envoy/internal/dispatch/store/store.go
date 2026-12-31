@@ -541,8 +541,6 @@ func (r *runState) judgedTable() *pgmigrate.Judged {
 
 const migrationLockKey int64 = 8150001
 
-const migrationKeyName = "the migration key"
-
 // deferredIndexKey is the advisory key under which a process of the release before this one builds
 // the six index migrations that release defers, in its migrate run or in a step-off process's
 // background startup job: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a
@@ -797,48 +795,37 @@ func (e executeError) Error() string { return "execute migration: " + e.err.Erro
 
 func (e executeError) Unwrap() error { return e.err }
 
-func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState) (ran bool, err error) {
-	pooled, err := s.Pool.Acquire(ctx)
-	if err != nil {
-		return false, err
-	}
-	conn := pooled.Conn()
-	if err := s.pollSessionKey(ctx, conn, migrationLockKey, migrationLockName); err != nil {
-		closeAndDrop(ctx, pooled, s.lockTimeout())
-		return false, err
-	}
-	defer func() {
-		keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName)
+func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState) (bool, error) {
+	var ran bool
+	err := s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, pooled *pgxpool.Conn) error {
+		conn := pooled.Conn()
+		if err := locking.PinSession(ctx, conn); err != nil {
+			return fmt.Errorf("pin the runner's settings: %w", err)
+		}
+		applied, fixes, err := pgmigrate.RecheckRecordedSince(ctx, conn, versionTable, migrations, migration, step.judgedTable())
 		if err != nil {
-			err = errors.Join(err, keyErr)
-		} else if keyErr != nil {
-			logUnreleasedKey(migrationKeyName, migrationLockKey, keyErr)
+			return fmt.Errorf("check migration: %w", err)
 		}
-	}()
-	if err := locking.PinSession(ctx, conn); err != nil {
-		return false, fmt.Errorf("pin the runner's settings: %w", err)
-	}
-	applied, fixes, err := pgmigrate.RecheckRecordedSince(ctx, conn, versionTable, migrations, migration, step.judgedTable())
-	if err != nil {
-		return false, fmt.Errorf("check migration: %w", err)
-	}
-	pgmigrate.LogFixes(versionTable, fixes)
-	if applied {
-		return false, nil
-	}
-	if index, ok := indexBuildOf(migration); ok {
-		ran, err = s.applyMarkedBuild(ctx, locking, conn, step.buildStep(), markedBuild{migrations: migrations, migration: migration, index: index, declare: !s.retires(index.Name())})
-		if ran && err == nil {
-			step.judgedTable().Recorded(migration)
+		pgmigrate.LogFixes(versionTable, fixes)
+		if applied {
+			return nil
 		}
-		return ran, err
-	}
-	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
-		return false, err
-	}
-	if err := pgmigrate.Record(ctx, conn, versionTable, migration); err != nil {
-		return false, err
-	}
-	step.judgedTable().Recorded(migration)
-	return true, nil
+		if index, ok := indexBuildOf(migration); ok {
+			ran, err = s.applyMarkedBuild(ctx, locking, conn, step.buildStep(), markedBuild{migrations: migrations, migration: migration, index: index, declare: !s.retires(index.Name())})
+			if ran && err == nil {
+				step.judgedTable().Recorded(migration)
+			}
+			return err
+		}
+		if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
+			return err
+		}
+		if err := pgmigrate.Record(ctx, conn, versionTable, migration); err != nil {
+			return err
+		}
+		ran = true
+		step.judgedTable().Recorded(migration)
+		return nil
+	})
+	return ran, err
 }
