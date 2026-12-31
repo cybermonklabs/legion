@@ -350,24 +350,6 @@ func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow}
 // of the listener's text (apirefusal.LogFields).
 func (e callWindowError) RefusalLogFields() []any { return []any{"call_window", e.window} }
 
-// EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
-// where err holds the call's window error, or is a request's transport failure whose wording
-// dropped it, which windowNamed carries, as a read's and an unsubscribe's do. A window that ends
-// while a response body is read, which its caller formats with %v, is not read back. It is
-// Dispatch's own bound, so a log line may name it, where the call's error may carry the listener's
-// text.
-func EndedWindow(err error) (string, bool) {
-	var named windowNamed
-	if errors.As(err, &named) {
-		return named.window, true
-	}
-	var ended callWindowError
-	if errors.As(err, &ended) {
-		return ended.window, true
-	}
-	return "", false
-}
-
 type windowNamed struct {
 	error
 	window string
@@ -377,6 +359,15 @@ func (e windowNamed) Unwrap() error { return e.error }
 
 // RefusalLogFields is the window that ended the call, as callWindowError gives it.
 func (e windowNamed) RefusalLogFields() []any { return []any{"call_window", e.window} }
+
+func undecoded(what string, err error) error {
+	failure := fmt.Errorf("%w: decode %s: %v", ErrUnavailable, what, err)
+	var ended callWindowError
+	if errors.As(err, &ended) {
+		return windowNamed{error: failure, window: ended.window}
+	}
+	return failure
+}
 
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
@@ -586,7 +577,7 @@ func (call *listenerCall) outcome(err error) (*listenerclient.Refusal, error) {
 	}
 	var unread *listenerclient.UnreadError
 	if errors.As(err, &unread) {
-		return nil, fmt.Errorf("%w: decode %s: %v", ErrUnavailable, call.answers, unread.Err)
+		return nil, undecoded(call.answers, unread.Err)
 	}
 	if err != nil && !call.sent {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
