@@ -25,16 +25,16 @@ func ThreadLogRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // SeenIssueV2 reads again, in the snapshot of tx, what the caller of a request may see, and refuses
-// the issue that its path names where it is not there or the caller may not see it. The context that
-// it returns holds what they may see, for the reads that follow in tx.
-func SeenIssueV2(ctx context.Context, tx pgx.Tx, path PathValues) (context.Context, error) {
+// the issue with the key where it is not there or the caller may not see it. The context that it
+// returns holds what they may see, for the reads that follow in tx.
+func SeenIssueV2(ctx context.Context, tx pgx.Tx, key string) (context.Context, error) {
 	ctx, viewer, err := SnapshotViewerOf(ctx, tx)
 	if err != nil {
 		return ctx, err
 	}
-	found, sees, err := ReadCallerRow(ctx, tx, ProjectPathIssueForAPI, path, viewer)
+	found, sees, err := ReadCallerRow(ctx, tx, ProjectPathIssueForAPI, StepPath{"key": key}, viewer)
 	if err == nil && !(found && sees) {
-		err = IssueNotFoundV2(path.PathValue("key"))
+		err = IssueNotFoundV2(key)
 	}
 	return ctx, err
 }

@@ -144,9 +144,6 @@ func AnswersAtACut(read ReadEntry, atACut string) ReadEntry {
 	return read
 }
 
-// SharedWithInboxRow is the StillRequired of a member of a schema that the Inbox's answer holds too.
-const SharedWithInboxRow = "GET /api/v2/me/inbox answers this same schema, and packages/envoy-client reads each ask of the Inbox as an InboxRow of packages/contracts, whose type requires this member."
-
 func ReadNoHistoryNoted(note string) ReadEntry {
 	return ReadEntry{Writes: ReadWritesNothingForAPI, AsOf: AsOfNoHistoryForAPI, WriteNote: note}
 }

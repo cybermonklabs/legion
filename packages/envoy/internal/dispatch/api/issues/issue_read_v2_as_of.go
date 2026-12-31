@@ -49,9 +49,8 @@ func IssueReadAbsentFields() []asof.AbsentField {
 		{Pointer: "/components/unknown", Reason: asof.ReasonComponents, StillRequired: requiredByComponentsLine},
 		{Pointer: "/plan_needed_by", Reason: selectedPlanNeedsAtTheCut},
 		{Pointer: "/children/*/plan_needs", Reason: selectedPlanNeedsAtTheCut},
-	}, asof.StillRequiring(core.SharedWithInboxRow, asof.AskFields("/open_asks/*"),
-		"/open_asks/*/anchor/block_id", "/open_asks/*/approval/documents", "/open_asks/*/question",
-		"/open_asks/*/options", "/open_asks/*/multiple", "/open_asks/*/urgency",
+	}, asof.StillRequiring(asof.SharedWithInboxRow, asof.AskFields("/open_asks/*"),
+		"/open_asks/*/anchor/block_id", "/open_asks/*/approval/documents",
 	), asof.DocumentFields("/artifacts/*"), asof.DocumentFields("/approval_gate/*"))
 }
 

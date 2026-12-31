@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: artifactCommentsV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		IDs:   core.V2DocumentIDs(),
-		AbsentFields: asof.StillRequiring(core.SharedWithInboxRow, asof.CommentFields("/items/*"),
+		AbsentFields: asof.StillRequiring(asof.SharedWithInboxRow, asof.CommentFields("/items/*"),
 			"/items/*/body", "/items/*/reply_block/text", "/items/*/reply_block/removed",
 			"/items/*/anchor/orphaned", "/items/*/anchor/block_id", "/items/*/deliveries/*/state",
 			"/items/*/deliveries/*/reply_id", "/items/*/deliveries/*/envelope_id", "/items/*/deliveries/*/resolve_error",

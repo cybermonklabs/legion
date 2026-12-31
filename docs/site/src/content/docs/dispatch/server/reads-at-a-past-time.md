@@ -100,6 +100,8 @@ Dispatch does not compare a read-only token's cut with `now()`, because the brok
 
 On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode (`400 INVALID_AS_OF`), because `url.ParseQuery` can drop the pair that names the requested cut.
 A client must require `Dispatch-As-Of` when it asks for a cut, because a build without past-time support can ignore the query parameter and answer the present.
+`GET /api/v2/issues/{key}/asks` rejects `artifact` at a cut (`400 AS_OF_NOT_SERVED`), because the list of one document's asks at a cut leaves out the asks copied into the document.
+The list without `artifact` holds every ask of the issue at the cut, and each row names its document in `block_artifact.id`, else in `anchor.artifact_id`.
 
 ## Search at a cut
 
@@ -138,7 +140,8 @@ In the event log on 2026-11-19, an event was up to 249 s older than an event wit
 A shadow gives every row its table held at the cut, so a statement that keeps few of them can first pick those by a test of the present rows, and then read only the picked rows at the cut.
 The pick can hold a row too many, which the statement's own test of the row at the cut leaves out, and never one too few.
 `GET /api/v1/asks/open` picks, of the asks of its project or its session that the caller may see, those that are open now or that closed after the cut by their row's own time (`asof.OpenAskCandidates`).
-With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
+`GET /api/v2/asks` picks the same asks by the same condition, for its rows and for its counts.
+With `since`, `GET /api/v1/asks/open` also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 The two reads of a session's answers, `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`, pick the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
 The text of a document builds only the asks whose row names its issue, since an ask block can move to another document of the issue, or, where the text is on no issue, the asks whose row names the document.

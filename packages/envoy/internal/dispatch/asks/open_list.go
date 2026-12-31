@@ -25,13 +25,17 @@ type OpenList struct {
 	Asks json.RawMessage
 }
 
+func inOpenScope(viewer, session, project string) string {
+	return access.OwnedRowClause(`coalesce(i.project_key, ar.project_key)`, `ar.session_id`, viewer) + `
+				and ((` + session + ` <> '' and a.author->>'kind' = 'session' and a.author->>'id' = ` + session + `)
+				or (` + project + ` <> '' and coalesce(i.project_key, ar.project_key) = ` + project + `))`
+}
+
 // ListOpen reads the open asks of the scope that the reader with the credential may open
 // (access.CredentialArgument).
 func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope, since *time.Time) (OpenList, error) {
 	clock, args := `statement_timestamp()`, []any{scope.Session, since, scope.Project, credential}
-	inScope := access.OwnedRowClause(`coalesce(i.project_key, ar.project_key)`, `ar.session_id`, `(select arg from ask_visibility)`) + `
-				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3))`
+	inScope := inOpenScope(`(select arg from ask_visibility)`, `$1`, `$3`)
 	ofScope := `
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
