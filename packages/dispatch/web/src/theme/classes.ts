@@ -749,7 +749,8 @@ export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
-  controls: "flex min-h-7 max-w-full flex-none flex-wrap items-center gap-[5px] any-pointer-coarse:gap-y-2",
+  controls:
+    "flex min-h-7 max-w-full flex-none flex-wrap items-center gap-[5px] any-pointer-coarse:gap-y-2",
   field: `${pageLineField} max-[761px]:group-focus-within:basis-full`,
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
