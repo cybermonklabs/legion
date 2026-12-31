@@ -5295,6 +5295,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
   };
   let beside: Host | null = null;
   const hookEnds = (): number[] => (existsSync(join(own, SLOW_HOOK_ENDS)) ? readFileSync(join(own, SLOW_HOOK_ENDS), "utf8").split("\n").filter(Boolean).map(Number) : []);
+  const pidsNow = (other: Host | null): string => JSON.stringify([host, ...(other === null ? [] : [other])].map((of) => serversOf(of).map(({ pid }) => pid)));
   for (const [name, command] of [
     ["a-clear", "/clear"],
     ["a-resume", `/resume ${host.id}`],
@@ -5379,11 +5380,12 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
     })();
     void looking.catch(() => undefined);
     // A server may look at a file often while a message waits. This tells what that costs, beside the seconds after the hook.
-    const load: { afterMs: number; first: number; second: number | null }[] = [];
+    const load: { afterMs: number; first: number; second: number | null; isWhole: boolean }[] = [];
     const measuring = (async (): Promise<void> => {
       while (!isOver) {
         const from = Date.now();
         const other = beside;
+        const pids = pidsNow(other);
         const used = { first: processorMsOf(host), second: other === null ? null : processorMsOf(other) };
         await Bun.sleep(5_000);
         const over = Date.now() - from;
@@ -5391,6 +5393,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
           afterMs: from - namedAt,
           first: (processorMsOf(host) - used.first) / over,
           second: other === null || used.second === null ? null : (processorMsOf(other) - used.second) / over,
+          isWhole: pids === pidsNow(other),
         });
       }
     })();
@@ -5424,7 +5427,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
     } finally {
       isOver = true;
     }
-    await Promise.all([watching, looking]);
+    await Promise.all([watching, looking, measuring]);
     await host.capture(`after-${name}`);
     if (toTheSecond.length > 0) await beside!.capture("after-the-resume");
     const of = session === host.id ? host : scenarios.host(join(own, `after-${name}`), true, session, undefined, host.root);
@@ -5531,8 +5534,6 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
       assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${which} twice after ${name}: ${said}`);
       assert(isDone, `${which} shows after ${name} and is never settled: ${said}`);
     }
-    for (const terminal of ["first", "second"] as const)
-      assert(!load.some((each, at) => at > 0 && Math.min(each[terminal] ?? 0, load[at - 1]![terminal] ?? 0) >= 0.2), `The ${terminal} terminal's server is busy without a pause after ${name}: ${said}`);
     if (unread !== null) throw new Refusal(`The second terminal's conversation cannot be read: ${said}`);
     for (const { which, rows, readAfterMs, most, isDone, screens: shown, wasOnTheFirstScreen } of ofTheSecond) {
       assert(rows.first === 0 && !wasOnTheFirstScreen, `A message to the second terminal's session shows in the first one (${which}): ${said}`);
@@ -5540,6 +5541,9 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
       assert(most.itself <= 1 && most.quotes <= 1, `The agent has the second terminal's message twice (${which}): ${said}`);
       assert(isDone, `The second terminal's message shows and is never settled (${which}): ${said}`);
     }
+    for (const terminal of ["first", "second"] as const)
+      assert(!load.some((each, at) => at > 0 && Math.min(each[terminal] ?? 0, load[at - 1]![terminal] ?? 0) >= 0.2), `The ${terminal} terminal's server is busy without a pause after ${name}: ${said}`);
+    if (load.length * 5_000 < SLOW_SECONDS * 1_000 || load.some(({ isWhole }) => !isWhole)) throw new Refusal(`The servers' processor time was not measured through the whole hook: ${said}`);
     if (change.again !== null) {
       const { typedAfterMs, firstHookEndedAfterMs } = change.again;
       const ends = events.filter(({ hook_event_name }) => hook_event_name === "SessionEnd").map(({ session_id }) => session_id);
