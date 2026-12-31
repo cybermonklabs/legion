@@ -139,7 +139,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
           {NO_SESSION_REPORTS_IT}
         </p>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-4">
           {model.servers.map((server) => (
             <ServerPart
               counts={counts}
