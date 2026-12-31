@@ -1020,7 +1020,7 @@ psql_at() {
   shift 2
   for variable in "$@"; do variables+=(-v "$variable"); done
   passfile=$(pg_passfile)
-  PGPASSFILE=$passfile psql "$(pg_url_bare "$database")" -X -v ON_ERROR_STOP=1 -Atq "${variables[@]}" -f - <<<"$statement" || rc=$?
+  PGPASSWORD="" PGPASSFILE=$passfile psql "$(pg_url_bare "$database")" -X -v ON_ERROR_STOP=1 -Atq "${variables[@]}" -f - <<<"$statement" || rc=$?
   rm -f -- "$passfile"
   return "$rc"
 }

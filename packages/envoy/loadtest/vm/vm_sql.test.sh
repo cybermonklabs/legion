@@ -126,6 +126,12 @@ got=$(psql "$(pg_url postgres)" -X -w -qAt -c 'select current_user' 2>&1) || tru
 [ "$got" = "$role" ] || fail "the URL of pg_url for the user '$role' connected as [${got//$'\n'/ }], want '$role'"
 passed "$mark" "psql_at and pg_url connect as the user they name, with the password they name"
 
+mark=$failures
+got=$(export PGPASSWORD=vm_sql_not_the_password && psql_at postgres 'select current_user' 2>&1) || true
+[ "$got" = "$role" ] ||
+  fail "psql_at with PGPASSWORD set to another password connected as [${got//$'\n'/ }], want '$role': PGPASSWORD overrode the password of the deployment file"
+passed "$mark" "psql_at takes the password of the deployment file over PGPASSWORD"
+
 CONFIG=$tmp/deployment.json
 cfg_load
 
