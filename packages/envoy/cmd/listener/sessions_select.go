@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -12,10 +11,9 @@ import (
 
 var subagentTitle = regexp.MustCompile(`\(@[^)]+ subagent\)$`)
 
-func writeSessionsQueryRefusal(w http.ResponseWriter, err error) {
-	answer := listenerwire.APIError{Error: err.Error()}
-	var refusal *listenerwire.SessionsQueryError
-	if errors.As(err, &refusal) && refusal.Key != "" {
+func writeSessionsQueryRefusal(w http.ResponseWriter, refusal *listenerwire.SessionsQueryError) {
+	answer := listenerwire.APIError{Error: refusal.Reason}
+	if refusal.Key != "" {
 		answer.Expected = []string{refusal.Key}
 	}
 	writeJSON(w, http.StatusBadRequest, answer)
