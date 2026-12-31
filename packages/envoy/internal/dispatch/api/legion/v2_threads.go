@@ -21,5 +21,5 @@ func (s *Server) getHandoffV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.HandoffNotFound, missing)
 		return
 	}
-	s.WriteHandoff(w, r, missing, handoffByIDQuery, id)
+	s.writeHandoffByID(w, r, id, missing)
 }

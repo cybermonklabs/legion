@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -160,7 +161,7 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && key != "" && w.releaseOf(key, req.URL.Path) != "":
 		task, operation, _ := strings.Cut(w.releaseOf(key, req.URL.Path), " ")
 		w.answerRelease(key, task, operation, rw, req)
-	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
+	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/events" &&
 		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") && len(w.givenTo(key)) != 0 && !w.rig.board.feeds(key):
 		w.serveEventLog(key, rw, req)
 	default:
@@ -205,7 +206,7 @@ func (w *idleRigTaskWork) serveEventLog(key string, rw http.ResponseWriter, req 
 		page = append(page, raw)
 	}
 	board.mu.Unlock()
-	w.answer(rw, req, page)
+	w.answer(rw, req, dispatchtest.Page(req.URL.Query(), page))
 }
 
 const liveLastEventPosition = 1<<31 - 1

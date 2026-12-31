@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -89,9 +91,11 @@ func namesMention(item contracts.Envelope, key string) bool {
 }
 
 func readPassedEnvelope(pass native.RolePassRequest) (envelope contracts.Envelope, lane string, err error) {
-	if err := json.Unmarshal(native.StatedEnvelope(pass.Envelope), &envelope); err != nil {
+	envelope, err = listenerwire.DecodeEnvelope(pass.Envelope)
+	if err != nil {
 		return contracts.Envelope{}, "", fmt.Errorf("the envelope cannot be read: %w", err)
 	}
+	envelope.Format = 0
 	lane, isRole := strings.CutPrefix(envelope.Topic, contracts.RoleTopicPrefix)
 	if !isRole {
 		return contracts.Envelope{}, "", fmt.Errorf("only a message to a role's topic (%s<role>) is handed over, not one to %q", contracts.RoleTopicPrefix, envelope.Topic)
@@ -194,19 +198,63 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 	return request, err
 }
 
-func (s *roleSend) keepForNextHolder(retention bus.Keep) (keptRoleCopy, error) {
+func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
+	retention := bus.ForwardKeep(s.item.Topic, s.retention)
 	if s.vouched == nil {
+		retention.Keyed = true
 		return keepForNextHolder(*s.d.delivery, s.role, s.item, retention)
 	}
 	if err := keepsNothing(*s.d.delivery, s.role); err != nil {
 		return keptRoleCopy{}, err
 	}
-	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), retention)
+	identity := bus.KeptCopyIdentity{Key: s.item.DedupeKey, Role: s.role, Attempt: s.vouched.attempt}
+	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, identity, retention)
+}
+
+func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
+	cfg := *s.d.delivery
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
+	defer cancel()
+	subjects, err := cfg.client.KeptRoleForLaneSubjects(ctx, s.role)
+	if err != nil {
+		return nil, fmt.Errorf("list role %s's kept lanes: %w", s.role, err)
+	}
+	for _, lane := range keptLanesOf(s.role, subjects) {
+		head, err := readKeptLaneHead(ctx, cfg.client, lane)
+		if err != nil {
+			return nil, err
+		}
+		var searched bus.KeptSearch
+		for after := head.cursor.Kept; after < head.last; {
+			var stored bus.StoredMessage
+			stored, searched, err = nextKeptCopyOn(ctx, cfg, lane, after, searched)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				break
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, err)
+			}
+			after = stored.Sequence
+			admitted, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
+			if refusal != "" || keptCopyExpired(cfg.now(), stored) {
+				continue
+			}
+			frame, err := admitted.RoleFrame()
+			if err != nil {
+				continue
+			}
+			if held := frame.Envelope(); held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) && !bus.InvalidKeptIdentity(stored, held, s.role) {
+				return &keptRoleCopy{item: held, until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence, repeat: true}, nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 type olderKept struct {
-	stored bus.StoredMessage
-	err    error
+	stored  bus.StoredMessage
+	claimed bool
+	err     error
 }
 
 func (s *roleSend) behindKept(ctx context.Context) bool {
@@ -228,8 +276,8 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 		return false
 	}
 	s.older = older
-	if !s.handingOver {
-		s.handingOver = startHandover(*s.d.delivery, s.role, runKeptRoleDrain)
+	if !s.handingOver && !older.claimed {
+		s.handingOver = startKeptRoleDrainWhereNoneRuns(*s.d.delivery, s.role)
 	}
 	return true
 }
@@ -248,7 +296,7 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	if checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data); refusal == "" && bus.MsgIDKey(checked.Envelope()) == bus.MsgIDKey(s.item) {
 		return nil, nil
 	}
-	return &olderKept{stored: stored}, nil
+	return &olderKept{stored: stored, claimed: head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)}, nil
 }
 
 func (s *roleSend) passUnreadKept(err error) {
@@ -259,15 +307,6 @@ func (s *roleSend) passUnreadKept(err error) {
 	s.warnedUnread = true
 	s.d.delivery.logger.LogEvent(slog.LevelWarn, "listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it",
 		slog.String("role", s.role), slog.String("event_id", s.item.EventID), slog.String("error", err.Error()))
-}
-
-func (s *roleSend) settleKeptCopy() bool {
-	if _, err := s.readOlderKept(s.ctx); errors.Is(err, bus.ErrUnreadableSubject) {
-		s.passUnreadKept(err)
-		startHandover(*s.d.delivery, s.role, runKeptRoleDrain)
-		return true
-	}
-	return handOverKeptCopy(*s.d.delivery, s.role)
 }
 
 func (s *roleSend) reportOlderKept() {
@@ -289,14 +328,18 @@ func (s *roleSend) reportOlderKept() {
 			slog.Duration("older_age", s.d.delivery.now().Sub(keptCopyStart(s.older.stored))))...)
 }
 
-func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, role string) bool {
+func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, lane keptLane, seq uint64) bool {
 	ended := make(chan bool, 1)
-	if !startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
+	if !startHandover(cfg, lane.role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 		defer cancel()
-		lanes, err := drainKeptLanes(ctx, cfg, role, cfg.now)
-		reportKeptRoleDrain(cfg, role, err)
-		ended <- err == nil && ctx.Err() == nil && !slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unsettled })
+		lanes, err := drainKeptLanes(ctx, cfg, role, cfg.now, nil)
+		endKeptRoleDrain(cfg, role, err)
+		unread, others := unreadLanes(err)
+		ended <- others == nil && ctx.Err() == nil &&
+			!slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unsettled }) &&
+			!slices.ContainsFunc(unread, func(lane keptLaneFailure) bool { return lane.unconfirmed }) &&
+			(len(unread) == 0 || !mayHaveForwarded(ctx, cfg, lane, seq))
 	}) {
 		return false
 	}
@@ -308,4 +351,14 @@ func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, role string) bool {
 	case <-wait.Done():
 		return false
 	}
+}
+
+func mayHaveForwarded(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, seq uint64) bool {
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, listenerClaimReadTimeout)
+	defer cancel()
+	stored, err := cfg.client.ReadKeptRoleCursorAt(readCtx, lane.role, lane.cursorSubject())
+	if err != nil {
+		return !errors.Is(err, bus.ErrUnreadableSubject)
+	}
+	return keptCopyClaimOf(stored.Cursor, seq).forwardUnconfirmed()
 }

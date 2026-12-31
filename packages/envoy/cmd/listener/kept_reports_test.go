@@ -457,39 +457,52 @@ func TestAReportStoredWhileItsAnswerWasLostIsStoredOnce(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			_, url := testnats.Start(t)
-			owner := setupPublishTestClientOn(t, url)
-			hold := testnats.StartReplyHold(t, url)
-			rig := newKeptRig(t, setupPublishTestClientOn(t, hold.URL()))
-			if row.added != "" {
-				addStreamSubject(t, owner.JS(), row.added)
-				if !rig.client.UsesCoreTransport(row.lane) {
-					t.Fatalf("the listener has read the subject %s already; the row needs a report that starts on core NATS", row.added)
+		for _, keyed := range []bool{false, true} {
+			name := row.name
+			if keyed {
+				name += ", under a keyed message id"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				_, url := testnats.Start(t)
+				owner := setupPublishTestClientOn(t, url)
+				hold := testnats.StartReplyHold(t, url)
+				rig := newKeptRig(t, retainedIdentityClient(t, hold.URL(), keyed))
+				if row.added != "" {
+					addStreamSubject(t, owner.JS(), row.added)
+					if !rig.client.UsesCoreTransport(row.lane) {
+						t.Fatalf("the listener has read the subject %s already; the row needs a report that starts on core NATS", row.added)
+					}
 				}
-			}
-			held := hold.Hold(row.lane)
-			go row.raise(rig)
-			testwait.Receive(t, "the report's answer to be withheld", held.Withheld())
-			hold.Cut()
-			rig.awaitKept(t, 1)
-			if stored := row.stored(t, owner); stored != 1 {
-				t.Fatalf("the stream holds %d copies of the report whose answer was lost, want 1", stored)
-			}
-			rig.outlast(t)
-			hold.Restore()
-			rig.nextPass(t)
-			awaitNothingUnsent(t, rig.keeper)
-			if stored := row.stored(t, owner); stored != 1 {
-				t.Fatalf("the stream holds %d copies of the report after it was sent again, want 1", stored)
-			}
-			requireDropped(t, rig.keeper, map[string]int64{})
-			if lines := linesIn(rig.logs.String(), row.line, nil); len(lines) != 1 {
-				t.Errorf("the log holds %d lines %q of the report that a later try stored, want 1", len(lines), row.line)
-			}
-			requireNoLogText(t, map[string]string{"own logger": rig.logs.String()})
-		})
+				held := hold.Hold(row.lane)
+				go row.raise(rig)
+				testwait.Receive(t, "the report's answer to be withheld", held.Withheld())
+				hold.Cut()
+				rig.awaitKept(t, 1)
+				if stored := row.stored(t, owner); stored != 1 {
+					t.Fatalf("the stream holds %d copies of the report whose answer was lost, want 1", stored)
+				}
+				rig.outlast(t)
+				hold.Restore()
+				rig.nextPass(t)
+				awaitNothingUnsent(t, rig.keeper)
+				if stored := row.stored(t, owner); stored != 1 {
+					t.Fatalf("the stream holds %d copies of the report after it was sent again, want 1", stored)
+				}
+				if keyed {
+					copied, err := owner.LastStoredMessage(t.Context(), row.lane)
+					if err != nil {
+						t.Fatal(err)
+					}
+					requireOpaqueProofID(t, copied)
+				}
+				requireDropped(t, rig.keeper, map[string]int64{})
+				if lines := linesIn(rig.logs.String(), row.line, nil); len(lines) != 1 {
+					t.Errorf("the log holds %d lines %q of the report that a later try stored, want 1", len(lines), row.line)
+				}
+				requireNoLogText(t, map[string]string{"own logger": rig.logs.String()})
+			})
+		}
 	}
 }
 

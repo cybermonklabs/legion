@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -44,7 +45,7 @@ func readStoppedMergeRows(t *testing.T, pool *store.Pool, key string) stoppedMer
 }
 
 func serveQuietHistory(w http.ResponseWriter, r *http.Request, key string, revision int64) bool {
-	if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/"+key+"/events" {
+	if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key+"/events" {
 		return false
 	}
 	after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
@@ -57,7 +58,7 @@ func serveQuietHistory(w http.ResponseWriter, r *http.Request, key string, revis
 		page = append(page, map[string]any{"id": seq, "issue_key": key, "seq": seq, "type": "comment.created"})
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(page)
+	_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), page))
 	return true
 }
 
