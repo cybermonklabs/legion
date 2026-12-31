@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/internal/dispatch/outbox/lease.go b/packages/envoy/internal/dispatch/outbox/lease.go
-index 7114d7fff9c..3f5678240a3 100644
+index 40d124c80be..aff2546c937 100644
 --- a/packages/envoy/internal/dispatch/outbox/lease.go
 +++ b/packages/envoy/internal/dispatch/outbox/lease.go
-@@ -785,6 +785,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
+@@ -796,6 +796,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
  	deps.lanes.laneHooks = o.laneHooks
  	deps.wakeIntents = o.signalIntents
  	deps.take = hold.TakeID()

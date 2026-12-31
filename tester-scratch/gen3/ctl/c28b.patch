@@ -43,10 +43,10 @@ index 580c338d7d5..c0c7bda781d 100644
  	if calls, singles := scene.publisher.snapshot(); len(calls) != 0 || len(singles) != 0 {
  		t.Fatalf("the turn sent %d batches and %d single publishes, want none", len(calls), len(singles))
 diff --git a/packages/envoy/internal/dispatch/outbox/publisher.go b/packages/envoy/internal/dispatch/outbox/publisher.go
-index b93fcb87cd8..284ce300ef6 100644
+index 9144d327a49..cc0695e16b1 100644
 --- a/packages/envoy/internal/dispatch/outbox/publisher.go
 +++ b/packages/envoy/internal/dispatch/outbox/publisher.go
-@@ -1262,7 +1262,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
+@@ -1263,7 +1263,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
  		return deps.Store.Pool.QueryRow(ctx, `
  		with event_record_hold as (
  			select exists (

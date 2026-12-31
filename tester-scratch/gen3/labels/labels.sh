@@ -37,6 +37,9 @@ orbit=//packages/envoy/internal/orbitimports:orbitimports_test
 run_label import-head 0 $orbit
 run_label legacycap-head 0 //packages/envoy/internal/bus/legacycap:legacycap_test
 run_label outbox-natslive-head 0 //packages/envoy/internal/dispatch/outbox:outbox_natslive_test
+run_label containment-head 0 //packages/envoy/infra/core:layoutlive_test
+run_label aws-health-head 0 //packages/envoy/infra/aws:aws_test
+tr -d '\026' < "$proof/containment-head.log" | cat - <(tr -d '\026' < "$proof/aws-health-head.log") | grep -hE -- '--- (PASS|FAIL|SKIP): (TestNoPush|TestTheContainment|TestDispatchConstructTakes|TestDispatchHoldsBack)' | grep -v / | sort -u | sed 's/^/tester:   /'
 plant() { # name directory package
   mkdir -p "$2"; printf 'package %s\n\nimport _ "github.com/synadia-io/orbit.go/jetstreamext"\n' "$3" > "$2/zz_tester_import_control.go"; git add -N "$2/zz_tester_import_control.go"
   run_label "$1" 3 $orbit

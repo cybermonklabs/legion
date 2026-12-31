@@ -9,6 +9,5 @@ cmd-listener-race-00	cmd/listener	testhooks	race	^(TestAControllerRoleClaimWakes
 internal-dispatch-model-race-00	internal/dispatch/model	testhooks	race	^(TestATurnAnEarlierReleaseStoppedSaysItsRelayMadeNoSend|TestAnIntentPastItsBoundGivesUpWhetherTriedOrNot|TestAnIntentsRetryDeadlineIsItsWindowOrItsDayWhereThatComesFirst)$
 internal-dispatch-api-tests-access-race-00	internal/dispatch/api/tests/access	testhooks	race	^(TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience)$
 internal-dispatch-envoy-race-00	internal/dispatch/envoy	testhooks	race	^(TestAListenerSendLimitIsCheckedAfterIdentity)$
-infra-core-race-00	infra/core	testhooks	race	^(TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox)$
 internal-dispatch-duty-race-00	internal/dispatch/duty	testhooks	race	^(TestAnEndAfterARefusedTokenWriteLeavesItsHoldersLaterTakeAlone)$
 internal-testnats-race-00	internal/testnats	testhooks	race	^(TestAReleaseKeepsTheOrderOfTheSendsBehindIt|TestAWithholdFromAMessageHoldsEveryLaterOne)$

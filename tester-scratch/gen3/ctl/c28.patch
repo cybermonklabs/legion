@@ -21,10 +21,10 @@ index c4568ee9e50..e9fe2da2ba0 100644
  			return nil, false, fmt.Errorf("read the publisher hold's take: %w", err)
  		}
 diff --git a/packages/envoy/internal/dispatch/outbox/publisher.go b/packages/envoy/internal/dispatch/outbox/publisher.go
-index b93fcb87cd8..284ce300ef6 100644
+index 9144d327a49..cc0695e16b1 100644
 --- a/packages/envoy/internal/dispatch/outbox/publisher.go
 +++ b/packages/envoy/internal/dispatch/outbox/publisher.go
-@@ -1262,7 +1262,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
+@@ -1263,7 +1263,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
  		return deps.Store.Pool.QueryRow(ctx, `
  		with event_record_hold as (
  			select exists (
