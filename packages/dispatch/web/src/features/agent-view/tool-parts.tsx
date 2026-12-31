@@ -63,13 +63,14 @@ function RawArguments({ argsText }: { argsText: string }): ReactNode {
   const id = useId();
   return (
     <div>
-      <div className={`flex items-center text-xs any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}>
+      <div className={`text-xs ${textMutedOnCanvas}`}>
         <DisclosureButton
           aria-controls={id}
           data-testid="agent-tool-raw"
           dense
           onClick={() => setOpen((shown) => !shown)}
           open={open}
+          tone="inherit"
         >
           raw
         </DisclosureButton>

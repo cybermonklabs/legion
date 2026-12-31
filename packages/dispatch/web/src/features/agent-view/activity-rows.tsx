@@ -112,7 +112,7 @@ function useFold(toolCallId: string, part?: "others"): Fold {
 function ResultToggle({ fold }: { fold: Fold }): ReactNode {
   return (
     <span
-      className={`ml-auto flex shrink-0 items-center any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}
+      className={`ml-auto flex shrink-0 items-center ${textMutedOnCanvas}`}
     >
       <DisclosureButton
         aria-controls={fold.id}
@@ -120,6 +120,7 @@ function ResultToggle({ fold }: { fold: Fold }): ReactNode {
         dense
         onClick={fold.flip}
         open={fold.open}
+        tone="inherit"
       >
         result
       </DisclosureButton>
@@ -244,7 +245,7 @@ export function SubagentLines({
         {hidden.length === 0 ? null : (
           <>
             <div
-              className={`flex min-h-8 min-w-0 items-center any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}
+              className={`flex min-h-8 min-w-0 items-center ${textMutedOnCanvas}`}
             >
               <DisclosureButton
                 aria-controls={others.id}
@@ -252,6 +253,7 @@ export function SubagentLines({
                 dense
                 onClick={others.flip}
                 open={others.open}
+                tone="inherit"
               >
                 {moreWords(hidden.length)}
               </DisclosureButton>

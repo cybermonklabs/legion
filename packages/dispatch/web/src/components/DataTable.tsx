@@ -654,11 +654,7 @@ export function DataTableCells<Row>({
         );
       })}
       {trailing === undefined ? null : (
-        <td
-          className={`border-b px-2 py-2 text-right any-pointer-coarse:has-[button]:h-11 ${borderDefault}`}
-        >
-          {trailing}
-        </td>
+        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{trailing}</td>
       )}
     </>
   );

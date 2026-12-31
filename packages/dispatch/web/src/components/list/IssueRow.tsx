@@ -50,7 +50,7 @@ export function IssueRow<TItem extends IssueRowItem>({
         row={row}
         trailing={
           onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
-            <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
+            <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100">
               <Button
                 onClick={heldPress(busy, () => onStartNext(issue.key)).onClick}
                 pending={busy}

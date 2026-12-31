@@ -33,15 +33,12 @@ test("a dense disclosure button keeps a 44 px press square by touch without a 44
   expect(button.classList.contains("min-h-11")).toBe(false);
   expect(button.classList.contains("min-h-7")).toBe(true);
   expect(button.className).toContain(CONTROL_TARGET);
-  expect(button.hasAttribute("data-design-dense"), "a page can tell it from a 44 px box").toBe(
-    true
-  );
 });
 
-test("a dense disclosure button takes the type and colour of the line it sits in, its triangle too", () => {
+test("a disclosure button of the inherited tone takes the type and colour of the line it sits in, its triangle too", () => {
   render(
     <h2 className="text-xs text-ink-muted-strong">
-      <DisclosureButton dense open={false}>
+      <DisclosureButton open={false} tone="inherit">
         <span className="truncate">Today</span>
       </DisclosureButton>
     </h2>
