@@ -75,18 +75,26 @@ pod_is_gone() {
 
 # An agent and what it starts have the issue and a role in their environment. The launcher of a pod has
 # no role there. Each listing first finds a process of its own, so that "none" never means "saw nothing".
+# Every user can read the state of a process, so one that was listed before the stop counts until it has
+# ended, also when its environment can no longer be read.
 # shellcheck disable=SC2016
 list_processes='AGENT_STOP_LISTS=1 sh -c "grep -qsz ^AGENT_STOP_LISTS= /proc/[0-9]*/environ" || exit 3
-  grep -slzx -e "LEGION_ISSUE=$1" /proc/[0-9]*/environ | xargs -r grep -slz "^LEGION_ROLE=" |
+  issue=$1
+  shift
+  {
+    grep -slzx -e "LEGION_ISSUE=$issue" /proc/[0-9]*/environ | xargs -r grep -slz "^LEGION_ROLE="
+    for pid; do ! grep -qs ") [^XZ]" "/proc/$pid/stat" || echo "/proc/$pid/environ"; done
+  } | sort -u |
   while read -r file; do
     each=${file%/environ}
     echo "${each#/proc/} $(tr "\0" " " <"$each/cmdline")"
   done'
 
-# processes prints the processes of the issue. A pod that is gone has none.
+# processes prints the processes of the issue, and which of the given ones still run. A pod that is gone
+# has none.
 processes() {
   local listed
-  if listed=$(there "$list_processes" "$issue" 2>>"$evidence/errors"); then
+  if listed=$(there "$list_processes" "$issue" "$@" 2>>"$evidence/errors"); then
     [ -z "$listed" ] || printf '%s\n' "$listed"
   elif ! pod_is_gone; then
     unknown "the processes of $issue could not be listed; see $evidence/errors"
@@ -108,6 +116,7 @@ sleep 3
 [ "$(lines turn)" -gt "$before_turn" ] || unknown "$turn gets no lines, so the end of the agent in its turn would show nothing"
 [ "$(lines job)" -gt "$before_job" ] || unknown "$job gets no lines, so the end of the background job would show nothing"
 processes >"$evidence/processes-before"
+mapfile -t seen < <(cut -d ' ' -f 1 "$evidence/processes-before")
 for file in "$turn" "$job"; do
   grep -qF -- "$file" "$evidence/processes-before" || unknown "the process that writes $file is not among the processes of $issue that the script sees"
 done
@@ -120,7 +129,7 @@ echo "the person moved $issue to Backlog at $stopped"
 
 ended=''
 while [ -z "$ended" ]; do
-  left=$(processes)
+  left=$(processes "${seen[@]}")
   now=$(date +%s.%N)
   if [ -z "$left" ]; then
     ended=$now
