@@ -125,7 +125,7 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
 			checkClock := clocktest.New(time.Now())
-			startOverdueCheck(t, checkClock, platform.OwedIndexBuildReadsForTest(database), time.Hour, 6*time.Hour)
+			startOverdueCheck(t, checkClock, database, time.Hour, 6*time.Hour)
 			checkClock.AwaitArmed(t, "the overdue check's wait after its first read", 1)
 			lines := linesFor(apitest.LinesOf(records, slog.LevelError, platform.IndexBuildOverdueLineForTest), "public.t_k")
 			if len(lines) != 1 {

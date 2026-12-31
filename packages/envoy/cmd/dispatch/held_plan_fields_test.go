@@ -28,7 +28,6 @@ func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 		{"a task's workspace", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n"},
 		{"a task's pull_request", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n"},
 		{"a component", ":::component{#parser}\nReads the text.\n:::\n"},
-		{"a picture's link", "Before [![A chart](chart.png)](https://example.com/chart) after.\n"},
 	}
 	type outcome struct {
 		status  int
@@ -79,6 +78,12 @@ func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 		name := fmt.Sprintf("staged-%d.md", index)
 		if without, with := off(name, row.content), on(name, row.content); with != without {
 			t.Errorf("the post of %s answered %+v with the setting on, want what it answers without it, %+v", row.element, with, without)
+		}
+	}
+	const linked = "Before [![A chart](chart.png)](https://example.com/chart \"Chart\") after.\n"
+	for setting, post := range map[string]func(name, content string) outcome{"unset": off, "on": on} {
+		if got := post("linked.md", linked); got.status != http.StatusCreated || got.text != linked {
+			t.Errorf("%s: the post of a picture with a link answered %+v, want %d and a document that keeps the link", setting, got, http.StatusCreated)
 		}
 	}
 }
