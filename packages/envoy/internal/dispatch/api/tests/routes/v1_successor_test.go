@@ -30,6 +30,7 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "notes.md", "# Notes\n\nOne.\n").Artifact
 	for _, test := range []struct{ what, method, target, want string }{
 		{"a route of its own", http.MethodGet, "/api/v1/issues/" + key, "/api/v2/issues/" + key},
+		{"a list whose successor asks one state of it", http.MethodGet, "/api/v1/issues/" + key + "/proposed", "/api/v2/issues/" + key + "/nodes?state=proposed"},
 		{"a row that became a filter", http.MethodGet, "/api/v1/issues/" + key + "/artifacts/" + notes.Slug,
 			"/api/v2/issues/" + key + "/artifacts?slug=" + url.QueryEscape(notes.Slug)},
 		{"a row whose successor binds its path", http.MethodGet, "/api/v1/me/documents/" + notes.ID + "/read",
@@ -40,7 +41,6 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 		{"the threads of the messages by their last activity", http.MethodGet, "/api/v1/issues/" + key + "/messages?order=activity", "/api/v2/issues/" + key + "/message-threads"},
 		{"a refusal of a route of its own", http.MethodGet, "/api/v1/issues/LINK-404", "/api/v2/issues/LINK-404"},
 		{"a row the INFRA-979 tree serves in both versions", http.MethodGet, "/api/v1/settings/delivery", "/api/v2/settings/delivery"},
-		{"a list whose successor asks one state of it", http.MethodGet, "/api/v1/issues/" + key + "/proposed", "/api/v2/issues/" + key + "/nodes?state=proposed"},
 		{"the index", http.MethodGet, "/api/v1", "/api/v2"},
 	} {
 		response := apitest.DispatchRequest(t, handler, test.method, test.target, nil, "alice")
