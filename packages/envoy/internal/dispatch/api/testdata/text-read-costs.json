@@ -3029,30 +3029,30 @@
   },
   "GET /api/v2/issues/{key}/references [mentions in]": {
     "cold": {
-      "statements": 26,
-      "round_trips": 38
+      "statements": 25,
+      "round_trips": 37
     },
     "not modified": {
-      "statements": 26,
-      "round_trips": 26
+      "statements": 25,
+      "round_trips": 25
     },
     "warm": {
-      "statements": 26,
-      "round_trips": 26
+      "statements": 25,
+      "round_trips": 25
     }
   },
   "GET /api/v2/issues/{key}/references [mentions in] trees": {
     "cold": {
-      "statements": 26,
-      "round_trips": 38
+      "statements": 25,
+      "round_trips": 37
     },
     "not modified": {
-      "statements": 26,
-      "round_trips": 26
+      "statements": 25,
+      "round_trips": 25
     },
     "warm": {
-      "statements": 26,
-      "round_trips": 26
+      "statements": 25,
+      "round_trips": 25
     }
   },
   "GET /api/v2/me/answers": {

@@ -298,6 +298,10 @@ type issueReferencesV2Query struct {
 	Relation       string `query:"relation" enum:"members,links,linked_from,mentions_out,mentions_in" default:"members"`
 }
 
+func (q issueReferencesV2Query) mentions() bool {
+	return q.Relation == "mentions_out" || q.Relation == "mentions_in"
+}
+
 type referenceRowV2 struct {
 	model.ReferenceLink
 	Artifact       *core.ArtifactV2         `json:"artifact"`
@@ -352,7 +356,7 @@ func loadReferenceRowsV2(ctx context.Context, q core.Queryer, ids []string) (map
 }
 
 func (s *Server) issueReferencePageV2(ctx context.Context, who model.Actor, key string, query issueReferencesV2Query) (core.Page[refs.SummaryLink], error) {
-	if query.Relation == "mentions_out" || query.Relation == "mentions_in" {
+	if query.mentions() {
 		links, total, err := s.closureMentions(ctx, who, key, query.Relation == "mentions_in", query.PageQuery)
 		return core.Page[refs.SummaryLink]{Items: links, Total: total, Limit: query.Limit, Offset: query.Offset}, err
 	}
@@ -622,7 +626,7 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		core.ReadShapeMember{Name: "relation", Value: query.Relation})
 	core.NoteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
+	if !query.mentions() && !s.RequireIssueV2(w, r, key) {
 		return
 	}
 	listed, err := s.issueReferencePageV2(r.Context(), s.RequestReader(r), key, query)
