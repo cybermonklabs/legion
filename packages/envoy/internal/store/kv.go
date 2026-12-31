@@ -138,6 +138,8 @@ type Registry struct {
 	timers          clock.Clock
 	reaperCounters  ReaperCounters
 	subjectGuard    bus.JetStreamAPI
+	roleGuard       bus.KeyGuard
+	holderElsewhere HolderElsewhere
 }
 
 type OpenOption func(*openOpts)
@@ -157,6 +159,8 @@ type openOpts struct {
 	staleBound     time.Duration
 	unreadable     *metrics.Counter
 	scanIdle       time.Duration
+	roleGuard      bus.KeyGuard
+	elsewhere      HolderElsewhere
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -169,6 +173,19 @@ func newOpenOpts(options []OpenOption) openOpts {
 
 func WithLogger(log *slog.Logger) OpenOption {
 	return func(o *openOpts) { o.log = log }
+}
+
+// HolderElsewhere says whether sessionID holds a role which another program serves.
+type HolderElsewhere func(ctx context.Context, role, sessionID string) (bool, error)
+
+// WithRoleGuard has guard say, for each read and each write of a role's claim, whether this registry
+// may act on that role now. A refusal is the error of the read or the write, as a claim that nobody can
+// read is, and nothing was written. A renewal, the release of the roles that a rule refuses, and the
+// reaper pass over such a role and report no failure. A session's interest row keeps the notice lane of
+// such a role where elsewhere names the session as its holder, and as it is where elsewhere cannot say.
+// The watched copy of the claims and a scan of the bucket ask no guard.
+func WithRoleGuard(guard bus.KeyGuard, elsewhere HolderElsewhere) OpenOption {
+	return func(o *openOpts) { o.roleGuard, o.elsewhere = guard, elsewhere }
 }
 
 func WithReplicas(n int) OpenOption {
@@ -279,6 +296,9 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		serviceSince:   opts.serviceSince,
 		legacySubjects: opts.legacySubjects,
 		reaperCounters: opts.reaperCounters,
+		roleGuard:      opts.roleGuard,
+
+		holderElsewhere: opts.elsewhere,
 	}
 	r.subjectGuard = bus.JetStreamAPI{Requests: roleStreamRequests{registry: r}, Unreadable: opts.unreadable}
 	r.subjectGuard.RegisterUnreadableSeries(roleClaimStream(roleKV), roleClaimWriter)
@@ -383,10 +403,15 @@ func (r *Registry) Logger() *slog.Logger {
 	return r.logger()
 }
 
+// Serves says whether the guard lets this registry act on role now.
+func (r *Registry) Serves(role string) bool {
+	return r.roleGuard == nil || r.roleGuard(role) == nil
+}
+
 func (r *Registry) roles() bus.KeyValue {
 	r.kvMu.RLock()
 	defer r.kvMu.RUnlock()
-	return r.roleKV
+	return r.roleKV.WithKeyGuard(r.roleGuard)
 }
 
 func (r *Registry) rewatchInterest(ctx context.Context, conn *nats.Conn, rolesRequired bool) error {

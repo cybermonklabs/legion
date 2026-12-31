@@ -94,8 +94,8 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 
 func unfit(bucket string, config jetstream.StreamConfig) error {
 	if bucket == bus.RoleGroupsBucket && config.Metadata[topology.RoleGroupKeysMetadataKey] == topology.RoleGroupKeysUnwritten {
-		return fmt.Errorf("bucket %s has no records of the groups yet, and whoever installs it still has to write them (%s is %s)",
-			bucket, topology.RoleGroupKeysMetadataKey, topology.RoleGroupKeysUnwritten)
+		return fmt.Errorf("%w: bucket %s has no records of the groups yet, and whoever installs it still has to write them (%s is %s)",
+			ErrGroupsUnwritten, bucket, topology.RoleGroupKeysMetadataKey, topology.RoleGroupKeysUnwritten)
 	}
 	return losesRecords(bucket, config)
 }
