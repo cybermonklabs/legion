@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -219,35 +218,20 @@ func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *rel
 }
 
 func (r *projectReleaser) ask(ctx context.Context, run *releaseRun, pod *releasePod, hold backgroundHold) (bool, error) {
-	wait := r.retry
-	for {
-		asked, err := r.askOnce(ctx, run, pod, hold)
-		if err == nil {
-			if asked && !r.now().Before(run.bound) {
-				r.atBound(run, pod)
-				r.log.Error("project release: enqueue the ask to the pod's roles; it was written only at the bound, which left its roles no time to answer, so the release leaves the pod",
-					"release", run.id, "sandbox", pod.sandbox.Name, "bound", run.bound.Format(time.RFC3339))
-				return false, errors.New(releaseAskAtBound)
-			}
-			return asked, nil
-		}
+	asked, err := r.askOnce(ctx, run, pod, hold)
+	if err != nil {
 		if ctx.Err() != nil {
 			return false, nil
 		}
-		left := run.bound.Sub(r.now())
-		if left <= 0 {
-			r.log.Error("project release: enqueue the ask to the pod's roles; it could not be written by the bound, so no role of the pod is asked and the release leaves the pod",
-				"release", run.id, "sandbox", pod.sandbox.Name, "error", err)
-			return false, fmt.Errorf("%s: %w", releaseAskUnwritten, err)
-		}
-		pause := min(wait, left)
-		r.log.Warn("project release: enqueue the ask to the pod's roles; writing it again",
-			"release", run.id, "sandbox", pod.sandbox.Name, "retryIn", pause.String(), "error", err)
-		if backoff.Sleep(ctx, pause) != nil {
-			return false, nil
-		}
-		wait = min(2*wait, projectReleaseRetryMax)
+		return false, fmt.Errorf("%s: %w", releaseAskUnwritten, err)
 	}
+	if asked && !r.now().Before(run.bound) {
+		r.atBound(run, pod)
+		r.log.Error("project release: enqueue the ask to the pod's roles; it was written only at the bound, which left its roles no time to answer, so the release leaves the pod",
+			"release", run.id, "sandbox", pod.sandbox.Name, "bound", run.bound.Format(time.RFC3339))
+		return false, errors.New(releaseAskAtBound)
+	}
+	return asked, nil
 }
 
 func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *releasePod, hold backgroundHold) (bool, error) {
