@@ -9,7 +9,9 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -597,10 +599,25 @@ type keptRun struct {
 	spentHold                        *keptTree
 	seekPlan                         keptSeekPlan
 	spentLines                       keptSpentLines
+	stepWall                         map[string]time.Duration
 }
 
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
+	output, err := os.Create(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "kept-property.cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(output); err != nil {
+		output.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := output.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)
 	var mu sync.Mutex
 	var all, handedOver, readAgain, reached keptCounts
@@ -728,7 +745,13 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		keys:       map[string]bool{},
 		applied:    map[string]bool{},
 		resent:     map[string]int64{},
+		stepWall:   map[string]time.Duration{},
 	}
+	t.Cleanup(func() {
+		for _, name := range slices.Sorted(maps.Keys(run.stepWall)) {
+			t.Logf("kept step wall: phase=%s duration=%s", name, run.stepWall[name])
+		}
+	})
 	records.run = run
 	run.publisher.atPublish = run.rootGeneration
 	parent, childKey := keptRoot, keptChild
@@ -857,14 +880,20 @@ func (r *keptRun) drive() {
 }
 
 func (r *keptRun) takeStep(op func()) {
-	r.lapseCrashes(false)
-	r.snapshotRows()
-	r.noteBefore()
-	op()
-	r.noteMoves()
-	r.observe()
-	r.deliverRowsTheRunDoesNotDrive()
-	r.heldNoStaleLease()
+	r.timeStep("lapse-crashes", func() { r.lapseCrashes(false) })
+	r.timeStep("snapshot-rows", r.snapshotRows)
+	r.timeStep("note-before", r.noteBefore)
+	r.timeStep("action", op)
+	r.timeStep("note-moves", r.noteMoves)
+	r.timeStep("observe", r.observe)
+	r.timeStep("deliver-other-rows", r.deliverRowsTheRunDoesNotDrive)
+	r.timeStep("leases", r.heldNoStaleLease)
+}
+
+func (r *keptRun) timeStep(name string, run func()) {
+	start := time.Now()
+	run()
+	r.stepWall[name] += time.Since(start)
 }
 
 func (r *keptRun) enabled() []func() {
