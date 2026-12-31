@@ -59,7 +59,7 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 ### Supplied server builds
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
-The previous-release floor remains `legion-envoy-v56.2.3`.
+The previous-release floor is `legion-envoy-v59.4.0`.
 `run-server.sh` passes only the `DISPATCH_TEST_*` settings the server lists, retaining `DISPATCH_TEST_HOOKS=1` while a supported build needs that runtime switch, whether or not it has the Go tag `testhooks`.
 The IAP test executable is not probed because asking it for settings would run its tests.
 Only the known exit-2 unknown-`settings` response permits the legacy fallback; other probe failures stop the launch with their diagnostic.

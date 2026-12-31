@@ -2421,7 +2421,7 @@ Bare reservation tags therefore never become comparison builds.
 `--commit` reads no release.
 `--commit HEAD` builds the current branch the same way.
 Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
-A full build also refuses a commit older than the release `legion-envoy-v56.2.3`, the rollback floor and so the oldest build that either test takes as the earlier side; a release before `legion-envoy-v51.5.9` also reads tables that this tree's migrations drop, so it does not start on the database the two share.
+A full build also refuses a commit older than the release `legion-envoy-v59.4.0`, the rollback floor and so the oldest build that either test takes as the earlier side; a release before `legion-envoy-v51.5.9` also reads tables that this tree's migrations drop, so it does not start on the database the two share.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
 A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
