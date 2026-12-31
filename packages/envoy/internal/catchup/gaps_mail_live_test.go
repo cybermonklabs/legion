@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	pastTheMail   = 73 * time.Hour
+	mailKept      = 72 * time.Hour
+	pastTheMail   = mailKept + time.Hour
 	waitsForOther = 10 * time.Minute
 	betweenCalls  = 4 * time.Minute
 )
@@ -63,6 +64,7 @@ func (p *program) hearsOnceOf(lost uint64) stores.StoredGap {
 	at := slices.IndexFunc(gaps, func(gap stores.StoredGap) bool { return gap.LastLost == lost })
 	require.GreaterOrEqual(t, at, 0, "no gap names %d: %+v", lost, gaps)
 	require.Contains(t, p.told, gaps[at].ID, "a page has named the gap")
+	require.EqualValues(t, gaps[at].Since, p.told[gaps[at].ID].Since)
 	got := p.got[p.id]
 	p.hasSaved(p.hearsOfGaps(p.replicas...).Gaps, p.replicas...)
 	p.connects()
@@ -88,18 +90,33 @@ func (h *mailHub) damagesEverywhere(session string, seq, last uint64) {
 }
 
 func aCopyThatIsDamagedOnEveryServer(t *testing.T) {
-	h, s, places := startLoss(t, 4)
-	h.damagesEverywhere(lossSession, places[1].Seq, places[3].Seq)
-	s = h.session(lossSession)
-	r := h.run(runsAs{old: h.box})
-	p := s.program(r)
-	began := r.clock.Now()
-	gap := p.hearsOnceOf(places[1].Seq)
-	require.GreaterOrEqual(t, r.clock.Now().Sub(began), waitsForOther, "another server can still have the copy")
-	require.Equal(t, seqsOf([]native.SessionPlace{places[0], places[2], places[3]}), p.got[lossSession], "the later mail goes on")
-	require.False(t, gap.OpenStart)
-	require.NotZero(t, r.metric(t, `envoy_catchup_cases_total{case="server_not_asked"}`))
-	require.NotZero(t, r.metric(t, `envoy_catchup_cases_total{case="copy_damaged"}`))
+	for name, allAnswer := range map[string]bool{"one server has no word of it": false, "no server can read it": true} {
+		t.Run(name, func(t *testing.T) {
+			h, s, places := startLoss(t, 4)
+			h.declaresTheReader()
+			named, err := h.stored.GetMsg(native.MailboxStream, places[0].Seq)
+			require.NoError(t, err)
+			h.damagesEverywhere(lossSession, places[2].Seq, places[3].Seq)
+			s = h.session(lossSession)
+			reads := runsAs{old: h.box}
+			if allAnswer {
+				reads = runsAs{duties: true}
+			}
+			r := h.run(reads)
+			p := s.program(r)
+			began := r.clock.Now()
+			gap := p.hearsOnceOf(places[2].Seq)
+			if allAnswer {
+				require.Equal(t, named.Time.UnixMilli(), gap.Since, "since the newest entry that a later one names")
+			} else {
+				require.GreaterOrEqual(t, r.clock.Now().Sub(began), waitsForOther, "another server can still have the copy")
+				require.NotZero(t, r.metric(t, `envoy_catchup_cases_total{case="server_not_asked"}`))
+			}
+			require.Equal(t, seqsOf([]native.SessionPlace{places[0], places[1], places[3]}), p.got[lossSession], "the later mail goes on")
+			require.False(t, gap.OpenStart)
+			require.NotZero(t, r.metric(t, `envoy_catchup_cases_total{case="copy_damaged"}`))
+		})
+	}
 }
 
 func aCopyIsGoneThoughTheStoreIsYoung(t *testing.T) {
@@ -168,13 +185,18 @@ func copiesEndUnread(t *testing.T) {
 	for name, stand := range map[string]int{"all of them": 0, "all but the newest": 1} {
 		t.Run(name, func(t *testing.T) {
 			h, s, places := startLoss(t, 3)
+			h.declaresTheReader()
 			r := h.run(runsAs{old: h.box})
 			s.confirms(s.upTo(places[0]))
 			require.NoError(t, r.stop(t))
 			last := places[2-stand]
 			h.endsMailUpTo(last.Seq)
-			p := s.program(h.run(runsAs{old: h.box, ahead: 5 * 24 * time.Hour}))
-			require.True(t, p.hearsOnceOf(last.Seq).OpenStart, "the host knows better since when")
+			r = h.run(runsAs{duties: true, ahead: 5 * 24 * time.Hour})
+			p := s.program(r)
+			began := r.clock.Now().Truncate(time.Millisecond)
+			gap := p.hearsOnceOf(last.Seq)
+			require.True(t, gap.OpenStart, "the host knows better since when")
+			require.WithinRange(t, time.UnixMilli(gap.Since).Add(mailKept), began, r.clock.Now(), "what has ended was stored 72 hours ago or earlier")
 			require.Equal(t, seqsOf(places[3-stand:]), p.got[lossSession])
 		})
 	}

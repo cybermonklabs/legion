@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The merge bot judges a finished staging run with a window evaluation whose facts were
+  read after the run ended, also while the window's input moves on. Before, a busy
+  repository's window judged a new input every few seconds and a finished run waited
+  until it ended stalled. A red run's verdict now goes ahead of the readiness wait;
+  readiness decides only a run whose group merges.
+time: 2027-01-02T04:52:22Z
+custom:
+  Issue: INFRA-7964

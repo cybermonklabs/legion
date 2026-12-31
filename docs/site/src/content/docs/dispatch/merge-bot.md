@@ -671,12 +671,20 @@ The live bot does not start or continue keyed retries. A staging with a stored r
 `retry_unproven`, without a pass or blame. A landing that had already accepted a retry does not
 start another merge. The staging report keeps the original records for historical inspection.
 
-Before judging a concluded non-incomplete run, [notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
-uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
-or the window's recorded input has moved past that evaluation, the verdict waits; the stall
+A concluded non-incomplete run that passed, or a red run whose cause lets the group land, needs
+the members' readiness before its verdict. A red run's other verdicts (a member leaves, the group
+runs again or splits, or the cause is unknown) need no readiness and go first.
+[notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
+judges readiness with the bot's latest judged window evaluation. It uses that evaluation when the
+window began to read its facts at or after the run's completion, both in database time, or when
+the evaluation is of the window's recorded input. On a busy repository the window judges a new
+input every few seconds, on each replica in turn, so the first rule is the one that decides
+there. If this process has no judged evaluation yet, or it has only one read before the run's
+completion and the window's recorded input has moved past it, the verdict waits; the stall
 bounds still apply. Outside-cancel recovery runs before this read and can restart the same
-staging without waiting for a judgement. A failed read of that input is not ready. Once the evaluation matches it, a failed read of a member's
-issue facts, or a fact that is read and fails, is not ready.
+staging without waiting for a judgement. A failed read of that input is not ready. Once the
+evaluation can judge, a failed read of a member's issue facts, or a fact that is read and fails,
+is not ready.
 
 A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at
@@ -687,7 +695,9 @@ to land, a read at that base too. Linked issue acceptance and `before_merge` res
 member's own base. If only conflict-worker answers are missing, or only another pull request's
 facts are missing within the window's read bound, the bot keeps the same staging and completed
 run for the next judgment. It starts no replacement and merges no member on the pending judgment.
-The peer-read bound does not apply to conflict-worker answers.
+The peer-read bound does not apply to conflict-worker answers. Such a wait holds the run only while
+the evaluation that waits is of the window's recorded input: once a later pass judged a newer input,
+the verdict waits for an evaluation that can judge, and the stall bounds apply.
 A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the

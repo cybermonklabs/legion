@@ -3002,7 +3002,7 @@ A program starts its `Log` once (`eventline.Start`), before its first NATS conne
 Each Dispatch subcommand that connects to NATS, `ci-purge`, `ci-backfill`, `ci-lane` and `redeliver-webhooks`, sets `writesLines` in its row of the subcommand table (`cmd/dispatch/subcommands.go`), and `subcommandMain` starts the `Log` before it runs such a subcommand and stops it before the process exits with the subcommand's code; no other subcommand starts a `Log` or writes a line.
 The listener's `main` starts its `Log` before it reads its one command besides serving, `envoy-listener raise-holder-epochs`, which connects to NATS, writes no census record and exits through `exitListener`; the `Log` awaits a count of roles held that the raise never registers, so the raise writes no mark.
 A second start in one process panics, since a process has one lifetime.
-Before the start, and in a program that never starts one (`envoy-infra`, `envoy-mcp`, `natstail`), every write does nothing.
+Before the start, and in a program that never starts one (`envoy-infra`, `natstail`), every write does nothing.
 
 The listener, Dispatch, the daemon, the intake receiver and the role service each write their lines, and the listener its census records, through one queue, so a slow standard error never holds a delivery or an acknowledgement.
 A write waits for no output, so a line written under a lock or in an ordered or timed step holds none of them up: the `Log` gives each line its number and its time in one step when the program makes it, before the queue, and each census record takes its number from the process's record sequence (`censusRecords.issued`) and its time when the listener makes it, also before the queue; the `Log` puts each, with a copy of the first 4 KiB of each of its strings, masked before the cut, in a queue of at most 4096 entries and 4 MiB of their messages, keys and string values, and one goroutine writes the queue to standard error in the order the entries came.
@@ -3254,7 +3254,7 @@ These answers write no line:
 
 - the answer to a call of one of this module's own interfaces whose implementation writes the line itself: the caller writes none, since that would be a second line for one answer.
 
-The other programs that call JetStream write no such line: `envoy-infra` as the topology Job, `envoy-mcp` and `natstail`.
+The other programs that call JetStream write no such line: `envoy-infra` as the topology Job, and `natstail`.
 Each server's `/jsz` totals (`api.total`, `api.errors`) hold every answer the server sent, the answers that nats.go handles inside itself among them, so the lines explain a part of `api.errors` and the rest is a remainder that no line explains.
 
 ### Where the lines are kept

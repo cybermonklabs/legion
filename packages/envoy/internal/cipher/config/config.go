@@ -1383,9 +1383,9 @@ type Config struct {
 	// parted by whitespace or commas, each the unpadded base64url of its 32 bytes and refused by its
 	// place in the list, never its text: every write of the /v1/nats-hold routes must be signed by
 	// one of them, and so must every row the auth service reads. It is the one list a hold record
-	// and a records-only copy (internal/bus/kvrecords) verify against: the operator signs only with
-	// the newest key and destroys the old private key at a rotation, since the broker takes any
-	// write a listed key signs. A record whose key leaves the list reads as unknown, and a journal
+	// verifies against: the operator signs only with the newest key and destroys the old private key
+	// at a rotation, since the broker takes any write a listed key signs. A record whose key leaves
+	// the list reads as unknown, and a journal
 	// that does then refuses every released restore; the log and the journals are kept, and no route
 	// deletes them, so a retired key stays in the list, verify-only, until the hand repair deletes
 	// every stored hold row, record, log entry, record delete and cutover row it signed. Each

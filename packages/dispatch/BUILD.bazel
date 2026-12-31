@@ -103,6 +103,8 @@ _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.te
 
 _TREE_FIRST_PAINT_TEST = "web/src/features/conversation-tree/tree-first-paint.test.tsx"
 
+_TREE_WRITING_TEST = "web/src/features/conversation-tree/tree-writing.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
     srcs = glob(
@@ -171,6 +173,7 @@ web_test_shards(
             _TREE_ROW_EDITS_TEST,
             _TREE_ROW_EDITS_2_TEST,
             _TREE_FIRST_PAINT_TEST,
+            _TREE_WRITING_TEST,
         ],
     ),
     small = [
@@ -268,6 +271,7 @@ test_suite(
         ":bun_test_web_tree_lines_person",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
+        ":bun_test_web_tree_writing",
     ],
 )
 
@@ -309,6 +313,17 @@ web_test_shard(
     size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_ROW_EDITS_2_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_writing",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_WRITING_TEST],
     tags = [
         "cpu:2",
         "resources:memory:2800",

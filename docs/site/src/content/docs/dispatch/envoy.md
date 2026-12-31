@@ -1755,12 +1755,18 @@ the hub's `protectedConsumers` or its `envoy-infra` release changes.
 | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.ACK.ENVOY_NOTIFICATIONS.>` | |
 | `notifications.envoy.github_rate.>` | |
+| `notifications.legion.*.state` | |
+| `notifications.legion.*.worker` | |
 
 The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `github_rate` row is the
 daemon's publish of its GitHub API use, each minute ([Running
-Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
+Legion](/legion/legion/running-legion/)); the notification
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
 back on `_INBOX.>`.
+
+The last two rows are for the daemon's state and worker events.
+The daemon publishes these events through the listener's HTTP route and uses neither row.
+The login of a `daemon/-/-` entry holds `notifications.legion.<token>.state` and `notifications.legion.<token>.worker` for each of its projects in place of the two lanes.
 
 With shared intake, `legion state` uses `STREAM.MSG.GET` to read the timestamp of a consumer's
 oldest waiting message when the daemon does not hold the message. NATS does not answer a refused
@@ -2595,7 +2601,19 @@ envoy-infra buckets create: refused: a bucket named is there with other copies o
 `down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
 
 NATS keeps the event stream and Envoy's key-value buckets in the `envoy-single-node_nats-data`
-volume. A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
+volume. It forces each message it stores to disk before it answers the sender, so a stored message
+is still there after the machine lost power. The setting is `sync_interval: always` in
+`single-node.nats.conf`, beside the Compose file, and each of these writes waits for the disk. A
+setup that ran an earlier Compose file gets it with its next `up`, which starts NATS anew on the
+same volume, with its messages.
+
+NATS reads `single-node.nats.conf` from the checkout at each start, also when Docker or the machine
+starts again. Without that file NATS doesn't start, so keep the checkout where it is, and run the
+`up` command again after you move it. After you change its version, run the `up` command and then
+`docker compose -f single-node.compose.yml restart nats`: `up` alone leaves NATS on the old settings
+where only the text of that file changed.
+
+A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
 session still running; once NATS is back, each session shows what was sent to it, or published on
 a topic it follows that the stream keeps, while NATS was down
 ([Messages a session missed](#messages-a-session-missed)). A running session renews its

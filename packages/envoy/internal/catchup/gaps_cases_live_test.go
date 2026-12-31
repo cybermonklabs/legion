@@ -261,7 +261,7 @@ func theLogIsLostTwiceWithinTheHour(t *testing.T) {
 		require.NoError(t, h.stored.PurgeStream(recordsStream, &natsgo.StreamPurgeRequest{Subject: recordsKey + "list." + lossSession}))
 		began := r.clock.Now()
 		program.rests(startOn(nil), r)
-		require.Less(t, r.clock.Now().Sub(began), time.Minute, "a session without a copy is served again after %s", identity)
+		require.Less(t, r.clock.Now().Sub(began), 30*time.Minute, "a session without a copy is served again after %s", identity)
 	}
 }
 

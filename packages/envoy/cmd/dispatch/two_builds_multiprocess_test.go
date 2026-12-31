@@ -340,7 +340,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		waitForSettlementOwed(t, builds.database, artifactID, false)
 		failEdit := func(failure string) {
 			roomProofFailCommit(t, builds, writer, failure, "doc_updates", fmt.Sprintf("new.artifact_id = '%s'::uuid", artifactID),
-				http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+				http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits",
 				fmt.Sprintf(`{"ops":[{"op":"insert","after":"end","markdown":%q}]}`, rolledBack+"\n"))
 		}
 		failEdit(roomProofLostCommit)
@@ -417,7 +417,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	for side, writer := range []*dispatchProcess{previous, current} {
 		untouched := makeTypedDocument(t, writer, builds.buildName(writer), issue, fmt.Sprintf("Removed through build %d.md", side))
 		a, b := rooms.open(t, 0, untouched.id, "read-write"), rooms.open(t, 1, untouched.id, "read-write")
-		writer.call(t, http.MethodDelete, "/api/v1/artifacts/"+untouched.id, "", http.StatusNoContent)
+		writer.call(t, http.MethodDelete, "/api/v2/artifacts/"+untouched.id, "", http.StatusNoContent)
 		committed := time.Now()
 		requireRoomEndedBy(t, a.ended, committed, 2*time.Second, "deletion at previous build")
 		requireRoomEndedBy(t, b.ended, committed, 2*time.Second, "deletion at current build")

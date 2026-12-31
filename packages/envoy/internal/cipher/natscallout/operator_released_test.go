@@ -4,7 +4,6 @@ package natscallout
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -39,23 +37,11 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseReleased)
 
-	dir := filepath.Join(t.TempDir(), "consumer-names")
-	manifest, err := kvrecords.Write(t.Context(), operator.Conn, sessionConsumers, dir, r.signer.key)
-	require.NoError(t, err, "the released operator's records copy of %s; the server sent:\n%s", kvBucket(sessionConsumers), operator.errs)
-	_, records, err := kvrecords.Read(dir, sessionConsumers, r.signer.HoldKeys, manifest.ManifestSHA256)
-	require.NoError(t, err)
-	want := storedMessages(t, adminNC, kvBucket(sessionConsumers))
-	require.Equal(t, len(want), manifest.Records)
-	require.Len(t, records, len(want), "the copy holds %d of the %d stored messages", len(records), len(want))
-	for index, record := range records {
-		require.Equal(t, want[index].Seq, record.Seq, "record %d's sequence", index)
-		require.Equal(t, want[index].Subject, record.Subject, "sequence %d's subject", record.Seq)
-		require.True(t, want[index].Time.Equal(record.Time), "sequence %d stored at %s, the record says %s", record.Seq, want[index].Time, record.Time)
-		require.Equal(t, string(want[index].Header), string(record.Headers.Block()), "sequence %d's headers", record.Seq)
-		require.Equal(t, string(want[index].Data), string(record.Data), "sequence %d's data", record.Seq)
-	}
-	require.True(t, slices.ContainsFunc(records, func(record kvrecords.Record) bool { return len(record.Headers) > 0 }),
-		"no record carries headers, so the copy's headers went untested")
+	records := storedMessages(t, operator.Conn, kvBucket(sessionConsumers))
+	require.Equal(t, storedMessages(t, adminNC, kvBucket(sessionConsumers)), records,
+		"the released operator's read of %s differs from the admin's", kvBucket(sessionConsumers))
+	require.True(t, slices.ContainsFunc(records, func(record storedMessage) bool { return len(record.Header) > 0 }),
+		"no stored message carries headers, so the operator's read of headers went untested")
 
 	succeeds(t, operator.Conn, "$JS.API.INFO", nil)
 	for _, stream := range append([]string{bus.Stream, kvBucket(sessionConsumers)}, mapped(copiedBuckets, kvBucket)...) {
