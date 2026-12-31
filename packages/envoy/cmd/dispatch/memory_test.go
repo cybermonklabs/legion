@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -289,6 +292,28 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 		}
 		return vars.Rooms.ReadCache
 	}
+	profile := make(chan error, 1)
+	go func() {
+		profile <- func() error {
+			request, err := http.NewRequestWithContext(reader.waitCtx, http.MethodGet, "http://"+address+"/debug/pprof/profile?seconds=8", nil)
+			if err != nil {
+				return err
+			}
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				return err
+			}
+			defer response.Body.Close()
+			if response.StatusCode != http.StatusOK {
+				return fmt.Errorf("CPU profile answered %d", response.StatusCode)
+			}
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "cold-read-cpu.pprof"), body, 0600)
+		}()
+	}()
 	read := func(ids []string) {
 		for _, artifactID := range ids {
 			reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
@@ -309,6 +334,17 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}
 	firstPeak, first := fill("first", artifactIDs[:perFill])
 	secondPeak, second := fill("second", artifactIDs[perFill:])
+	testwait.Eventually(t, "the cold-read CPU profile to finish", func() bool {
+		select {
+		case err := <-profile:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return true
+		default:
+			return false
+		}
+	})
 	reader.kill(t)
 	mark("kill")
 	t.Logf("cache eviction: weight %d MiB, %d documents/fill, budget %d MiB, idle %d MiB; first fill: %d entries of %d bytes, peak %d MiB above idle; second fill: %d entries of %d bytes, peak %d MiB above idle",
