@@ -27,9 +27,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			contracts.HandoffPhasePattern, core.IncludedPageLimitText(v2HandoffList, issueHandoffsV2Query{})),
 		Handler:  (&server{Server: s}).listIssueHandoffsV2,
 		Resource: "handoffs", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:    issueHandoffsV2Query{},
-		List:     v2HandoffList,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[handoffV2]{}},
-		Refusals: core.ListRefusals(core.IssueMissingRefusal, handoffInputRefusal),
+		Query:       issueHandoffsV2Query{},
+		List:        v2HandoffList,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[handoffV2]{}},
+		Refusals:    core.ListRefusals(core.IssueMissingRefusal, handoffInputRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })
