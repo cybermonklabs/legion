@@ -889,9 +889,9 @@ By itself the test plays single events, and `bun_test_native_session_events` doe
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
 The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`.
 No wildcard runs it, because all shares together take about 50 minutes of CPU time.
-The target `bun_test_native_session_orders_of_three` plays every order of three events from five of the starts in 300 shares, about three and a half hours of CPU time.
-No wildcard runs it either: run it after a change to the library's rules, the judge or the search.
-Its number of shares is one at which no share gets two parts with the same first event, since the long parts are those of a few first events.
+`LEGION_TEST_SESSION_DEPTH=3` plays every order of three from five of the starts, about three and a half hours of CPU time.
+No target does that, so play it by hand after a change to the library's rules, the judge or the search.
+Divide it by 300 (`LEGION_TEST_SESSION_SHARE=1/300` and so on): then no share gets two parts with the same first event, since the long parts are those of a few first events.
 Every order of five events doesn't end on the whole step, in this library or in the one in Go, so the two search in different ways.
 The searches in Go (`packages/envoy/nativeclient/`) go deep into each half alone: five events for the mailbox with `-every-mail-order` (`inbox_test.go`), and four for the topics with `-every-follow-order` (`follows_test.go`).
 Without those flags they play three for the mailbox, and three or two for the topics.
