@@ -145,7 +145,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Another hook can drop such a prompt or change its words, and then no row carries the person's message.
   Claude Code keeps the line of a prompt that a hook refuses, so the mod refuses none: where the words may not go in, a sentence stands in their place (`withText` in `hooks/mod.ts`).
   A Send through the composer is answered as refused only where its line has no words of the person (`isOver` in `hooks/mod.ts`).
-  Where Enter was typed and the mod then gives no answer, the person hears that the outcome is not known (`ComposerSendUnsure` in `src/mod-session.ts`).
+  The line of a typed prompt is never taken for that Send's (`claimAppended`).
+  Where the mod cannot tell the two apart or gives no answer after Enter, the person hears that the outcome is not known (`ComposerSendUnsure` in `src/mod-session.ts`).
   Where a crash or a failed append leaves a note without its saved UUID, the host looks for its row before it hands the message over again.
   The row must be the plugin's own note with the saved digest of the words and no card mark, no older than its own save and no newer than the save of the next note, and no other message may hold it.
   The host saves the UUID of the row that it finds, so no other message with the same words takes that row.

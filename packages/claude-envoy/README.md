@@ -1394,7 +1394,8 @@ Claude Code shows `Prompt dropped by a hook: Dispatch is submitting your command
 That notice does not confirm command completion.
 A person's message takes the same way after Stop.
 It is answered as refused only where its words are not in the conversation: a line that Claude Code enters after the three seconds has a sentence in their place.
-Where the plugin cannot tell whether the line went in, the person hears that the outcome is not known.
+A prompt that is typed in the terminal at the same time keeps its words and is never taken for that message.
+Where the plugin cannot tell whether the message went in, as beside a typed prompt with the same words, the person hears that the outcome is not known.
 
 The plugin reads one envoy.json: `$CLAUDE_CONFIG_DIR/envoy.json` when `CLAUDE_CONFIG_DIR` is set,
 else the file `ENVOY_CONFIG_FILE` names, else `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`,

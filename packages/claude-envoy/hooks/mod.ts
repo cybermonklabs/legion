@@ -226,13 +226,19 @@ function readAttributionAnswer(text: string): ModRowAttributionAnswer {
   }
 }
 
+interface TypedPrompt {
+  text: string
+}
+
+type SendEnd = ComposerAdmissionResult | { readonly kind: "not-known"; readonly reason: string }
+
 interface ArmedComposer {
   readonly token: string
   readonly deadline: number
   readonly recovery: ComposerRecovery
   readonly box: PromptBox
   readonly draft: PromptBox
-  readonly result: PromiseWithResolvers<ComposerAdmissionResult>
+  readonly result: PromiseWithResolvers<SendEnd>
   fill?: Promise<PromptFilled>
   ready: boolean
   claimed: boolean
@@ -281,6 +287,10 @@ function holdsText({ content }: ModAppendMessage, text: string): boolean {
   return content.some((block) => typeof block["text"] === "string" && block["text"].includes(text))
 }
 
+function isText({ content }: ModAppendMessage, text: string): boolean {
+  return content.some((block) => typeof block["text"] === "string" && block["text"].trim() === text)
+}
+
 function stoppedCommand(error: unknown): boolean {
   const message = errorText(error)
   const hostError = `${MOD_PLUGIN_NAME}: $.command.run: ${HOST_STOPPED}`
@@ -306,6 +316,7 @@ function createLink(): SessionLink {
   let composer: ArmedComposer | undefined
   let admittedCommand: ArmedComposer | undefined
   let sending: ArmedComposer | undefined
+  const typed = new Set<TypedPrompt>()
   let submitting: string | undefined
   let currentSessionId: string | undefined
   let lastEnded:
@@ -498,6 +509,7 @@ function createLink(): SessionLink {
       } finally {
         if (composer === armed) composer = undefined
       }
+      if (result.kind === "not-known") throw new Error(result.reason)
       if (result.kind === "command") {
         const recovery = armed.recovery
         if (
@@ -558,7 +570,7 @@ function createLink(): SessionLink {
       recovery,
       draft,
       box: { text, cursor: text.length },
-      result: Promise.withResolvers<ComposerAdmissionResult>(),
+      result: Promise.withResolvers<SendEnd>(),
       claimed: false,
       matching: false,
       ready: false,
@@ -574,6 +586,16 @@ function createLink(): SessionLink {
     } catch {}
     await finishComposer(engine, armed, false)
     return { deny: "Claude Code did not fill the exact composer input" }
+  }
+
+  const passTyped: SessionLink["composerPrompt"] = async (input, next) => {
+    if (input.command !== undefined) return await next(input)
+    const prompt: TypedPrompt = { text: input.text.trim() }
+    typed.add(prompt)
+    const result = await next(input)
+    if (result.drop === undefined) prompt.text = result.text.trim()
+    else typed.delete(prompt)
+    return result
   }
 
   const composerPrompt: SessionLink["composerPrompt"] = async (input, next) => {
@@ -592,10 +614,7 @@ function createLink(): SessionLink {
       if (armed?.recovery.kind === "command") {
         return { drop: "the prompt changed before the guarded Dispatch Send" }
       }
-      if (sending !== undefined && isOver(sending) && input.text.includes(sending.recovery.text)) {
-        sending = undefined
-      }
-      return await next(input)
+      return await passTyped(input, next)
     }
     armed.claimed = true
     if (
@@ -839,11 +858,23 @@ function createLink(): SessionLink {
     writer.pointAtTurnEnd(turnId)
   }
 
+  const longestTyped = (message: ModAppendMessage): TypedPrompt | undefined =>
+    [...typed]
+      .filter(({ text }) => holdsText(message, text))
+      .sort((one, other) => other.text.length - one.text.length)[0]
+
+  const leaveUnknown = (armed: ArmedComposer, reason: string): void => {
+    if (armed.isRefused === true) return
+    armed.result.resolve({ kind: "not-known", reason })
+    sending = undefined
+  }
+
   const claimAppended = (arrived: AppendedRow): AppendClaim | undefined => {
     if (arrived.door !== "prompt" && arrived.door !== "delivery") return undefined
     if (arrived.origin.kind !== "composer") {
       return isOwn(arrived.origin) ? writer.claimRow(arrived.message.content) : undefined
     }
+    const prompt = longestTyped(arrived.message)
     const armed = sending
     const recovery = armed?.recovery
     if (
@@ -852,6 +883,15 @@ function createLink(): SessionLink {
       armed.uuid !== undefined ||
       !holdsText(arrived.message, recovery.text)
     ) {
+      if (prompt !== undefined) typed.delete(prompt)
+      return undefined
+    }
+    const words = recovery.text.trim()
+    const isTyped = prompt !== undefined && prompt.text.length >= words.length
+    if (isTyped) typed.delete(prompt)
+    if (isTyped && prompt.text.length > words.length) return undefined
+    if (isTyped || (typed.size > 0 && !isText(arrived.message, words))) {
+      leaveUnknown(armed, "a typed prompt can have the words of the guarded Dispatch Send")
       return undefined
     }
     armed.uuid = arrived.uuid
@@ -868,8 +908,9 @@ function createLink(): SessionLink {
   ): AppendClaim | undefined => {
     const armed = claim?.armed
     if (armed === undefined || armed.recovery.kind !== "prompt") return claim
-    if (stored.deny === undefined && holdsText(stored.message, armed.recovery.text)) return claim
-    leaveRow(armed)
+    if (stored.deny !== undefined) leaveUnknown(armed, stored.deny)
+    else if (holdsText(stored.message, armed.recovery.text)) return claim
+    else leaveRow(armed)
     return undefined
   }
 

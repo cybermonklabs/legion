@@ -54,7 +54,7 @@ test("a message that waits when the session is switched never shows its words in
     expect(answer).toEqual({ as: "prompt", waits: true })
     expect(submits.at(-1)).toMatchObject({ text: WORDS, wait: false })
   }
-  const shown = async (door: SessionAppendInput["door"], deny?: string): Promise<string> => {
+  const shown = async (door: SessionAppendInput["door"]): Promise<string> => {
     const entered: SessionAppendInput[] = []
     const row: SessionAppendInput = {
       door,
@@ -64,7 +64,7 @@ test("a message that waits when the session is switched never shows its words in
     }
     await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (e) => {
       entered.push(e)
-      return deny === undefined ? { message: e.message, uuid: e.uuid } : { deny }
+      return { message: e.message, uuid: e.uuid }
     })
     return JSON.stringify(entered)
   }
@@ -75,11 +75,9 @@ test("a message that waits when the session is switched never shows its words in
   await run("turn.start", { text: "go", turnId: "old" })
   await waits()
   await waits()
-  await waits()
   await ends("old")
   await run("session.end", { reason: "clear" })
 
-  await shown("prompt", "another plugin refused the row")
   await run("turn.start", { text: "typed at once", turnId: "typed" })
   await ends("typed")
   expect(aborted).toEqual([])
@@ -439,10 +437,20 @@ test("the line of a message that a person took back says so, and one that only c
 
 const COMPOSER = { kind: "composer" } as const
 
-const startSend = async (rig: Parameters<typeof startMod>[0], hasRecord = true) => {
+interface SendOptions {
+  readonly hasRecord?: boolean
+  readonly text?: string
+  readonly before?: (run: Awaited<ReturnType<typeof startMod>>["run"]) => Promise<void>
+}
+
+const startSend = async (
+  rig: Parameters<typeof startMod>[0],
+  { hasRecord = true, text = WORDS, before = async () => undefined }: SendOptions = {},
+) => {
   const mod = await startMod(rig)
   const { directory, run, server } = mod
   await run("session.start", { cwd: directory, isInteractive: true })
+  await before(run)
   const token = "guarded"
   const marker = `${RECOVERY_MARKER_PREFIX}${crypto.randomUUID()}`
   const { attributionToken, eventId, message } = PERSON
@@ -451,6 +459,7 @@ const startSend = async (rig: Parameters<typeof startMod>[0], hasRecord = true) 
     deadline: Date.now() + A_MINUTE_MS,
     recovery: {
       ...message,
+      text,
       kind: "prompt",
       marker,
       ...(hasRecord ? { attributionToken, eventId } : {}),
@@ -458,9 +467,12 @@ const startSend = async (rig: Parameters<typeof startMod>[0], hasRecord = true) 
   })
   expect(prepared).toEqual({})
   expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
-  const answer = server.request("composer.finish", { token, sent: true })
+  const end = server.request("composer.finish", { token, sent: true }).then(
+    ({ kind }): string => kind,
+    () => "not known",
+  )
   await run("prompt.submit", { text: marker, origin: COMPOSER })
-  return { ...mod, answer }
+  return { ...mod, end }
 }
 
 test.each([
@@ -472,9 +484,10 @@ test.each([
   ["after the deadline", "refused"],
   ["after the deadline without a record", "refused"],
   ["after the deadline in a running turn", "refused"],
+  ["though another plugin refuses it", "not known"],
 ] as const)(
-  "a guarded Send whose line enters %s answers %p, and its line holds the words only where the Send was taken",
-  async (when, kind) => {
+  "a guarded Send whose line enters %s answers %p, and only the line of a refused one is without the words",
+  async (when, expected) => {
     const { clock, passes } = heldClock()
     const held = Promise.withResolvers<void>()
     let isHeld = false
@@ -487,7 +500,7 @@ test.each([
       return { saved: when !== "with a save that fails" }
     }
     const hasRecord = when !== "after the deadline without a record"
-    const { answer, enters, run } = await startSend({ clock, attribute }, hasRecord)
+    const { end, enters, run } = await startSend({ clock, attribute }, { hasRecord })
     const minutePasses = async () => {
       passes(A_MINUTE_MS)
       await loopTurns()
@@ -501,6 +514,7 @@ test.each([
       text: when === "beside another plugin's words" ? `${WORDS}\n\nToday is Monday.` : WORDS,
       uuid: "line",
       ...(when === "while the deadline passes" ? { stores: holds } : {}),
+      ...(when === "though another plugin refuses it" ? { deny: "not here" } : {}),
     })
     if (when === "with a save that outlasts the deadline" || when === "while the deadline passes") {
       await until("the line's way into the conversation", () => isHeld)
@@ -509,25 +523,73 @@ test.each([
     }
     const line = await entered
     await minutePasses()
-    const { kind: end } = await answer
-    expect({ end, hasWords: line.includes(WORDS) }).toEqual({
-      end: kind,
-      hasWords: kind === "prompt",
+    expect({ end: await end, hasWords: line.includes(WORDS) }).toEqual({
+      end: expected,
+      hasWords: expected !== "refused",
     })
   },
 )
 
-test("the words of a refused guarded Send stay in the line of a person who types them", async () => {
-  const { clock, passes } = heldClock()
-  const { answer, enters, run } = await startSend({
-    clock,
-    attribute: async () => ({ saved: true }),
-  })
-  passes(A_MINUTE_MS)
-  expect(await answer).toMatchObject({ kind: "refused" })
-  await run("prompt.submit", { text: WORDS, origin: COMPOSER })
-  expect(await enters({ origin: COMPOSER, text: WORDS, uuid: "typed" })).toBe(WORDS)
-})
+const TYPED_LINES = [
+  ["look at this", "look at this", "prompt"],
+  ["look at this", "look at this\n\nToday is Monday.", "prompt"],
+  ["ok", "ok", "not known"],
+  ["[Pasted text #1 +2 lines]", "The log\nlooks fine.", "not known"],
+] as const
+
+const TYPED_BESIDE_A_SEND = TYPED_LINES.flatMap(([typed, line, inTime]) =>
+  (["before", "after"] as const).flatMap((order) => [
+    [typed, order, "in time", line, inTime] as const,
+    [typed, order, "too late", line, "refused"] as const,
+  ]),
+)
+
+test.each(TYPED_BESIDE_A_SEND)(
+  'a prompt %j that was typed %s a guarded Send of "ok", which enters %s, keeps the words of its line %j and is not that Send, which answers %p',
+  async (typed, order, when, line, expected) => {
+    const { clock, passes } = heldClock()
+    const prompt = { text: typed, origin: COMPOSER }
+    const { end, enters, events, run } = await startSend(
+      { clock, attribute: async () => ({ saved: true }) },
+      {
+        text: "ok",
+        before: async (runs) => {
+          if (order === "after") return
+          await runs("turn.start", { text: "go", turnId: "turn" })
+          await runs("prompt.submit", { ...prompt, turnId: "turn" })
+          await runs("turn.complete", {
+            answer: "",
+            durationMs: 1,
+            isAborted: false,
+            reason: "answer",
+            turnId: "turn",
+          })
+        },
+      },
+    )
+    if (when === "too late") {
+      passes(A_MINUTE_MS)
+      expect(await end).toBe("refused")
+    }
+    if (order === "after") await run("prompt.submit", prompt)
+    const typedLine = await enters({ origin: COMPOSER, text: line, uuid: "typed" })
+    const sentLine = await enters({ origin: COMPOSER, text: "ok", uuid: "sent" })
+    const reported = () => events.flatMap((event) => (event.kind === "append" ? [event] : []))
+    await until("the report of both lines", () => reported().length === 2)
+    const messages = reported().filter(({ dispatchMessageId }) => dispatchMessageId !== undefined)
+    expect({
+      end: await end,
+      typedLine,
+      isSentLineWhole: sentLine === "ok",
+      messages: messages.map(({ uuid }) => uuid),
+    }).toEqual({
+      end: expected,
+      typedLine: line,
+      isSentLineWhole: expected !== "refused",
+      messages: expected === "prompt" ? ["sent"] : [],
+    })
+  },
+)
 
 const LINES: readonly (readonly [string, readonly string[], readonly string[]])[] = [
   ["above", ["row-1", "answer"], ["row-1"]],
