@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
@@ -165,7 +166,23 @@ func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) replayNodeOperations(w http.ResponseWriter, r *http.Request, point core.NodeOperationsRecovery, _ []byte) {
-	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		core.WriteJSON(w, http.StatusOK, point.Answer)
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+		return
 	}
+	proving, human, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	var err error
+	if proving.Credential.Holds(model.ScopePerson) {
+		_, err = core.ActingPersonOf(r.Context(), s.Database(), proving, core.RequestSessionSent(r))
+	} else {
+		_, _, err = s.ResolveRecordedActor(r, proving, human, core.V2Body[nodeOperationsInput](r).Actor)
+	}
+	if err != nil {
+		w.Header().Del(contracts.IdempotencyReplayedHeader)
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, point.Answer)
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -126,5 +127,56 @@ func TestAnAskRepeatedByACallerWhoLostTheIssueLearnsNothing(t *testing.T) {
 	if fresh.Code < 400 || again.Code != fresh.Code || againCode != freshCode || apitest.Replayed(again) || strings.Contains(again.Body.String(), id) {
 		t.Fatalf("the scoped repeat: status=%d code=%s replayed=%v body=%s, want the refusal of a fresh scoped ask, %d %s, naming no ask",
 			again.Code, againCode, apitest.Replayed(again), again.Body.String(), fresh.Code, freshCode)
+	}
+}
+
+const anotherSessionID = "ses_a1b2c3d4e5f6"
+
+var anotherSession = map[string]any{"kind": "session", "id": anotherSessionID}
+
+func TestAnAskRepeatedByATokenThatMayNotWriteAsItsActorLearnsNothing(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "A question two credentials read", nil)
+	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Design notes", "# Design notes\n").ID
+	for _, create := range []struct{ name, route, question string }{
+		{"an ask on an issue, /api/v2", "/api/v2/issues/" + issue + "/asks", "Which region goes first?"},
+		{"an ask on a project document, /api/v2", "/api/v2/artifacts/" + document + "/asks", "Which design goes first?"},
+		{"an ask on an issue, /api/v1", "/api/v1/issues/" + issue + "/asks", "Which zone goes first?"},
+		{"an ask on a project document, /api/v1", "/api/v1/artifacts/" + document + "/asks", "Which page goes first?"},
+	} {
+		t.Run(create.name, func(t *testing.T) {
+			body := map[string]any{"question": create.question, "actor": anotherSession}
+			key := uuid.NewString()
+			browser := func() *httptest.ResponseRecorder {
+				return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, create.route, body, apitest.BrokerTestPerson, key)
+			}
+			token := func(key string) *httptest.ResponseRecorder {
+				request := rig.Caller.Presenting(t, http.MethodPost, create.route, apitest.ScopedToken, body)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.Serve(request)
+			}
+			first := browser()
+			apitest.RequireTaken(t, "the browser's ask", first, http.StatusCreated)
+			id := apitest.DecodeBody[struct {
+				ID string `json:"id"`
+			}](t, first).ID
+			mismatch := apicode.ActorSessionMismatch.Name()
+			fresh := token(uuid.NewString())
+			if code, _ := testserver.RefusalOf(t, fresh); fresh.Code != http.StatusForbidden || code != mismatch {
+				t.Fatalf("the token's own ask: status=%d body=%s, want 403 %s", fresh.Code, fresh.Body.String(), mismatch)
+			}
+			again := repeatAfterLostAnswer(t, rig.Database, key, func() *httptest.ResponseRecorder { return token(key) })
+			if code, _ := testserver.RefusalOf(t, again); again.Code != fresh.Code || code != mismatch || apitest.Replayed(again) || strings.Contains(again.Body.String(), id) {
+				t.Fatalf("the token's repeat: status=%d replayed=%v body=%s, want the refusal of its own ask, 403 %s, naming no ask",
+					again.Code, apitest.Replayed(again), again.Body.String(), mismatch)
+			}
+			own := browser()
+			if got := apitest.DecodeBody[struct {
+				ID string `json:"id"`
+			}](t, own).ID; own.Code != http.StatusCreated || !apitest.Replayed(own) || got != id {
+				t.Fatalf("the browser's repeat: status=%d replayed=%v body=%s, want 201 replayed with ask %s", own.Code, apitest.Replayed(own), own.Body.String(), id)
+			}
+		})
 	}
 }

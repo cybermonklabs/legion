@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -166,5 +167,56 @@ func TestANodeWriteRepeatedByACallerWhoLostTheIssueLearnsNothing(t *testing.T) {
 		if strings.Contains(again.Body.String(), node.Address) {
 			t.Fatalf("the scoped repeat names %s: %s", node.Address, again.Body.String())
 		}
+	}
+}
+
+func TestANodeWriteRepeatedByATokenThatMayNotWriteAsItsActorLearnsNothing(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	const personToken = "a person-scoped token of the browser's person"
+	rig.Broker.Says(personToken, apitest.PersonScopedTokenAnswer(rig.Caller.Jkt))
+	issue := rig.Issue(t, apitest.BrokerTestProject, "A conversation tree two credentials read", nil)
+	for _, write := range []struct{ name, query, token string }{
+		{"the body's actor names another session", "", apitest.ScopedToken},
+		{"the session parameter names another session", "?session=" + anotherSessionID, personToken},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			path := "/api/v2/issues/" + issue + "/node-operations" + write.query
+			body := requirementAndCheck(nodeSource(t, rig.Handler, issue, apitest.BrokerTestPerson))
+			if write.query == "" {
+				body["actor"] = anotherSession
+			}
+			key := uuid.NewString()
+			browser := func() *httptest.ResponseRecorder {
+				return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path, body, apitest.BrokerTestPerson, key)
+			}
+			token := func(key string) *httptest.ResponseRecorder {
+				request := rig.Caller.Presenting(t, http.MethodPost, path, write.token, body)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.Serve(request)
+			}
+			first := browser()
+			apitest.RequireTaken(t, "the browser's write", first, http.StatusOK)
+			written := apitest.DecodeBody[keptNodes](t, first)
+			mismatch := apicode.ActorSessionMismatch.Name()
+			fresh := token(uuid.NewString())
+			if code, _ := testserver.RefusalOf(t, fresh); fresh.Code != http.StatusForbidden || code != mismatch {
+				t.Fatalf("the token's own write: status=%d body=%s, want 403 %s", fresh.Code, fresh.Body.String(), mismatch)
+			}
+			again := repeatAfterLostAnswer(t, rig.Database, key, func() *httptest.ResponseRecorder { return token(key) })
+			if code, _ := testserver.RefusalOf(t, again); again.Code != fresh.Code || code != mismatch || apitest.Replayed(again) {
+				t.Fatalf("the token's repeat: status=%d replayed=%v body=%s, want the refusal of its own write, 403 %s",
+					again.Code, apitest.Replayed(again), again.Body.String(), mismatch)
+			}
+			for _, node := range written.Nodes {
+				if strings.Contains(again.Body.String(), node.Address) {
+					t.Fatalf("the token's repeat names %s: %s", node.Address, again.Body.String())
+				}
+			}
+			own := browser()
+			if got := apitest.DecodeBody[keptNodes](t, own); own.Code != http.StatusOK || !apitest.Replayed(own) || !reflect.DeepEqual(got, written) {
+				t.Fatalf("the browser's repeat: status=%d replayed=%v body=%s, want 200 replayed with %+v", own.Code, apitest.Replayed(own), own.Body.String(), written)
+			}
+		})
 	}
 }
