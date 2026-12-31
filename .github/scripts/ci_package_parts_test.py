@@ -463,6 +463,20 @@ class RoutingTest(unittest.TestCase):
         for packages in [{daemon}, {cipherd}, {cipherd, 'packages/daemon-old'}, {daemon, cipherd + '-old'}]:
             self.assertEqual(ROUTER['plan'](packages), [])
 
+    def test_api_tests_and_document_tests_run_apart_without_the_dispatch_command(self):
+        docs = '//packages/envoy/internal/dispatch/docs:docs_norace_rebuild_past_cap_test'
+        issues = '//packages/envoy/internal/dispatch/api/tests/issues:issue_list_test'
+        routes = '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_1_test'
+        vet = '//packages/envoy:go_vet_linux'
+        subjects = '//packages/envoy/checks/subject-order:subject_order_test'
+        contracts = '//packages/contracts:bun_test'
+        self.assert_parts(api=[issues, routes, API], vets=[vet], other=[contracts, subjects, docs])
+        packages = {label[2:].partition(':')[0] for label in (docs, issues, routes, vet)}
+        for missing in packages:
+            with self.subTest(missing=missing):
+                self.assertEqual([], ROUTER['plan'](packages - {missing}))
+        self.assertIn('programs', ROUTER['plan'](packages | {'packages/envoy/cmd/dispatch', API[2:].partition(':')[0]}))
+
     def test_small_jobs_stay_together(self):
         for packages in [set(), {'', 'scripts', 'packages/envoy-client'}, {'packages/envoy/infra'},
                          {'packages/envoy/cmd/dispatch'}, {'packages/envoy/internal/dispatch/api'},

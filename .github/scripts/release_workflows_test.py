@@ -848,7 +848,7 @@ class WorkflowRun:
                           "repository": "example/project", "actor": "fixture",
                           "workflow_ref": self.base["GITHUB_WORKFLOW_REF"], "workflow_sha": self.sha},
                "matrix": {"arch": "amd64", "target": "linux/amd64", "name": "linux-amd64"},
-               "secrets": {"PRIVATE_NAME_TERMS": "fixture-term", "DEPLOY_KEY": "fixture-key"}}
+               "secrets": {"DEPLOY_KEY": "fixture-key"}}
         for key, value in document.get("env", {}).items():
             ctx["env"][key] = rendered(value, ctx)
         return ctx
@@ -953,7 +953,7 @@ class WorkflowRun:
         downloads = {}
         for step in job["steps"]:
             uses = step.get("uses", "")
-            if uses.startswith("actions/download-artifact@") or uses == "./.github/actions/private-names-release-notes":
+            if uses.startswith("actions/download-artifact@"):
                 options = {key: rendered(value, ctx) for key, value in (step.get("with") or {}).items()}
                 pattern = options.get("name", options.get("pattern", options.get("artifact")))
                 for name, files in self.artifacts.items():
@@ -1066,19 +1066,18 @@ class WorkflowRun:
             if not files:
                 raise AssertionError((self.name, scoped, "uploads no file", options))
             self.artifacts[options["name"]] = files
-        elif action in ("actions/download-artifact", "./.github/actions/private-names-release-notes"):
+        elif action == "actions/download-artifact":
             pattern = options.get("name", options.get("pattern", options.get("artifact")))
             found = [name for name in self.artifacts if fnmatch.fnmatchcase(name, pattern)]
-            if action == "actions/download-artifact":
-                destination = Path(options.get("path", "."))
-                if not destination.is_absolute():
-                    destination = repo / destination
-                for name in found:
-                    base = destination if "name" in options or options.get("merge-multiple") or len(found) == 1 else destination / name
-                    for relative, content in self.plant.get(name, dict)(self.artifacts[name]).items():
-                        target = base / relative
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(content)
+            destination = Path(options.get("path", "."))
+            if not destination.is_absolute():
+                destination = repo / destination
+            for name in found:
+                base = destination if "name" in options or options.get("merge-multiple") or len(found) == 1 else destination / name
+                for relative, content in self.plant.get(name, dict)(self.artifacts[name]).items():
+                    target = base / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(content)
             return bool(found), {}
         elif action == "./.github/actions/worker-notice-sources":
             self.record("notices", self.revision(repo), self.revision(repo / options["source-directory"]))

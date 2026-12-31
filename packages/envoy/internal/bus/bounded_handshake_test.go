@@ -320,7 +320,7 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 			return err
 		}},
 		{what: "StreamInfo through requestsUnder", want: named, run: func() error {
-			_, err := requestsUnder(ended, client.JS()).StreamInfo(Stream)
+			_, err := requestsUnder(ended, client.servedJS()).StreamInfo(Stream)
 			return err
 		}},
 		{what: "GetFromLeader", want: fmt.Sprintf("read key %s of KV bucket %s from its stream's leader: %s", key, kv.Bucket(), named), run: func() error {

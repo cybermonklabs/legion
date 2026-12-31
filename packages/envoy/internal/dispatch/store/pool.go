@@ -2263,13 +2263,10 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		}
 		request.viewerContext = viewerContext
 	}
-	if settings != nil {
-		if err := observeRequestViewer(ctx, tx, beginSQL(options)); err != nil {
-			rollbackBounded(ctx, tx)
-			return nil, err
-		}
+	if settings == nil {
+		return tx, nil
 	}
-	return tx, nil
+	return observeRequestViewer(ctx, tx, beginSQL(options))
 }
 
 // ErrAcquireWait reports that the pool waited for capacity or made a connection.

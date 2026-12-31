@@ -113,6 +113,8 @@ func repairTestHooks(deps *core.Deps) {
 	deps.TestHooks.Enabled = true
 }
 
+const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+
 func logOutsideTurns() {
 	if testHooksOff {
 		return

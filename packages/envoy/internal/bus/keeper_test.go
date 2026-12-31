@@ -123,7 +123,7 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 		}
 		setting <- started
 	}}
-	_, err := ensureStreamWithConfig(t.Context(), logs.logger, defaultStart, heldNoConsumer, &defaults, capsAnUnsetStream, atStart)
+	_, err := ensureStreamWithConfig(t.Context(), logs.logger, plainCalls{defaultStart}, heldNoConsumer, &defaults, capsAnUnsetStream, atStart)
 	var settingClient *Client
 	select {
 	case <-hookBegan:
@@ -190,7 +190,7 @@ func TestEachReleasesKeeperAddsBackItsOwnSubjectAConcurrentWriteTookAway(t *test
 		}
 		newerStart <- started
 	}}
-	restored, err := keepStream(t.Context(), slog.Default(), keeper, &limited, capsAnUnsetStream)
+	restored, err := keepStream(t.Context(), slog.Default(), plainCalls{keeper}, &limited, capsAnUnsetStream)
 	select {
 	case <-hookBegan:
 		got := testwait.Receive(t, "the newer release's start, made inside the keeper's update, to return", newerStart)
@@ -240,7 +240,7 @@ func TestTheKeeperNeverPutsBackARoleLaneAStartMovedOffTheStream(t *testing.T) {
 		t.Fatalf("the start that moves the role lanes off: %v", err)
 	}
 	keeper := &interleavedJetStream{JetStreamContext: js, firstRead: stale}
-	restored, err := keepStream(t.Context(), slog.Default(), keeper, &limited, capsAnUnsetStream)
+	restored, err := keepStream(t.Context(), slog.Default(), plainCalls{keeper}, &limited, capsAnUnsetStream)
 	if err == nil || !strings.Contains(err.Error(), roleLane) || len(restored) != 0 {
 		t.Fatalf("the keeper's pass on the stream it read with the role lanes = %v (%v), want an error naming %s", restored, err, roleLane)
 	}
@@ -299,7 +299,7 @@ func TestTwoKeepersWithDifferentSubjectListsNeverSwitchTheStream(t *testing.T) {
 	counting := &countingJetStream{JetStreamContext: js}
 	for range 3 {
 		for _, cfg := range []*nats.StreamConfig{&alpha, &beta} {
-			if restored, err := keepStream(t.Context(), slog.Default(), counting, cfg, capsAnUnsetStream); err != nil || len(restored) != 0 {
+			if restored, err := keepStream(t.Context(), slog.Default(), plainCalls{counting}, cfg, capsAnUnsetStream); err != nil || len(restored) != 0 {
 				t.Fatalf("a keeper pass with subjects %v restored %v (%v), want nothing", cfg.Subjects, restored, err)
 			}
 		}
@@ -382,7 +382,7 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 
 	counting := &countingJetStream{JetStreamContext: js}
 	cfg := parseConnectOptions(settings).streamConfig()
-	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, counting, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, plainCalls{counting}, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("start with the old limit: %v", err)
 	}
 	if writes := counting.written(); len(writes) != 0 {
@@ -577,10 +577,10 @@ func TestStoppingTheClientStopsItsKeeper(t *testing.T) {
 			conn := client.Conn
 			closed := conn.StatusChanged(nats.CLOSED)
 			t.Cleanup(func() { conn.RemoveStatusListener(closed) })
-			client.js = &interleavedJetStream{JetStreamContext: client.js, beforeUpdate: func() {
+			client.js = plainCalls{&interleavedJetStream{JetStreamContext: client.js, beforeUpdate: func() {
 				close(entered)
 				<-closed
-			}}
+			}}}
 			client.mu.Unlock()
 			keeperPasses(t, []*Client{client}, 1)
 			lowered := info.Config
