@@ -81,6 +81,7 @@ func recheckCorpus(t *testing.T, dir string, minimum int) []recheckScenario {
 	edited := slices.Clone(recorded)
 	middle := len(edited) / 2
 	edited[middle].applied = "edited"
+	edited[middle].name = nil
 	extra := append(slices.Clone(recorded), recheckRow{99991231235959, "99991231235959_z.up.sql", "c", "c"})
 	return []recheckScenario{
 		{name: dir + ": all recorded", versionType: "bigint", migrations: migrations, rows: recorded, accepts: true},
