@@ -493,7 +493,9 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 		return none, err
 	}
 	defer tx.Rollback(ctx)
-	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
+	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); errors.Is(err, pgx.ErrNoRows) {
+		return a.keepEndedRunLanding(ctx, tx, req, landing, state)
+	} else if err != nil {
 		return none, err
 	}
 	landed, err := goingplan.Landings(ctx, tx, req.Run)
@@ -514,6 +516,30 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 	}
 	if err := a.S.confirmGoingApproval(ctx, tx, req.Run, landing.Plan, lease.Login); err != nil {
 		return none, err
+	}
+	if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state); err != nil {
+		return none, err
+	}
+	return landing.Answer, tx.Commit(ctx)
+}
+
+func (a *AgentListener) keepEndedRunLanding(ctx context.Context, tx pgx.Tx, req agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, error) {
+	var none agentwire.CallAnswer
+	ended, err := goingrun.LockEnded(ctx, tx, req.Run)
+	if err != nil {
+		return none, err
+	}
+	if !ended {
+		return none, pgx.ErrNoRows
+	}
+	landed, err := goingplan.Landings(ctx, tx, req.Run)
+	if err != nil {
+		return none, err
+	}
+	for _, l := range landed {
+		if l.Plan == landing.Plan && l.Row == landing.Row {
+			return l.Answer, nil
+		}
 	}
 	if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state); err != nil {
 		return none, err
