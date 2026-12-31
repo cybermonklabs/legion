@@ -214,6 +214,17 @@ func (q *turnQueue) noteBusy(t *turn, locks []turnLock) {
 	}
 }
 
+func (q *turnQueue) noteStood(t *turn, held []turnLock, busy turnLock) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, lock := range held {
+		delete(t.busy, lock)
+	}
+	if busy != (turnLock{}) {
+		t.busy[busy] = true
+	}
+}
+
 func (q *turnQueue) learn(t *turn, lock turnLock, mode turnMode, ask turnAsk) {
 	if t.known[lock] == 0 {
 		t.order = append(t.order, lock)
@@ -416,6 +427,11 @@ func (q *turnQueue) busiest(t *turn) turnLock {
 	defer q.mu.Unlock()
 	for _, lock := range t.order {
 		if q.blocks(t, lock, t.known[lock]) {
+			return lock
+		}
+	}
+	for _, lock := range t.order {
+		if t.busy[lock] {
 			return lock
 		}
 	}

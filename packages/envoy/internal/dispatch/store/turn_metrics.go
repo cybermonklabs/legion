@@ -55,7 +55,7 @@ func (p *Pool) RegisterTurnMetrics(registry *metrics.Registry) {
 		holdsEnded: registry.NewFixedCounter("envoy_dispatch_background_holds_ended_total",
 			"Steps of the server that were stopped because they kept their locks for as long as they may, by step.", steps),
 		holdsEndedAgain: registry.NewFixedCounter("envoy_dispatch_background_holds_ended_again_total",
-			"The third such end in a row for one document or issue, and each one after it, by step.", steps),
+			"The third such end in a row for one item of the step's work, or for a step that works on a batch, and each one after it, by step.", steps),
 		holdsPassed: registry.NewFixedCounter("envoy_dispatch_background_holds_passed_total",
 			"Steps that kept their locks for longer than 5 s, by step.", steps),
 		longWaits: registry.NewFixedCounter("envoy_dispatch_background_long_waits_total",

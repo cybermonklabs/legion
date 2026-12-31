@@ -21,13 +21,12 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		Name:    "stored-attribution",
 		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
 		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
-			batch := limit
-			if most > 0 {
-				batch = min(batch, most)
-			}
-			judged, err := a.judgeStoredPullRequests(ctx, tx, batch)
+			judged, err := a.judgeStoredPullRequests(ctx, tx, limit)
 			if err != nil {
 				return err
+			}
+			if most > 0 {
+				judged = upToMoves(judged, most)
 			}
 			if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
 				return err
@@ -81,6 +80,20 @@ func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broke
 			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
 		return nil
 	})
+}
+
+func upToMoves(judged []storedJudgement, most int) []storedJudgement {
+	issues := map[string]bool{}
+	for index := range judged {
+		before := len(issues)
+		for _, event := range judged[index].moveEvents() {
+			issues[*event.IssueKey] = true
+		}
+		if before > 0 && len(issues) > max(most, before) {
+			return judged[:index]
+		}
+	}
+	return judged
 }
 
 func moveEventsOf(judged []storedJudgement) []model.Event {
