@@ -48,7 +48,7 @@ const keptDeliveryRoleDigestPrefix = "role-digest."
 // a copy kept for a role of any length that the wire allows is recorded, and is read back by the
 // role that its attempts name (role:<role>), which keep the whole role.
 func KeptDeliveryRoleKey(role string) string {
-	if len(role) <= KeptDeliveryRoleKeyMaxBytes {
+	if len(role) <= KeptDeliveryRoleKeyMaxBytes || len(role) > 0 {
 		return role
 	}
 	sum := sha256.Sum256([]byte(role))
