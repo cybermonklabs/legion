@@ -37,7 +37,8 @@ claude-envoy is the same design for Claude Code.
   `extensions/envoy.ts` only builds it and calls it from its session, inbound and connection steps, so the Dispatch plugin can take it over when the plugins split.
 
 - When the release list names this plugin for `envoy`, the package also exposes `bin/envoy` on the session's `PATH`.
-  Its launcher resolves the native executable through the optional platform package or a verified release archive. [Legion CLI packages](../legion-cli/README.md)
+  Its launcher resolves the native executable through the optional platform package or a verified release archive.
+  [Legion CLI packages](../legion-cli/README.md) describes both.
 
 ## Invariants
 
