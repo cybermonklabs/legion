@@ -81,7 +81,7 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 }
 
 type cutLooks struct {
-	losses       *oauthstore.Store
+	rights       *oauthstore.Store
 	ends         ends.Store
 	lists        sessionlist.Store
 	servers      []string
@@ -137,7 +137,7 @@ func (l *cutLooks) look(ctx context.Context) error {
 func (l *cutLooks) writeLost(ctx context.Context) error {
 	ctx, cancel := l.clock.WithTimeout(ctx, lostNamesLate)
 	defer cancel()
-	lost, err := l.losses.UnwrittenEnds(ctx)
+	lost, err := l.rights.UnwrittenEnds(ctx)
 	if err != nil || len(lost) == 0 {
 		return err
 	}
@@ -155,7 +155,7 @@ func (l *cutLooks) writeLost(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return l.losses.EndsWritten(ctx, losses)
+	return l.rights.EndsWritten(ctx, losses)
 }
 
 func (l *cutLooks) logLost(err error) {
@@ -320,9 +320,9 @@ type connectionCut struct {
 	login  *loginDatabase
 }
 
-func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, losses *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
+func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, rights *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
 	looks := &cutLooks{
-		losses: losses, ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
+		rights: rights, ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
 		servers: cfg.ServerNames, clock: clock.Real(), metrics: newCutMetrics(registry),
 	}
 	signIn, _ := natscred.ConnectionCut(natscred.ServiceFile(cfg.ServiceTokenFile, natscred.ServiceTokenFileEnvVar))
