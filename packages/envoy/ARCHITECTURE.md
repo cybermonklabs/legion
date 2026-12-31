@@ -235,25 +235,39 @@ The four share one module, which pins their dependency versions, and one image; 
 - A peer can write a copy of marked text with its mark, so one mark can cover several places.
   `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote and the block that the row names.
   Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.
+  A comment's own words can also stand in several places, as after a paragraph is written between two commented ones, and a stored quote can hold the first of them alone.
+  So only marked text that is the quote, letter by letter, is a copy: a mark taken off wrongly does not come back, and one left on a copy can still be taken off later.
+  Where several marked texts hold the quote and the named block does not decide between them, the text does not show which one is the copy, so all keep the mark.
+  Other marked text stands beside the place and keeps the mark, and where marked text holds the quote, the row then keeps its quote and its block.
+  It also keeps its quote where the new one would be that of a text beside the place, which the next settlement would take for a copy.
   A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
   A stretch of text never crosses the border of a table cell and holds nothing of the front matter.
   A stretch over several paragraphs begins and ends in one that holds marked words of the comment.
   Where its last word has no mark, nothing but closing punctuation stands between that word and the next white space, before a first word nothing but opening punctuation, and no hard line break stands between such a word and the marked ones.
   Otherwise the "sky" of "skyline" or "sky-high", or one on the next line, would be read for the deleted "sky" of a comment on "blue sky", and an accept would remove it.
   While other words of the comment are marked outside such a stretch, it holds no paragraph without the mark: a copy of one commented paragraph between two of them is not part of the comment.
-  A settlement, an upload, an accept, an issue's close and the backfills of block ids all ask it, so they agree on the place.
+
+- A settlement, an upload, an accept, an issue's close and the backfills of block ids all ask `pmdoc.PlaceFinder`, so they agree on the place of a comment.
   An upload asks it for all but an inserted suggestion, which has no single place.
   It takes a marked piece of the quote for the whole quote around it, because the browser editor takes the mark off words that are cut and pasted back into a comment.
-  A settlement decides once, on the text before it repairs the block ids: it takes the mark off all text outside the place, and where there is no place it takes off every mark and the row becomes an orphan.
+  A settlement decides once, on the text before it repairs the block ids: it takes the mark off each copy, and where there is no place it takes off every mark and the row becomes an orphan.
   It leaves an inserted suggestion on all its marks, because a reject finds the parts to remove by them.
   It leaves the row of a decided suggestion where the decision left it, but for the id of a block that is gone, and takes off a mark of it that comes back.
   A direct call of the API can put two rows on one mark.
   While one of them has no place, a settlement takes that mark off no text, and an accept leaves the places of all of its rows undecided, so neither moves a row to the other's paragraph.
   The accept of a replace or a delete is always refused where something stands between the marked words that no quote shows: a picture, a footnote reference, HTML, a divider or a typed block without text.
   Where text without the mark stands there, it is refused unless all the text from the first marked word to the last is the quote.
+  It is refused too where marked text stands beside the place, so it never replaces one part of the suggestion's words and leaves the others.
   The reject of an insert leaves the same things in the document.
   A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it.
   An upload asks once, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
+  Words without the mark that stand inside the place get none, unless they are in the quote too: an accept would else remove words that the suggestion never showed.
+  An upload looks for the text beside the place by the words of that text alone.
+  Where the whole place is not found, and unmarked words stand inside it or text beside it, it looks for each marked piece of it in its own block, so a comment around a code block keeps the pieces that the upload left alone.
+  Where no piece of the place stands any more, the text beside it loses the mark too, unless it is the quote: the comment would else move to its far words, and an accept would replace those alone.
+  A suggestion to replace or to delete loses every mark where the first run of its marked words does not stand whole, for the same reason: the next settlement would make the rest its quote.
+  Where the text to mark again stands in several textblocks, or is not the live text, the upload leaves the mark off each textblock that cannot carry it, as a question's mark in a code block.
+  An upload that makes such a block of the live text of one textblock is refused.
   For an inserted suggestion it never looks for the quote.
   In each paragraph that it changes, it looks for all the text from the first marked piece to the last, and where that text has no certain place, the pieces lose their mark: a mark on words of somebody else would let a reject remove them.
   A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.

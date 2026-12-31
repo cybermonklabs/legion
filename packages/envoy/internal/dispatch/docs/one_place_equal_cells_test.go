@@ -25,7 +25,7 @@ func TestACommentOnEqualTableCellsStandsOnTheCellsItWasMadeOn(t *testing.T) {
 	copyColumn := func(_ *testing.T, tree *pmdoc.Node) {
 		blocks := onePlaceTextblocks(tree)
 		run := copyOfNode(blocks[5].Children[0])
-		run.Text = " yes yes yes"
+		run.Text = "yes yes yes"
 		blocks[13].Children = append(blocks[13].Children, run)
 	}
 	typeBehind := func(_ *testing.T, tree *pmdoc.Node) {
@@ -57,11 +57,11 @@ func TestACommentOnEqualTableCellsStandsOnTheCellsItWasMadeOn(t *testing.T) {
 		}, nil},
 		{"the column is copied elsewhere as one run", column, func(d *onePlaceDocument, t *testing.T) onePlaceWant {
 			d.peerEdits(t, copyColumn)
-			return onePlaceWant{drawn: drawn(column, "Other.", "Other. yes yes yes"), quote: quote(3)}
+			return onePlaceWant{drawn: drawn(column, "Other.", "Other.yes yes yes"), quote: quote(3)}
 		}, nil},
 		{"a marked cell is copied out of the table", column, func(d *onePlaceDocument, t *testing.T) onePlaceWant {
 			d.peerEdits(t, copyWords(8, "yes", 13, "Other."))
-			return onePlaceWant{drawn: drawn(column, "Other.", "Other.yes"), quote: quote(3)}
+			return onePlaceWant{drawn: drawn(column, "Other.", "Other.[yes]"), quote: quote(3), names: "table"}
 		}, nil},
 		{"a cell of the column is emptied", column, func(d *onePlaceDocument, t *testing.T) onePlaceWant {
 			return onePlaceWant{drawn: emptied(d, t, 8, 5, 11), quote: quote(2)}

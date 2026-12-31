@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,13 +26,14 @@ func TestEachCommentStandsOnOnePlaceOfItsOwnWords(t *testing.T) {
 	})
 	t.Run("a copy with the original's block id", func(t *testing.T) {
 		newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...).run(t, []onePlaceStep{
-			{[]onePlaceEdit{copyBlock(1, 0, sameBlockID)}, onePlaceWant{drawn: "A blue sky. | Intro. | A blue sky. | Other. | Tail.", quote: "blue", cleared: true}},
+			{[]onePlaceEdit{copyBlock(1, 0, sameBlockID)}, onePlaceWant{drawn: "A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue", cleared: true}},
+			{[]onePlaceEdit{changeWords(3, "Other", "More")}, onePlaceWant{drawn: "A [blue] sky. | Intro. | A [blue] sky. | More. | Tail.", quote: "blue", cleared: true}},
 		})
 	})
 	t.Run("the words twice in one paragraph, then one of them deleted", func(t *testing.T) {
 		newOnePlaceDocument(t, service, "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceComments...).run(t, []onePlaceStep{
-			{[]onePlaceEdit{copyWords(1, "blue", 1, "then ")}, onePlaceWant{drawn: "Intro. | blue then blue, done. | Tail.", quote: "blue", keeps: "blue then blue, done."}},
-			{[]onePlaceEdit{deleteWords(1, "blue then ")}, onePlaceWant{drawn: "Intro. | blue, done. | Tail.", quote: "blue", keeps: "blue, done."}},
+			{[]onePlaceEdit{copyWords(1, "blue", 1, "then ")}, onePlaceWant{drawn: "Intro. | [blue] then [blue], done. | Tail.", quote: "blue"}},
+			{[]onePlaceEdit{deleteWords(1, "blue then ")}, onePlaceWant{drawn: "Intro. | [blue], done. | Tail.", quote: "blue"}},
 		})
 	})
 	t.Run("unmarked words pasted inside the commented words", func(t *testing.T) {
@@ -43,7 +43,7 @@ func TestEachCommentStandsOnOnePlaceOfItsOwnWords(t *testing.T) {
 	})
 	t.Run("half of the commented words moved to another paragraph", func(t *testing.T) {
 		newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceComments...).run(t, []onePlaceStep{
-			{[]onePlaceEdit{moveWords(1, " sky", 2, "Other.")}, onePlaceWant{drawn: "Intro. | A [blue]. | Other. sky | Tail.", quote: "blue"}},
+			{[]onePlaceEdit{moveWords(1, " sky", 2, "Other.")}, onePlaceWant{drawn: "Intro. | A [blue]. | Other.[ sky] | Tail.", quote: "blue", names: "block 1"}},
 		})
 	})
 	t.Run("a comment over two paragraphs with a paragraph written between them", func(t *testing.T) {
@@ -65,14 +65,15 @@ func TestEachCommentStandsOnOnePlaceOfItsOwnWords(t *testing.T) {
 		}
 		d.requireDrawnUntilSettled(t, "after the accept", "A blue sky. | Intro. | A green sky. | Other. | Tail.")
 	})
-	t.Run("the accept of a replace with no own place", func(t *testing.T) {
+	t.Run("the accept of a replace on two equal texts", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceReplace)
 		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
 		d.requireRefusedAccept(t, bob)
 		d.settle(t)
-		d.require(t, onePlaceWant{drawn: "Intro. | blue then blue, done. | Tail.", quote: "blue", keeps: "blue then blue, done."})
+		d.require(t, onePlaceWant{drawn: "Intro. | [blue] then [blue], done. | Tail.", quote: "blue"})
+		d.requireRefusedAccept(t, bob)
 	})
-	t.Run("the reject of an insert with no own place", func(t *testing.T) {
+	t.Run("the reject of an insert on two equal texts", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceInsert)
 		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
 		d.settle(t)
@@ -83,18 +84,18 @@ func TestEachCommentStandsOnOnePlaceOfItsOwnWords(t *testing.T) {
 		d.requireDrawnUntilSettled(t, "after the reject", "Intro. |  then , done. | Tail.")
 	})
 	t.Run("a settlement that only takes marks off", func(t *testing.T) {
-		d := newOnePlaceDocument(t, service, "Intro.\n\nA blue sky.\n\nA green sea.\n", "blue", onePlaceComments...)
+		d := newOnePlaceDocumentOnOccurrence(t, service, "Intro.\n\nA blue sky.\n\nA blue sea.\n", "blue", 0, onePlaceComments...)
 		version := latestVersionNumber(t, service, d.artifactID)
 		alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 		editAsConnectedPeer(t, service, d.artifactID, 1, alice, func(tree *pmdoc.Node) *pmdoc.Node {
 			marks := takeRuns(t, tree.Children[1], "blue")[0].Marks
-			for _, run := range takeRuns(t, tree.Children[2], "green") {
+			for _, run := range takeRuns(t, tree.Children[2], "blue") {
 				run.Marks = marks
 			}
 			return tree
 		})
 		d.settle(t)
-		d.require(t, onePlaceWant{drawn: "Intro. | A [blue] sky. | A green sea.", quote: "blue"})
+		d.require(t, onePlaceWant{drawn: "Intro. | A [blue] sky. | A blue sea.", quote: "blue"})
 		if after := latestVersionNumber(t, service, d.artifactID); after != version {
 			t.Errorf("the settlement that took marks off left the document at version %d, want %d: it changed no text", after, version)
 		}
@@ -162,32 +163,32 @@ func TestAfterACopysSettlementTheCommentFollowsItsOwnWords(t *testing.T) {
 	})
 }
 
-func TestACopyEditedBeforeTheSettlementLosesTheMark(t *testing.T) {
+func TestACopyEditedBeforeTheSettlementKeepsTheMarkBesideTheComment(t *testing.T) {
 	t.Parallel()
 	const whole = "Intro.\n\nblue\n\nTail.\n"
 	runOnePlaceRows(t, onePlaceComments, []onePlaceRow{
 		{"in a block above", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 0, freshBlockID), changeWords(0, "blue", "red")},
-			onePlaceWant{drawn: "A red sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue"}}}},
+			onePlaceWant{drawn: "A [red] sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue", names: "block 2"}}}},
 		{"a whole paragraph directly above", whole, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 1, freshBlockID), changeWords(1, "blue", "red")},
-			onePlaceWant{drawn: "Intro. | red | [blue] | Tail.", quote: "blue"}}}},
+			onePlaceWant{drawn: "Intro. | [red] | [blue] | Tail.", quote: "blue", names: "block 2"}}}},
 		{"a whole paragraph directly below", whole, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 2, freshBlockID), changeWords(2, "blue", "red")},
-			onePlaceWant{drawn: "Intro. | [blue] | red | Tail.", quote: "blue"}}}},
+			onePlaceWant{drawn: "Intro. | [blue] | [red] | Tail.", quote: "blue", names: "block 1"}}}},
 		{"in the comment's own paragraph", "Intro.\n\nOn , a blue sky.\n\nTail.\n", "blue", []onePlaceStep{{[]onePlaceEdit{copyWords(1, "blue", 1, "On "), changeWords(1, "blue", "red")},
-			onePlaceWant{drawn: "Intro. | On red, a [blue] sky. | Tail.", quote: "blue"}}}},
+			onePlaceWant{drawn: "Intro. | On [red], a [blue] sky. | Tail.", quote: "blue"}}}},
 	})
 }
 
-func TestMarkedWordsInTwoBlocksOfTheNamedIDLeaveAnOrphan(t *testing.T) {
+func TestMarkedWordsInTwoBlocksOfTheNamedIDKeepTheMarkWhereOneHoldsTheQuote(t *testing.T) {
 	t.Parallel()
 	runOnePlaceRows(t, onePlaceComments, []onePlaceRow{
 		{"the copy above edited", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 0, sameBlockID), changeWords(0, "blue", "red")},
-			onePlaceWant{drawn: "A red sky. | Intro. | A blue sky. | Other. | Tail.", quote: "blue", cleared: true}}}},
+			onePlaceWant{drawn: "A [red] sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue", names: "block 2"}}}},
 		{"the copy below edited", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 4, sameBlockID), changeWords(4, "blue", "red")},
-			onePlaceWant{drawn: "Intro. | A blue sky. | Other. | Tail. | A red sky.", quote: "blue", cleared: true}}}},
+			onePlaceWant{drawn: "Intro. | A [blue] sky. | Other. | Tail. | A [red] sky.", quote: "blue", names: "block 1"}}}},
 		{"the original below the copy edited", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 0, sameBlockID), changeWords(2, "blue", "azure")},
-			onePlaceWant{drawn: "A blue sky. | Intro. | A azure sky. | Other. | Tail.", quote: "blue", cleared: true}}}},
+			onePlaceWant{drawn: "A [blue] sky. | Intro. | A [azure] sky. | Other. | Tail.", quote: "blue", names: "block 0"}}}},
 		{"the original above the copy edited", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 4, sameBlockID), changeWords(1, "blue", "azure")},
-			onePlaceWant{drawn: "Intro. | A azure sky. | Other. | Tail. | A blue sky.", quote: "blue", cleared: true}}}},
+			onePlaceWant{drawn: "Intro. | A [azure] sky. | Other. | Tail. | A [blue] sky.", quote: "blue", names: "block 4"}}}},
 	})
 }
 
@@ -200,31 +201,31 @@ func TestTheOriginalEditedBesideACopyBeforeTheSettlement(t *testing.T) {
 	runOnePlaceRows(t, onePlaceComments, []onePlaceRow{
 		{"to words without the quote, then the edit's undo", onePlaceText, "blue", []onePlaceStep{
 			{[]onePlaceEdit{copyBlock(1, 0, freshBlockID), keepOriginal, changeWords(2, "blue", "azure")},
-				onePlaceWant{drawn: "A blue sky. | Intro. | A azure sky. | Other. | Tail.", quote: "blue", keeps: "A azure sky."}},
+				onePlaceWant{drawn: "A [blue] sky. | Intro. | A [azure] sky. | Other. | Tail.", quote: "blue", names: "block 2"}},
 			{[]onePlaceEdit{undo}, onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue"}}}},
 		{"to words that still hold the quote", onePlaceText, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 0, freshBlockID), changeWords(2, "blue", "blue!")},
 			onePlaceWant{drawn: "A blue sky. | Intro. | A [blue!] sky. | Other. | Tail.", quote: "blue!"}}}},
 		{"to words that still hold the quote, behind its copy in one paragraph", "Intro.\n\nTake  and blue today.\n\nTail.\n", "blue", []onePlaceStep{{
 			[]onePlaceEdit{changeWords(1, "blue", "blue!"), copyWords(1, "blue", 1, "Take ")},
-			onePlaceWant{drawn: "Intro. | Take blue and blue! today. | Tail.", quote: "blue", keeps: "Take blue and blue! today."}}}},
+			onePlaceWant{drawn: "Intro. | Take [blue] and [blue!] today. | Tail.", quote: "blue"}}}},
 		{"a whole paragraph directly below its copy", whole, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 1, freshBlockID), changeWords(2, "blue", "azure")},
-			onePlaceWant{drawn: "Intro. | blue | azure | Tail.", quote: "blue", keeps: "azure"}}}},
+			onePlaceWant{drawn: "Intro. | [blue] | [azure] | Tail.", quote: "blue", names: "block 2"}}}},
 		{"a whole paragraph directly above its copy", whole, "blue", []onePlaceStep{{[]onePlaceEdit{copyBlock(1, 2, freshBlockID), changeWords(1, "blue", "azure")},
-			onePlaceWant{drawn: "Intro. | azure | blue | Tail.", quote: "blue", keeps: "azure"}}}},
+			onePlaceWant{drawn: "Intro. | [azure] | [blue] | Tail.", quote: "blue", names: "block 1"}}}},
 	})
 }
 
-func TestTornCommentedWordsStandOnThePartsTheRowNames(t *testing.T) {
+func TestTornCommentedWordsKeepTheMarkOnEachPart(t *testing.T) {
 	t.Parallel()
 	var gone *pmdoc.Node
 	runOnePlaceRows(t, onePlaceComments, []onePlaceRow{
 		{"split, with a paragraph written between", onePlaceText, "blue sky", []onePlaceStep{{[]onePlaceEdit{splitBlock(1, " sky"), writeParagraph(2, "Between.")},
-			onePlaceWant{drawn: "Intro. | A [blue] | Between. |  sky. | Other. | Tail.", quote: "blue"}}}},
+			onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ sky]. | Other. | Tail.", quote: "blue", names: "block 1"}}}},
 		{"both halves moved into one other paragraph", "Intro.\n\nA blue sky.\n\nOther.\n", "blue sky", []onePlaceStep{{[]onePlaceEdit{
 			moveWords(1, " sky", 2, "Other."), pasteUnmarked(2, "Other.", " and"), moveWords(1, "blue", 2, "Other.")},
 			onePlaceWant{drawn: "Intro. | A . | Other.[blue] and[ sky]", quote: "blue and sky"}}}},
 		{"the halves moved into two other paragraphs", onePlaceText, "blue sky", []onePlaceStep{{[]onePlaceEdit{moveWords(1, " sky", 2, "Other."), moveWords(1, "blue", 0, "Intro.")},
-			onePlaceWant{drawn: "Intro.blue | A . | Other. sky | Tail.", quote: "blue sky", keeps: "A ."}}}},
+			onePlaceWant{drawn: "Intro.[blue] | A . | Other.[ sky] | Tail.", quote: "blue sky", names: "block 1"}}}},
 		{"the halves moved into two other paragraphs and the named one deleted", onePlaceText, "blue sky", []onePlaceStep{{[]onePlaceEdit{
 			moveWords(1, " sky", 2, "Other."), moveWords(1, "blue", 0, "Intro."), cutBlock(1, &gone)},
 			onePlaceWant{drawn: "Intro.[blue] | Other.[ sky] | Tail.", quote: "blue sky"}}}},
@@ -304,7 +305,7 @@ func TestTheOtherSettlementsFindTheCommentsPlaceBeforeTheyRepairTheIDs(t *testin
 			doubtful := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
 			doubtful.peerEdits(t, copyBlock(1, 0, sameBlockID))
 			namedWant := onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail. | Other.", quote: "blue"}
-			doubtfulWant := onePlaceWant{drawn: "A blue sky. | Intro. | A blue sky. | Other. | Tail.", quote: "blue", cleared: true}
+			doubtfulWant := onePlaceWant{drawn: "A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue", cleared: true}
 			for _, d := range []*onePlaceDocument{named, doubtful} {
 				waitForLandedAppends(t, service, d.artifactID)
 			}
@@ -365,7 +366,7 @@ func TestAWordThatLostTheMarkStaysInTheQuote(t *testing.T) {
 		{"the middle word, then Enter after the phrase", splitBlock(1, " now"),
 			onePlaceWant{drawn: "Intro. | Say [ba ]be[ bi] |  now. | Tail.", quote: phrase}},
 		{"the middle word, then a copy of the paragraph above it", copyBlock(1, 0, freshBlockID),
-			onePlaceWant{drawn: "Say ba be bi now. | Intro. | Say [ba ]be[ bi] now. | Tail.", quote: phrase}},
+			onePlaceWant{drawn: "Say [ba ]be[ bi] now. | Intro. | Say [ba ]be[ bi] now. | Tail.", quote: phrase, names: "block 2"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			newOnePlaceDocument(t, service, text, phrase, onePlaceComments...).run(t, []onePlaceStep{
@@ -403,17 +404,17 @@ func TestAPhraseThatOverlapsItselfHasOnePlaceWhereItsPartsTogetherHaveOne(t *tes
 		{"four words, the first and the third marked", four, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 3)},
 			onePlaceWant{drawn: "Intro. | Say [ha] ha [ha] ha now. | Tail.", quote: phrase}},
 		{"four words, the first and the last marked", four, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 4)},
-			onePlaceWant{drawn: "Intro. | Say ha ha ha ha now. | Tail.", quote: phrase, keeps: "Say ha ha ha ha now."}},
+			onePlaceWant{drawn: "Intro. | Say [ha] ha ha [ha] now. | Tail.", quote: phrase}},
 		{"four words, copied with a block id of the copy's own", four, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 3), copyBlock(1, 0, freshBlockID)},
-			onePlaceWant{drawn: "Say ha ha ha ha now. | Intro. | Say [ha] ha [ha] ha now. | Tail.", quote: phrase}},
+			onePlaceWant{drawn: "Say [ha] ha [ha] ha now. | Intro. | Say [ha] ha [ha] ha now. | Tail.", quote: phrase, names: "block 2"}},
 		{"four words, copied with the original's block id", four, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 3), copyBlock(1, 0, sameBlockID)},
-			onePlaceWant{drawn: "Say ha ha ha ha now. | Intro. | Say ha ha ha ha now. | Tail.", quote: phrase, cleared: true}},
+			onePlaceWant{drawn: "Say [ha] ha [ha] ha now. | Intro. | Say [ha] ha [ha] ha now. | Tail.", quote: phrase, names: "no block of the document"}},
 		{"five words, the first and the third marked", five, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 3)},
 			onePlaceWant{drawn: "Intro. | Say [ha] ha [ha] ha ha now. | Tail.", quote: phrase}},
 		{"five words, the second and the fourth marked", five, []onePlaceEdit{leaveMarkOn(1, "ha", 2, 4)},
 			onePlaceWant{drawn: "Intro. | Say ha [ha] ha [ha] ha now. | Tail.", quote: phrase}},
 		{"five words, the first and the last marked", five, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 5)},
-			onePlaceWant{drawn: "Intro. | Say ha ha ha ha ha now. | Tail.", quote: phrase, keeps: "Say ha ha ha ha ha now."}},
+			onePlaceWant{drawn: "Intro. | Say [ha] ha ha ha [ha] now. | Tail.", quote: phrase}},
 		{"five words, the second and the third marked", five, []onePlaceEdit{leaveMarkOn(1, "ha", 2, 3)},
 			onePlaceWant{drawn: "Intro. | Say ha [ha] [ha] ha ha now. | Tail.", quote: phrase}},
 	} {
@@ -428,9 +429,9 @@ func TestAPhraseThatOverlapsItselfHasOnePlaceWhereItsPartsTogetherHaveOne(t *tes
 	}{
 		{"an upload", nil, onePlaceWant{drawn: "Intro. | Say [ha ha ha] ha now. | Tail, changed.", quote: phrase}},
 		{"an upload beside a copy with a block id of its own", []onePlaceEdit{copyBlock(1, 0, freshBlockID)},
-			onePlaceWant{drawn: "Say ha ha ha ha now. | Intro. | Say [ha ha ha] ha now. | Tail, changed.", quote: phrase}},
+			onePlaceWant{drawn: "Say [ha] ha [ha] ha now. | Intro. | Say [ha ha ha] ha now. | Tail, changed.", quote: phrase, names: "block 2"}},
 		{"an upload beside a copy with the original's block id", []onePlaceEdit{copyBlock(1, 0, sameBlockID)},
-			onePlaceWant{drawn: "Say ha ha ha ha now. | Intro. | Say ha ha ha ha now. | Tail, changed.", quote: phrase, cleared: true}},
+			onePlaceWant{drawn: "Say [ha ha ha] ha now. | Intro. | Say [ha] ha [ha] ha now. | Tail, changed.", quote: phrase, names: "block 0"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d := newOnePlaceDocumentOnOccurrence(t, service, four, phrase, 0, onePlaceOpenComment)
@@ -451,38 +452,30 @@ func TestMarkedWordsOnBothSidesOfAParagraphBorderAreTwoPlaces(t *testing.T) {
 	})
 }
 
-func TestAClosedCommentInDoubtIsAnOrphanThatKeepsItsQuote(t *testing.T) {
+func TestAClosedCommentOnTwoEqualTextsOfItsBlockKeepsBothMarks(t *testing.T) {
 	t.Parallel()
 	d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceResolvedComment)
 	d.peerEdits(t, copyWords(1, "blue", 1, "then "))
 	d.settle(t)
-	d.require(t, onePlaceWant{drawn: "Intro. | blue then blue, done. | Tail.", quote: "blue", keeps: "blue then blue, done."})
-	if row := d.row(t, d.anchors[0]); !row.orphaned {
-		t.Errorf("the resolved comment is an orphan = false, want true: %s", row.raw)
-	}
+	d.require(t, onePlaceWant{drawn: "Intro. | [blue] then [blue], done. | Tail.", quote: "blue"})
 }
 
-func TestAClosedRowWhoseDeletedBlockComesBackTwiceIsAnOrphan(t *testing.T) {
+func TestAClosedRowWhoseDeletedBlockComesBackTwiceKeepsBothMarks(t *testing.T) {
 	t.Parallel()
 	d := newOnePlaceDocument(t, newOnePlaceService(t), onePlaceText, "blue", onePlaceResolvedComment, onePlaceAnsweredAsk)
 	var held *pmdoc.Node
 	d.run(t, []onePlaceStep{
 		{[]onePlaceEdit{cutBlock(1, &held)}, onePlaceWant{drawn: "Intro. | Other. | Tail.", quote: "blue", cleared: true}},
-		{[]onePlaceEdit{putBlock(1, &held), putBlock(3, &held)}, onePlaceWant{drawn: "Intro. | A blue sky. | Other. | A blue sky. | Tail.", quote: "blue", cleared: true}},
+		{[]onePlaceEdit{putBlock(1, &held), putBlock(3, &held)}, onePlaceWant{drawn: "Intro. | A [blue] sky. | Other. | A [blue] sky. | Tail.", quote: "blue", cleared: true}},
 	})
-	for _, anchor := range d.anchors {
-		if row := d.row(t, anchor); !row.orphaned {
-			t.Errorf("%s is an orphan = false, want true: %s", anchor.name, row.raw)
-		}
-	}
 }
 
-func (d *onePlaceDocument) forgetBlocks(t *testing.T) {
+func (d *onePlaceDocument) storeOrphansWithoutBlocks(t *testing.T) {
 	t.Helper()
 	for _, anchor := range d.anchors {
 		if _, err := d.service.store.Pool.Exec(context.Background(),
-			fmt.Sprintf(`update %s set anchor = anchor - 'block_id' where id = $1`, anchor.table), anchor.id); err != nil {
-			t.Fatalf("take the block off the row of %s: %v", anchor.name, err)
+			fmt.Sprintf(`update %s set anchor = anchor - 'block_id' || '{"orphaned": true}' where id = $1`, anchor.table), anchor.id); err != nil {
+			t.Fatalf("make %s an orphan that names no block: %v", anchor.name, err)
 		}
 	}
 }
@@ -507,13 +500,13 @@ func TestAClosedOrphanThatNamesNoBlockStandsAgainWhereItsMarkComesBack(t *testin
 		t.Run(fmt.Sprintf("%s, reopened %t", row.kind.name, row.reopen != ""), func(t *testing.T) {
 			t.Parallel()
 			d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nblue then , done.\n\nTail.\n", "blue", row.kind)
-			d.forgetBlocks(t)
 			var held []pmdoc.Mark
-			d.peerEdits(t, keepMarksOf(1, "blue", &held), copyWords(1, "blue", 1, "then "))
+			d.peerEdits(t, takeMark(1, "blue", &held))
+			d.storeOrphansWithoutBlocks(t)
 			d.settle(t)
-			d.requireDrawn(t, "after the copy", "Intro. | blue then blue, done. | Tail.")
+			d.requireDrawn(t, "without its mark", "Intro. | blue then , done. | Tail.")
 			if stored := d.row(t, d.anchors[0]); !stored.orphaned {
-				t.Fatalf("%s is no orphan after the copy: %s", row.kind.name, stored.raw)
+				t.Fatalf("%s is no orphan without its mark: %s", row.kind.name, stored.raw)
 			}
 			if row.reopen != "" {
 				if _, err := d.service.store.Pool.Exec(context.Background(), row.reopen, d.anchors[0].id); err != nil {
@@ -522,7 +515,7 @@ func TestAClosedOrphanThatNamesNoBlockStandsAgainWhereItsMarkComesBack(t *testin
 			}
 			d.peerEdits(t, putMark(1, "blue", &held))
 			d.settle(t)
-			d.requireDrawn(t, "after the mark came back", "Intro. | [blue] then blue, done. | Tail.")
+			d.requireDrawn(t, "after the mark came back", "Intro. | [blue] then , done. | Tail.")
 			if stored := d.row(t, d.anchors[0]); stored.orphaned || stored.quote != "blue" {
 				t.Errorf("after the mark came back the row of %s reads %s, want no orphan and the quote %q", row.kind.name, stored.raw, "blue")
 			}
@@ -530,27 +523,14 @@ func TestAClosedOrphanThatNamesNoBlockStandsAgainWhereItsMarkComesBack(t *testin
 	}
 }
 
-func TestARowOverSeveralBlocksWhoseJoinedQuoteStandsInOneOfThemEndsAsAnOrphan(t *testing.T) {
+func TestARowOverSeveralBlocksWhoseJoinedQuoteStandsInOneOfThemKeepsBothMarks(t *testing.T) {
 	t.Parallel()
 	d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nblue\n\nred green\n\nMiddle.\n\ngreen\n\nTail.\n", "blue", onePlaceOpenComment)
 	var held []pmdoc.Mark
 	var gone *pmdoc.Node
 	d.peerEdits(t, keepMarksOf(1, "blue", &held), putMark(2, "red", &held), putMark(4, "green", &held), cutBlock(1, &gone))
-	for _, settlement := range []struct {
-		drawn, quote string
-		orphaned     bool
-	}{
-		{"Intro. | [red] green | Middle. | [green] | Tail.", "red green", false},
-		{"Intro. | red green | Middle. | green | Tail.", "red green", true},
-		{"Intro. | red green | Middle. | green | Tail.", "red green", true},
-	} {
-		settleCurrentGeneration(t, d.service, d.artifactID)
-		drawn, stored := drawPlaces(liveTree(t, d.service, d.artifactID), d.anchors[0].mark, d.anchors[0].id), d.row(t, d.anchors[0])
-		if drawn != settlement.drawn || stored.quote != settlement.quote || stored.orphaned != settlement.orphaned {
-			t.Errorf("the settlement leaves %q with the row %s, want %q, the quote %q and orphaned %t",
-				drawn, stored.raw, settlement.drawn, settlement.quote, settlement.orphaned)
-		}
-	}
+	d.settle(t)
+	d.require(t, onePlaceWant{drawn: "Intro. | [red] green | Middle. | [green] | Tail.", quote: "red green"})
 }
 
 func typeMarked(at int, after, words string, marks *[]pmdoc.Mark) onePlaceEdit {
@@ -736,21 +716,8 @@ func TestACommentOnSeveralTableCellsStandsOnAllOfThem(t *testing.T) {
 
 func suggestOver(t *testing.T, service *Service, markdown string, kind onePlaceKind, blocks ...int) *onePlaceDocument {
 	t.Helper()
-	d, id := newOnePlaceText(t, service, markdown), uuid.NewString()
-	d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
-		for _, block := range blocks {
-			for _, run := range onePlaceTextblocks(tree)[block].Children {
-				run.Marks = append(run.Marks, pmdoc.Mark{Type: string(kind.mark), Attrs: pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
-					ID: pmdoc.Some(id), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some(kind.suggests),
-				}}})
-			}
-		}
-	})
-	anchored, err := service.VerifyMark(context.Background(), d.artifactID, kind.mark, id)
-	if err != nil {
-		t.Fatalf("read the mark the browser made for %s: %v", kind.name, err)
-	}
-	d.record(t, kind, id, anchored)
+	d := newOnePlaceText(t, service, markdown)
+	d.anchorOnBlocks(t, kind, blocks...)
 	d.settle(t)
 	return d
 }
@@ -980,9 +947,9 @@ func TestAStoredQuoteOfAnotherPlaceLeavesTheCommentInItsBlock(t *testing.T) {
 		{"the original was changed", text, phrase, []onePlaceEdit{copyBlock(1, 0, freshBlockID), changeWords(2, "blue", "grey")}, phrase,
 			onePlaceWant{drawn: "The old blue sky is wide today. | Intro. | The [old grey sky is wide] today. | Other. | Tail.", quote: "old grey sky is wide"}},
 		{"one word, whose copy was changed", onePlaceText, "blue", []onePlaceEdit{copyBlock(1, 0, freshBlockID), changeWords(0, "blue", "azure")}, "azure",
-			onePlaceWant{drawn: "A azure sky. | Intro. | A blue sky. | Other. | Tail.", quote: "azure", keeps: "A blue sky."}},
+			onePlaceWant{drawn: "A [azure] sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "azure", names: "block 2"}},
 		{"the words moved while a letter was typed inside them", text, phrase, []onePlaceEdit{copyWords(1, phrase, 2, "Other."), changeWords(1, phrase, "x")}, phrase,
-			onePlaceWant{drawn: "Intro. | The x today. | Other.old blue sky is wide | Tail.", quote: phrase, keeps: "The x today."}},
+			onePlaceWant{drawn: "Intro. | The [x] today. | Other.[old blue sky is wide] | Tail.", quote: phrase, names: "block 1"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

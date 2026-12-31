@@ -23,15 +23,36 @@ type PlaceRow struct {
 // Range runs from its first character to its last, and Quote is the text a quote of it reads.
 // Torn says that words without the mark stand between the marked ones, where all the text from the first to the last is not
 // the row's quote, or that something does which no quote shows: a picture, a footnote reference, HTML, a divider or a typed
-// block without text.
+// block without text. It also says that Beside holds text.
 // Parts holds the text of each textblock where the marked text stands in several table cells, or where that of several
 // textblocks is one place only because nothing tells one part from another; it is nil for every other place.
+// Beside holds the marked text outside Range that is no copy of the quote, and that keeps the mark.
+// Pieces holds the marked text of Range, that of each textblock apart, where words without the mark stand between it or Beside
+// holds text; it is nil for every other place. First is the first run of marked text in Range.
+// Undecided says that several marked texts contain the quote and the named block does not tell which is the place. Range is
+// then one of them, and Beside holds all the others.
+// Stays says that the row keeps its quote, because Beside holds text and either marked text contains the quote or Quote would
+// make a copy of text in Beside.
 type OwnPlace struct {
-	Range Range
-	Quote string
-	Attrs MarkAttrs
-	Torn  bool
-	Parts []PlacePart
+	Range     Range
+	Quote     string
+	Attrs     MarkAttrs
+	Torn      bool
+	Parts     []PlacePart
+	Beside    []PlacePart
+	Pieces    []PlacePart
+	First     Range
+	Undecided bool
+	Stays     bool
+}
+
+// Marked returns the ranges of the place and of the text beside it, which hold all the text that keeps the mark.
+func (p OwnPlace) Marked() []Range {
+	ranges := []Range{p.Range}
+	for _, part := range p.Beside {
+		ranges = append(ranges, part.Range)
+	}
+	return ranges
 }
 
 // PlacePart is the text that an OwnPlace has in one textblock.
@@ -44,10 +65,10 @@ type PlacePart struct {
 
 // PlaceFinder finds the own place of each comment, suggestion and ask of one document.
 //
-// A place is a run of marked text. A run over several textblocks holds a place for each shortest group of neighbouring
-// textblocks whose marked text contains the quote, and one for what is left on each side of such a group. Marked text
-// that does not contain the quote stands for the stretch of the document that is the quote, where the stretch holds it,
-// some of the stretch has no mark and no other such stretch holds all the marked text of this one.
+// A run of marked text over several textblocks contains the quote once for each shortest group of neighbouring textblocks
+// whose marked text does. Marked text that does not contain the quote stands for the stretch of the document that is the
+// quote, where the stretch holds it, some of the stretch has no mark and no other such stretch holds all the marked text of
+// this one.
 // No stretch holds anything of the front matter.
 // A stretch over several textblocks begins and ends in one that holds marked text of it. It takes no words of a textblock
 // without the mark between them while other marked words, which are no copy of the ones it holds, are left outside it, in
@@ -60,6 +81,7 @@ type PlaceFinder struct {
 	named  map[string]struct{}
 	spans  map[string][]BlockSpan
 	unread []Range
+	tables []Range
 	cells  []Range
 	worded []Range
 	breaks []int
@@ -133,9 +155,7 @@ func (f *QuoteFinder) SameWords(from Range, own []Range, other *QuoteFinder, to 
 
 // MarkedOutside says whether text outside ranges carries the mark.
 func (f *PlaceFinder) MarkedOutside(mark MarkRef, ranges []Range) bool {
-	return slices.ContainsFunc(f.marks[mark], func(run MarkFound) bool {
-		return !slices.ContainsFunc(ranges, func(r Range) bool { return r.From <= run.Range.From && run.Range.To <= r.To })
-	})
+	return slices.ContainsFunc(markedParts(f.marks[mark]), func(part markedPart) bool { return !withinOne(part.Range, ranges) })
 }
 
 // NamesSeveral says whether several blocks carry the id that row names.
@@ -144,27 +164,81 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.blocksNamed
 // Find returns the own place of row, which is one of the finder's rows, or false where it has none.
 // Where a row has no quote and no block, as at a create, and one text is marked several times, but not in several table cells,
 // the place is the first of them.
-// All the marked text of the named block, or of the document where no such block stands, is the place where it stands in
-// several table cells and joined it is the quote. Words of one cell are never completed with those of another.
-// Else the place is the first of these: the only place, with all its cells where it stands in several; of several, the one in the named block that contains the quote, where
-// no second one there does; where no place contains the quote, all the marked text of the named block together, or of the
-// document where the row names no block that stands, or of the one textblock that holds it all.
-// Where only places outside the named block contain the quote, all the marked text of that block together is the place, if it
-// and the quote share more than half of the words of each.
-// Where marked text stands in two blocks of the named id, only the first of the three counts.
-// A place outside the named block that does not contain the quote is not the row's own while the named block holds the quote.
+// All the marked text of one table, where it stands in several cells and joined it is the quote, is one text. Words of one
+// cell are never completed with those of another.
+// The place is the marked text that contains the quote. Of several, it is the one in the named block. Where no such text stands
+// in the named block, all the marked text of that block together is the place, if it and the quote share more than half of
+// the words of each. Where several still remain, the place is Undecided: the first that is the quote, letter by letter, or
+// the first of all.
+// Where no marked text contains the quote, the runs of marked text that the named block holds or shares are the place
+// together, or all marked text of the document where that block holds none. The row has no place then where the named block
+// holds the quote without the mark.
+// Marked text outside a place that is not Undecided is a copy where it is the quote, letter by letter. All the other is Beside
+// the place.
+// Where two blocks have the named id and both hold marked text, the row names none.
 func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
-	place, found, err := f.find(row)
+	runs := f.marks[row.Mark]
+	if len(runs) == 0 {
+		return OwnPlace{}, false, nil
+	}
+	parts := markedParts(runs)
+	if row.Quote == "" && row.BlockID == "" && !f.inSeveralCells(parts) &&
+		!slices.ContainsFunc(runs[1:], func(run MarkFound) bool { return run.Quote != runs[0].Quote }) {
+		first := OwnPlace{Range: runs[0].Range, Quote: lineending.ToLF(runs[0].Quote), Attrs: runs[0].Attrs}
+		first.Torn = f.holdsUnread(first.Range)
+		return first, true, nil
+	}
+	quoted, err := f.quotedPlaces(row, runs, parts)
+	if err != nil {
+		return OwnPlace{}, false, err
+	}
+	place, found, err := f.choose(row, runs, parts, quoted)
 	if err != nil || !found {
 		return OwnPlace{}, false, err
 	}
-	if !place.quoted {
-		if left, err := f.quoteLeftBehind(row, place.Range); err != nil || left {
-			return OwnPlace{}, false, err
+	placed := []Range{place.Range}
+	for _, other := range quoted {
+		if other.exact && !place.Undecided {
+			placed = append(placed, other.Range)
 		}
 	}
-	place.Torn = place.Torn || f.holdsUnread(place.Range)
-	return place.OwnPlace, true, nil
+	first, inOneRun := -1, true
+	for _, part := range parts {
+		switch piece := (PlacePart{Range: part.Range, Quote: part.text}); {
+		case withinOne(part.Range, []Range{place.Range}):
+			if first < 0 {
+				first, place.First = part.run, part.Range
+			}
+			if part.run == first {
+				place.First.To = part.To
+			} else {
+				inOneRun = false
+			}
+			place.Pieces = append(place.Pieces, piece)
+		case !withinOne(part.Range, placed):
+			place.Beside = append(place.Beside, piece)
+		}
+	}
+	if inOneRun && len(place.Beside) == 0 {
+		place.Pieces = nil
+	}
+	if len(place.Beside) > 0 {
+		place.Stays = len(quoted) > 0
+		if !place.Stays {
+			row.Quote = place.Quote
+			renamed, err := f.quotedPlaces(row, runs, parts)
+			if err != nil {
+				return OwnPlace{}, false, err
+			}
+			place.Stays = slices.ContainsFunc(renamed, func(other quotedPlace) bool { return other.exact && !withinOne(other.Range, placed) })
+		}
+	}
+	place.Torn = place.Torn || len(place.Beside) > 0 || f.holdsUnread(place.Range)
+	return place, true, nil
+}
+
+func withinOne(inner Range, ranges []Range) bool {
+	return slices.ContainsFunc(ranges, func(r Range) bool { return r.From <= inner.From && inner.To <= r.To })
 }
 
 func (f *PlaceFinder) holdsUnread(place Range) bool {
@@ -180,94 +254,52 @@ func (f *PlaceFinder) holdsUnread(place Range) bool {
 	return slices.ContainsFunc(f.unread, func(node Range) bool { return overlap(node, place) })
 }
 
-func (f *PlaceFinder) quoteLeftBehind(row PlaceRow, place Range) (bool, error) {
-	blocks := f.blocksNamed(row.BlockID)
-	if slices.ContainsFunc(blocks, func(block BlockSpan) bool { return overlap(place, block.Content) }) {
-		return false, nil
-	}
-	for _, block := range blocks {
-		if matches, err := f.text.EachPlainIn(row.Quote, block.Content); err != nil || len(matches) > 0 {
-			return true, err
-		}
-	}
-	return false, nil
-}
-
-func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
-	runs := f.marks[row.Mark]
-	if len(runs) == 0 {
-		return candidatePlace{}, false, nil
-	}
-	parts := markedParts(runs)
-	if place, whole, err := f.quotedWhole(row, runs, parts); err != nil || whole {
-		return place, whole, err
-	}
-	if row.Quote == "" && row.BlockID == "" && !f.inSeveralCells(parts) &&
-		!slices.ContainsFunc(runs[1:], func(run MarkFound) bool { return run.Quote != runs[0].Quote }) {
-		first := OwnPlace{Range: runs[0].Range, Quote: lineending.ToLF(runs[0].Quote), Attrs: runs[0].Attrs}
-		return candidatePlace{OwnPlace: first}, true, nil
-	}
-	places, err := f.places(row, runs, parts)
-	if err != nil {
-		return candidatePlace{}, false, err
-	}
-	if len(places) == 1 {
-		if !f.inSeveralCells(parts) {
-			return places[0], true, nil
-		}
+func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart, quoted []quotedPlace) (OwnPlace, bool, error) {
+	together := func(parts []markedPart) (OwnPlace, bool, error) {
 		place, err := f.together(runs, parts)
-		return candidatePlace{OwnPlace: place, quoted: places[0].quoted}, err == nil, err
+		return place, err == nil, err
 	}
 	blocks := f.blocksNamed(row.BlockID)
-	holding := slices.DeleteFunc(slices.Clone(blocks), func(block BlockSpan) bool {
+	marked := slices.DeleteFunc(slices.Clone(blocks), func(block BlockSpan) bool {
 		return !slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, block.Content) })
 	})
-	if len(holding) > 1 {
-		return candidatePlace{}, false, nil
-	}
-	if slices.ContainsFunc(places, func(place candidatePlace) bool { return place.quoted }) {
-		var own []candidatePlace
-		for _, place := range places {
-			if place.quoted && len(holding) == 1 && overlap(place.Range, holding[0].Content) {
-				own = append(own, place)
-			}
+	if len(marked) == 1 {
+		inside := slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool { return !overlap(part.Range, marked[0].Content) })
+		own := slices.DeleteFunc(slices.Clone(quoted), func(place quotedPlace) bool { return !overlap(place.Range, marked[0].Content) })
+		if len(quoted) == 0 {
+			return together(slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool {
+				return !slices.ContainsFunc(inside, func(own markedPart) bool { return own.run == part.run })
+			}))
 		}
-		if len(own) == 0 && len(holding) == 1 {
-			inside := slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool { return !overlap(part.Range, holding[0].Content) })
+		if len(own) > 0 {
+			quoted = own
+		} else {
 			known := map[string]int32{}
 			if alike, _ := ShareMoreThanHalf(WordsOf(joinedText(inside), known), WordsOf(row.Quote, known)); alike {
-				place, err := f.together(runs, inside)
-				return candidatePlace{OwnPlace: place}, err == nil, err
+				return together(inside)
 			}
 		}
-		if len(own) != 1 {
-			return candidatePlace{}, false, nil
+	}
+	if len(quoted) == 0 {
+		if len(marked) == 0 {
+			for _, block := range blocks {
+				if left, err := f.text.EachPlainIn(row.Quote, block.Content); err != nil || len(left) > 0 {
+					return OwnPlace{}, false, err
+				}
+			}
 		}
-		return own[0], true, nil
+		return together(parts)
 	}
-	switch {
-	case len(holding) == 1:
-		parts = slices.DeleteFunc(parts, func(part markedPart) bool { return !overlap(part.Range, holding[0].Content) })
-	case len(blocks) > 0 && parts[0].block != parts[len(parts)-1].block:
-		return candidatePlace{}, false, nil
+	first := quoted[max(slices.IndexFunc(quoted, func(place quotedPlace) bool { return place.exact }), 0)]
+	place := OwnPlace{Range: first.Range, Quote: row.Quote, Attrs: first.attrs}
+	if first.parts != nil {
+		var err error
+		if place, err = f.together(runs, first.parts); err != nil {
+			return OwnPlace{}, false, err
+		}
 	}
-	place, err := f.together(runs, parts)
-	return candidatePlace{OwnPlace: place}, err == nil, err
-}
-
-func (f *PlaceFinder) quotedWhole(row PlaceRow, runs []MarkFound, parts []markedPart) (candidatePlace, bool, error) {
-	blocks := f.blocksNamed(row.BlockID)
-	if len(blocks) > 1 {
-		return candidatePlace{}, false, nil
-	}
-	if len(blocks) == 1 {
-		parts = slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool { return !overlap(part.Range, blocks[0].Content) })
-	}
-	if joinedText(parts) != row.Quote || !f.inSeveralCells(parts) {
-		return candidatePlace{}, false, nil
-	}
-	place, err := f.together(runs, parts)
-	return candidatePlace{OwnPlace: place, quoted: true}, err == nil, err
+	place.Undecided = len(quoted) > 1
+	return place, true, nil
 }
 
 func (f *PlaceFinder) inSeveralCells(parts []markedPart) bool {
@@ -293,16 +325,24 @@ func (f *PlaceFinder) crossesCells(place Range) bool {
 }
 
 func (f *PlaceFinder) tableCells() []Range {
-	if f.cells == nil {
-		f.cells = []Range{}
-		walk(f.text.doc, func(node *Node, _ []int, pos, end int) bool {
-			if node.Type == "table_cell" || node.Type == "table_header" {
-				f.cells = append(f.cells, Range{From: pos, To: end})
-			}
-			return true
-		})
-	}
+	f.readTables()
 	return f.cells
+}
+
+func (f *PlaceFinder) readTables() {
+	if f.cells != nil {
+		return
+	}
+	f.cells = []Range{}
+	walk(f.text.doc, func(node *Node, _ []int, pos, end int) bool {
+		switch node.Type {
+		case "table":
+			f.tables = append(f.tables, Range{From: pos, To: end})
+		case "table_cell", "table_header":
+			f.cells = append(f.cells, Range{From: pos, To: end})
+		}
+		return true
+	})
 }
 
 func (f *PlaceFinder) wordedTextblocks() []Range {
@@ -399,69 +439,70 @@ func markedParts(runs []MarkFound) []markedPart {
 	return parts
 }
 
-type candidatePlace struct {
-	OwnPlace
-	quoted bool
+type quotedPlace struct {
+	Range
+	parts []markedPart
+	attrs MarkAttrs
+	exact bool
 }
 
-func (f *PlaceFinder) places(row PlaceRow, runs []MarkFound, parts []markedPart) ([]candidatePlace, error) {
-	var places []candidatePlace
-	add := func(parts []markedPart, quote string, quoted bool) {
-		places = append(places, candidatePlace{quoted: quoted, OwnPlace: OwnPlace{
-			Range: Range{From: parts[0].From, To: parts[len(parts)-1].To}, Quote: quote, Attrs: runs[parts[0].run].Attrs,
-		}})
-	}
+func quotedParts(parts []markedPart, exact bool) quotedPlace {
+	return quotedPlace{Range: Range{From: parts[0].From, To: parts[len(parts)-1].To}, parts: parts, exact: exact}
+}
+
+func (f *PlaceFinder) quotedPlaces(row PlaceRow, runs []MarkFound, parts []markedPart) ([]quotedPlace, error) {
+	var quoted []quotedPlace
 	taken := make([]bool, len(parts))
-	for from := 0; from < len(parts); {
-		to := from + 1
-		for to < len(parts) && parts[to].run == parts[from].run {
-			to++
-		}
-		for _, group := range groupsContaining(parts[from:to], row.Quote) {
-			add(parts[from+group.from:from+group.to], group.text, true)
-			for index := group.from; index < group.to; index++ {
-				taken[from+index] = true
-			}
-		}
-		from = to
-	}
-	var pieces []markedPart
-	var at []int
-	for index, part := range parts {
-		if !taken[index] {
-			pieces, at = append(pieces, part), append(at, index)
-		}
-	}
-	stretches, err := f.text.clearStretches(row.Quote, pieces)
-	if err != nil {
-		return nil, err
-	}
-	texts := f.textsOf(row, pieces)
-	for _, stretch := range stretches {
-		if f.crossesCells(stretch.Range) || f.takesAnotherBlock(row, stretch, parts, pieces, texts) || !f.endsBetweenWords(stretch, pieces) {
+	f.readTables()
+	for _, table := range f.tables {
+		from := sort.Search(len(parts), func(index int) bool { return parts[index].To > table.From })
+		to := sort.Search(len(parts), func(index int) bool { return parts[index].From >= table.To })
+		if joinedText(parts[from:to]) != row.Quote || !f.inSeveralCells(parts[from:to]) {
 			continue
 		}
-		run := runs[pieces[stretch.first].run]
-		if run.Range.From <= stretch.From && stretch.To <= run.Range.To {
-			continue
-		}
-		places = append(places, candidatePlace{quoted: true, OwnPlace: OwnPlace{Range: stretch.Range, Quote: row.Quote, Attrs: run.Attrs}})
-		for index := stretch.first; index <= stretch.last; index++ {
-			taken[at[index]] = true
+		quoted = append(quoted, quotedParts(parts[from:to], true))
+		for index := from; index < to; index++ {
+			taken[index] = true
 		}
 	}
 	for from := 0; from < len(parts); from++ {
 		if taken[from] {
 			continue
 		}
-		to := from + 1
+		start, to := from, from+1
 		for to < len(parts) && !taken[to] && parts[to].run == parts[from].run {
 			to++
 		}
-		add(parts[from:to], joinedText(parts[from:to]), false)
+		for _, group := range groupsContaining(parts[from:to], row.Quote) {
+			quoted = append(quoted, quotedParts(parts[start+group.from:start+group.to], group.text == row.Quote))
+			for index := group.from; index < group.to; index++ {
+				taken[start+index] = true
+			}
+		}
 		from = to - 1
 	}
-	return places, nil
+	var pieces []markedPart
+	for index, part := range parts {
+		if !taken[index] {
+			pieces = append(pieces, part)
+		}
+	}
+	stretches, err := f.text.clearStretches(row.Quote, pieces)
+	if err != nil {
+		return nil, err
+	}
+	others := f.textsOf(row, pieces)
+	for _, stretch := range stretches {
+		if f.crossesCells(stretch.Range) || f.takesAnotherBlock(row, stretch, parts, pieces, others) || !f.endsBetweenWords(stretch, pieces) {
+			continue
+		}
+		run := runs[pieces[stretch.first].run]
+		if run.Range.From <= stretch.From && stretch.To <= run.Range.To {
+			continue
+		}
+		quoted = append(quoted, quotedPlace{Range: stretch.Range, attrs: run.Attrs})
+	}
+	return quoted, nil
 }
 
 type partGroup struct {
@@ -517,6 +558,9 @@ func (f *PlaceFinder) together(runs []MarkFound, parts []markedPart) (OwnPlace, 
 	place.Torn = words.holdWordOutside(parts)
 	if parts[0].block == parts[len(parts)-1].block {
 		place.Quote = words.String()
+		return place, nil
+	}
+	if parts[0].run == parts[len(parts)-1].run && !f.inSeveralCells(parts) {
 		return place, nil
 	}
 	for from := 0; from < len(parts); {

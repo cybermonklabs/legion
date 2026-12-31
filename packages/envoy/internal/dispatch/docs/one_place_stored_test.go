@@ -255,11 +255,15 @@ func TestASettlementThatRunsAgainKeepsThePlacesItDecided(t *testing.T) {
 	}{
 		{
 			"the words twice in one paragraph", "Intro.\n\nblue then , done.\n\nTail.\n", copyWords(1, "blue", 1, "then "),
-			onePlaceWant{drawn: "Intro. | blue then blue, done. | Tail.", quote: "blue", keeps: "blue then blue, done."},
+			onePlaceWant{drawn: "Intro. | [blue] then [blue], done. | Tail.", quote: "blue"},
 		},
 		{
 			"a copy with the original's block id", onePlaceText, copyBlock(1, 0, sameBlockID),
-			onePlaceWant{drawn: "A blue sky. | Intro. | A blue sky. | Other. | Tail.", quote: "blue", cleared: true},
+			onePlaceWant{drawn: "A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue", cleared: true},
+		},
+		{
+			"a copy above with a block id of its own", onePlaceText, copyBlock(1, 0, freshBlockID),
+			onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -277,16 +281,11 @@ func TestASettlementThatRunsAgainKeepsThePlacesItDecided(t *testing.T) {
 			settleWhileTheCopyLockIsBusy(t, service, d.artifactID)
 
 			d.require(t, row.want)
-			for _, anchor := range d.anchors {
-				if stored := d.row(t, anchor); !stored.orphaned {
-					t.Errorf("%s is an orphan = false, want true: %s", anchor.name, stored.raw)
-				}
-			}
 		})
 	}
 }
 
-func TestACommentInDoubtGoesBackToTheDecidedOptionThatComesBack(t *testing.T) {
+func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 	t.Parallel()
 	const words, line = "Leaves at eight", "Morning: Leaves at eight from platform two."
 	for _, row := range []struct {
@@ -337,14 +336,13 @@ func TestACommentInDoubtGoesBackToTheDecidedOptionThatComesBack(t *testing.T) {
 			at := blockOfText(t, tree, line)
 			for _, anchor := range d.anchors {
 				drawn, stored := drawPlaces(tree, anchor.mark, anchor.id), d.row(t, anchor)
-				if anchor.closed && row.inDoubt {
-					if len(markedBlocks(drawn)) != 0 || !stored.orphaned {
-						t.Errorf("%s stands on\n\t%s\nand its row is %s, want no mark and an orphan", anchor.name, drawn, stored.raw)
-					}
-					continue
+				standsIn := []int{at}
+				if row.inDoubt {
+					standsIn = []int{blockOfText(t, tree, "Context"+words), blockOfText(t, tree, "Closing words."+words)}
 				}
-				if !slices.Equal(markedBlocks(drawn), []int{at}) || stored.orphaned || namedBlock(tree, stored.block) != fmt.Sprintf("block %d", at) {
-					t.Errorf("%s stands on\n\t%s\nand its row is %s, want it on the option that came back, block %d", anchor.name, drawn, stored.raw, at)
+				if !slices.Equal(markedBlocks(drawn), standsIn) || stored.orphaned || stored.quote != words || namedBlock(tree, stored.block) != fmt.Sprintf("block %d", at) {
+					t.Errorf("%s stands on\n\t%s\nand its row is %s, want it on %v, and the option that came back, block %d, in its row",
+						anchor.name, drawn, stored.raw, standsIn, at)
 				}
 				var refreshes int
 				if err := service.store.Pool.QueryRow(context.Background(),
@@ -353,6 +351,377 @@ func TestACommentInDoubtGoesBackToTheDecidedOptionThatComesBack(t *testing.T) {
 				}
 				if refreshes != 0 {
 					t.Errorf("%s was refreshed %d times, want none: it stands where it stood", anchor.name, refreshes)
+				}
+			}
+		})
+	}
+}
+
+type onePlacePieces struct {
+	name, markdown string
+	blocks         []int
+	apart          []onePlaceEdit
+	stored         onePlaceWant
+	change         onePlaceEdit
+	changed        onePlaceWant
+	accepted       string
+}
+
+func moveOutOfTheList(item int) onePlaceEdit {
+	return func(_ *testing.T, tree *pmdoc.Node) {
+		list := tree.Children[1]
+		moved := list.Children[item].Children[0]
+		list.Children = slices.Delete(slices.Clone(list.Children), item, item+1)
+		tree.Children = slices.Insert(tree.Children, 2, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Between."}}}, moved)
+	}
+}
+
+var onePlaceInPieces = []onePlacePieces{
+	{"two paragraphs, one written between", "Intro.\n\nblue sky\n\ngreen sea\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
+		onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [green sea] | Tail.", quote: "blue sky", names: "no block of the document"},
+		changeWords(1, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [green sea] | Tail.", quote: "azure sky green sea", names: "no block of the document"}, ""},
+	{"three paragraphs, the middle one moved", "Intro.\n\nblue sky\n\ngreen sea\n\nred sun\n\nTail.\n", []int{1, 2, 3}, []onePlaceEdit{moveBlock(2, 4)},
+		onePlaceWant{drawn: "Intro. | [blue sky] | [red sun] | Tail. | [green sea]", quote: "blue sky red sun", names: "no block of the document"},
+		changeWords(2, "red", "low"),
+		onePlaceWant{drawn: "Intro. | [blue sky] | [low sun] | Tail. | [green sea]", quote: "blue sky low sun green sea", names: "no block of the document"}, ""},
+	{"two paragraphs, the second holds the words of the first", "Intro.\n\nblue\n\nblue sky\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
+		onePlaceWant{drawn: "Intro. | [blue] | Between. | [blue sky] | Tail.", quote: "blue", names: "no block of the document"},
+		changeWords(1, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [azure] | Between. | [blue sky] | Tail.", quote: "blue", names: "no block of the document"}, ""},
+	{"one paragraph, words written inside", "Intro.\n\nblue sky\n\nTail.\n", []int{1}, []onePlaceEdit{pasteUnmarked(1, "blue", " big")},
+		onePlaceWant{drawn: "Intro. | [blue] big[ sky] | Tail.", quote: "blue", names: "block 1"},
+		changeWords(1, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [azure] big[ sky] | Tail.", quote: "azure big sky", names: "block 1"}, "Intro. | green | Tail."},
+	{"one paragraph, words written behind a small first word", "Intro.\n\nthe blue sky is the limit\n\nTail.\n", []int{1}, []onePlaceEdit{pasteUnmarked(1, "the", " very")},
+		onePlaceWant{drawn: "Intro. | [the] very[ blue sky is the limit] | Tail.", quote: "the", names: "block 1"},
+		changeWords(1, "the", "that"),
+		onePlaceWant{drawn: "Intro. | [that] very[ blue sky is the limit] | Tail.", quote: "the", names: "block 1"}, ""},
+	{"one paragraph, Enter inside and a paragraph written between", "Intro.\n\nblue sky\n\nTail.\n", []int{1}, []onePlaceEdit{splitBlock(1, " sky"), writeBehind(1, "Between.")},
+		onePlaceWant{drawn: "Intro. | [blue] | Between. | [ sky] | Tail.", quote: "blue", names: "block 1"},
+		changeWords(1, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [azure] | Between. | [ sky] | Tail.", quote: "azure", names: "block 1"}, ""},
+	{"two alike list items, one written between", "Intro.\n\n- Check the left pump\n- Check the right pump\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between")},
+		onePlaceWant{drawn: "Intro. | [Check the left pump] | Between | [Check the right pump] | Tail.", quote: "Check the left pump", names: "bullet_list"},
+		changeWords(1, "left", "old"),
+		onePlaceWant{drawn: "Intro. | [Check the old pump] | Between | [Check the right pump] | Tail.", quote: "Check the old pump Check the right pump", names: "bullet_list"}, ""},
+	{"two list items, a word written behind the first", "Intro.\n\n- blue sky\n- green sea\n\nTail.\n", []int{1, 2}, []onePlaceEdit{pasteUnmarked(1, "blue sky", " now")},
+		onePlaceWant{drawn: "Intro. | [blue sky] now | [green sea] | Tail.", quote: "blue sky", names: "bullet_list"},
+		changeWords(1, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [azure sky] now | [green sea] | Tail.", quote: "azure sky green sea", names: "bullet_list"}, ""},
+	{"two list items, the second moved out of the list", "Intro.\n\n- blue sky\n- green sea\n- red sun\n\nTail.\n", []int{1, 2}, []onePlaceEdit{moveOutOfTheList(1)},
+		onePlaceWant{drawn: "Intro. | [blue sky] | red sun | Between. | [green sea] | Tail.", quote: "blue sky", names: "bullet_list"},
+		changeWords(1, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [azure sky] | red sun | Between. | [green sea] | Tail.", quote: "azure sky", names: "bullet_list"}, ""},
+	{"two paragraphs of a quote, one written between", "Intro.\n\n> blue sky\n>\n> green sea\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
+		onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [green sea] | Tail.", quote: "blue sky", names: "blockquote"},
+		changeWords(1, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [green sea] | Tail.", quote: "azure sky green sea", names: "blockquote"}, ""},
+	{"two paragraphs of a callout, one written between", "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nblue sky\n\ngreen sea\n:::\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
+		onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [green sea] | Tail.", quote: "blue sky", names: "callout"},
+		changeWords(1, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [green sea] | Tail.", quote: "azure sky green sea", names: "callout"}, ""},
+	{"two cells of a table row, a word written behind the first", "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| blue sky | green sea |\n\nTail.\n", []int{3, 4}, []onePlaceEdit{pasteUnmarked(3, "blue sky", " now")},
+		onePlaceWant{drawn: "Intro. | h1 | h2 | [blue sky] now | [green sea] | Tail.", quote: "blue sky", names: "table_row"},
+		changeWords(3, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | h1 | h2 | [azure sky] now | [green sea] | Tail.", quote: "azure sky green sea", names: "table_row"}, ""},
+	{"two paragraphs of equal words, one written between", "Intro.\n\nblue sky\n\nblue sky\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
+		onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [blue sky] | Tail.", quote: "blue sky", names: "no block of the document"},
+		changeWords(1, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [azure sky] | Between. | [blue sky] | Tail.", quote: "blue sky", names: "no block of the document"}, ""},
+	{"two list items of equal words, one written between", "Intro.\n\n- blue sky\n- blue sky\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between")},
+		onePlaceWant{drawn: "Intro. | [blue sky] | Between | [blue sky] | Tail.", quote: "blue sky", names: "bullet_list"},
+		changeWords(1, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [azure sky] | Between | [blue sky] | Tail.", quote: "blue sky", names: "bullet_list"}, ""},
+	{"two cells of equal words, a word written behind the first", "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| yes | yes |\n\nTail.\n", []int{3, 4}, []onePlaceEdit{pasteUnmarked(3, "yes", " now")},
+		onePlaceWant{drawn: "Intro. | h1 | h2 | [yes] now | [yes] | Tail.", quote: "yes", names: "table_row"},
+		changeWords(3, "yes", "no"),
+		onePlaceWant{drawn: "Intro. | h1 | h2 | [no] now | [yes] | Tail.", quote: "yes", names: "table_row"}, ""},
+}
+
+func (p onePlacePieces) store(t *testing.T, service *Service, kinds ...onePlaceKind) *onePlaceDocument {
+	t.Helper()
+	d := newOnePlaceText(t, service, p.markdown)
+	for _, kind := range kinds {
+		d.anchorOnBlocks(t, kind, p.blocks...)
+	}
+	d.peerEdits(t, p.apart...)
+	d.storeQuote(t, p.stored.quote)
+	for index := range d.anchors {
+		d.anchors[index].quote = p.stored.quote
+	}
+	return d
+}
+
+func TestACommentStoredInPiecesKeepsEachOfThem(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	afterAnEdit := func(want onePlaceWant) onePlaceWant {
+		want.drawn = strings.Replace(want.drawn, "Tail.", "End.", 1)
+		return want
+	}
+	kinds := append([]onePlaceKind{onePlaceReplace}, onePlaceEveryRow[:4]...)
+	for _, row := range onePlaceInPieces {
+		t.Run(row.name, func(t *testing.T) {
+			t.Run("a settlement, and one after a change of the first piece", func(t *testing.T) {
+				d := row.store(t, service, kinds...)
+				d.settle(t)
+				d.require(t, row.stored)
+				d.requireRefusedAccept(t, bob)
+				d.peerEdits(t, row.change)
+				d.settle(t)
+				d.require(t, row.changed)
+				if row.accepted == "" {
+					d.requireRefusedAccept(t, bob)
+					return
+				}
+				if err := d.accept(bob); err != nil {
+					t.Fatalf("accept the replace: %v", err)
+				}
+				d.anchors = d.anchors[:1]
+				d.requireDrawnUntilSettled(t, "after the accept", row.accepted)
+			})
+			t.Run("an accept before any settlement", func(t *testing.T) {
+				row.store(t, service, onePlaceReplace).requireRefusedAccept(t, bob)
+			})
+			t.Run("an upload", func(t *testing.T) {
+				d := row.store(t, service, onePlaceOpenComment, onePlaceOpenAsk, onePlaceReplace)
+				d.upload(t, "Tail.", "End.")
+				d.settle(t)
+				d.require(t, afterAnEdit(row.stored))
+			})
+			t.Run("the first edit of a page", func(t *testing.T) {
+				stored := row.store(t, service, kinds...)
+				waitForLandedAppends(t, service, stored.artifactID)
+				d, url := serveStored(t, stored)
+				markdown, err := d.service.Text(context.Background(), d.artifactID)
+				if err != nil {
+					t.Fatalf("read the text that the page opens: %v", err)
+				}
+				reader := connectWithScope(t, url, d.artifactID, "bob", "read-write", markdown)
+				writer := connectWithScope(t, url, d.artifactID, "alice", "read-write", markdown)
+				editOnPage(t, writer, changeWords(slices.Index(strings.Split(row.stored.drawn, " | "), "Tail."), "Tail.", "End."))
+				if err := reader.AwaitText(t, peerMarkdown, strings.Replace(markdown, "Tail.", "End.", 1)); err != nil {
+					t.Fatalf("the other page: %v", err)
+				}
+				d.settle(t)
+				d.require(t, afterAnEdit(row.stored))
+			})
+		})
+	}
+	t.Run("the close of the issue", func(t *testing.T) {
+		service := newOnePlaceService(t)
+		stored := make([]*onePlaceDocument, len(onePlaceInPieces))
+		for index, row := range onePlaceInPieces {
+			stored[index] = row.store(t, service, kinds...)
+			waitForLandedAppends(t, service, stored[index].artifactID)
+		}
+		if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err != nil {
+			t.Fatalf("settle the issue's documents before it closes: %v", err)
+		}
+		for index, row := range onePlaceInPieces {
+			t.Run(row.name, func(t *testing.T) { stored[index].require(t, row.stored) })
+		}
+	})
+}
+
+func TestASettlementGivesNoRowTheWordsOfAnotherPieceAsItsQuote(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nblue sky\n\nTail.\n", "blue sky", onePlaceComments...)
+	d.run(t, []onePlaceStep{
+		{[]onePlaceEdit{splitBlock(1, "sky"), writeBehind(1, "Between."), changeWords(1, "blue ", "sky")},
+			onePlaceWant{drawn: "Intro. | [sky] | Between. | [sky] | Tail.", quote: "blue sky", names: "block 1"}},
+		{[]onePlaceEdit{changeWords(4, "Tail.", "End.")},
+			onePlaceWant{drawn: "Intro. | [sky] | Between. | [sky] | End.", quote: "blue sky", names: "block 1"}},
+	})
+}
+
+func TestAnUploadLeavesACommentOnItsOwnWordsAlone(t *testing.T) {
+	t.Parallel()
+	const pumps, three = "Intro.\n\nPumps\n\nPumps leak in winter.\n\nTail.\n", "Intro.\n\nred hen\n\nthe fox\n\nred sun\n\nTail.\n"
+	const tail, alike = "Intro.\n\nblue sky\n\nred sun\n\nTail.\n", "Intro.\n\nblue sky\n\nblue sky\n\nTail.\n"
+	behindOne, behindTwo := []onePlaceEdit{writeBehind(1, "Between.")}, []onePlaceEdit{writeBehind(2, "Between.")}
+	const around = "Intro.\n\nblue sky\n\nred hill\n\ngreen sea\n\nTail.\n"
+	code := []onePlaceEdit{writeParagraph(2, ""), func(_ *testing.T, tree *pmdoc.Node) {
+		block := &pmdoc.Node{Type: "code_block", Children: []*pmdoc.Node{{Type: "text", Text: pmdoc.TextContent(tree.Children[3])}}}
+		block.SetID(tree.Children[3].ID())
+		tree.Children[3] = block
+	}}
+	notes, suggestions := []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk}, []onePlaceKind{onePlaceReplace, onePlaceDelete}
+	all := slices.Concat(notes, suggestions)
+	service := newOnePlaceService(t)
+	for _, row := range []struct {
+		name, markdown string
+		blocks         []int
+		apart          []onePlaceEdit
+		quote          string
+		find, with     string
+		want           onePlaceWant
+		accepts        bool
+		kinds          []onePlaceKind
+	}{
+		{"a word changed in a paragraph beside it that begins with its words", pumps, []int{1, 2}, behindOne, "Pumps",
+			"in winter", "in summer", onePlaceWant{drawn: "Intro. | [Pumps] | Between. | Pumps leak in summer. | Tail.", quote: "Pumps"}, true, all},
+		{"the same in a list", "Intro.\n\n- Pumps\n- Pumps leak in winter.\n\nTail.\n", []int{1, 2}, behindOne, "Pumps",
+			"in winter", "in summer", onePlaceWant{drawn: "Intro. | [Pumps] | Between. | Pumps leak in summer. | Tail.", quote: "Pumps"}, true, all},
+		{"the same in a table row", "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| Pumps | Pumps leak in winter. |\n\nTail.\n", []int{3, 4}, []onePlaceEdit{pasteUnmarked(3, "Pumps", " today")}, "Pumps",
+			"in winter", "in summer", onePlaceWant{drawn: "Intro. | h1 | h2 | [Pumps] today | Pumps leak in summer. | Tail.", quote: "Pumps"}, true, all},
+		{"a word changed in a paragraph beside it without its words", strings.Replace(pumps, "Pumps leak", "Valves leak", 1), []int{1, 2}, behindOne, "Pumps",
+			"in winter", "in summer", onePlaceWant{drawn: "Intro. | [Pumps] | Between. | Valves leak in summer. | Tail.", quote: "Pumps"}, true, all},
+
+		{"the first of its two paragraphs changed", three, []int{1, 2, 3}, behindTwo, "red hen the fox",
+			"red hen", "red old hen", onePlaceWant{drawn: "Intro. | red old hen | [the fox] | Between. | [red sun] | Tail.", quote: "the fox red sun"}, false, notes},
+		{"the first of its two paragraphs changed", three, []int{1, 2, 3}, behindTwo, "red hen the fox",
+			"red hen", "red old hen", onePlaceWant{drawn: "Intro. | red old hen | the fox | Between. | red sun | Tail.", quote: "red hen the fox"}, false, suggestions},
+		{"the second of its two paragraphs changed", three, []int{1, 2, 3}, behindTwo, "red hen the fox",
+			"the fox", "the old fox", onePlaceWant{drawn: "Intro. | [red hen] | the old fox | Between. | [red sun] | Tail.", quote: "red hen red sun"}, false, notes},
+		{"the second of its two paragraphs changed", three, []int{1, 2, 3}, behindTwo, "red hen the fox",
+			"the fox", "the old fox", onePlaceWant{drawn: "Intro. | red hen | the old fox | Between. | red sun | Tail.", quote: "red hen the fox"}, false, suggestions},
+		{"both of its two paragraphs changed", three, []int{1, 2, 3}, behindTwo, "red hen the fox",
+			"red hen\n\nthe fox", "red old hen\n\nthe old fox", onePlaceWant{drawn: "Intro. | red old hen | the old fox | Between. | red sun | Tail.", quote: "red hen the fox"}, false, all},
+		{"both of its two paragraphs deleted", three, []int{1, 2, 3}, behindTwo, "red hen the fox",
+			"red hen\n\nthe fox\n\n", "", onePlaceWant{drawn: "Intro. | Between. | red sun | Tail.", quote: "red hen the fox"}, false, all},
+		{"its paragraph changed", tail, []int{1, 2}, behindOne, "blue sky",
+			"blue sky", "azure sky", onePlaceWant{drawn: "Intro. | azure sky | Between. | red sun | Tail.", quote: "blue sky"}, false, all},
+		{"its paragraph deleted", tail, []int{1, 2}, behindOne, "blue sky",
+			"blue sky\n\n", "", onePlaceWant{drawn: "Intro. | Between. | red sun | Tail.", quote: "blue sky"}, false, all},
+		{"its paragraph made a code block", tail, []int{1, 2}, behindOne, "blue sky",
+			"blue sky", "```\nblue sky\n```", onePlaceWant{drawn: "Intro. | Between. | red sun | Tail.", quote: "blue sky"}, false, []onePlaceKind{onePlaceOpenAsk}},
+		{"the first of two equal paragraphs changed", alike, []int{1, 2}, behindOne, "blue sky",
+			"blue sky\n\nBetween.", "azure sky\n\nBetween.", onePlaceWant{drawn: "Intro. | azure sky | Between. | [blue sky] | Tail.", quote: "blue sky"}, false, notes},
+		{"the first of two equal paragraphs changed", alike, []int{1, 2}, behindOne, "blue sky",
+			"blue sky\n\nBetween.", "azure sky\n\nBetween.", onePlaceWant{drawn: "Intro. | azure sky | Between. | blue sky | Tail.", quote: "blue sky"}, false, suggestions},
+
+		{"a line at the end, an empty paragraph and a code block between its paragraphs", around, []int{1, 2, 3}, code, "blue sky red hill green sea",
+			"Tail.", "New.\n\nTail.", onePlaceWant{drawn: "Intro. | [blue sky] | [green sea] | New. | Tail.", quote: "blue sky red hill green sea"}, true, all},
+		{"the paragraph before a code block changed", around, []int{1, 2, 3}, code, "blue sky red hill green sea",
+			"blue sky", "azure sky", onePlaceWant{drawn: "Intro. | azure sky | [green sea] | Tail.", quote: "green sea"}, false, notes},
+		{"the paragraph before a code block changed", around, []int{1, 2, 3}, code, "blue sky red hill green sea",
+			"blue sky", "azure sky", onePlaceWant{drawn: "Intro. | azure sky | green sea | Tail.", quote: "blue sky red hill green sea"}, false, suggestions},
+		{"the paragraph behind a code block changed", around, []int{1, 2, 3}, code, "blue sky red hill green sea",
+			"green sea", "grey sea", onePlaceWant{drawn: "Intro. | [blue sky] | grey sea | Tail.", quote: "blue sky"}, true, all},
+		{"the paragraphs before and behind a code block changed", around, []int{1, 2, 3}, code, "blue sky red hill green sea",
+			"blue sky\n\n\n\n```\nred hill\n```\n\ngreen sea", "azure sky\n\n\n\n```\nred hill\n```\n\ngrey sea", onePlaceWant{drawn: "Intro. | azure sky | grey sea | Tail.", quote: "blue sky red hill green sea"}, false, all},
+	} {
+		for _, kind := range row.kinds {
+			t.Run(kind.name+", "+row.name, func(t *testing.T) {
+				d := onePlacePieces{markdown: row.markdown, blocks: row.blocks, apart: row.apart, stored: onePlaceWant{quote: row.quote}}.store(t, service, kind)
+				d.upload(t, row.find, row.with)
+				d.settle(t)
+				d.require(t, row.want)
+				if kind.suggests != "" && !row.accepts {
+					d.requireRefusedAccept(t, model.Actor{Kind: "user", ID: "bob"})
+				}
+				d.peerEdits(t, changeWords(len(onePlaceTextblocks(liveTree(t, service, d.artifactID)))-1, "Tail.", "End."))
+				d.settle(t)
+				want := row.want
+				want.drawn = strings.Replace(want.drawn, "Tail.", "End.", 1)
+				d.require(t, want)
+			})
+		}
+	}
+}
+
+func TestAnUploadPutsNoMarkOnWordsWithoutIt(t *testing.T) {
+	t.Parallel()
+	const paragraphs, one = "Intro.\n\nblue sky\n\ngreen sea\n\nTail.\n", "Intro.\n\nblue sky\n\nTail.\n"
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	inTheFirst, inTheSecond := pasteUnmarked(1, "blue ", "big "), pasteUnmarked(2, "green ", "deep ")
+	for _, row := range []struct {
+		name, markdown string
+		blocks         []int
+		pasted         []onePlaceEdit
+		find, with     string
+		drawn          string
+		shown          string
+	}{
+		{"inside the first of two paragraphs", paragraphs, []int{1, 2}, []onePlaceEdit{inTheFirst},
+			"Tail.", "End.", "Intro. | [blue ]big [sky] | [green sea] | End.", ""},
+		{"inside the second of two paragraphs", paragraphs, []int{1, 2}, []onePlaceEdit{inTheSecond},
+			"Tail.", "End.", "Intro. | [blue sky] | [green ]deep [sea] | End.", ""},
+		{"inside the first of two list items", "Intro.\n\n- blue sky\n- green sea\n\nTail.\n", []int{1, 2}, []onePlaceEdit{inTheFirst},
+			"Tail.", "End.", "Intro. | [blue ]big [sky] | [green sea] | End.", ""},
+		{"inside the first of two cells", "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| blue sky | green sea |\n\nTail.\n", []int{3, 4}, []onePlaceEdit{pasteUnmarked(3, "blue ", "big ")},
+			"Tail.", "End.", "Intro. | h1 | h2 | [blue ]big [sky] | [green sea] | End.", ""},
+		{"inside its one paragraph", one, []int{1}, []onePlaceEdit{inTheFirst},
+			"Tail.", "End.", "Intro. | [blue ]big [sky] | End.", "blue big sky"},
+		{"inside the first of two paragraphs, which the upload changes", paragraphs, []int{1, 2}, []onePlaceEdit{inTheFirst, pasteUnmarked(1, "sky", " now")},
+			"sky now", "sky then", "Intro. | [blue ]big [sky] then | [green sea] | Tail.", ""},
+		{"inside its one paragraph, which the upload changes", one, []int{1}, []onePlaceEdit{inTheFirst, pasteUnmarked(1, "sky", " now")},
+			"sky now", "sky then", "Intro. | [blue ]big [sky] then | Tail.", "blue big sky"},
+	} {
+		for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceDelete, onePlaceOpenComment} {
+			for _, settled := range []bool{false, true} {
+				if settled && row.shown != "" {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s, %s, a settlement before it %t", kind.name, row.name, settled), func(t *testing.T) {
+					d := newOnePlaceText(t, service, row.markdown)
+					d.anchorOnBlocks(t, kind, row.blocks...)
+					d.peerEdits(t, row.pasted...)
+					if settled {
+						d.settle(t)
+					}
+					d.upload(t, row.find, row.with)
+					if drawn := drawPlaces(liveTree(t, service, d.artifactID), d.anchors[0].mark, d.anchors[0].id); drawn != row.drawn {
+						t.Errorf("after the upload the marks stand on\n\t%s\nwant\n\t%s", drawn, row.drawn)
+					}
+					if stored := d.row(t, d.anchors[0]); row.shown != "" && stored.quote != row.shown {
+						t.Errorf("the row is %s, want the quote %q, with the word that an accept takes", stored.raw, row.shown)
+					}
+					if kind.suggests != "" && row.shown == "" {
+						d.requireRefusedAccept(t, bob)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestARowThatKeptItsWholeQuoteKeepsEachPieceOfIt(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	for _, row := range onePlaceInPieces {
+		t.Run(row.name, func(t *testing.T) {
+			d := newOnePlaceText(t, service, row.markdown)
+			for _, kind := range []onePlaceKind{onePlaceResolvedComment, onePlaceAnsweredAsk} {
+				d.anchorOnBlocks(t, kind, row.blocks...)
+			}
+			d.peerEdits(t, row.apart...)
+			d.settle(t)
+			d.require(t, row.stored)
+		})
+	}
+}
+
+func TestOnlyTextThatIsTheQuoteIsACopy(t *testing.T) {
+	t.Parallel()
+	const one, two = "Intro.\n\nblue sky\n\nTail.\n", "Intro.\n\nblue sky\n\nblue sky\n\nTail.\n"
+	apart := []onePlaceEdit{pasteUnmarked(1, "blue ", "big ")}
+	for _, row := range []struct {
+		name  string
+		row   onePlacePieces
+		copy  onePlaceEdit
+		wants onePlaceWant
+	}{
+		{"the quote with its space at the end", onePlacePieces{markdown: one, blocks: []int{1}, apart: apart, stored: onePlaceWant{quote: "blue "}}, copyWords(1, "blue ", 0, "Intro."),
+			onePlaceWant{drawn: "Intro.blue  | [blue ]big [sky] | Tail.", quote: "blue", names: "block 1"}},
+		{"the quote without its space at the end", onePlacePieces{markdown: one, blocks: []int{1}, apart: apart, stored: onePlaceWant{quote: "blue "}}, copyWords(1, "blue", 0, "Intro."),
+			onePlaceWant{drawn: "Intro.[blue] | [blue ]big [sky] | Tail.", quote: "blue", names: "block 1"}},
+		{"two paragraphs that are the quote, and no named block", onePlacePieces{markdown: two, blocks: []int{1, 2}, stored: onePlaceWant{quote: "blue sky"}}, writeBehind(1, "Between."),
+			onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [blue sky] | Tail.", quote: "blue sky"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := row.row.store(t, newOnePlaceService(t), onePlaceEveryRow...)
+			d.peerEdits(t, row.copy)
+			d.settle(t)
+			d.require(t, row.wants)
+			for _, anchor := range d.anchors {
+				if stored := d.row(t, anchor); stored.quote != anchor.quote {
+					t.Errorf("the quote of %s = %q, want %q as it was stored", anchor.name, stored.quote, anchor.quote)
 				}
 			}
 		})

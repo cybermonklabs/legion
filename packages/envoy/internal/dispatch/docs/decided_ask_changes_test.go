@@ -34,7 +34,6 @@ const (
 	pastedAfter  = " again "
 
 	limitByWord   = "a comment is orphaned where its word stands twice in its paragraph"
-	limitByTwins  = "a comment in doubt does not go back to the decided line that comes back while a copy holds the old block id"
 	limitByChange = "a comment whose own option was changed goes with the change, though a copy of its words stands elsewhere"
 	limitBySwap   = "what stands under two options that swap their labels in an upload goes with the label"
 	limitByEither = "what stands under a line with a new id, the label of one option and the description of another goes with either"
@@ -1594,50 +1593,49 @@ func (j *judgedChange) ownPlace(id string) (own markedWords, found bool) {
 	return own, inside == 1 && (quoted == 0 || strings.TrimSpace(own.words) == strings.TrimSpace(row.quote))
 }
 
+func (j *judgedChange) standsOnOtherWords(id string) bool {
+	row := j.before[id]
+	quote := strings.TrimSpace(row.quote)
+	if j.left.ids[row.block] != 1 || slices.ContainsFunc(j.left.marked[id], func(marked markedWords) bool {
+		return marked.paragraph == row.block || strings.Contains(marked.words, quote)
+	}) {
+		return false
+	}
+	text := j.left.blocks[row.block].text
+	for _, line := range j.left.lines {
+		if line.id == row.block {
+			text = line.text
+		}
+	}
+	return strings.Contains(text, quote)
+}
+
 func (j *judgedChange) judgeCopiedComment(id string) {
 	j.reached["a comment on several texts"]++
-	if own, found := j.ownPlace(id); found {
-		place := own.place
+	if j.standsOnOtherWords(id) {
+		j.reached["a comment on other words than its block holds"]++
+		if len(j.settled.marked[id]) > 0 {
+			j.fault("comment moved: its block holds its words, and it stands on %v", j.settled.comments[id])
+		}
+		return
+	}
+	own, decided := j.ownPlace(id)
+	if !decided {
+		j.reached["a comment on several texts that no block decides"]++
+	}
+	for _, marked := range j.left.marked[id] {
+		place := marked.place
+		stands := j.standsAt(id, place)
 		switch {
-		case j.standsAt(id, place):
+		case decided && place != own.place && strings.TrimSpace(marked.words) == strings.TrimSpace(j.before[id].quote):
+			if stands {
+				j.fault("comment twice: a copy on %s keeps the mark, and its own place is %s", place, own.place)
+			}
+		case stands:
 		case place.line == "" || j.left.lines[place.line].text == j.settled.lines[place.line].text:
-			j.fault("comment lost: one stood on %s, the block its row names, and stands on %v", place, j.settled.comments[id])
+			j.fault("comment lost: one stood on %s and stands on %v", place, j.settled.comments[id])
 		case !j.before[id].resolved && len(j.settled.marked[id]) == 0:
 			j.limits[limitByChange] = place.String()
-		}
-		return
-	}
-	j.reached["a comment in doubt"]++
-	if j.before[id].resolved || j.orphaned[id] {
-		return
-	}
-	for _, place := range j.decided.comments[id] {
-		changed, left := j.left.lines[place.line]
-		settled, stands := j.settled.lines[place.line]
-		decided := j.decided.lines[place.line]
-		back := stands && (!left || changed.text != settled.text && settled.text == decided.text)
-		if place.line == "" {
-			back = j.left.copies[place.tag] == 0 && j.settled.copies[place.tag] == 1
-			decided.days = madeDay.FindAllString(j.decided.blocks[place.block].text, -1)
-		}
-		if !back || j.left.unread[place.ask] {
-			continue
-		}
-		j.reached["a comment in doubt whose decided line came back"]++
-		withTheOldID := j.left.ids[j.before[id].block]
-		if left {
-			withTheOldID--
-		}
-		switch {
-		case j.standsAt(id, place):
-		case left && (place.slot >= len(changed.days) || changed.days[place.slot] != decided.days[place.slot]):
-			j.limits[limitByChange] = place.String()
-		case wordStandsTwice(decided.days[place.slot], decided, changed):
-			j.limits[limitByWord] = place.String()
-		case withTheOldID > 0:
-			j.limits[limitByTwins] = place.String()
-		default:
-			j.fault("comment lost: one in doubt stood on %s, which came back, and stands on %v", place, j.settled.comments[id])
 		}
 	}
 }
@@ -1651,24 +1649,24 @@ func wordStandsTwice(word string, texts ...decidedLine) bool {
 
 func (j *judgedChange) judgeRows() {
 	for _, id := range j.commented {
-		row, stands, left := j.rows[id], j.settled.marked[id], j.left.marked[id]
-		_, own := j.ownPlace(id)
-		inDoubt := len(left) > 1 && !own
+		row, stands, left, was := j.rows[id], j.settled.marked[id], j.left.marked[id], j.before[id]
 		what := "open"
 		if row.resolved {
 			what = "resolved"
 		}
 		switch {
-		case len(stands) > 1:
+		case len(stands) > 1 && len(left) < 2:
 			j.fault("comment twice: the %s one stands on %v", what, j.settled.comments[id])
-		case len(stands) == 1 && row.orphaned:
+		case len(stands) > 0 && row.orphaned:
 			j.fault("row: the %s comment stands on %s, and its row is an orphan", what, stands[0].place)
+		case len(stands) > 1 && row.block != was.block && (row.block != "" || j.left.ids[was.block] == 1):
+			j.fault("row: the %s comment stands on %v, and its row names %q, not the block %q that it named", what, j.settled.comments[id], row.block, was.block)
+		case len(stands) > 1 && row.quote != was.quote && slices.ContainsFunc(left, func(marked markedWords) bool { return strings.Contains(marked.words, was.quote) }):
+			j.fault("row: the %s comment stands on %v, and its row has the quote %q, not %q", what, j.settled.comments[id], row.quote, was.quote)
 		case len(stands) == 1 && row.block != stands[0].paragraph:
 			j.fault("row: the %s comment stands on %s in the block %s, and its row names %q", what, stands[0].place, stands[0].paragraph, row.block)
-		case len(stands) == 0 && !row.orphaned && (!row.resolved || inDoubt):
+		case len(stands) == 0 && !row.orphaned && !row.resolved:
 			j.fault("row: the %s comment stands on no text, and its row is no orphan", what)
-		case len(stands) == 0 && inDoubt && j.left.ids[j.before[id].block] > 1 && row.block != "":
-			j.fault("row: the %s comment stands on no text, and its row names %q, which stood twice", what, row.block)
 		case len(stands) == 1 && !row.resolved && j.published[id] > 0:
 			j.fault("published: the open comment stands on %s, and was published as an orphan %d times on the way", stands[0].place, j.published[id])
 		}
@@ -1810,7 +1808,7 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 	t.Cleanup(func() {
 		t.Logf("COUNTS %d documents, %d settled past a busy copy lock, broken by kind %v, limits %v", len(seeds), lockWaited, broken, limited)
 		t.Logf("COUNTS documents with %v", reached)
-		for _, limit := range []string{limitByLabel, limitByEither, limitByTwins, limitByChange, limitBySwap} {
+		for _, limit := range []string{limitByLabel, limitByEither, limitByChange, limitBySwap} {
 			slices.Sort(letPass[limit])
 			t.Logf("COUNTS seeds %v: %s", letPass[limit], limit)
 		}

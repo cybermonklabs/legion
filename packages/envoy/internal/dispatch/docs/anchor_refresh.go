@@ -361,9 +361,10 @@ func anchorMarkIDs(tree *pmdoc.Node) []string {
 }
 
 type anchorPlace struct {
-	marked, found bool
-	quote         string
-	at            pmdoc.RangeBlock
+	marked, found          bool
+	blockStays, quoteStays bool
+	quote                  string
+	at                     pmdoc.RangeBlock
 }
 
 func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPlaces) ([]anchorPlace, map[string]struct{}, error) {
@@ -389,6 +390,7 @@ func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPla
 		}
 		if found {
 			places[index].found, places[index].quote = true, anchorQuote(place.Quote)
+			places[index].blockStays, places[index].quoteStays = len(place.Beside) > 0, place.Stays
 			ranges, at = append(ranges, place.Range), append(at, index)
 		}
 	}
@@ -454,15 +456,15 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 			record, _ = live.markRecordOf(mark)
 		}
 		switch {
-		case place.found:
+		case place.found && !place.blockStays:
 			record = markRecord{kind: markFound, at: place.at, quote: place.quote}
 		case place.marked || doubtful:
 			record = markRecord{kind: markUnknown}
 		}
 		if !mark.closed && !refreshing.decidedAlone {
 			refreshed.Orphaned = doubtful || !place.marked
-			if place.found && !refreshing.quoteStays {
-				refreshed.Quote = record.quote
+			if place.found && !place.quoteStays && !refreshing.quoteStays {
+				refreshed.Quote = place.quote
 			}
 		}
 		if mark.closed && (doubtful || place.found) {

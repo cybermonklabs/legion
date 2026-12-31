@@ -137,7 +137,7 @@ func (s *Service) blockOfTheRowsMark(ctx context.Context, mark anchoredMark) (st
 	}
 	row := placeRowOf(mark, nil)
 	place, found, err := pmdoc.NewPlaceFinder(pmdoc.NewQuoteFinder(tree), []pmdoc.PlaceRow{row}).Find(row)
-	if err != nil || !found {
+	if err != nil || !found || len(place.Beside) > 0 {
 		return "", documentSchemaError(err)
 	}
 	return blockNamedFor(tree, place.Range)

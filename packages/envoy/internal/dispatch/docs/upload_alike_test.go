@@ -227,7 +227,7 @@ func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
 	for index := range rows {
 		id := uploadCommentID(index)
 		rows[index] = anchoredMark{id: id, markType: string(MarkComment), anchor: model.Anchor{MarkID: id, Quote: "blue phrase"}}
-		chosen[rows[index].markRef()] = uploadPlace{parts: []pmdoc.PlacePart{{Range: at, Quote: "blue phrase"}}}
+		chosen[rows[index].markRef()] = uploadPlace{parts: []uploadPart{{PlacePart: pmdoc.PlacePart{Range: at, Quote: "blue phrase"}, kind: placePart}}}
 	}
 	places, _, orphans, err := placing.decide(rows, chosen)
 	if err != nil {

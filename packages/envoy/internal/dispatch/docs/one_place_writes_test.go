@@ -28,12 +28,13 @@ func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
 		}
 		d.requireDrawnUntilSettled(t, "after the accept", "A blue sky. | Intro. | A  sky. | Other. | Tail.")
 	})
-	t.Run("a delete with no own place", func(t *testing.T) {
+	t.Run("a delete on two equal texts", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, twice, "blue", onePlaceDelete)
 		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
 		d.requireRefusedAccept(t, bob)
 		d.settle(t)
-		d.require(t, onePlaceWant{drawn: "Intro. | blue then blue, done. | Tail.", quote: "blue", keeps: "blue then blue, done."})
+		d.require(t, onePlaceWant{drawn: "Intro. | [blue] then [blue], done. | Tail.", quote: "blue"})
+		d.requireRefusedAccept(t, bob)
 	})
 	for _, row := range []struct {
 		onePlaceKind
@@ -88,7 +89,7 @@ func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
 			d.requireDrawnUntilSettled(t, "after the accept", row.left)
 		})
 	}
-	t.Run("the reject of a replace with no own place", func(t *testing.T) {
+	t.Run("the reject of a replace on two equal texts", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, twice, "blue", onePlaceReplace)
 		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
 		if err := d.reject(bob); err != nil {
@@ -96,6 +97,28 @@ func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
 		}
 		d.requireDrawnUntilSettled(t, "after the reject", "Intro. | blue then blue, done. | Tail.")
 	})
+}
+
+func TestARefusedAcceptNamesTheTextItWouldNotReplaceWhole(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	for _, row := range []struct {
+		name, quote string
+		edit        onePlaceEdit
+		cause       string
+	}{
+		{"other marked text", "blue", copyWords(1, "blue", 1, "sky"), "other text carries the mark"},
+		{"words between its own", "blue sky", pasteUnmarked(1, "blue", " red"), "stands between its words"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, onePlaceText, row.quote, onePlaceReplace)
+			d.peerEdits(t, row.edit)
+			var refused *ErrInvalidOp
+			if err := d.accept(model.Actor{Kind: "user", ID: "bob"}); !errors.As(err, &refused) || refused.Field != "anchor" || !strings.Contains(refused.Reason, row.cause) {
+				t.Errorf("the accept answers %v, want a refusal of the anchor that names the cause %q", err, row.cause)
+			}
+		})
+	}
 }
 
 func TestAnAcceptTakesTheWholePhraseWhicheverWordLostTheMark(t *testing.T) {
@@ -321,11 +344,10 @@ func TestTwoCommentsOnOneMarkStayInTheirOwnParagraphs(t *testing.T) {
 	for _, row := range []struct {
 		name, markdown, drawn string
 		named                 []int
-		inDoubt               int
 	}{
-		{"the first comment in doubt", twice, "Car [blue] then [blue]. | Sky [blue].", []int{0, 1}, 0},
-		{"the second comment in doubt", twice, "Car [blue] then [blue]. | Sky [blue].", []int{1, 0}, 1},
-		{"one word for each", "Car blue.\n\nSky blue.\n", "Car [blue]. | Sky [blue].", []int{0, 1}, -1},
+		{"two words for the first comment", twice, "Car [blue] then [blue]. | Sky [blue].", []int{0, 1}},
+		{"two words for the second comment", twice, "Car [blue] then [blue]. | Sky [blue].", []int{1, 0}},
+		{"one word for each", "Car blue.\n\nSky blue.\n", "Car [blue]. | Sky [blue].", []int{0, 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d, mark := newOnePlaceOnOneMark(t, service, onePlaceOpenComment, row.markdown, row.named...)
@@ -334,15 +356,15 @@ func TestTwoCommentsOnOneMarkStayInTheirOwnParagraphs(t *testing.T) {
 				t.Errorf("after the settlement the marks stand on\n\t%s\nwant\n\t%s", drawn, row.drawn)
 			}
 			for index, comment := range d.anchors {
-				if stored := d.row(t, comment); stored.block != comment.block || stored.quote != "blue" || stored.orphaned != (index == row.inDoubt) {
-					t.Errorf("the row of comment %d is %s, want the quote and the block %s that it had, and an orphan %t", index+1, stored.raw, comment.block, index == row.inDoubt)
+				if stored := d.row(t, comment); stored.block != comment.block || stored.quote != "blue" || stored.orphaned {
+					t.Errorf("the row of comment %d is %s, want the quote and the block %s that it had, and no orphan", index+1, stored.raw, comment.block)
 				}
 			}
 		})
 	}
 }
 
-func TestACopyBetweenTheHalvesOfASplitParagraphIsNotTheComments(t *testing.T) {
+func TestAnUnmarkedCopyBetweenTheHalvesOfASplitParagraphIsNotTheComments(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
 	const text = "Intro.\n\nA blue sky end.\n\nTail.\n"
@@ -353,15 +375,12 @@ func TestACopyBetweenTheHalvesOfASplitParagraphIsNotTheComments(t *testing.T) {
 		split := []onePlaceEdit{splitBlock(1, " sky end."), writeParagraph(2, row.copy)}
 		t.Run(row.name+", comments and asks", func(t *testing.T) {
 			d := newOnePlaceDocument(t, service, text, "blue sky", onePlaceOpenComment, onePlaceOpenAsk)
-			d.run(t, []onePlaceStep{{split, onePlaceWant{drawn: "Intro. | A [blue] | " + row.copy + " |  sky end. | Tail.", quote: "blue"}}})
+			d.run(t, []onePlaceStep{{split, onePlaceWant{drawn: "Intro. | A [blue] | " + row.copy + " | [ sky] end. | Tail.", quote: "blue", names: "block 1"}}})
 		})
 		t.Run(row.name+", a suggestion to replace", func(t *testing.T) {
 			d := newOnePlaceDocument(t, service, text, "blue sky", onePlaceReplace)
 			d.peerEdits(t, split...)
-			if err := d.accept(model.Actor{Kind: "user", ID: "bob"}); err != nil {
-				t.Fatalf("accept the replace: %v", err)
-			}
-			d.requireDrawnUntilSettled(t, "after the accept", "Intro. | A green | "+row.copy+" |  sky end. | Tail.")
+			d.requireRefusedAccept(t, model.Actor{Kind: "user", ID: "bob"})
 		})
 	}
 }
@@ -391,7 +410,7 @@ func TestAnAcceptAfterASettlementTakesTheWordThatLostTheMark(t *testing.T) {
 	}
 }
 
-func TestAnAcceptedParagraphBreakLeavesTheCommentOnTheWordsBeforeIt(t *testing.T) {
+func TestAnAcceptedParagraphBreakLeavesTheCommentOnTheWordsOnBothSides(t *testing.T) {
 	t.Parallel()
 	d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nA mid B\n\nTail.\n", "A mid B", onePlaceComments...)
 	comments := d.anchors
@@ -404,7 +423,7 @@ func TestAnAcceptedParagraphBreakLeavesTheCommentOnTheWordsBeforeIt(t *testing.T
 	}
 	d.anchors = comments
 	d.settle(t)
-	d.require(t, onePlaceWant{drawn: "Intro. | [A ] | one | two |  B | Tail.", quote: "A"})
+	d.require(t, onePlaceWant{drawn: "Intro. | [A ] | one | two | [ B] | Tail.", quote: "A", names: "block 1"})
 }
 
 func TestAnInsertedSuggestionKeepsItsMarksUntilItsDecision(t *testing.T) {
@@ -604,9 +623,12 @@ func TestAnUploadKeepsTheCommentOnItsOwnPlace(t *testing.T) {
 		d.settle(t)
 		d.require(t, onePlaceWant{drawn: "Intro.blue | A [blue] sky. | Other. | Tail, changed.", quote: "blue"})
 	})
-	for _, row := range []struct{ name, find, with, drawn string }{
-		{"with no own place, in a paragraph it does not change", "Tail.", "Tail, changed.", "Intro. | blue then blue, done. | Tail, changed."},
-		{"with no own place, in a paragraph it changes", "done.", "done, changed.", "Intro. | blue then blue, done, changed. | Tail."},
+	for _, row := range []struct {
+		name, find, with, drawn string
+		cleared                 bool
+	}{
+		{"on two equal texts of a paragraph it does not change", "Tail.", "Tail, changed.", "Intro. | [blue] then [blue], done. | Tail, changed.", false},
+		{"on two equal texts of a paragraph it changes", "done.", "done, changed.", "Intro. | blue then blue, done, changed. | Tail.", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d := newOnePlaceDocument(t, service, "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceOpenComment)
@@ -614,7 +636,7 @@ func TestAnUploadKeepsTheCommentOnItsOwnPlace(t *testing.T) {
 			d.upload(t, row.find, row.with)
 			d.requireDrawn(t, "after the upload", row.drawn)
 			d.settle(t)
-			d.require(t, onePlaceWant{drawn: row.drawn, quote: "blue", cleared: true})
+			d.require(t, onePlaceWant{drawn: row.drawn, quote: "blue", cleared: row.cleared})
 		})
 	}
 	t.Run("with its mark on other words alone", func(t *testing.T) {
@@ -646,7 +668,7 @@ func TestAnUploadKeepsTheCommentOnItsOwnPlace(t *testing.T) {
 		d.peerEdits(t, copyBlock(1, 1, freshBlockID), changeWords(2, "blue", "azure"))
 		d.upload(t, "Tail.", "Tail, changed.")
 		d.settle(t)
-		d.require(t, onePlaceWant{drawn: "Intro. | blue | azure | Tail, changed.", quote: "blue", cleared: true})
+		d.require(t, onePlaceWant{drawn: "Intro. | [blue] | [azure] | Tail, changed.", quote: "blue", names: "block 2"})
 	})
 	t.Run("on the part of two that the upload keeps", func(t *testing.T) {
 		d := newOnePlaceOverTwoParagraphs(t, service, "Intro.\n\nblue sky\n\ngreen sea\n\nTail.\n", 1, onePlaceOpenComment)
@@ -697,6 +719,47 @@ func TestAnUploadReadsTheWordsUnderTheMarkOfACodeBlock(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAnUploadThatMakesCodeOfAnAsksWordsIsTakenAndLeavesTheMarkOffThem(t *testing.T) {
+	t.Parallel()
+	const three = "Intro.\n\nblue sky\n\ngreen sea\n\nred sun\n\nTail.\n"
+	code := func(words string) string { return strings.Replace(three, words+"\n", "```\n"+words+"\n```\n", 1) }
+	const one, oneAsCode = "Intro.\n\nrun the tests\n\nTail.\n", "Intro.\n\n```\nrun the tests\n```\n\nTail.\n"
+	for _, row := range []struct {
+		name, markdown string
+		blocks         []int
+		typed          []onePlaceEdit
+		upload         string
+		want           onePlaceWant
+	}{
+		{"the middle paragraph of three", three, []int{1, 2, 3}, nil, code("green sea"),
+			onePlaceWant{drawn: "Intro. | [blue sky] | [red sun] | Tail.", quote: "blue sky green sea red sun"}},
+		{"the first paragraph of three", three, []int{1, 2, 3}, nil, code("blue sky"),
+			onePlaceWant{drawn: "Intro. | [green sea] | [red sun] | Tail.", quote: "green sea red sun"}},
+		{"the last paragraph of three", three, []int{1, 2, 3}, nil, code("red sun"),
+			onePlaceWant{drawn: "Intro. | [blue sky] | [green sea] | Tail.", quote: "blue sky green sea"}},
+		{"the second of two paragraphs apart", three, []int{1, 3}, []onePlaceEdit{changeWords(2, "green sea", "Between.")},
+			strings.Replace(code("red sun"), "green sea", "Between.", 1), onePlaceWant{drawn: "Intro. | [blue sky] | Between. | Tail.", quote: "blue sky"}},
+		{"words typed inside, and the upload holds the ones of before", one, []int{1}, []onePlaceEdit{changeWords(1, "the tests", "all the tests")}, oneAsCode,
+			onePlaceWant{drawn: "Intro. | Tail.", quote: "run the tests"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceText(t, newOnePlaceService(t), row.markdown)
+			d.anchorOnBlocks(t, onePlaceOpenAsk, row.blocks...)
+			d.peerEdits(t, row.typed...)
+			for _, tail := range []string{"Tail.", "Tail, changed.", "Tail, changed again."} {
+				if _, err := joinedReplaceText(d.service, d.artifactID, strings.Replace(row.upload, "Tail.", tail, 1), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+					t.Fatalf("upload the text that ends in %q: %v", tail, err)
+				}
+				d.settle(t)
+				want := row.want
+				want.drawn = strings.Replace(want.drawn, "Tail.", tail, 1)
+				d.require(t, want)
+			}
+		})
 	}
 }
 

@@ -53,6 +53,7 @@ type onePlaceDocument struct {
 type onePlaceWant struct {
 	drawn, quote string
 	keeps        string
+	names        string
 	cleared      bool
 }
 
@@ -154,10 +155,14 @@ func newOnePlaceOverTwoParagraphs(t *testing.T, service *Service, markdown strin
 func (d *onePlaceDocument) anchorOnBlocks(t *testing.T, kind onePlaceKind, blocks ...int) Anchored {
 	t.Helper()
 	id := uuid.NewString()
+	attrs := testRecordMarkAttrs(id, "user:alice")
+	if kind.suggests != "" {
+		attrs = pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: pmdoc.Some(id), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some(kind.suggests)}}
+	}
 	d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
 		for _, block := range blocks {
 			for _, run := range onePlaceTextblocks(tree)[block].Children {
-				run.Marks = append(run.Marks, pmdoc.Mark{Type: string(kind.mark), Attrs: testRecordMarkAttrs(id, "user:alice")})
+				run.Marks = append(run.Marks, pmdoc.Mark{Type: string(kind.mark), Attrs: attrs})
 			}
 		}
 	})
@@ -357,7 +362,7 @@ func (d *onePlaceDocument) require(t *testing.T, want onePlaceWant) {
 		row := d.row(t, anchor)
 		wantQuote := want.quote
 		if anchor.closed {
-			wantQuote = anchor.quote
+			wantQuote = strings.TrimSpace(anchor.quote)
 		}
 		if strings.TrimSpace(row.quote) != wantQuote && (len(wantMarked) < 2 || withoutSpace(row.quote) != withoutSpace(wantQuote)) {
 			t.Errorf("the quote of %s = %q, want %q", anchor.name, row.quote, wantQuote)
@@ -367,12 +372,18 @@ func (d *onePlaceDocument) require(t *testing.T, want onePlaceWant) {
 		}
 		wantBlock := "no block of the document"
 		switch {
+		case want.names != "":
+			wantBlock = want.names
 		case len(wantMarked) == 1:
 			wantBlock = fmt.Sprintf("block %d", wantMarked[0])
 		case len(wantMarked) == 0 && want.keeps != "":
 			wantBlock = fmt.Sprintf("block %d", blockOfText(t, tree, want.keeps))
 		}
-		if block := namedBlock(tree, row.block); block != wantBlock {
+		block := namedBlock(tree, row.block)
+		if want.names != "" {
+			block = namedNode(tree, row.block)
+		}
+		if block != wantBlock {
 			t.Errorf("the row of %s names %s, want %s, in\n\t%s", anchor.name, block, wantBlock, want.drawn)
 		}
 		if want.cleared && (row.block != "" || row.cleared != anchor.block) {
@@ -462,6 +473,17 @@ func namedBlock(tree *pmdoc.Node, id string) string {
 		}
 	}
 	return "no block of the document"
+}
+
+func namedNode(tree *pmdoc.Node, id string) string {
+	named := namedBlock(tree, id)
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id != "" && node.ID() == id && node.Type != "paragraph" {
+			named = node.Type
+		}
+		return true
+	})
+	return named
 }
 
 func blockOfText(t *testing.T, tree *pmdoc.Node, text string) int {
@@ -572,6 +594,26 @@ func writeParagraph(at int, text string) onePlaceEdit {
 		}
 		added.SetID(pmdoc.MintBlockID())
 		tree.Children = slices.Insert(tree.Children, at, added)
+	}
+}
+
+func writeBehind(at int, text string) onePlaceEdit {
+	return func(t *testing.T, tree *pmdoc.Node) {
+		before := onePlaceTextblocks(tree)[at]
+		written := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			for index, child := range node.Children {
+				if child.Type == "list_item" && child.Children[0] == before {
+					written = &pmdoc.Node{Type: "list_item", Attrs: child.Attrs, Children: []*pmdoc.Node{written}}
+					noBlockID(written)
+				} else if child != before {
+					continue
+				}
+				node.Children = slices.Insert(slices.Clone(node.Children), index+1, written)
+				return false
+			}
+			return true
+		})
 	}
 }
 

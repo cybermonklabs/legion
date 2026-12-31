@@ -198,16 +198,10 @@ func onePersonRuns(tree *pmdoc.Node, comment onePlaceAnchor) []onePersonRun {
 }
 
 func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePlaceStoredRow) string {
-	own, left := onePersonRuns(before, comment), onePersonRuns(after, comment)
-	ownMarks, leftMarks := onePersonMarks(before, comment), onePersonMarks(after, comment)
 	if drawPlaces(before, "", "") != drawPlaces(after, "", "") {
 		return "the settlement changed the text"
 	}
-	for at := range leftMarks {
-		if leftMarks[at] && !ownMarks[at] {
-			return "the settlement marked words that are not the comment's own"
-		}
-	}
+	own := onePersonRuns(before, comment)
 	holdsQuote := slices.ContainsFunc(own, func(run onePersonRun) bool {
 		return strings.Contains(withoutSpace(run.text), withoutSpace(comment.quote))
 	})
@@ -215,37 +209,48 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 	ownInNamed := slices.ContainsFunc(own, func(run onePersonRun) bool {
 		return slices.ContainsFunc(run.blocks, func(block int) bool { return named == fmt.Sprintf("block %d", block) })
 	})
-	if len(left) == 0 {
+	if !holdsQuote && !ownInNamed && slices.ContainsFunc(onePlaceTextblocks(before), func(block *pmdoc.Node) bool {
+		return block.ID() == comment.block && strings.Contains(onePersonText(block.Children), comment.quote)
+	}) {
 		switch {
+		case len(onePersonRuns(after, comment)) > 0:
+			return "the comment stands on other words, though its block holds its quote without the mark"
 		case !row.orphaned:
 			return "the comment has no mark and is no orphan"
 		case row.quote != comment.quote:
 			return fmt.Sprintf("the orphan's quote is %q, want %q", row.quote, comment.quote)
-		case !holdsQuote && !ownInNamed && slices.ContainsFunc(onePlaceTextblocks(before), func(block *pmdoc.Node) bool {
-			return block.ID() == comment.block && strings.Contains(onePersonText(block.Children), comment.quote)
-		}):
-			return ""
-		case len(own) == 1 && (len(own[0].blocks) == 1 || !holdsQuote):
-			return "the comment is an orphan, though its words stood in one place"
-		case !holdsQuote && ownInNamed:
-			return "the comment is an orphan, though no place held its quote and its named block held its words"
 		}
 		return ""
+	}
+	if !slices.Equal(onePersonMarks(before, comment), onePersonMarks(after, comment)) {
+		return "the comment does not stand on all its own words and on them alone"
 	}
 	if row.orphaned {
 		return "the comment is an orphan and still has a mark"
 	}
+	if row.block != "" && namedBlock(after, row.block) == "no block of the document" {
+		return "the row names a block that is gone"
+	}
+	if holdsQuote && len(own) > 1 {
+		if row.quote != comment.quote || row.block != comment.block && named != "no block of the document" {
+			return fmt.Sprintf("the row has the quote %q and names %s, want them as they were beside other words", row.quote, namedBlock(after, row.block))
+		}
+		return ""
+	}
 	var blocks []int
-	for _, run := range left {
+	for _, run := range own {
 		blocks = append(blocks, run.blocks...)
 	}
 	blocks = slices.Compact(blocks)
 	if len(blocks) > 1 {
-		if len(left) > 1 {
-			return "the comment stands on several places"
+		quote := ""
+		for _, run := range own {
+			if len(own) == 1 || !ownInNamed || slices.ContainsFunc(run.blocks, func(block int) bool { return named == fmt.Sprintf("block %d", block) }) {
+				quote += run.text
+			}
 		}
-		if withoutSpace(row.quote) != withoutSpace(left[0].text) {
-			return fmt.Sprintf("the quote is %q, want the marked words %q", row.quote, left[0].text)
+		if missing := wordsMissing(row.quote, quote); missing != "" {
+			return fmt.Sprintf("the quote is %q, and lacks %q of the marked words", row.quote, missing)
 		}
 		return ""
 	}
@@ -264,6 +269,14 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 		return fmt.Sprintf("the quote is %q, want %q", row.quote, quote)
 	}
 	return ""
+}
+
+func wordsMissing(text, words string) string {
+	words = withoutSpace(words)
+	for _, letter := range withoutSpace(text) {
+		words = strings.TrimPrefix(words, string(letter))
+	}
+	return words
 }
 
 func onePersonText(runs []*pmdoc.Node) string {
@@ -291,8 +304,11 @@ func onePersonColumnFault(comment onePlaceAnchor, before, after *pmdoc.Node, row
 		return strings.ReplaceAll(withoutSpace(drawPlaces(tree, comment.mark, comment.id)), "[]", "")
 	}
 	var own string
-	for _, run := range onePersonRuns(part(before, true), comment) {
-		own += withoutSpace(run.text)
+	textblocks, cells := onePlaceTextblocks(before), onePlaceTextblocks(part(before, true))
+	for _, run := range onePersonRuns(before, comment) {
+		if slices.ContainsFunc(run.blocks, func(block int) bool { return slices.Contains(cells, textblocks[block]) }) {
+			own += withoutSpace(run.text)
+		}
 	}
 	switch {
 	case own == "":
@@ -301,12 +317,10 @@ func onePersonColumnFault(comment onePlaceAnchor, before, after *pmdoc.Node, row
 		return "the settlement changed the text"
 	case row.orphaned:
 		return "the comment is an orphan, though its table holds its words"
-	case draw(part(after, true)) != draw(part(before, true)):
-		return "the marked cells of the table are not the ones that held the comment's words"
-	case strings.Contains(draw(part(after, false)), "["):
-		return "the comment also stands outside its table"
-	case withoutSpace(row.quote) != own:
-		return fmt.Sprintf("the quote is %q, want the words of the marked cells", row.quote)
+	case draw(after) != draw(before):
+		return "the comment does not stand on all its own words and on them alone"
+	case withoutSpace(row.quote) != own && withoutSpace(row.quote) != withoutSpace(comment.quote):
+		return fmt.Sprintf("the quote is %q, want the words of the marked cells and those that follow them without a break", row.quote)
 	}
 	return ""
 }

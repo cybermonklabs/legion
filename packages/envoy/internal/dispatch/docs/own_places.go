@@ -119,7 +119,7 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 					return placeDecision{}, fmt.Errorf("find the place of %s %s: %w", mark.markType, mark.id, documentSchemaError(err))
 				}
 			}
-			if found {
+			if found && !place.Undecided {
 				decision.repaired, decision.places = append(decision.repaired, key), append(decision.places, place.Range)
 			}
 		}
@@ -128,7 +128,7 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		case inserted:
 			kept = append(kept, pmdoc.Range{To: math.MaxInt})
 		case found:
-			kept = append(kept, place.Range)
+			kept = append(kept, place.Marked()...)
 		default:
 			decision.doubtful[key] = true
 		}

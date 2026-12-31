@@ -358,7 +358,7 @@ func TestASettlementReadsOnlyTheUnplacedClosedRowsWhoseMarksStandOnSeveralTexts(
 	}{
 		{"each mark on one text", changeWords(4, "Tail", "End"), 1, 0},
 		{"the two marks of one paragraph on its copy too", copyBlock(1, 0, freshBlockID), 2, 4},
-		{"those marks taken off", changeWords(5, "End", "Tail"), 1, 0},
+		{"those marks still on both", changeWords(5, "End", "Tail"), 2, 4},
 	} {
 		d.peerEdits(t, step.edit)
 		counter.reset()
@@ -371,16 +371,9 @@ func TestASettlementReadsOnlyTheUnplacedClosedRowsWhoseMarksStandOnSeveralTexts(
 
 	tree := persistedProofTree(t, service.store, artifactID)
 	for index, anchor := range d.anchors {
-		row, want := d.row(t, anchor), "A blue sky. | Intro. | A blue sky. | A red sky. | A green sky. | Tail."
-		if anchor.quote == "blue" {
-			if !row.orphaned || row.quote != "blue" || row.block != "" {
-				t.Errorf("the row of %s on two texts is %s, want an orphan with its quote and no block", anchor.name, row.raw)
-			}
-		} else {
-			want = strings.Replace(want, anchor.quote, "["+anchor.quote+"]", 1)
-			if row.raw != before[index] {
-				t.Errorf("the row of %s on %q is %s, want it unchanged at %s", anchor.name, anchor.quote, row.raw, before[index])
-			}
+		row, want := d.row(t, anchor), strings.ReplaceAll("A blue sky. | Intro. | A blue sky. | A red sky. | A green sky. | Tail.", anchor.quote, "["+anchor.quote+"]")
+		if row.raw != before[index] {
+			t.Errorf("the row of %s on %q is %s, want it unchanged at %s", anchor.name, anchor.quote, row.raw, before[index])
 		}
 		if drawn := drawPlaces(tree, anchor.mark, anchor.id); drawn != want {
 			t.Errorf("the marks of %s on %q stand on\n\t%s\nwant\n\t%s", anchor.name, anchor.quote, drawn, want)

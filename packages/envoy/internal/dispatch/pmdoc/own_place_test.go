@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -85,6 +86,14 @@ func findPlace(t *testing.T, doc *Node, quote, block string) (OwnPlace, bool) {
 	return place, found
 }
 
+func quotesOf(parts []PlacePart) []string {
+	var quotes []string
+	for _, part := range parts {
+		quotes = append(quotes, part.Quote)
+	}
+	return quotes
+}
+
 func TestAPlaceTakesNothingOutOfTheFrontMatter(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ text, quote, want string }{
@@ -108,6 +117,8 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		want, reads              string
 		torn                     bool
 		parts                    []string
+		beside                   []string
+		stays                    bool
 	}{
 		{name: "no mark", text: "own:the blue", quote: "blue", block: "own"},
 		{name: "its quote in its block", text: "own:the [blue]", quote: "blue", block: "own", want: "own:the [blue]", reads: "blue"},
@@ -132,31 +143,38 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "a copy above", text: "red:a [blue]|x:x|own:the [blue]", quote: "blue", block: "own", want: "red:a blue|x:x|own:the [blue]", reads: "blue"},
 		{name: "a copy directly above, a paragraph border between the two", text: "red:two [beta]|own:[beta] own", quote: "beta", block: "own",
 			want: "red:two beta|own:[beta] own", reads: "beta"},
-		{name: "a copy above, and the row names no block", text: "red:a [blue]|x:x|own:the [blue]", quote: "blue"},
-		{name: "a copy above, and the named block is gone", text: "red:a [blue]|x:x|own:the [blue]", quote: "blue", block: "gone"},
-		{name: "a copy above, other words in its block", text: "red:a [blue]|x:x|own:the [azure]", quote: "blue", block: "own"},
-		{name: "a copy above with the same block id", text: "own:the [blue]|x:x|own:the [blue]", quote: "blue", block: "own"},
-		{name: "other words in a second block of the same id", text: "own:the [red]|x:x|own:the [blue]", quote: "blue", block: "own"},
+		{name: "a copy above, and the row names no block", text: "red:a [blue]|x:x|own:the [blue]", quote: "blue",
+			want: "red:a [blue]|x:x|own:the blue", reads: "blue", beside: []string{"blue"}, stays: true},
+		{name: "a copy above, and the named block is gone", text: "red:a [blue]|x:x|own:the [blue]", quote: "blue", block: "gone",
+			want: "red:a [blue]|x:x|own:the blue", reads: "blue", beside: []string{"blue"}, stays: true},
+		{name: "a copy above, other words in its block", text: "red:a [blue]|x:x|own:the [azure]", quote: "blue", block: "own",
+			want: "red:a [blue]|x:x|own:the azure", reads: "blue", beside: []string{"azure"}, stays: true},
+		{name: "a copy above with the same block id", text: "own:the [blue]|x:x|own:the [blue]", quote: "blue", block: "own",
+			want: "own:the [blue]|x:x|own:the blue", reads: "blue", beside: []string{"blue"}, stays: true},
+		{name: "a copy with other words before it, two wider texts in its block", text: "red:a [blue]|x:x|own:[blue!] or [blue?]", quote: "blue", block: "own",
+			want: "red:a blue|x:x|own:[blue!] or blue?", reads: "blue!", beside: []string{"blue", "blue?"}, stays: true},
+		{name: "other words in a second block of the same id", text: "own:the [red]|x:x|own:the [blue]", quote: "blue", block: "own",
+			want: "own:the red|x:x|own:the [blue]", reads: "blue", beside: []string{"red"}, stays: true},
 		{name: "a second block of the same id without the mark", text: "own:the blue|x:x|own:the [blue]|red:[blue]", quote: "blue", block: "own",
 			want: "own:the blue|x:x|own:the [blue]|red:blue", reads: "blue"},
 		{name: "one place, and two blocks of the named id", text: "own:the blue|x:x|own:the [blue]", quote: "blue", block: "own",
 			want: "own:the blue|x:x|own:the [blue]", reads: "blue"},
-		{name: "two times in its block", text: "own:[Q] then [Q]", quote: "Q", block: "own"},
-		{name: "in its block beside other words", text: "own:the [red] and [blue]", quote: "blue", block: "own", want: "own:the red and [blue]", reads: "blue"},
-		{name: "a copy inside its block, the original edited", text: "own:the [blu] and [blue]", quote: "blue", block: "own", want: "own:the blu and [blue]", reads: "blue"},
+		{name: "two times in its block", text: "own:[Q] then [Q]", quote: "Q", block: "own", want: "own:[Q] then Q", reads: "Q", beside: []string{"Q"}, stays: true},
+		{name: "in its block beside other words", text: "own:the [red] and [blue]", quote: "blue", block: "own", want: "own:the red and [blue]", reads: "blue", beside: []string{"red"}, stays: true},
+		{name: "a copy inside its block, the original edited", text: "own:the [blu] and [blue]", quote: "blue", block: "own", want: "own:the blu and [blue]", reads: "blue", beside: []string{"blu"}, stays: true},
 		{name: "both halves, copies of both directly above", text: ":the [bl]|:[ue] and|own:the [bl]|:[ue] and", quote: "bl ue", block: "own",
 			want: ":the bl|:ue and|own:the [bl]|:[ue] and", reads: "bl ue"},
-		{name: "the named block in the middle of a longer run", text: ":x [y]|own:[blue]|:[z] x", quote: "blue", block: "own", want: ":x y|own:[blue]|:z x", reads: "blue"},
-		{name: "a block that holds the quote alone, before a longer group", text: "own:[b b]|:[b]", quote: "b b", block: "own", want: "own:[b b]|:b", reads: "b b"},
-		{name: "a block that holds the quote alone, inside a longer group", text: ":[b]|own:[b b]", quote: "b b", block: "own", want: ":b|own:[b b]", reads: "b b"},
-		{name: "the last block, wider than the quote", text: ":[red]|own:[the blue!]", quote: "blue", block: "own", want: ":red|own:[the blue!]", reads: "the blue!"},
+		{name: "the named block in the middle of a longer run", text: ":x [y]|own:[blue]|:[z] x", quote: "blue", block: "own", want: ":x y|own:[blue]|:z x", reads: "blue", beside: []string{"y", "z"}, stays: true},
+		{name: "a block that holds the quote alone, before a longer group", text: "own:[b b]|:[b]", quote: "b b", block: "own", want: "own:[b b]|:b", reads: "b b", beside: []string{"b"}, stays: true},
+		{name: "a block that holds the quote alone, inside a longer group", text: ":[b]|own:[b b]", quote: "b b", block: "own", want: ":b|own:[b b]", reads: "b b", beside: []string{"b"}, stays: true},
+		{name: "the last block, wider than the quote", text: ":[red]|own:[the blue!]", quote: "blue", block: "own", want: ":red|own:[the blue!]", reads: "the blue!", beside: []string{"red"}, stays: true},
 		{name: "two blocks together", text: "own:[blue]|:[sky]", quote: "blue sky", block: "own", want: "own:[blue]|:[sky]", reads: "blue sky"},
 		{name: "two blocks of four, two times", text: ":[blue]|:[sky]|own:[blue]|:[sky]", quote: "blue sky", block: "own",
 			want: ":blue|:sky|own:[blue]|:[sky]", reads: "blue sky"},
 		{name: "each of three blocks", text: ":[blue]|own:[blue]|:[blue]", quote: "blue", block: "own", want: ":blue|own:[blue]|:blue", reads: "blue"},
-		{name: "an empty block inside the run", text: "red:[red]|:|own:[blue]", quote: "blue", block: "own", want: "red:red|:|own:[blue]", reads: "blue"},
-		{name: "behind a NUL", text: "red:[\x00]|own:[blue]", quote: "blue", block: "own", want: "red:\x00|own:[blue]", reads: "blue"},
-		{name: "a carriage return in the marked text", text: "red:[red]|own:[a\r\nb]", quote: "a\nb", block: "own", want: "red:red|own:[a\r\nb]", reads: "a\nb"},
+		{name: "an empty block inside the run", text: "red:[red]|:|own:[blue]", quote: "blue", block: "own", want: "red:red|:|own:[blue]", reads: "blue", beside: []string{"red"}, stays: true},
+		{name: "behind a NUL", text: "red:[\x00]|own:[blue]", quote: "blue", block: "own", want: "red:\x00|own:[blue]", reads: "blue", beside: []string{"\ufffd"}, stays: true},
+		{name: "a carriage return in the marked text", text: "red:[red]|own:[a\r\nb]", quote: "a\nb", block: "own", want: "red:red|own:[a\r\nb]", reads: "a\nb", beside: []string{"red"}, stays: true},
 
 		{name: "the first word keeps the mark", text: "own:x [beta] gamma x", quote: "beta gamma", block: "own", want: "own:x [beta gamma] x", reads: "beta gamma"},
 		{name: "the last word keeps the mark", text: "own:x beta [gamma] x", quote: "beta gamma", block: "own", want: "own:x [beta gamma] x", reads: "beta gamma"},
@@ -164,13 +182,15 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "the middle word lost the mark, a copy above", text: "red:[ba be bi]|x:x|own:[ba] be [bi]", quote: "ba be bi", block: "own",
 			want: "red:ba be bi|x:x|own:[ba be bi]", reads: "ba be bi"},
 		{name: "the middle word lost the mark, a copy above lost it too", text: "red:[ba] be [bi]|x:x|own:[ba] be [bi]", quote: "ba be bi", block: "own",
-			want: "red:ba be bi|x:x|own:[ba be bi]", reads: "ba be bi"},
+			want: "red:ba be bi|x:x|own:[ba be bi]", reads: "ba be bi", beside: []string{"ba", "bi"}, stays: true},
 		{name: "the middle word lost the mark, Enter before the phrase", text: "own:x|:[ba] be [bi]", quote: "ba be bi", block: "own", want: "own:x|:[ba be bi]", reads: "ba be bi"},
 		{name: "both words marked, the space between not", text: "own:x [beta] [gamma] x", quote: "beta gamma", block: "own", want: "own:x [beta gamma] x", reads: "beta gamma"},
 		{name: "a piece that passes the end of the quote", text: "own:x beta [gamma x]", quote: "beta gamma", block: "own", want: "own:x beta [gamma x]", reads: "gamma x"},
 		{name: "a piece beside the quote", text: "own:[x] beta gamma", quote: "beta gamma", block: "own", want: "own:[x] beta gamma", reads: "x"},
-		{name: "pieces of two stretches far apart", text: "own:[go] on, and then at last go [on]", quote: "go on", block: "own"},
-		{name: "the phrase, and a word of another stretch of it", text: "own:[go on], and then at last go [on]", quote: "go on", block: "own"},
+		{name: "pieces of two stretches far apart", text: "own:[go] on, and then at last go [on]", quote: "go on", block: "own",
+			want: "own:[go on], and then at last go on", reads: "go on", beside: []string{"on"}, stays: true},
+		{name: "the phrase, and a word of another stretch of it", text: "own:[go on], and then at last go [on]", quote: "go on", block: "own",
+			want: "own:[go on], and then at last go on", reads: "go on", beside: []string{"on"}, stays: true},
 		{name: "a changed word between the marked ones", text: "own:the [b]LU[e]", quote: "blue", block: "own", want: "own:the [bLUe]", reads: "bLUe", torn: true},
 		{name: "a word typed between the words of the quote", text: "own:the [blue] red [sky]", quote: "blue sky", block: "own",
 			want: "own:the [blue red sky]", reads: "blue red sky", torn: true},
@@ -180,21 +200,23 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "the middle of three words, in two stretches", text: "own:ha [ha] ha", quote: "ha ha", block: "own", want: "own:ha [ha] ha", reads: "ha"},
 		{name: "the middle and the last of three words", text: "own:ha [ha] [ha]", quote: "ha ha", block: "own", want: "own:ha [ha ha]", reads: "ha ha"},
 		{name: "the first and the third of four words", text: "own:[ha] ha [ha] ha", quote: "ha ha ha", block: "own", want: "own:[ha ha ha] ha", reads: "ha ha ha"},
-		{name: "the first and the last of four words", text: "own:[ha] ha ha [ha]", quote: "ha ha ha", block: "own"},
+		{name: "the first and the last of four words", text: "own:[ha] ha ha [ha]", quote: "ha ha ha", block: "own", want: "own:[ha ha ha] ha", reads: "ha ha ha", beside: []string{"ha"}, stays: true},
 		{name: "the second and the third of five words", text: "own:ha [ha] [ha] ha ha", quote: "ha ha ha", block: "own", want: "own:ha [ha ha] ha ha", reads: "ha ha"},
 
 		{name: "two edited words in its block", text: "red:a [red]|x:x|own:the [azure] and [green]", quote: "blue", block: "own",
-			want: "red:a red|x:x|own:the [azure and green]", reads: "azure and green", torn: true},
+			want: "red:a red|x:x|own:the [azure and green]", reads: "azure and green", torn: true, beside: []string{"red"}},
 		{name: "two edited words of another block, the named block stands", text: "own:the|red:the [azure] and [green]", quote: "blue", block: "own",
 			want: "own:the|red:the [azure and green]", reads: "azure and green", torn: true},
-		{name: "edited words in two other blocks, the named block stands", text: "own:the|red:a [red]|x:x|:a [green]", quote: "blue", block: "own"},
+		{name: "edited words in two other blocks, the named block stands", text: "own:the|red:a [red]|x:x|:a [green]", quote: "blue", block: "own",
+			want: "own:the|red:a [red]|x:[x]|:[a green]", reads: "red green", torn: true, parts: []string{"red", "green"}},
 		{name: "edited words in two blocks, the named block is gone", text: "red:a [red]|x:x|:a [green]", quote: "blue", block: "gone",
 			want: "red:a [red]|x:[x]|:[a green]", reads: "red green", torn: true, parts: []string{"red", "green"}},
 		{name: "edited words in two blocks, the row names none", text: "red:a [red] [x]|x:x|:a [green]", quote: "blue",
 			want: "red:a [red x]|x:[x]|:[a green]", reads: "red x green", torn: true, parts: []string{"red x", "green"}},
 		{name: "edited words in two paragraphs of the named quote", text: "red:[red]|x:x|own>a:the [azure]|own>b:the [green]", quote: "blue", block: "own",
-			want: "red:red|x:x|own>a:the [azure]|own>b:[the green]", reads: "azure green", torn: true, parts: []string{"azure", "green"}},
-		{name: "edited words in two paragraphs of a quote that is not named", text: "own:the|red>a:the [azure]|red>b:the [green]", quote: "blue", block: "own"},
+			want: "red:red|x:x|own>a:the [azure]|own>b:[the green]", reads: "azure green", torn: true, parts: []string{"azure", "green"}, beside: []string{"red"}},
+		{name: "edited words in two paragraphs of a quote that is not named", text: "own:the|red>a:the [azure]|red>b:the [green]", quote: "blue", block: "own",
+			want: "own:the|red>a:the [azure]|red>b:[the green]", reads: "azure green", torn: true, parts: []string{"azure", "green"}},
 		{name: "a copy of the second paragraph between the two", text: "a:[blue sky]|b:green sea|c:[green sea]", quote: "blue sky green sea",
 			want: "a:[blue sky]|b:[green sea]|c:[green sea]", reads: "blue sky green sea", torn: true, parts: []string{"blue sky", "green sea"}},
 		{name: "a copy of the first paragraph between the two", text: "a:[blue sky]|b:blue sky|c:[green sea]", quote: "blue sky green sea",
@@ -208,7 +230,7 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "the second paragraph lost the mark, a copy of the two lost it too", text: "a:[blue]|b:sky|x:x|c:[blue]|d:sky", quote: "blue sky",
 			want: "a:[blue]|b:[sky]|x:[x]|c:[blue]|d:sky", reads: "blue blue", torn: true, parts: []string{"blue", "blue"}},
 		{name: "the second paragraph of the named quote lost the mark, other words marked above", text: "red:[red]|x:x|own>a:[blue]|own>b:sky", quote: "blue sky", block: "own",
-			want: "red:red|x:x|own>a:[blue]|own>b:sky", reads: "blue"},
+			want: "red:red|x:x|own>a:[blue]|own>b:sky", reads: "blue", beside: []string{"red"}},
 		{name: "the last word deleted, the next paragraph begins with its letters", text: "own:A [blue]|:skyline report.", quote: "blue sky", block: "own",
 			want: "own:A [blue]|:skyline report.", reads: "blue"},
 		{name: "the last word deleted, the next paragraph begins with its letters, the row names no block", text: "own:A [blue]|:skyline report.", quote: "blue sky",
@@ -222,9 +244,9 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "the middle paragraph lost the mark, words around the outer two", text: "a:A [blue]|b:green|c:[sea] side.", quote: "blue green sea",
 			want: "a:A [blue]|b:[green]|c:[sea] side.", reads: "blue green sea"},
 		{name: "a copy of the second half of a split paragraph between the two", text: "own:A [blue]|:sky end|:[sky] end", quote: "blue sky", block: "own",
-			want: "own:A [blue]|:sky end|:sky end", reads: "blue"},
+			want: "own:A [blue]|:sky end|:sky end", reads: "blue", beside: []string{"sky"}},
 		{name: "a copy of the first half of a split paragraph between the two", text: "own:A [blue]|:A blue|:[sky] end", quote: "blue sky", block: "own",
-			want: "own:A [blue]|:A blue|:sky end", reads: "blue"},
+			want: "own:A [blue]|:A blue|:sky end", reads: "blue", beside: []string{"sky"}},
 		{name: "the last word deleted, the next word begins with its letters", text: "own:A [blue] skyline.", quote: "blue sky", block: "own",
 			want: "own:A [blue] skyline.", reads: "blue"},
 		{name: "the first word deleted, the word before ends with its letters", text: "own:trueblue [sky] end", quote: "blue sky", block: "own",
@@ -269,13 +291,11 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 				return
 			}
 			at := layoutOf(doc, func(position int, _ bool) bool { return place.Range.From <= position && position < place.Range.To })
-			var parts []string
-			for _, part := range place.Parts {
-				parts = append(parts, part.Quote)
-			}
-			if at != row.want || place.Quote != row.reads || place.Torn != row.torn || !slices.Equal(parts, row.parts) {
-				t.Errorf("the place is %q, reads %q, torn %t, parts %q; want %q, %q, %t, %q",
-					at, place.Quote, place.Torn, parts, row.want, row.reads, row.torn, row.parts)
+			parts, beside := quotesOf(place.Parts), quotesOf(place.Beside)
+			torn := row.torn || len(row.beside) > 0
+			if at != row.want || place.Quote != row.reads || place.Torn != torn || !slices.Equal(parts, row.parts) || !slices.Equal(beside, row.beside) || place.Stays != row.stays {
+				t.Errorf("the place is %q, reads %q, torn %t, parts %q, beside it %q, stays %t; want %q, %q, %t, %q, %q, %t",
+					at, place.Quote, place.Torn, parts, beside, place.Stays, row.want, row.reads, torn, row.parts, row.beside, row.stays)
 			}
 			if id, _ := place.Attrs.ID().Get(); id != "c1" {
 				t.Errorf("the place has the attributes of the mark %q", id)
@@ -313,7 +333,30 @@ func TestAPlaceDoesNotEndBehindAHardLineBreak(t *testing.T) {
 	}
 }
 
-func TestAPlaceStaysWhenTheMarkIsOffAllOtherText(t *testing.T) {
+//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
+func TestThePlaceOfAQuoteInManyEqualParagraphsBuildsOneText(t *testing.T) {
+	allocated := func(paragraphs int) uint64 {
+		t.Helper()
+		doc := placeLayout(strings.TrimSuffix(strings.Repeat(":[blue sky]|", paragraphs), "|"))
+		quote := strings.TrimSuffix(strings.Repeat("blue sky ", paragraphs/2), " ")
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		place, found := findPlace(t, doc, quote, "")
+		runtime.ReadMemStats(&after)
+		if beside := paragraphs - paragraphs/2; !found || place.Quote != quote || !place.Undecided || len(place.Beside) != beside {
+			t.Fatalf("%d paragraphs: found %t, undecided %t, %d beside it, want an undecided place on the quote with %d beside it",
+				paragraphs, found, place.Undecided, len(place.Beside), beside)
+		}
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	few, many := allocated(1_500), allocated(12_000)
+	t.Logf("1,500 equal paragraphs: %d bytes; 12,000: %d bytes", few, many)
+	if many > 16*few {
+		t.Errorf("a quote of half of 12,000 equal paragraphs allocated %d bytes, more than 16 times the %d of 1,500", many, few)
+	}
+}
+
+func TestAPlaceStaysWhenTheMarkIsOffEachCopy(t *testing.T) {
 	t.Parallel()
 	var texts []string
 	for words := 1; words <= 3; words++ {
@@ -348,18 +391,31 @@ func TestAPlaceStaysWhenTheMarkIsOffAllOtherText(t *testing.T) {
 					if !found || place.Parts != nil {
 						continue
 					}
+					next, named := place.Quote, ""
+					if place.Stays {
+						next = quote
+					}
+					beside := quotesOf(place.Beside)
+					if !place.Stays && slices.Contains(beside, next) {
+						continue
+					}
 					decided++
-					stripped, _ := KeepMarksWithin(doc, map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: {place.Range}})
+					stripped, _ := KeepMarksWithin(doc, map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: place.Marked()})
 					after := layoutOf(stripped, func(_ int, marked bool) bool { return marked })
-					named := ""
 					if red, own := strings.Contains(strings.Split(after, "|")[0], "["), strings.Contains(strings.Split(after, "|")[1], "["); !red {
 						named = "own"
 					} else if !own {
 						named = "red"
 					}
-					again, found := findPlace(t, stripped, place.Quote, named)
-					if !found || again.Range != place.Range || again.Quote != place.Quote || again.Torn {
-						t.Fatalf("%q with the quote %q and the block %q gives %q and %q; then %+v, %t, want the same place", before, quote, block, after, place.Quote, again, found)
+					if len(beside) > 0 && block == "own" {
+						named = block
+					}
+					again, found := findPlace(t, stripped, next, named)
+					if !found || !again.Stays && again.Quote != next || len(beside) == 0 && (again.Range != place.Range || again.Torn) {
+						t.Fatalf("%q with the quote %q and the block %q gives %q and %q; then %+v, %t, want the same place", before, quote, block, after, next, again, found)
+					}
+					if _, unmarked := KeepMarksWithin(stripped, map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: again.Marked()}); unmarked {
+						t.Fatalf("%q with the quote %q and the block %q gives %q; then %+v takes off more marks", before, quote, block, after, again)
 					}
 				}
 			}
@@ -487,17 +543,17 @@ func TestAPlaceOverTableCellsIsTheMarkedCells(t *testing.T) {
 	}{
 		{"a column", "b1 b2 b3", "T", []*Node{column("T")}, marked, "b1 b2 b3"},
 		{"a column, the row names no block", "b1 b2 b3", "", []*Node{column("T")}, marked, "b1 b2 b3"},
-		{"a column, the row names its first cell alone", "b1", "T-r1c1p", []*Node{column("T")}, "/ h1 h2 / a1 [b1] / a2 b2 / a3 b3", "b1"},
+		{"a column, the row names its first cell alone", "b1", "T-r1c1p", []*Node{column("T")}, marked, "b1"},
 		{"one cell edited", "b1 b2 b3", "T", []*Node{placeTable("T", "h1|h2", "a1|[b1]", "a2|[changed]", "a3|[b3]")},
 			"/ h1 h2 / a1 [b1] / a2 [changed] / a3 [b3]", "b1 changed b3"},
 		{"one cell emptied", "b1 b2 b3", "T", []*Node{placeTable("T", "h1|h2", "a1|[b1]", "a2|", "a3|[b3]")}, "/ h1 h2 / a1 [b1] / a2  / a3 [b3]", "b1 b3"},
 		{"all cells but one emptied", "b1 b2 b3", "T", []*Node{placeTable("T", "h1|h2", "a1|", "a2|[b2]", "a3|")}, "/ h1 h2 / a1  / a2 [b2] / a3 ", "b2"},
-		{"a cell copied to a paragraph", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x [b2]")}, marked + " x b2", "b1 b2 b3"},
-		{"a cell copied to a paragraph, the row names no block", "b1 b2 b3", "", []*Node{column("T"), paragraph("x [b2]")}, marked + " x [b2]", "b1 b2 b3 b2"},
+		{"a cell copied to a paragraph", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x [b2]")}, marked + " x [b2]", "b1 b2 b3"},
+		{"a cell copied to a paragraph, the row names no block", "b1 b2 b3", "", []*Node{column("T"), paragraph("x [b2]")}, marked + " x [b2]", "b1 b2 b3"},
 		{"a cell copied inside the table", "b1 b2 b3", "T", []*Node{placeTable("T", "h1|h2", "a1|[b1]", "[b2]|[b2]", "a3|[b3]")},
 			"/ h1 h2 / a1 [b1] / [b2] [b2] / a3 [b3]", "b1 b2 b2 b3"},
 		{"the table copied", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x"), column("U")}, marked + " x " + bare, "b1 b2 b3"},
-		{"the table copied with its id", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x"), column("T")}, bare + " x " + bare, ""},
+		{"the table copied with its id", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x"), column("T")}, marked + " x " + marked, "b1 b2 b3"},
 		{"copied to one line that reads as the quote", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x [b1 b2 b3]")}, marked + " x b1 b2 b3", "b1 b2 b3"},
 		{"the quote stands unmarked elsewhere", "b1 b2 b3", "T", []*Node{paragraph("x b1 b2 b3"), column("T")}, "x b1 b2 b3 " + marked, "b1 b2 b3"},
 		{"the same word in both columns", "yes yes", "T", []*Node{placeTable("T", "h1|h2", "yes|[yes]", "yes|[yes]")}, "/ h1 h2 / yes [yes] / yes [yes]", "yes yes"},
@@ -536,14 +592,14 @@ func TestAPlaceOverTableCellsIsTheMarkedCells(t *testing.T) {
 			place, found := findPlace(t, doc, row.quote, row.block)
 			kept := map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: nil}
 			if found {
-				kept[MarkRef{Type: "proofComment", ID: "c1"}] = []Range{place.Range}
+				kept[MarkRef{Type: "proofComment", ID: "c1"}] = place.Marked()
 			}
 			after, _ := KeepMarksWithin(doc, kept)
 			if drawn := tableLayoutOf(after); drawn != row.after || place.Quote != row.reads {
 				t.Errorf("the marks stay on\n\t%s\nand read %q, want\n\t%s\nand %q", drawn, place.Quote, row.after, row.reads)
 			}
-			if cells := strings.Count(row.after, "["); cells > 1 && len(place.Parts) != cells {
-				t.Errorf("the place names %d parts, want one for each of its %d cells", len(place.Parts), cells)
+			if cells := strings.Count(row.after, "["); cells > 1 && max(len(place.Parts), 1)+len(place.Beside) != cells {
+				t.Errorf("the place names %d parts and %d beside it, want one for each of the %d marked texts", len(place.Parts), len(place.Beside), cells)
 			}
 		})
 	}
