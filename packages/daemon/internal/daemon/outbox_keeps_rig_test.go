@@ -33,7 +33,8 @@ import (
 // keepsHead is the default branch head that the GitHub stand-in answers.
 const keepsHead = "c0ffee0123456789abcdef0123456789abcdef02"
 
-// keepsControl names the negative control that a run of the outbox-keeps tests makes, or none.
+// keepsControl names the test-side negative control that a run makes, or none: only the review
+// test has one, review-through-daemon.
 var keepsControl = os.Getenv("OUTBOX_KEEPS_CONTROL")
 
 // keepsRig is one daemon against a real Dispatch and a real PostgreSQL with the fake runtime. An

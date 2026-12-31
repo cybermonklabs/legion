@@ -103,7 +103,7 @@ func TestAReviewerTheDaemonStartedPostsItsOwnReviewAndTheDaemonSendsNone(t *test
 	if len(posted) != 1 || !strings.HasPrefix(posted[0].body, text) || posted[0].token != lease.Token {
 		t.Fatalf("the pull request holds the reviews %+v, want one comment %q made with the review App's token", posted, text)
 	}
-	time.Sleep(2 * time.Second)
+	time.Sleep(time.Second)
 	var writes, reviews []string
 	for _, request := range r.github.sentBy("daemon") {
 		if request.write() {

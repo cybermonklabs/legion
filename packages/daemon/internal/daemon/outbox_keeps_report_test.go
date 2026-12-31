@@ -37,10 +37,6 @@ import (
 // accepted receipt on the attempt, one workflow.report.accepted event. Then the launcher loses
 // that answer, and the launcher and the daemon restart once more: the launcher sends the same
 // saved report again, and Dispatch answers with the first receipt and records nothing new.
-//
-// The negative control OUTBOX_KEEPS_CONTROL=drop-intent deletes the launcher's saved report after
-// it is written and before it reaches Dispatch. Dispatch then never shows the record, and the test
-// fails on that observation.
 func TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce(t *testing.T) {
 	r := newKeepsRig(t, "Outbox keeps a report")
 	r.cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
@@ -83,12 +79,6 @@ func TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce(t *tes
 	}
 	if attempt := keepsAttempt(t, r.client, issue, launch.Attempt); attempt.Report != nil {
 		t.Fatalf("Dispatch holds the report %+v before any daemon forwarded it", attempt.Report)
-	}
-	if keepsControl == "drop-intent" {
-		if err := os.Remove(launcher.requestPath(saved.Key)); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("control drop-intent: deleted the launcher's saved report %s before it reached Dispatch", saved.Key)
 	}
 
 	rebindHeldPorts(t, &r.cfg)

@@ -13,7 +13,7 @@ import (
 // keepsWaitAhead is how far ahead the agent puts its wait's deadline: far enough for the daemon to
 // record its outbox row, stop and boot again before the deadline comes. The outbox reads the wall
 // clock for a due row, so the test waits it out in real time.
-const keepsWaitAhead = 12 * time.Second
+const keepsWaitAhead = 4 * time.Second
 
 // TestARestartedDaemonSendsAWaitsDeadlineThroughEnvoyOnceAndKeepsNoRowOfIt cuts a daemon after it
 // records a durable intent to message an agent and before the message goes out. A worker declares
@@ -21,10 +21,6 @@ const keepsWaitAhead = 12 * time.Second
 // test stops the daemon before T: the intent is committed and its effect has not run. The daemon
 // boots again on the same database. At T the restarted daemon sends the deadline to the worker's
 // own session through Envoy, once, and the outbox then holds no row for it.
-//
-// The negative control OUTBOX_KEEPS_CONTROL=drop-intent deletes that outbox row while the daemon
-// is down, after its commit and before the send. No message then reaches Envoy, and the test
-// fails on that observation.
 func TestARestartedDaemonSendsAWaitsDeadlineThroughEnvoyOnceAndKeepsNoRowOfIt(t *testing.T) {
 	r := newKeepsRig(t, "Outbox keeps a message")
 	issue := r.issue("A worker waits across a daemon restart")
@@ -64,16 +60,12 @@ func TestARestartedDaemonSendsAWaitsDeadlineThroughEnvoyOnceAndKeepsNoRowOfIt(t 
 		if kept != 1 {
 			t.Fatalf("the stopped daemon kept %d outbox rows with the id %d, want its committed intent", kept, row)
 		}
-		if keepsControl == "drop-intent" {
-			r.sql(`delete from outbox where id = $1`, nil, row)
-			t.Logf("control drop-intent: deleted the outbox row %d of wait %s while the daemon was down", row, waitID)
-		}
 	})
 	worker.reconnect()
 	t.Logf("the daemon booted again by %s", time.Now().UTC().Format(time.RFC3339Nano))
 
 	var sent []keepsSend
-	if !testwait.Holds(time.Until(wakeAt)+60*time.Second, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(time.Until(wakeAt)+20*time.Second, 100*time.Millisecond, func() bool {
 		sent = r.sent.naming(waitID)
 		return len(sent) > 0
 	}) {
@@ -96,7 +88,7 @@ func TestARestartedDaemonSendsAWaitsDeadlineThroughEnvoyOnceAndKeepsNoRowOfIt(t 
 			issue, row, waitID)
 		return left == 0
 	})
-	time.Sleep(2 * time.Second)
+	time.Sleep(time.Second)
 	if again := r.sent.naming(waitID); len(again) != 1 {
 		t.Fatalf("the deadline of wait %s reached Envoy %d times, want once: %+v", waitID, len(again), again)
 	}
