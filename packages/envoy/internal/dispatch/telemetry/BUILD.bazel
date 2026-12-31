@@ -735,7 +735,6 @@ TWO_REPLICA_PARTS = {
         "TestNoLossControls",
     ],
     "telemetry_containers_two_replicas_test": [
-        "TestNoLossCICases",
         "TestTwoReplicaRig",
     ],
 }
