@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  On `/api/v2`, a comment or a message that does not exist, or that the caller cannot see, always answers `no comment has the id <id>` or `no message has the id <id>`. Once any project was private, a caller who cannot see every project got `comment not found` or `message not found` instead. The status and the code stay `404 COMMENT_NOT_FOUND` and `404 MESSAGE_NOT_FOUND`.
+time: 2026-12-31T10:41:00Z
+custom:
+  Issue: INFRA-10465

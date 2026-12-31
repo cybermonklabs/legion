@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The `409 ASK_THREAD` answer to a follow or an unfollow of a comment in an ask's thread names an address that works for each session. An id with a slash, such as `run-holds/example`, stood there unescaped. The answers of `PUT` and `DELETE /api/v1/comments/{id}/followers/{session_id}` name their `/api/v2` route in the `Link` header, as the ask's follower routes do.
+time: 2026-12-31T10:42:00Z
+custom:
+  Issue: INFRA-10465
