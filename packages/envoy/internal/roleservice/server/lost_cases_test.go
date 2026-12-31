@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -26,10 +27,16 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -384,6 +391,71 @@ func (s *signIns) losesAProject(t *testing.T, dispatch *dispatchAnswers, l *losi
 	later := comment(t, l.kept)
 	requireStored(t, s.dispatch, later)
 	now.requireWaiting(t, l.kept, l.keptAt, keptMail, later)
+}
+
+func TestAMachineWithAPersonsKeySeesWhatThatPersonSees(t *testing.T) {
+	t.Parallel()
+	const fullMember, limitedMember = "ada@example.com", "eve@elsewhere.example"
+	dispatch := startDispatchAnswers(t, map[string][]string{privateProject: {fullMember}})
+	s := &signIns{programs: startHub(t, roles.GroupService), google: oidctest.New(t)}
+	s.googleKey = s.google.PublishKey(t, "google-key")
+	database := testpg.URL(t)
+	s.startAuthService(t, database, s.settings(t, dispatch)...)
+	s.listPrivateProjects(t, privateProject)
+	s.dispatch = s.newDispatch(t)
+	s.startRoleService(t, s.tokenFile(t, roleServiceAccount, hubAudience, ""))
+	public, private := s.role(openProject), s.role(privateProject)
+
+	full := s.machineWithTheKeyOf(t, database, fullMember, "ses_full")
+	require.Empty(t, full.scope.Projects)
+	own := s.role("DOCS")
+	epoch := full.claim(t, own)
+	requireStored(t, full.sender, messageOf(full)(t, public))
+	item := issueEvent(t, s.role("CORE"))
+	item.Topic = contracts.RoleTopicPrefix + own
+	requireStored(t, s.dispatch, item)
+	full.requireWaiting(t, own, epoch, item)
+
+	limited := s.machineWithTheKeyOf(t, database, limitedMember, "ses_limited")
+	for _, outside := range []struct {
+		from *session
+		role string
+	}{{full, private}, {limited, public}, {limited, private}} {
+		require.Equal(t, native.RoleSendRefusalTopicNotInProject, outside.from.send(t, messageOf(outside.from)(t, outside.role)).Reason, "%s writes to %s", outside.from.identity, outside.role)
+		claimed, err := outside.from.tryClaim(t, outside.role)
+		require.NoError(t, err)
+		require.Equal(t, native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed}, claimed, "%s claims %s", outside.from.identity, outside.role)
+	}
+}
+
+func (s *signIns) machineWithTheKeyOf(t *testing.T, database, person, sessionID string) *session {
+	t.Helper()
+	ctx := testwait.Context(t)
+	pool, err := pgxpool.New(ctx, database)
+	require.NoError(t, err)
+	defer pool.Close()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	require.NoError(t, err)
+	credential := enroll.Credential{ID: uuid.New(), Operator: &person, Host: "example-host"}
+	_, err = pool.Exec(ctx, `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
+		values ($1, $2, $3, $4, '{}'::jsonb, now() + interval '1 hour')`, credential.ID, person, credential.Host, "of-"+sessionID)
+	require.NoError(t, err)
+	launcher, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: pool}, Lease: time.Hour, Sessions: oauthstore.New(pool)}, requests.PendingEnder{})
+	require.NoError(t, err)
+	_, err = launcher.Create(ctx, credential, enroll.Enrollment{Kind: "session", RuntimeID: "runtime-of-" + sessionID, Thumbprint: thumbprint, SessionID: &sessionID})
+	require.NoError(t, err)
+
+	broker, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(s.broker), Key: key, Session: sessionID, HTTP: s.http, NoLauncherCredential: true,
+		Paths:   []string{string(sessionpath.Legacy), string(sessionpath.Native)},
+		Subject: s.identity(t, boxAccount, boxAudience, oauthwire.SubjectTokenTypeGoogle),
+	})
+	require.NoError(t, err)
+	machine, err := s.sessionOf(t, broker, sessionID)
+	require.NoError(t, err)
+	return machine
 }
 
 func TestTheRoleServiceServesAgainOnceTheLoginDatabaseIsBack(t *testing.T) {
