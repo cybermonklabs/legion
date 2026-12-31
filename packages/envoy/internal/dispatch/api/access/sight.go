@@ -15,7 +15,7 @@ import (
 )
 
 func HoldListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried {
+	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried && listed != "" {
 		core.HoldListed(lazy, viewer, listed)
 	}
 }

@@ -2,12 +2,10 @@ package issues
 
 import (
 	"net/http"
-	"reflect"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -23,8 +21,8 @@ func (s *Server) RecheckBrokerWriter(r *http.Request, q core.Queryer, prior mode
 	if err != nil {
 		return s.VerifyRefusal(r, err)
 	}
-	if !reflect.DeepEqual(core.BrokerSessionActor(caller), prior) {
-		return core.Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	if err := core.RequireSameBrokerActor(caller, prior); err != nil {
+		return err
 	}
 	return core.CheckBrokerSessionAssignment(r.Context(), q, caller)
 }
