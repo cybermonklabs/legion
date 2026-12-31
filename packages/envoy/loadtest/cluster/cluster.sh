@@ -227,7 +227,9 @@
 #       publish at a time" into <step>/outbox-healthz.json; under --outbox-lane-window N it stops the
 #       run, naming what it read, unless each pod answers 200 with ok true, outbox_inbox "confirmed"
 #       and outbox_one_at_a_time true at N 1 and false above it, and, above 1, its log holds no such
-#       line. A run without the flag stops on none of it and reports an older build's answer.
+#       line. A pod that answers outbox_publisher false and null for both fields runs no outbox, as
+#       layout split's api pods, and is asked for neither; at least one pod must run one. A run
+#       without the flag stops on none of it and reports an older build's answer.
 #   cluster.sh up ... --chat-sample FILE | --chat-no-record WHY, --gateway-sample FILE | --gateway-no-record WHY,
 #                     --broker-sample FILE | --broker-no-record WHY [--merge-window-sample FILE | --merge-window-no-record WHY]
 #                     --identity-sample FILE | --identity-no-record WHY
@@ -8662,15 +8664,18 @@ replay_outbox_healthz() {
   done < <(replay_dispatch_pods)
   # shellcheck disable=SC2016 # $w, $line and $pods are jq's variables
   jq -n --argjson pods "$records" --argjson w "${window:-null}" --arg line "$OUTBOX_NO_FAST_BATCH_LINE" '
+    def runs_no_outbox: (.healthz // {}) | .outbox_publisher == false
+      and has("outbox_inbox") and .outbox_inbox == null and has("outbox_one_at_a_time") and .outbox_one_at_a_time == null;
     {lane_window: $w, checked: ($w != null), pods: $pods,
-     problems: (if $w == null then null else [$pods[] | . as $p | [
+     problems: (if $w == null then null else [$pods[] | . as $p | runs_no_outbox as $silent | [
        (if .healthz == null then "no answer (\(.error))" else
          (if .status != 200 or .healthz.ok != true then "answered \(.status) with ok \(.healthz.ok | tojson)" else empty end),
-         (if .healthz.outbox_inbox != "confirmed" then "outbox_inbox \(.healthz.outbox_inbox | tojson)" else empty end),
-         (if (.healthz | has("outbox_one_at_a_time") | not) then "no outbox_one_at_a_time (a build older than the field)"
+         (if $silent then empty elif .healthz.outbox_inbox != "confirmed" then "outbox_inbox \(.healthz.outbox_inbox | tojson)" else empty end),
+         (if $silent then empty elif (.healthz | has("outbox_one_at_a_time") | not) then "no outbox_one_at_a_time (a build older than the field)"
           elif .healthz.outbox_one_at_a_time != ($w == 1) then "outbox_one_at_a_time \(.healthz.outbox_one_at_a_time | tojson)" else empty end) end),
        (if $w > 1 and .no_fast_batch_line then "its log holds \"\($line)\"" else empty end)
-     ] | select(length > 0) | "\($p.pod): \(join(", "))"] end)}' >"$dir/$OUTBOX_HEALTHZ_FILE" ||
+     ] | select(length > 0) | "\($p.pod): \(join(", "))"]
+       + (if any($pods[]; runs_no_outbox | not) then [] else ["no Dispatch pod runs an outbox"] end) end)}' >"$dir/$OUTBOX_HEALTHZ_FILE" ||
     die "replay-mix $name: writing $OUTBOX_HEALTHZ_FILE, each Dispatch pod's /healthz before any load, failed"
   runner_put "$dir/$OUTBOX_HEALTHZ_FILE" "/work/steps/$name/$OUTBOX_HEALTHZ_FILE"
   # shellcheck disable=SC2016 # $f is jq's variable
@@ -8685,7 +8690,7 @@ replay_outbox_healthz() {
   ((window == 1)) || rule=", and its log hold no \"$OUTBOX_NO_FAST_BATCH_LINE\""
   problems=$(jq -r '.problems | join("; ")' "$dir/$OUTBOX_HEALTHZ_FILE")
   [ -z "$problems" ] ||
-    die "replay-mix $name: the outbox's pre-window check stopped the run before any load: at DISPATCH_OUTBOX_LANE_WINDOW $window each Dispatch pod's /healthz must answer 200 with ok true, outbox_inbox \"confirmed\" and outbox_one_at_a_time $one_at_a_time$rule, and it read $problems ($OUTBOX_HEALTHZ_FILE)"
+    die "replay-mix $name: the outbox's pre-window check stopped the run before any load: at DISPATCH_OUTBOX_LANE_WINDOW $window each Dispatch pod's /healthz must answer 200 with ok true and, on each pod that runs an outbox, at least one, outbox_inbox \"confirmed\" and outbox_one_at_a_time $one_at_a_time$rule, and it read $problems ($OUTBOX_HEALTHZ_FILE)"
   note "replay-mix $name: the outbox's pre-window check at DISPATCH_OUTBOX_LANE_WINDOW $window passed on every Dispatch pod"
 }
 
