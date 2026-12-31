@@ -44,6 +44,7 @@ import {
   linkHoverText,
   linkText,
   liveDotBg,
+  pressClearance,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
@@ -467,7 +468,7 @@ export function AgentConversationPage({
   const top = (
     <>
       <header
-        className="flex flex-wrap items-center gap-x-3 gap-y-1"
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 pr-1 ${pressClearance}`}
         data-testid="agent-view-header"
       >
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">
@@ -612,14 +613,14 @@ export function AgentConversationPage({
       <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
         {}
         <div
-          className="mt-2 flex items-center gap-2 text-xs"
+          className="mt-2 flex items-center gap-2 text-xs xl:any-pointer-coarse:pb-2"
           data-testid="agent-composer-footer"
           ref={footerRow}
           tabIndex={-1}
           {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
         >
           <div
-            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
+            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 xl:any-pointer-coarse:gap-y-4"
             data-testid="agent-composer-facts"
           >
             <Select<MessageDeliveryMode>
@@ -673,7 +674,7 @@ export function AgentConversationPage({
               </span>
             )}
             <span
-              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden xl:any-pointer-coarse:gap-y-4"
               data-testid="agent-session-group"
             >
               <SessionSettings onPick={onPick} pending={switchPending} view={settings} />

@@ -43,9 +43,18 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
 
+- The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
+  A change to the rule changes the corpus and both runners in one change.
+
 - The editor's controls (the Insert and Edit table buttons and their menu, the link address box, the selection bar's buttons and the outline handle) come from `@legion/design/dom`, which loads no React.
   A host that draws the editor imports `@legion/design/theme.css` into its Tailwind stylesheet, since those controls have no look without it.
   This package keeps their focus, keys, names, roles, position, layer and touch spacing.
+
+- In a text that takes keys, Tab is typing: it moves a list item (`src/list-tab.ts`) or goes from cell to cell, and where it can do neither the editor keeps it and a line names the way out (`src/tab-stays.ts`), because the next keys would act on the host's page.
+  Control+M and then Tab leaves every text alike (`src/list-tab-exit.ts`), so a person with a keyboard alone gets out.
+  The plugin stands behind the others that take Tab, the reference picker's and the list's, but before the table preset's own Tab keys, since Milkdown puts its key bindings behind every plugin, so it goes from cell to cell itself.
+
+- A plugin keeps nothing that a person waits on in its ProseMirror view, such as an armed key or a line on the page: an open editor gets further plugins, as that of the others' cursors a frame after its text, and each time ProseMirror destroys the view of every plugin and makes it anew.
 
 - An image keeps the link around it as two attributes of its own, `link` and `linkTitle` (`src/editor/schema/linked-image.ts`), because the editor drops every mark on an image.
   The server's parser holds the same two, so a change to one side changes both.
@@ -75,9 +84,13 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
 
+- A page that waits for its document gives up a connection that brought no whole message for 30 seconds, and waits twice as long on each one after that, up to five minutes (`src/transport.ts`).
+  What a page missed comes in one message, so the longest wait stays above the time that the server allows for one message (`peerWriteTimeout` in `packages/envoy/internal/dispatch/docs/write_queue.go`).
+  The first wait stays short, because a connection that died without a close looks the same as a slow one.
+
 - The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
   a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
-  Before a view goes, the session has it take that input, an open composition and a DOM change ProseMirror's observer has not read among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
+  Before a view goes, the session has it take that input, an open composition, a DOM change ProseMirror's observer has not read, a paste the editor put off past a composition and a paste whose event carried no clipboard data, caught and not yet read (`src/composition-paste.ts`), among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
   A host that can wait, as after a socket close, tears down once the session's save settles.
   A host that cannot, as on an unmount, only starts the save:
   its row is still stored, because the store's close is queued after each write already asked of it (`src/pending-sync.ts`, `destroy`).
@@ -96,6 +109,15 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   A browser with no IndexedDB holds each such edit in the page's memory instead, as a row of its document beside the rows the page types (`keepUnloadRowInMemory`):
   the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
   An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
+
+- A host that builds an editor again takes the cursor's place from the old construction (`cursorPlace`) before that goes, and gives it to the new one with each batch that it draws (`onBatch`), or to its handle (`returnCursor`).
+  The answer says that the cursor is back, that its place is gone, or that the text does not take it yet, because its block is still to be drawn or the text is only read.
+  While the text is being drawn there is no binding of y-prosemirror's own, so the place is read and found by the mapping that the build keeps of the blocks that it has drawn (`src/progressive-build.ts`).
+  The place is a pair of Yjs relative positions with the id of the block at each (`src/cursor-place.ts`): a number would point elsewhere once others have written, and an upload writes other blocks into the elements that are there, so that a position alone can stand in another block.
+  For a selected node the place names the node itself, because the position before a picture that follows a word names the end of that word, which stays where the picture is deleted.
+  A selection comes back only as what it was, a block as that block, cells as cells and the whole document while nothing stands before or after what was selected.
+  Else, and where its block is deleted or never reached the new copy, the place is gone, and the editor takes no focus.
+  The editor takes the focus before the selection, because ProseMirror scrolls to no selection in an editor without it.
 
 ## Build and deploy
 

@@ -80,14 +80,14 @@ func endExclusiveWait(id uint64) {
 	}
 }
 
-func NoteFallback(what string, reason Fallback) {
+func NoteFallback(what string, reason Fallback, cause error) {
 	statistics.Lock()
 	if statistics.fallbacks == nil {
 		statistics.fallbacks = make(map[Fallback]int)
 	}
 	statistics.fallbacks[reason]++
 	statistics.Unlock()
-	slog.Warn("tree lock: retrying transaction", "operation", what, "reason", reason)
+	slog.Warn("tree lock: retrying transaction", "operation", what, "reason", reason, "cause", cause)
 }
 
 func Minute(now time.Time) MinuteReading {

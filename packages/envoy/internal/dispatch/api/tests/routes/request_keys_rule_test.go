@@ -13,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,7 +44,7 @@ func TestAMaintenancePassKeepsOnlyTheRequestKeysInTheirWindow(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	exec(apitest.SeedExpiredSweepKeys, api.MaintenanceSweepBatchForTest+1)
+	exec(apitest.SeedExpiredSweepKeys, core.MaintenanceSweepBatchForTest+1)
 	exec(`insert into request_key_steps (login, idempotency_key, entry) select login, idempotency_key, '{}' from request_keys`)
 	exec(`update request_keys
 		set created_at = now() - make_interval(hours => case when idempotency_key = any($1) then 23 else 25 end)`, kept)

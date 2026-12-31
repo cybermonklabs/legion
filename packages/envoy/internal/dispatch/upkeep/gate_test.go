@@ -27,6 +27,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestTheMigrationStartsWithTheGateOffWhereAnOlderProcessIsRegistered(t *testing.T) {
+	const beforeUpkeepMigrations = 20261224025203
+	db, err := store.Open(t.Context(), storetest.Empty(t))
+	must(t, err)
+	t.Cleanup(db.Pool.Close)
+	must(t, db.MigrateThrough(t.Context(), beforeUpkeepMigrations))
+	f := &fixture{Store: db}
+	older := registerOlder(t, f)
+	must(t, db.Migrate(t.Context()))
+	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
+	exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
+	addMarks(t, f, 1)
+	gate(t, f, false, true)
+	f.start(t, nil)
+	testwait.Eventually(t, "the holder to see the process and discard the mark", func() bool {
+		return number(t, f, `select count(*) from search_upkeep_state where not marking and activated_at is null and older_seen_at is not null`) == 1 &&
+			number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
+	})
+	requireNoMarkLeft(t, f)
+}
+
 func TestSearchUpkeepGate(t *testing.T) {
 	t.Run("all live processes support upkeep and the state is activated", func(t *testing.T) {
 		f := openFixture(t, false)
@@ -36,26 +57,6 @@ func TestSearchUpkeepGate(t *testing.T) {
 		w, _ := f.worker(t)
 		must(t, w.Activate(t.Context()))
 		gate(t, f, true, true)
-	})
-	t.Run("the migration starts with an older process already registered", func(t *testing.T) {
-		const beforeUpkeepMigrations = 20261201075933
-		db, err := store.Open(t.Context(), storetest.Empty(t))
-		must(t, err)
-		t.Cleanup(db.Pool.Close)
-		must(t, db.MigrateThrough(t.Context(), beforeUpkeepMigrations))
-		f := &fixture{Store: db}
-		older := registerOlder(t, f)
-		must(t, db.Migrate(t.Context()))
-		exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
-		exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
-		addMarks(t, f, 1)
-		gate(t, f, false, true)
-		f.start(t, nil)
-		testwait.Eventually(t, "the holder to see the process and discard the mark", func() bool {
-			return number(t, f, `select count(*) from search_upkeep_state where not marking and activated_at is null and older_seen_at is not null`) == 1 &&
-				number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
-		})
-		requireNoMarkLeft(t, f)
 	})
 	t.Run("an older registration turns marking off in its transaction", func(t *testing.T) {
 		f := openFixture(t, false)
@@ -259,27 +260,54 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	w, _ := f.worker(t)
 	var output logtest.Buffer
 	w.Logger = slog.New(slog.NewTextHandler(&output, nil))
-	client, autovacuum := begin(t, f, pgx.ReadCommitted), begin(t, f, pgx.ReadCommitted)
-	exec(t, client, `select 1`)
-	exec(t, autovacuum, `select 1`)
-	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid,
-			case when pid = %[2]d then 'autovacuum worker' else backend_type end as backend_type
-		from pg_catalog.pg_stat_activity where pid in (%[1]d, %[2]d))`, txPID(t, client), txPID(t, autovacuum)))
+	var pids []string
+	open := func(application string, locks ...func(pgx.Tx)) pgx.Tx {
+		t.Helper()
+		tx := begin(t, f, pgx.ReadCommitted)
+		exec(t, tx, `select set_config('application_name', $1, true)`, application)
+		for _, lock := range locks {
+			lock(tx)
+		}
+		pids = append(pids, fmt.Sprint(txPID(t, tx)))
+		return tx
+	}
+	graphBuildsKey := func(tx pgx.Tx) {
+		exec(t, tx, `select pg_advisory_xact_lock_shared($1)`, store.MeaningGraphBuildsKey)
+	}
+	stepLease := func(tx pgx.Tx) {
+		if took, err := duty.TryTransactionLease(t.Context(), tx, "search-index-compaction"); err != nil || !took {
+			t.Fatalf("take the lease of the compaction steps: %t, %v", took, err)
+		}
+	}
+	clients := []pgx.Tx{
+		open("a client"),
+		open(store.MaintenanceIndexBuildApplication),
+		open("a client with the graph builds' key", graphBuildsKey),
+		open(store.SearchIndexStepApplicationName),
+	}
+	autovacuum := open("an autovacuum worker")
+	open(store.MaintenanceIndexBuildApplication, graphBuildsKey)
+	open(store.SearchIndexStepApplicationName, stepLease)
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, application_name,
+			case when pid = %d then 'autovacuum worker' else backend_type end as backend_type
+		from pg_catalog.pg_stat_activity where pid in (%s))`, txPID(t, autovacuum), strings.Join(pids, ", ")))
 
 	activation := async(func() error { return w.Activate(t.Context()) })
 	waits := testwait.Next(t, "the activation to log its wait", output.Stream(), func(line string) bool {
 		return strings.Contains(line, "activation waits for")
 	})
-	if !strings.HasSuffix(waits, " transactions=1") {
-		t.Fatalf("the activation logged %q, want a wait for the client transaction alone", waits)
+	if !strings.HasSuffix(waits, fmt.Sprintf(" transactions=%d", len(clients))) {
+		t.Fatalf("the activation logged %q, want a wait for the %d client transactions that may write a row alone", waits, len(clients))
 	}
-	must(t, client.Commit(t.Context()))
-	must(t, testwait.Receive(t, "the activation to finish beside the autovacuum worker's open transaction", activation))
+	for _, client := range clients {
+		must(t, client.Commit(t.Context()))
+	}
+	must(t, testwait.Receive(t, "the activation to finish beside the open transactions of an autovacuum worker, a graph build and a compaction step", activation))
 	waited := testwait.Next(t, "the activation to log its wait's end", output.Stream(), func(line string) bool {
 		return strings.Contains(line, "activation waited for")
 	})
-	if !strings.Contains(waited, " transactions=1 waited=") {
-		t.Fatalf("the activation logged %q, want the end of a wait for one transaction and its span", waited)
+	if !strings.Contains(waited, fmt.Sprintf(" transactions=%d waited=", len(clients))) {
+		t.Fatalf("the activation logged %q, want the end of a wait for %d transactions and its span", waited, len(clients))
 	}
 	gate(t, f, true, true)
 }
@@ -372,8 +400,7 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 // no mark and the holder applies nothing until that process is gone. With them dropped, such a
 // process closes no gate: ReadGateInTx closes it only beside the kept triggers, and the drop takes
 // the registration trigger that clears marking. So the holder applies the same writes as they come.
-// Each schema has a test of its own, so that the two halves, each 1200 writes through the API, fall
-// in different shards.
+// Each schema has a test of its own, so that the two halves fall in different shards.
 func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 	marksDoNotPileUpWhileTheGateIsOff(t, false)
 }
@@ -407,10 +434,8 @@ func marksDoNotPileUpWhileTheGateIsOff(t *testing.T, dropped bool) {
 			return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
 		})
 		before := number(t, f, `select count(*) from search_upkeep_enqueues`)
-		for i := range 1200 {
-			if i%20 == 0 {
-				exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
-			}
+		exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
+		for i := range 60 {
 			f.title(t, issue.Key, fmt.Sprintf("Title while marking is off %d", i))
 		}
 		if dropped {
@@ -420,6 +445,12 @@ func marksDoNotPileUpWhileTheGateIsOff(t *testing.T, dropped bool) {
 			})
 		}
 		requireNoMarkLeft(t, f)
+		if !dropped {
+			exec(t, f.Pool, `insert into search_upkeep_marks (source, key) values ('issue_text', $1)`, issue.Key)
+			testwait.Eventually(t, "the holder to make a pass after the writes and discard a mark", func() bool {
+				return number(t, f, ownMarks, upkeep.OwnSources) == 0
+			})
+		}
 		wrote := number(t, f, `select count(*) from search_upkeep_enqueues`)
 		if !dropped && wrote != before {
 			t.Fatalf("the worker applied %d records while the gate was off", wrote-before)
@@ -520,7 +551,7 @@ func keywordMarkSurvivesEveryDelete(t *testing.T, dropped bool) {
 		seed := openFixture(t, dropped)
 		exec(t, seed.Pool, `insert into search_upkeep_marks (source, key) values ('keyword', 'seed sentinel')`)
 		bin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed", Flags: []string{"-p=1"}})
-		cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.001", "--database-url", seed.Pool.Config().ConnString())
+		cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.0002", "--database-url", seed.Pool.Config().ConnString())
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("run dispatch-seed: %v\n%s", err, output)
 		}

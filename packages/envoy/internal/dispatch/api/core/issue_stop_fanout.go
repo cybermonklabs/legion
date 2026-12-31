@@ -58,17 +58,6 @@ var stopFanoutWalkStatement = `
 	)
 	select key from reached where is_open order by key`
 
-// stopNotice is the payload of a stop notification. BySeq is not set here: the event insert fills
-// it from the stopped issue's row inside the same statement batch, after the stopping event has
-// moved that row's sequence (events.stopSourceSeqPayload).
-type stopNotice struct {
-	By    string `json:"by"`
-	Cause string `json:"cause"`
-	BySeq int64  `json:"by_seq"`
-}
-
-func (n stopNotice) StopSourceIssue() string { return n.By }
-
 // stopCauseOf names the stop a write makes of its issue, if it makes one: a status move into the
 // backlog, a close as cancelled, or a removal of the legion label from a labelled issue. A write
 // that does none of those stops nothing and notifies nobody.
@@ -112,8 +101,9 @@ func (s *Server) queueDescendantStops(
 	}
 	queued := make([]*model.Event, 0, len(recipients))
 	for _, recipient := range recipients {
-		event, err := s.QueueEvent(ledger, IssueOwner(recipient).Event(contracts.DispatchIssueStopped, actor,
-			stopNotice{By: stopped, Cause: cause}))
+		event, err := s.QueueEvent(ledger, model.IssueStopped.New(
+			IssueOwner(recipient).Event(actor), actor, model.IssueStoppedEventPayload{By: stopped, Cause: cause},
+		))
 		if err != nil {
 			return nil, fmt.Errorf("queue the stop of %s on %s: %w", stopped, recipient, err)
 		}

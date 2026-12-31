@@ -31,6 +31,7 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
   PRIVATE_PREFIX,
   perSessionForm,
   publicForm,
@@ -60,9 +61,14 @@ import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { isDirectPost } from "./inbound-card";
+import { nodeChangeLines } from "./node-change";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
+const PUBLISHER_NAME = new RegExp(
+  `^[\\s\\u0085]*(?:${ENVELOPE_SOURCES.join("|")})[\\s\\u0085]*$`,
+  "iu"
+);
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
 const AskAuthorPayloadSchema = /* @__PURE__ */ lazySchema("AskAuthorPayloadSchema", () =>
   z.object({
@@ -235,12 +241,14 @@ export async function* readArrivals<Message>(
   }
 }
 
-export const DedupeIdentitySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  source: z.string().optional(),
-  source_event_id: z.string().optional(),
-});
+export const DedupeIdentitySchema = /* @__PURE__ */ lazySchema("DedupeIdentitySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    source: z.string().optional(),
+    source_event_id: z.string().optional(),
+  })
+);
 
 export type DedupeIdentity = z.infer<typeof DedupeIdentitySchema>;
 
@@ -512,8 +520,12 @@ export async function renderWithWholeBody(
   return whole === undefined ? rendered : render(whole);
 }
 
+export function senderName(envelope: Pick<InboundEnvelope, "source" | "source_session">): string {
+  return envelope.source_session ?? (envelope.source || "agent");
+}
+
 export function senderLabel(envelope: DeliveryEnvelope): string {
-  const sender = envelope.source_session ?? envelope.source ?? "unknown";
+  const sender = senderName(envelope);
   return envelope.sender?.title === undefined ? sender : `${sender} (${envelope.sender.title})`;
 }
 
@@ -574,6 +586,7 @@ const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   "message.edited": MessagePayloadSchema,
   "message.deleted": MessagePayloadSchema,
   "child.status": ChildStatusPayloadSchema,
+  "node.changed": NodeChangedPayloadSchema,
 };
 function topicDocument(
   topic: string | undefined
@@ -782,12 +795,14 @@ function dispatchCompact(
         "previous" in ask.data && ask.data.previous !== undefined
           ? textHead(ask.data.previous.question)
           : undefined;
+      const under = event.type === "ask.opened" ? ask.data.under : undefined;
       record = {
         ...record,
         ...(options.length === 0 ? {} : { options }),
         ...(quote === undefined || quote === "" ? {} : { quote: textHead(quote) }),
         ...(document === undefined ? {} : { document }),
         ...(previous === undefined ? {} : { previous }),
+        ...(under === undefined || under === "" ? {} : { under }),
       };
       break;
     }
@@ -1207,6 +1222,12 @@ export type InboundEnvelopeReading =
     }
   | { readonly kind: "unrecognised"; readonly content: string };
 
+function withoutPublisherAsSession(envelope: Partial<InboundEnvelope>): InboundEnvelope {
+  return PUBLISHER_NAME.test(envelope.source_session ?? "")
+    ? { ...envelope, source: envelope.source ?? "", source_session: undefined }
+    : { ...envelope, source: envelope.source ?? "unknown" };
+}
+
 export function readInboundEnvelope(
   raw: string,
   subject?: string,
@@ -1228,7 +1249,9 @@ export function readInboundEnvelope(
     };
   }
   const parsed = InboundEnvelopeSchema.safeParse(value);
-  if (parsed.success) return { kind: "envelope", envelope: parsed.data, parseIssues: [] };
+  if (parsed.success) {
+    return { kind: "envelope", envelope: withoutPublisherAsSession(parsed.data), parseIssues: [] };
+  }
   const parseIssues = parsed.error.issues.map((issue) => issue.path.join(".") || "envelope");
   const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
   if (!tolerant.success) {
@@ -1242,8 +1265,11 @@ export function readInboundEnvelope(
       }),
     };
   }
-  const data = tolerant.data as Partial<InboundEnvelope>;
-  return { kind: "envelope", envelope: { ...data, source: data.source ?? "unknown" }, parseIssues };
+  return {
+    kind: "envelope",
+    envelope: withoutPublisherAsSession(tolerant.data as Partial<InboundEnvelope>),
+    parseIssues,
+  };
 }
 
 export function topicNamesReader(topic: string | undefined, sessionID: string): boolean {
@@ -1311,6 +1337,20 @@ export function dispatchNotice(
           ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
           : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
     };
+  }
+  if (event.type === "node.changed") {
+    const changed = NodeChangedPayloadSchema.safeParse(event.payload);
+    const nodes = changed.success ? (changed.data.nodes ?? []) : [];
+    if (nodes.length > 0) {
+      const issue = event.issue_key ?? dispatchOwner(event, topic);
+      const actor = event.actor.id ?? "someone";
+      return {
+        kind: "notice",
+        content: nodes
+          .map((node) => nodeChangeLines(issue, actor, node, sessionID).join("\n"))
+          .join("\n\n"),
+      };
+    }
   }
   return undefined;
 }
@@ -1750,7 +1790,7 @@ export function inboundCardRecord(
     ...(foreignSession === undefined
       ? {}
       : {
-          note: `body names session ${foreignSession}; the sender is ${envelope.source_session ?? "unknown"}`,
+          note: `body names session ${foreignSession}; the sender is ${senderName(envelope)}`,
         }),
     ...(unrecognised === undefined ? {} : { unrecognised }),
   };

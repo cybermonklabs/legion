@@ -383,6 +383,24 @@ test("lines at a SHA-256 repository's commit, 64 hex digits, are drawn again an 
   expect(route).toHaveBeenCalledTimes(1);
 });
 
+test.each([
+  ["SHA-1", "C7".repeat(20)],
+  ["SHA-256", "C7".repeat(32)],
+])("an uppercase %s commit's lines are drawn again an hour later", async (format, commit) => {
+  setGitHubSnippetReader(`uppercase-${format}-commit-lines-reader`);
+  const start = Date.now();
+  setSystemTime(start);
+  const route = routeAnswering({ snippet: NOTES_LINES });
+  const link = parseGitHubLineLink(
+    `https://github.com/acme/widgets/blob/${commit}/notes.txt#L1-L2`
+  );
+  if (link === undefined) throw new Error("the link at an uppercase commit reads as no line link");
+  expect(await drawnFor(link)).toEqual(NOTES_LINES);
+  setSystemTime(start + AN_HOUR_MS);
+  expect(await drawnFor(link)).toEqual(NOTES_LINES);
+  expect(route).toHaveBeenCalledTimes(1);
+});
+
 test("a link mounted after its repository was invalidated reads again rather than join the read begun before, which answers its own drawing null", async () => {
   setGitHubSnippetReader("invalidated-read-reader");
   const old = Promise.withResolvers<GitHubSnippetRead>();

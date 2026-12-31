@@ -2,15 +2,18 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 
 import {
-  type AgentToken,
-  type CreateAgentTokenInput,
-  type CreatedAgentToken,
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_TOKEN_SCOPES,
   type DispatchTokenScope,
   IDEMPOTENCY_KEY_COMMITTED,
 } from "@legion/contracts";
+import type {
+  AgentToken,
+  CreateAgentTokenInput,
+  CreatedAgentToken,
+} from "@legion/contracts/dispatch-api-v2";
 
+import { everyRow } from "../web/src/api/every-row";
 import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
@@ -61,7 +64,7 @@ async function makeToken(page: Page, label: string): Promise<CreatedAgentToken> 
   const minted = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/v1/me/agent-tokens"
+      new URL(response.url()).pathname === "/api/v2/me/agent-tokens"
   );
   await dialog.getByRole("button", { name: "Create token" }).click();
   const answer = await minted;
@@ -208,7 +211,7 @@ test("Settings mints Create issues and saves its removal and addition on a token
   page,
 }) => {
   const label = "Issue filer";
-  const path = "/api/v1/me/agent-tokens";
+  const path = "/api/v2/me/agent-tokens";
   const withCreation = ["person", "approve", "issue-create"];
   const withoutCreation = ["person", "approve"];
   const savedScopes = async (scopes: readonly string[], expiresAt: string): Promise<string> => {
@@ -240,7 +243,7 @@ test("Settings mints Create issues and saves its removal and addition on a token
   const minting = answerTo(page, "POST", path);
   const made = await makeToken(page, label);
   const minted = await minting;
-  expect(minted.status(), "POST /api/v1/me/agent-tokens").toBe(201);
+  expect(minted.status(), "POST /api/v2/me/agent-tokens").toBe(201);
   expect(keyedWrite(minted.request()).input).toEqual({
     expires_at: new Date(made.expires_at).toISOString(),
     name: label,
@@ -402,7 +405,7 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
   const patched = page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
-      /^\/api\/v1\/me\/agent-tokens\/[^/]+$/.test(new URL(response.url()).pathname)
+      /^\/api\/v2\/me\/agent-tokens\/[^/]+$/.test(new URL(response.url()).pathname)
   );
   await edit.getByRole("button", { name: "Save" }).click();
   expect((await patched).status(), "PATCH scopes of Without P0").toBe(200);
@@ -447,7 +450,7 @@ const SCOPE_CHOICES = Object.values(scopeChoices).flatMap((each) =>
 );
 
 async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentToken> {
-  const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
+  const response = await fetch(new URL("/api/v2/me/agent-tokens", baseUrl), {
     body: JSON.stringify(fields),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
@@ -458,7 +461,7 @@ async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentT
 }
 
 async function revokeAsAlice(id: string): Promise<void> {
-  const response = await fetch(new URL(`/api/v1/me/agent-tokens/${id}`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/me/agent-tokens/${id}`, baseUrl), {
     headers: await userHeaders("alice"),
     method: "DELETE",
   });
@@ -466,11 +469,13 @@ async function revokeAsAlice(id: string): Promise<void> {
 }
 
 async function aliceTokens(): Promise<AgentToken[]> {
-  const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
-    headers: await userHeaders("alice"),
+  const headers = await userHeaders("alice");
+  return everyRow(async (offset) => {
+    const page = new URL(`/api/v2/me/agent-tokens?limit=200&offset=${offset}`, baseUrl);
+    const response = await fetch(page, { headers });
+    expect(response.status, "GET /api/v2/me/agent-tokens").toBe(200);
+    return (await response.json()) as { items: AgentToken[]; total: number };
   });
-  expect(response.status, "GET /api/v1/me/agent-tokens").toBe(200);
-  return (await response.json()) as AgentToken[];
 }
 
 function drawnLinesOf(element: Locator): Promise<number> {
@@ -588,6 +593,108 @@ function nameRoom(card: Locator): Promise<number> {
         beside.reduce((taken, each) => taken + gap + each.getBoundingClientRect().width, 0)
       );
     });
+}
+
+interface ScopeLabelDrawn {
+  readonly text: string;
+  readonly left: number;
+  readonly right: number;
+  readonly middle: number;
+  readonly whole: boolean;
+  readonly insideCard: boolean;
+  readonly insideWindow: boolean;
+}
+
+function scopeLabelsDrawn(
+  card: Locator,
+  name: string
+): Promise<{ readonly labels: ScopeLabelDrawn[]; readonly padding: string }> {
+  return card.evaluate((root, subject) => {
+    const style = getComputedStyle(root);
+    const box = root.getBoundingClientRect();
+    const left = box.left + Number.parseFloat(style.paddingLeft);
+    const right = box.right - Number.parseFloat(style.paddingRight);
+    const list = root.querySelector(`ul[aria-label="Scopes of ${subject}"]`);
+    const drawn = [...(list?.children ?? [])].map((item) => item.firstElementChild as HTMLElement);
+    if (drawn.length === 0) throw new Error(`the card of ${subject} draws no scope label`);
+    return {
+      labels: drawn.map((label) => {
+        const at = label.getBoundingClientRect();
+        return {
+          text: label.textContent ?? "",
+          left: at.left,
+          right: at.right,
+          middle: at.top + at.height / 2,
+          whole: label.scrollWidth <= label.clientWidth,
+          insideCard: at.left >= left - 0.5 && at.right <= right + 0.5,
+          insideWindow: at.left >= 0 && at.right <= window.innerWidth,
+        };
+      }),
+      padding: getComputedStyle(drawn[0]).paddingLeft,
+    };
+  }, name);
+}
+
+interface Edges {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+interface TouchTarget {
+  readonly name: string;
+  readonly target: Edges;
+  readonly reached: Readonly<Record<keyof Edges, boolean>>;
+}
+
+function touchTargets(controls: Locator): Promise<TouchTarget[]> {
+  return controls.evaluateAll((nodes) => {
+    nodes[Math.floor(nodes.length / 2)]?.scrollIntoView({ block: "center" });
+    return nodes.map((node) => {
+      const { left, top, right, bottom } = node.getBoundingClientRect();
+      const x = (left + right) / 2;
+      const y = (top + bottom) / 2;
+      const before = getComputedStyle(node, "::before");
+      const drawn = before.position === "absolute";
+      const across = drawn ? Number.parseFloat(before.width) / 2 : 0;
+      const down = drawn ? Number.parseFloat(before.height) / 2 : 0;
+      const target = {
+        left: Math.min(left, x - across),
+        top: Math.min(top, y - down),
+        right: Math.max(right, x + across),
+        bottom: Math.max(bottom, y + down),
+      };
+      const takes = (atX: number, atY: number) =>
+        node.contains(document.elementFromPoint(atX, atY));
+      return {
+        name: node.getAttribute("aria-label") ?? (node.textContent ?? "").trim(),
+        target,
+        reached: {
+          left: takes(target.left + 1, y),
+          top: takes(x, target.top + 1),
+          right: takes(target.right - 1, y),
+          bottom: takes(x, target.bottom - 1),
+        },
+      };
+    });
+  });
+}
+
+async function scopeBoxDrawn(box: Locator) {
+  const [label] = await touchTargets(box.locator("xpath=ancestor::label[1]"));
+  if (label === undefined) throw new Error("a scope box needs its label");
+  const mark = await box.evaluate((button) => {
+    const { left, top, right, bottom } = button.getBoundingClientRect();
+    return { left, top, right, bottom };
+  });
+  const { left, top, right } = label.target;
+  const tap = { x: (left + right) / 2, y: top + 1 };
+  return {
+    tap,
+    onLabel: label.reached.top,
+    onMark: tap.x >= mark.left && tap.x <= mark.right && tap.y >= mark.top && tap.y <= mark.bottom,
+  };
 }
 
 async function mintExpiryNoticeTokens(shortLivedMs: number) {
@@ -884,34 +991,16 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   await expect(cards).toBeVisible();
   await assertPageFits(page);
 
-  const labels = await tokenCard(page, "Every scope").evaluate((card, name) => {
-    const style = getComputedStyle(card);
-    const box = card.getBoundingClientRect();
-    const left = box.left + Number.parseFloat(style.paddingLeft);
-    const right = box.right - Number.parseFloat(style.paddingRight);
-    const list = card.querySelector(`ul[aria-label="Scopes of ${name}"]`);
-    return [...(list?.children ?? [])].map((item) => {
-      const label = item.firstElementChild as HTMLElement;
-      const at = label.getBoundingClientRect();
-      return {
-        text: label.textContent ?? "",
-        insideCard: at.left >= left - 0.5 && at.right <= right + 0.5,
-        insideWindow: at.left >= 0 && at.right <= window.innerWidth,
-        whole: label.scrollWidth <= label.clientWidth,
-      };
-    });
-  }, "Every scope");
+  const { labels } = await scopeLabelsDrawn(tokenCard(page, "Every scope"), "Every scope");
   expect(
     labels.map((label) => label.text),
     "the every-scope card's labels"
   ).toEqual(WRITABLE_SCOPES.map((scope) => WRITABLE_SCOPE_LABELS[scope]));
-  for (const label of labels) {
-    expect(label, `the label ${label.text}, whole, inside the card and the window`).toEqual({
-      text: label.text,
-      insideCard: true,
-      insideWindow: true,
-      whole: true,
-    });
+  for (const { insideCard, insideWindow, text, whole } of labels) {
+    expect(
+      { insideCard, insideWindow, whole },
+      `the label ${text}, whole, inside the card and the window`
+    ).toEqual({ insideCard: true, insideWindow: true, whole: true });
   }
 
   const live = ["Six days left", "Eight days left", tokens.hundred, "Every scope"];
@@ -952,14 +1041,8 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
     ["Six days left", true],
     ["Every scope", false],
   ] as const) {
-    const pill = tokenCard(page, name)
-      .getByRole("list", { exact: true, name: `Scopes of ${name}` })
-      .getByRole("listitem")
-      .first()
-      .locator("span")
-      .first();
-    const side = await pill.evaluate((label) => getComputedStyle(label).paddingLeft);
-    expect(side !== "0px", `${name}'s pills keep their side padding (${side})`).toBe(padded);
+    const { padding } = await scopeLabelsDrawn(tokenCard(page, name), name);
+    expect(padding !== "0px", `${name}'s pills keep their side padding (${padding})`).toBe(padded);
   }
   const warning = await colourOf(page, inlineWarningText);
   const sixDays = tokenCard(page, "Six days left").getByText("in 6d", { exact: true });
@@ -1092,6 +1175,31 @@ test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card 
   await section.screenshot({ path: testInfo.outputPath("c-c-token-layout-1.png") });
 });
 
+test("in a 1,024 px window with a mouse alone a token's card keeps its space above its name and above its second line", async ({
+  page,
+}) => {
+  const minted = await mintSevenNames();
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.goto("/settings");
+  await setSettingsColumn(page, 700);
+  await expect(tokenCard(page, minted[0].name)).toHaveCount(1);
+  expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(false);
+  for (const token of minted) {
+    const card = tokenCard(page, token.name);
+    const outer = await card.boundingBox();
+    const first = await card.locator(":scope > div").first().boundingBox();
+    const second = await card.locator(":scope > div").nth(1).boundingBox();
+    if (outer === null || first === null || second === null) {
+      throw new Error(`${token.name}'s card is not drawn`);
+    }
+    expect(first.y - outer.y, `the space above ${token.name}'s name`).toBeCloseTo(12, 0);
+    expect(
+      second.y - (first.y + first.height),
+      `the space above ${token.name}'s second line`
+    ).toBeCloseTo(8, 0);
+  }
+});
+
 test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end", async ({
   page,
 }, testInfo) => {
@@ -1179,6 +1287,51 @@ test("c-c-token-layout (2): at 1440 px with no width set by the test each token 
   await page
     .getByRole("region", { name: "Agent tokens" })
     .screenshot({ path: testInfo.outputPath("c-c-token-layout-2-main-width.png") });
+});
+
+test.describe("with a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  // SLOW(>=2s): eight tokens are minted and one revoked before the table is read.
+  test("at 1440 px each row of the token table holds 44 px targets of Edit and Revoke that meet neither each other, the rows beside them nor Ended tokens", async ({
+    page,
+  }) => {
+    const minted = await mintSevenNames();
+    const ended = await mintAsAlice({ name: "Revoked before the read" });
+    await revokeAsAlice(ended.id);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/settings");
+    const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+    expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    const table = page.getByRole("table", { name: "Agent tokens" });
+    await expect(table.getByRole("button", { name: "Ended tokens (1)" })).toBeVisible();
+    const buttons = table.getByRole("button");
+    await expect(buttons).toHaveCount(2 * minted.length + 1);
+    await framesPassed(page);
+
+    const targets = await touchTargets(buttons);
+    const overlaps = targets.flatMap((one, index) =>
+      targets.slice(index + 1).flatMap((other) => {
+        const [a, b] = [one.target, other.target];
+        const across = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const down = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        return across > 0.5 && down > 0.5
+          ? [{ across, between: `${one.name} and ${other.name}`, down }]
+          : [];
+      })
+    );
+    for (const { name, reached, target } of targets) {
+      expect(target.right - target.left, `${name}'s target width`).toBeGreaterThanOrEqual(44);
+      expect(target.bottom - target.top, `${name}'s target height`).toBeGreaterThanOrEqual(44);
+      expect(reached, `${name} takes input at each edge of its target`).toEqual({
+        left: true,
+        top: true,
+        right: true,
+        bottom: true,
+      });
+    }
+    expect(overlaps, "the targets that overlap").toEqual([]);
+  });
 });
 
 test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold these tokens' table, each token is a card and each 40-character name stands whole", async ({
@@ -1560,7 +1713,7 @@ test("a form changed after its creation was refused offers no Retry and is sent 
   await page.setViewportSize({ height: 900, width: 1440 });
   const answer = Promise.withResolvers<void>();
   const sent: { expires_at: string; name: string }[] = [];
-  await page.route("**/api/v1/me/agent-tokens", async (route) => {
+  await page.route("**/api/v2/me/agent-tokens", async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     sent.push(route.request().postDataJSON());
     if (sent.length > 1) await answer.promise;
@@ -1628,7 +1781,7 @@ for (const [now, last, drawn] of [
       const page = await alice.newPage();
       await page.clock.setFixedTime(new Date(now));
       const sent: string[] = [];
-      await page.route("**/api/v1/me/agent-tokens", async (route) => {
+      await page.route("**/api/v2/me/agent-tokens", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         sent.push(route.request().postDataJSON().expires_at);
         return route.fulfill({ json: { code: "FORBIDDEN", error: "no" }, status: 403 });
@@ -1658,35 +1811,17 @@ async function tapLabelAwayFromMark(
   box: Locator,
   name: string
 ): Promise<() => Promise<number>> {
-  const at = await box.evaluate((button) => {
-    button.scrollIntoView({ block: "center" });
-    const label = button.closest("label");
-    if (label === null) throw new Error("a scope box needs its label");
-    const mark = button.getBoundingClientRect();
-    const face = label.getBoundingClientRect();
-    const before = getComputedStyle(label, "::before");
-    const top =
-      before.position === "absolute"
-        ? Math.min(face.top, face.top + face.height / 2 - Number.parseFloat(before.height) / 2)
-        : face.top;
-    const x = (mark.right + face.right) / 2;
-    const y = top + 1;
-    const hit = document.elementFromPoint(x, y);
+  await box.evaluate((button) => {
     const seen = { changes: 0 };
     new MutationObserver((records) => {
       seen.changes += records.filter((record) => record.attributeName === "aria-checked").length;
     }).observe(button, { attributes: true });
     Object.assign(button, { seenChanges: seen });
-    return {
-      x,
-      y,
-      onMark: x >= mark.left && x <= mark.right && y >= mark.top && y <= mark.bottom,
-      onLabel: hit !== null && label.contains(hit),
-    };
   });
-  expect(at.onMark, `${name}'s tap point off its mark`).toBe(false);
-  expect(at.onLabel, `${name}'s label takes input at the top of its target`).toBe(true);
-  await page.touchscreen.tap(at.x, at.y);
+  const { onLabel, onMark, tap } = await scopeBoxDrawn(box);
+  expect(onMark, `${name}'s tap point off its mark`).toBe(false);
+  expect(onLabel, `${name}'s label takes input at the top of its target`).toBe(true);
+  await page.touchscreen.tap(tap.x, tap.y);
   return () =>
     box.evaluate(
       (button) => (button as HTMLElement & { seenChanges: { changes: number } }).seenChanges.changes
@@ -1704,7 +1839,7 @@ test("on a touch screen 1366 px wide, a touch near one button of the tokens a lo
   });
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/me/agent-tokens", async (route) => {
+    await page.route("**/api/v2/me/agent-tokens", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       for (let made = 0; made < 3; made += 1) await mintAsAlice({ name: label });
       return route.fulfill({
@@ -1827,39 +1962,20 @@ interface LabelsDrawn {
   readonly outside: string[];
 }
 
-function labelsDrawn(card: Locator, name: string): Promise<LabelsDrawn> {
-  return card.evaluate((root, subject) => {
-    const style = getComputedStyle(root);
-    const box = root.getBoundingClientRect();
-    const left = box.left + Number.parseFloat(style.paddingLeft);
-    const right = box.right - Number.parseFloat(style.paddingRight);
-    const list = root.querySelector(`ul[aria-label="Scopes of ${subject}"]`);
-    const labels = [...(list?.children ?? [])].map((item) => {
-      const label = item.firstElementChild as HTMLElement;
-      const at = label.getBoundingClientRect();
-      return {
-        text: label.textContent ?? "",
-        left: at.left,
-        right: at.right,
-        middle: at.top + at.height / 2,
-      };
-    });
-    const first = list?.firstElementChild?.firstElementChild;
-    return {
-      texts: labels.map((label) => label.text),
-      padding: first ? getComputedStyle(first).paddingLeft : "",
-      gaps: labels.slice(1).flatMap((label, index) => {
-        const before = labels[index];
-        return Math.abs(label.middle - before.middle) < 1
-          ? [{ labels: `${before.text} and ${label.text}`, px: label.left - before.right }]
-          : [];
-      }),
-      labelLines: new Set(labels.map((label) => Math.round(label.middle))).size,
-      outside: labels
-        .filter((label) => label.left < left - 0.5 || label.right > right + 0.5)
-        .map((label) => label.text),
-    };
-  }, name);
+async function labelsDrawn(card: Locator, name: string): Promise<LabelsDrawn> {
+  const { labels, padding } = await scopeLabelsDrawn(card, name);
+  return {
+    texts: labels.map((label) => label.text),
+    padding,
+    gaps: labels.slice(1).flatMap((label, index) => {
+      const before = labels[index];
+      return Math.abs(label.middle - before.middle) < 1
+        ? [{ labels: `${before.text} and ${label.text}`, px: label.left - before.right }]
+        : [];
+    }),
+    labelLines: new Set(labels.map((label) => Math.round(label.middle))).size,
+    outside: labels.filter((label) => !label.insideCard).map((label) => label.text),
+  };
 }
 
 test("c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({

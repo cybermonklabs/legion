@@ -204,3 +204,18 @@ export interface SessionMailOptions {
   readonly handledBefore?: readonly string[];
   readonly isNew: boolean;
 }
+
+export interface MailStatus {
+  readonly number: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
+  readonly reach: bigint;
+  readonly answered?: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
+  readonly movedAt?: number;
+  readonly oldestOpen?: number;
+  readonly handledAbove: number;
+  readonly live: number;
+  readonly page: number;
+  readonly dropped: number;
+  readonly reads: Readonly<Record<string, number>>;
+  readonly listConfirmedAt?: number;
+  readonly nothingMissingAt: ReadonlyMap<string, number>;
+}

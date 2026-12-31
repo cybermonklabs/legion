@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -14,7 +15,7 @@ func TestALauncherHelloAddsAgentRunsOnlyWhenTheDaemonServesThem(t *testing.T) {
 	if legacy.AgentRuns {
 		t.Fatal("a daemon with no agent support advertised it")
 	}
-	r.launchers.agentRuns = savedReportRuns{}
+	r.launchers.AgentRuns = struct{ launcherconn.AgentRuns }{}
 	supported := r.launcherHelloAck(issuePod{}, shimwire.LauncherHello{})
 	if !supported.AgentRuns {
 		t.Fatal("the active support control advertised no agent runs")
