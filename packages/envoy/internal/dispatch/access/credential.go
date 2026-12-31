@@ -7,10 +7,9 @@ import (
 )
 
 // Credential is what CredentialCovers reads of a caller, who may be a person or none: it holds no
-// person's own limit. Four places set Restricted, each from the person's member kind as the
-// request's viewer reads it: api's ListedCredential, which every other check builds its credential
-// with; readIssueCreate; createGoingRequestFrom; and withinProjectScope, which also sets it for a
-// results token. Listed is the credential's list of projects, and Restricted whether its list
+// person's own limit. ProjectTie.Credential builds it, for every check of internal/dispatch/api, from
+// what the request's viewer reads and its member kind; withinProjectScope takes a results token's
+// reader as restricted before it. Listed is the credential's list of projects, and Restricted whether its list
 // narrows every project it reaches or only the private ones (CredentialCovers): a restricted
 // member's list narrows every one, and so does a results token's one project, the project of the CI
 // run it was minted for (api's withinProjectScope). Lost is whether it listed projects and may reach
@@ -18,14 +17,29 @@ import (
 //
 // Unseen is whether the person the credential acts for does not see the project it lists, so its
 // list lets it reach no private project. It is false for a credential of no person. For the two that
-// write by their list whoever their entry's person is, a Legion daemon's own token and a results
-// token (api's WritesByItsListAlone), the request holds the project they list as seen (api's
-// HoldListed), which leaves it false where the request holds one.
+// write by their list whoever their entry's person is (WritesByItsListAlone), the request holds the
+// project they list as seen (api's HoldListed), which leaves it false where the request holds one.
 type Credential struct {
 	Listed     []string
 	Restricted bool
 	Unseen     bool
 	Lost       bool
+}
+
+// WritesByItsListAlone reports whether token writes for the project it lists and not for the person
+// its entry names: a CI run's results token and a Legion daemon's own token.
+func WritesByItsListAlone(token *model.Credential) bool {
+	return token != nil && (token.ResultsOnly || token.Holds(model.ScopeLegionStatus))
+}
+
+// CredentialOf is the credential of token, which lists the one project listed, for a person who
+// reads what viewer does.
+func CredentialOf(token *model.Credential, viewer model.Viewer, listed string) Credential {
+	return Credential{
+		Listed:     []string{listed},
+		Restricted: viewer.Restricted,
+		Unseen:     !WritesByItsListAlone(token) && !viewer.Reads(listed),
+	}
 }
 
 // CredentialCovers is the one statement of what a credential's list decides (R3): whether cred's

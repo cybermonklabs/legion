@@ -154,6 +154,26 @@ func hideStoppingIssue(payload map[string]json.RawMessage, sees func(string) boo
 	return true
 }
 
+// WithoutMembers is stored, an encoded object, less the members with these names. It is stored itself
+// where the object holds none of them.
+func WithoutMembers(stored []byte, names ...string) ([]byte, error) {
+	if !slices.ContainsFunc(names, func(name string) bool { return bytes.Contains(stored, []byte(`"`+name+`"`)) }) {
+		return stored, nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, err
+	}
+	held := len(members)
+	for _, name := range names {
+		delete(members, name)
+	}
+	if len(members) == held {
+		return stored, nil
+	}
+	return EncodeInStoredOrder(stored, members)
+}
+
 // EncodeInStoredOrder encodes members in the order of stored, the object they were decoded from,
 // so that a redacted object has the shape of one with nothing to redact. A name that stored repeats
 // is written once, where it first stands. A member that stored does not hold comes last.
