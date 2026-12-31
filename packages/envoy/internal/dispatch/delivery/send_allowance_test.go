@@ -110,6 +110,14 @@ func TestARefusedPermitSendsNothing(t *testing.T) {
 		fake.mux.ServeHTTP(w, r)
 	}})
 
+	// askHolds asks GitHub whether merge holds commit, as commitHolds does, and stores nothing.
+	askHolds := func(ctx context.Context, client *githubapp.Client, repoFull, commit, merge string) (bool, error) {
+		owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+		if err != nil {
+			return false, err
+		}
+		return client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
+	}
 	before := sent.Load()
 	_, err := askHolds(githubapp.WithRESTRequestPermit(ctx, allowance.Permit), client, "acme/widgets", commit, merge)
 	if !errors.Is(err, ErrSendAllowanceSpent) {
