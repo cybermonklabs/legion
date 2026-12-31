@@ -369,7 +369,8 @@ func TestRegisterPlanNamesTheIssueBindingOfAPositionalTask(t *testing.T) {
 	many := make([]dispatch.DocumentBlock, 0, plan.MostReasons+2)
 	manyReasons := make([]PlanReason, 0, plan.MostReasons+1)
 	for i := 1; i <= plan.MostReasons+2; i++ {
-		id, reference := fmt.Sprintf("t%02d", i), fmt.Sprintf("dispatch://LEGION-%d", 300+i)
+		n := plan.MostReasons + 3 - i
+		id, reference := fmt.Sprintf("t%02d", n), fmt.Sprintf("dispatch://LEGION-%d", 300+n)
 		many = append(many, bound(id, reference))
 		if i <= plan.MostReasons {
 			manyReasons = append(manyReasons, named(id, reference))
