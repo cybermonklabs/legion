@@ -582,6 +582,22 @@ sh_test rule //scripts:stage1_skeleton_test
         self.assertEqual([], result.stdout.splitlines())
         self.assertIn('//packages/daemon/sub:unrelated\\.go', (self.root / 'proof-query').read_text())
 
+    def test_larger_selects_daemon_proofs_after_daemon_build_file_changes(self):
+        package = 'packages/daemon/internal/daemon'
+        driver = 'phase_entry_converge_live_test.go'
+        build = f'{package}/BUILD.bazel'
+        self.write(build, f'filegroup(name = "daemon_test", srcs = ["{driver}"])\n')
+        self.write(f'{package}/{driver}', 'package daemon\n')
+        self.base = self.commit()
+        self.write(build, 'filegroup(name = "daemon_test", srcs = [])\n')
+        proofs = ['//scripts:child_adoption_test', '//scripts:composed_workflows_test',
+                  '//scripts:phase_entry_converge_test']
+        self.write('.git/proof-results', '\n'.join(proofs) + '\n')
+        rows = f'source file //{package}:BUILD.bazel\nsh_test rule //{package}:local_test\n'
+        result = self.select(self.commit(), rows, mode=('larger',))
+        self.assertEqual([f'//{package}:local_test', *proofs], result.stdout.splitlines())
+        self.assertIn(f'filter("^(//{package}:)"', (self.root / 'proof-query').read_text())
+
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
         result = self.select(self.commit(), '''source file //:BUILD.bazel

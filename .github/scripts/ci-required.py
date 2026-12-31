@@ -100,7 +100,7 @@ def changed_inputs(base, head):
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     before, old_paths = tree_files(base)
     after, paths = tree_files(head)
-    packages, modules, native = set(), set(), set()
+    packages, build_packages, modules, native = set(), set(), set(), set()
     entries = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
@@ -118,6 +118,8 @@ def changed_inputs(base, head):
             if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
                 sys.exit(f'Cannot query package {package!r} safely')
             packages.add(package)
+            if boundary:
+                build_packages.add(package)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
         tree = old_paths if status == 'D' else paths
@@ -125,7 +127,8 @@ def changed_inputs(base, head):
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
-    return packages & before.keys(), packages & after.keys(), modules, native, paths, before, after, entries
+    return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
+            entries, build_packages & after.keys())
 
 
 def owners(base, head):
@@ -267,28 +270,36 @@ def workspace_changed(base, head):
                     'packages/daemon/docker/worker.Dockerfile'))
 
 
-def affected_live_proofs(base, head, definitions, fallback):
+def affected_live_proofs(base, head, definitions, build_packages, fallback):
     changes = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     fields = iter(changes.split('\0')[:-1])
     inputs = set()
     ambiguous = False
     for status, path in zip(fields, fields, strict=True):
         candidate = PurePosixPath(path)
+        if candidate.name in ('BUILD', 'BUILD.bazel'):
+            continue
         if (status not in ('A', 'M') or not re.fullmatch(r'[a-zA-Z0-9_./+-]+', path)
                 or candidate.suffix in ('.bzl', '.bazel', '.bazelrc')
-                or candidate.name in ('BUILD', '.bazelrc', '.bazelversion', 'WORKSPACE')):
+                or candidate.name in ('.bazelrc', '.bazelversion', 'WORKSPACE')):
             ambiguous = True
             continue
         package = next(parent for parent in candidate.parents
                        if (str(parent) if parent.parts else '') in definitions)
         package_name = package.as_posix() if package.parts else ''
         inputs.add(f'//{package_name}:{candidate.relative_to(package).as_posix()}')
-    if not inputs:
+    seeds = []
+    if inputs:
+        sources = '|'.join(re.escape(label) for label in sorted(inputs))
+        seeds.append(f'filter("^({sources})$", kind("source file", $graph))')
+    if build_packages:
+        prefixes = '|'.join(re.escape(f'//{package}:') for package in sorted(build_packages))
+        seeds.append(f'filter("^({prefixes})", $graph)')
+    if not seeds:
         return fallback if ambiguous else set()
-    sources = '|'.join(re.escape(label) for label in sorted(inputs))
     query = (
         f'let proofs = set({" ".join(sorted(DAEMON_LIVE_PROOFS))}) in let graph = deps($proofs) in '
-        f'$proofs intersect rdeps($graph, filter("^({sources})$", kind("source file", $graph)))'
+        f'$proofs intersect rdeps($graph, {" union ".join(seeds)})'
     )
     rows = subprocess.check_output([
         os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
@@ -302,7 +313,7 @@ def affected_live_proofs(base, head, definitions, fallback):
 
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
-    before, packages, modules, native, paths, old_tree, new_tree, entries = changed_inputs(base, head)
+    before, packages, modules, native, paths, old_tree, new_tree, entries, build_packages = changed_inputs(base, head)
     models, previous = set(), set()
     if mode == 'required':
         changed = before | packages
@@ -312,7 +323,7 @@ def select(base, head, mode='required'):
     labels = query_labels(packages, mode, models=models, extra_test=guard)
     if mode == 'larger':
         proofs = labels & DAEMON_LIVE_PROOFS
-        labels = (labels - proofs) | affected_live_proofs(base, head, new_tree, proofs)
+        labels = (labels - proofs) | affected_live_proofs(base, head, new_tree, build_packages, proofs)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
