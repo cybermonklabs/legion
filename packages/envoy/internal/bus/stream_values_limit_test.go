@@ -136,7 +136,7 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 		"the count, of another subject":                {count, answers{index}, nil},
 		"the count, of another stream":                 {count, answers{elsewhere}, nil},
 		"the subjects, of another stream":              {list, answers{elsewhere}, nil},
-		"the last value, with another stream's index":  {last("s.a"), answers{missing, elsewhere}, nil},
+		"the last value, with another stream's index":  {last("s.a"), answers{missing, elsewhere, elsewhere, elsewhere, elsewhere}, nil},
 		"the summary":                                  {summary, answers{described}, bus.StreamSummary{ID: "log-one", FirstSeq: 2, LastSeq: 7}},
 		"the summary, of another stream":               {summary, answers{elsewhere}, nil},
 	} {
