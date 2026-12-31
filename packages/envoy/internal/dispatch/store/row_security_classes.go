@@ -111,6 +111,19 @@ type RowSecurityParent struct {
 // project, a wrong true flag passes key equality and completeness; writer_origin still differs
 // after a viewerless restamp. These checks do not prove which source supplied the original placement.
 //
+// WriterWhen is the SQL condition over row t under which the writer places the row and Owner owns it. Every other row has a
+// parent. The two kinds of row have a stamp each (stampsByWriterSQL).
+//
+// WriterFactsFrom names the table whose row of the same id, where one is stored, says who wrote this one: Dispatch makes
+// the row from that one, and then no credential of the writer is at hand.
+//
+// Answered is the row whose persons a row of no project has beside its own, while that row has no project either: whoever
+// asked reads the answer.
+//
+// ErrorAuthorFrom names the table whose attempt of the same post says who wrote an error that has no author here.
+//
+// KeysOfParent says that a row names one row and nothing else, so its stamp copies every key of that row.
+//
 // Targets are the rows that can give a link its second project, asked as Parents are. A link that
 // names no project's row holds the empty string there.
 //
@@ -262,6 +275,11 @@ type RowSecurityTable struct {
 	Parents                         []RowSecurityParent
 	Owner                           string
 	Writer                          bool
+	WriterWhen                      string
+	WriterFactsFrom                 string
+	Answered                        RowSecurityParent
+	ErrorAuthorFrom                 string
+	KeysOfParent                    bool
 	Targets                         []RowSecurityParent
 	Placed                          string
 	HomeOnly                        string
@@ -959,7 +977,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_stack_lending":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true},
 	"message_block_refs":               {Class: RowSecurityLink, Parents: from{messageOf("message_id")}, Targets: append(itemLinked("to_kind", "to_id"), secondProjectOf(messageOf("message_id"))), EachTarget: true, Unkeyed: true, LockOrder: 9500, GenericPlanStamp: true},
 	"message_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(messageOf("message_id"))}, Targets: from{copiedRowOf(secondProjectOf(messageOf("message_id")))}, EachTarget: true, KeyOrder: []string{"message_id", "attempt"}, LockOrder: 2000},
-	"messages":                         {Class: RowSecurityLink, Unfound: heldByForeignKey + ", and the insert of a question for a rewrite needs its ask", Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`)), rewrittenAsk}), EachTarget: true, Changes: from{rowOf("broadcasts", `p.id = t.broadcast_id`)}, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the message it answers, so an earlier message is taken before the replies that take its keys", LockOrder: 900},
+	"messages":                         {Class: RowSecurityLink, Unfound: heldByForeignKey + ", and the insert of a question for a rewrite needs its ask", Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Answered: rowOf("messages", "p.id = t.in_reply_to"), Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`)), rewrittenAsk}), EachTarget: true, Changes: from{rowOf("broadcasts", `p.id = t.broadcast_id`)}, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the message it answers, so an earlier message is taken before the replies that take its keys", LockOrder: 900},
 	"priority_tuples":                  {Class: RowSecurityLink, EveryProjectWhen: priorityTupleIsLink + " and " + priorityTupleLostSource, NobodyWhen: "not (" + priorityTupleIsLink + ") and " + priorityTupleLostSource, Parents: from{rowOf("issues", `t.from_kind = 'issue' and p.key = t.from_id`), rowOf("priority_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: deploymentOwned, Targets: from{rowOf("issues", `t.to_kind = 'issue' and p.key = t.to_id`), rowOf("priority_nodes", `p.kind = t.to_kind and p.id = t.to_id`)}, EachTarget: true, Unkeyed: true, GenericPlanStamp: true},
 	"pull_request_attribution_moves":   {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.from_key, t.to_key)`)}, EachTarget: true, Unkeyed: true},
 	"pull_request_event_window_checks": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
@@ -1082,6 +1100,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_builtin_ranking":               {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},
+	"moved_post_writers_copy":              {Class: RowSecurityServer, Holds: "whether every comment has what the message that it was made from says about its writer"},
 	"file_text_search_owed":                {Class: RowSecurityServer, Holds: "a file that the search index owes a read"},
 	"embedding_queue":                      {Class: RowSecurityServer, Holds: "the text of an item that waits for its vector", Requests: true, ClosedLater: "each save of a text queues its embedding there"},
 	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},

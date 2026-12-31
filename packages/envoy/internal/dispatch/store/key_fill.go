@@ -35,6 +35,8 @@ type keyFill struct {
 	afterMarks bool
 	turn       string
 	writes     []string
+	render     func(RowSecurityList) (string, error)
+	waitsFor   func(*Store, context.Context) (string, error)
 }
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
@@ -89,6 +91,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 		if receipt, written := errorReceipts[name]; written {
 			fills = append(fills, receipt.projectsFrom(name))
 		}
+		if step, found := l.directPostStep(name); found {
+			fills = append(fills, step)
+		}
 	}
 	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
 		add(name)
@@ -98,6 +103,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 			add(name)
 		}
 	}
+	if l.holdDirectPosts() {
+		fills = append(fills, l.directPostsStep())
+	}
 	add(filledLast)
 	l.countAfterTheLastSource(fills)
 	return fills
@@ -106,7 +114,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 func (l RowSecurityList) countAfterTheLastSource(fills []keyFill) {
 	place := map[string]int{}
 	for index, fill := range fills {
-		place[fill.table] = index
+		if _, found := place[fill.table]; !found || fill.unsourced != "" {
+			place[fill.table] = index
+		}
 	}
 	for index := range fills {
 		name := fills[index].table
@@ -266,11 +276,16 @@ const projectsOfAnswers = `
 	select (select count(*) from owed), (select count(*) from changed), 0
 `
 
-type errorReceipt struct{ event, post string }
+// errorReceipt says which events hold the errors of a table's attempts. An attempt that began as one of a message has its
+// events under that name.
+type errorReceipt struct {
+	events []string
+	post   string
+}
 
 var errorReceipts = map[string]errorReceipt{
-	"comment_deliveries": {event: "comment.delivery", post: "comment_id"},
-	"message_deliveries": {event: "message.delivery", post: "message_id"},
+	"comment_deliveries": {events: []string{"comment.delivery", "message.delivery"}, post: "comment_id"},
+	"message_deliveries": {events: []string{"message.delivery"}, post: "message_id"},
 }
 
 func (r errorReceipt) of(delivery, event string) string {
@@ -278,7 +293,7 @@ func (r errorReceipt) of(delivery, event string) string {
 }
 
 func (r errorReceipt) ofAttempt(delivery, event string) string {
-	on := event + ".type = '" + r.event + "' and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
+	on := event + ".type in (" + QuoteLiterals(r.events) + ") and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
 		" and " + event + ".payload ->> 'attempt' = " + delivery + ".attempt::text"
 	if r.post == "comment_id" {
 		on += " and " + event + ".payload ->> 'target' = " + delivery + ".target"
@@ -511,6 +526,17 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 		if held[fill.table] {
 			continue
 		}
+		if fill.waitsFor != nil {
+			reason, err := fill.waitsFor(s, ctx)
+			if err != nil {
+				failed = append(failed, err)
+				break
+			}
+			if reason != "" {
+				log.Info("dispatch: a step of the key fill waits", "step", fill.progress, "for", reason)
+				continue
+			}
+		}
 		err := s.fillTable(ctx, log, classes, fill)
 		for tries := 1; tries < keyFillFaultTries && fill.faulted(err) != ""; tries++ {
 			if s.clk().Sleep(ctx, keyFillPause) != nil {
@@ -579,6 +605,12 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	}
 	if fill.over == "" {
 		fill.over = fill.table
+	}
+	if fill.render != nil {
+		var err error
+		if fill.statement, err = fill.render(classes); err != nil {
+			return err
+		}
 	}
 	var follow followerStatements
 	var followed bool

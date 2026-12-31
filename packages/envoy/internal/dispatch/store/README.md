@@ -1254,6 +1254,7 @@ It makes no row for an address that no session has written from, because such a 
 
 The error text of a delivery belongs to whoever wrote it, and `error_author` says who that is.
 A text from before that column gets its author from the newest receipt in `events` (`comment.delivery`, `message.delivery`) of the same attempt that has the same text.
+An attempt of a comment that was made from a message finds its receipts under `message.delivery`, because the message wrote them.
 A receipt keeps a text that a later state of the attempt cleared or replaced, and takes its projects from the delivery, so the delivery gets the project of everybody who wrote an error of that attempt.
 The steps `comment_deliveries_error_author` and `message_deliveries_error_author` do that just before the step of their table, and so before `events`, which takes projects from the deliveries.
 An agent's answer to a definition gets the project of the definition's `writer` in the same way, from the step `definitions_answer_author`.
@@ -1263,6 +1264,27 @@ They write `events`, so `key_fills` has that table as started before its own ste
 Nobody knows who wrote a text without such a receipt, so its delivery gets the project `*`, which only a reader who sees every project passes. The fill counts and logs those rows.
 Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
 No comment list shows the author, so this leaves a list's mark and its ETag as they were (`comment_side_table_watermark`).
+
+A direct post is a comment with a `direct_session_id`: it belongs to a conversation with an agent and has no issue and no document.
+Its writer, the agent and the post that it answers say who reads it, as they do for a message (`placeDirectPosts` in [`row_security_direct_posts.go`](row_security_direct_posts.go)).
+`comments` therefore has two stamps, and the condition of its triggers says which one a row takes.
+PostgreSQL loads a trigger's function only when the trigger runs, so a comment of an issue or a document never pays for the long one. Keep the two apart when you change either.
+The key columns that such a comment does not need have a constant default, which is what its row holds, so no stored one is filled again.
+The tables that hold rows of one comment and name nothing else copy its keys (`KeysOfParent`).
+
+A comment that Dispatch makes from a message says neither who wrote it nor with which credential.
+Its stamp takes both from the message of the same id, and the stamp of an attempt takes the error's author from the message's attempt.
+The release pass `moved-post-writers-copy` does the same for the comments and attempts that were stored before those stamps.
+`moved_post_writers_copy.done` says that no message and no message's attempt holds a fact that its comment or its attempt lacks, and that every message has its comment.
+Read it before you drop the message tables. The two stamps read those tables, so replace `comments_direct_row_security_stamp` and `comment_deliveries_row_security_stamp` first.
+
+A broadcast is stored before its copies and takes the projects of its agents from them, so each copy passes its projects on when it is stored.
+No foreign key makes a comment wait for its broadcast yet: `TestABroadcastIsStoredBeforeItsCopies` holds that order for the server.
+
+Three steps of the key fill follow the walks over the tables: `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_posts`.
+Each goes through the direct posts and stamps a row again that took its keys while the post had none, because a walk passes by a row that looks whole.
+`direct_posts` ends last. Its row in `key_fills` says that every direct post, and every row that takes keys from one, has them.
+It waits for the steps of those tables, and for `moved_post_writers_copy.done` while the database holds a direct post. The log says what it waits for.
 
 Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.

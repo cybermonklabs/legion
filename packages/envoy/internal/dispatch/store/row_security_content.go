@@ -297,7 +297,7 @@ func init() {
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
-	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
+	event.EveryProjectWhen = eventsOfEveryProject(ownerlessEventTypes, judgedEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses))))
@@ -312,6 +312,7 @@ func init() {
 	}
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
 	narrowInserts(RowSecurityClasses)
+	placeDirectPosts(RowSecurityClasses)
 	contentNewestInstalled = beforeJoinedStage(RowSecurityClasses)
 }
 

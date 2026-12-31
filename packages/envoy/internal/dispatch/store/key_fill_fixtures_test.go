@@ -208,7 +208,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 			fixture.row["target"] = `'role:tester'`
 		}
 		receipt := maps.Clone(event)
-		receipt["type"] = QuoteLiteral(written.event)
+		receipt["type"] = QuoteLiteral(written.events[0])
 		receipt["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, "n") + `, 'target', 'role:tester', 'attempt', 1, 'error', ` + words + `)`
 		later := maps.Clone(receipt)
 		later["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, fmt.Sprint(place)) + `, 'target', 'role:tester', 'attempt', 1)`
@@ -235,7 +235,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 			maps.Copy(fixture.row, map[string]string{"accepted_at": `null`, "accepted_as": `null`, "command_outcome": `null`, "command_outcome_at": `null`})
 		}
 		receipt := maps.Clone(event)
-		receipt["type"] = QuoteLiteral(written.event)
+		receipt["type"] = QuoteLiteral(written.events[0])
 		receipt["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, "n") + `, 'target', 'role:tester', 'attempt', 2, 'error', ` + words + `)`
 		receipt["copied_project_keys"], receipt["target_project_keys"] = `'{}'::text[]`, `'{}'::text[]`
 		later := maps.Clone(receipt)

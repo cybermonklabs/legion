@@ -151,7 +151,7 @@ func (guard *keyFillGuard) begin(ctx context.Context, tx pgx.Tx) (err error) {
 	var unknown []string
 	var table, trigger, function string
 	if _, err := pgx.ForEachRow(rows, []any{&table, &trigger, &function}, func() error {
-		if function != table+"_row_security_stamp" && !slices.Contains(keyTriggerFunctions, function) && guard.judged[table][trigger] == "" {
+		if function != table+"_row_security_stamp" && function != table+"_"+directStamp+"_row_security_stamp" && !slices.Contains(keyTriggerFunctions, function) && guard.judged[table][trigger] == "" {
 			unknown = append(unknown, trigger+" of "+table)
 		}
 		return nil

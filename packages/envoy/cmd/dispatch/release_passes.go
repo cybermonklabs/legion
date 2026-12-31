@@ -44,6 +44,7 @@ const (
 	issueLastEventReleasePass = iota
 	versionCountsReleasePass
 	personAnswersReleasePass
+	movedPostWritersReleasePass
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	decisionsReleasePass
@@ -90,6 +91,19 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled person_answers for the answers and replies stored before this release", "rows", filled)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonAnswersFill, env.Build)
+		},
+	},
+	movedPostWritersReleasePass: {
+		Name: readiness.PassMovedPostWritersCopy,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			copied, done, err := store.CopyMovedPostWriters(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if copied > 0 {
+				slog.Info("dispatch: gave comments and their attempts what the messages that they were made from say about their writers", "rows", copied, "done", done)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassMovedPostWritersCopy, env.Build)
 		},
 	},
 	workflowStepOrderReleasePass: {

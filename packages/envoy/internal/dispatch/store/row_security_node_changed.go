@@ -14,8 +14,8 @@ const nodeChangedKeysDownHead = `-- Puts back events_row_security_stamp as 20261
 -- project alone. Run it only once no process serves a build that writes node.changed.
 `
 
-func eventsOfEveryProject(judged []string) string {
-	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or " + eventTypeOutside("t.type", judged)
+func eventsOfEveryProject(ownerless, judged []string) string {
+	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerless) + "]) or " + eventTypeOutside("t.type", judged)
 }
 
 func eventTypeOutside(column string, judged []string) string {
@@ -31,7 +31,7 @@ func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column
 
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
+	events.EveryProjectWhen = eventsOfEveryProject(ownerlessEventTypes, slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
 		return kind == "node.changed"
 	}))
 	classes["events"] = events
@@ -40,7 +40,7 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 
 // RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
 func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, RowSecurityClasses)
+	return eventsStampSQL(nodeChangedKeysHead, beforeDirectPosts(RowSecurityClasses))
 }
 
 // RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.

@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Dispatch stores who may read a post of a conversation with an agent also where the post is a comment.
+  Such a post, its words, its deliveries, its events and its broadcast take the projects of its writer,
+  of the agent and of the post that it answers, as a message does. A comment of an issue or a document
+  is saved as before.
+
+  The release pass `moved-post-writers-copy` runs once more at each release, and `/readyz` names it
+  until it has run for the build. On a database whose key fill had ended and that holds such posts, the
+  migration `20261231100060_direct_posts_fill` begins some steps of the fill again and pauses it.
+  `update key_fill_control set paused = false;` lets it go on.
+time: 2026-12-31T10:00:00Z
+custom:
+  Issue: INFRA-10022
