@@ -10,6 +10,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -332,7 +333,25 @@ var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
 
-var ServerRequireCIAbsenceForTest = (*server).requireCIAbsence
+// ServerRequireCIAbsenceForTest is main's requireCIAbsence(ctx, check, tested) on this branch's path, as
+// resolveResultCommit takes it once tested is known: the serving mode's reader, the CI records of
+// tested's commit (resultCIRecords), then requireCIAbsence over them.
+func ServerRequireCIAbsenceForTest(s *server, ctx context.Context, check resolvedCheck, tested core.CheckStateSubject) error {
+	q := s.Deps.Store.Pool
+	event, err := s.Deps.EventCIServing(ctx, q)
+	if err != nil {
+		return err
+	}
+	var evidence cievents.Reader
+	if event {
+		evidence = s.Deps.CiEvidence()
+	}
+	selected, err := s.resultCIRecords(ctx, check, ciResultSubject{CheckStateSubject: tested, candidates: []core.CheckStateSubject{tested}}, evidence)
+	if err != nil {
+		return err
+	}
+	return s.requireCIAbsence(ctx, q, check, selected.records, evidence)
+}
 
 var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
 
