@@ -7,10 +7,10 @@ use common::*;
 use incremental::drive::{End, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{
-    Answer, Asked, Asker, Before, Complete, Ended, Full, Given, Observer, Question, Unit, Verdict, Why,
+    Answer, Asked, Asker, Before, Complete, Ended, Full, Given, Kept, Observer, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{LOOKED_AT, Maker, Store, Withdrawal};
+use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Store, Withdrawal};
 use incremental::world::{Moment, NO_DIRECTORY, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -873,6 +873,220 @@ fn a_unit_that_was_used_keeps_its_old_records_and_one_that_nobody_used_goes() {
     let left = |unit: &str| scratch.store().records(unit).len();
     assert_eq!(left("live"), 2, "a unit that was used keeps the older record too, however old it is");
     assert_eq!(left("still"), 0, "nobody wrote or used any record of this unit for the age");
+}
+
+/// Settles all units with a new engine whose records say `project` under the key `project` of their maker's `by`, or say
+/// nothing there.
+fn drive_by(scratch: &Scratch, plugin: &mut Closures, project: Option<&str>) {
+    plugin.root = Some(scratch.path(""));
+    let by = project.map(|name| BTreeMap::from([("project".to_owned(), name.to_owned())])).unwrap_or_default();
+    let maker = Maker { by, ..Maker::default() };
+    let mut engine = Engine::new(World::new(scratch.path("")), scratch.store(), Some(plugin), maker).unwrap();
+    drive(&mut engine, &[], 4).unwrap();
+}
+
+/// The texts of the key `project` of the records of a unit, the newest first; "" for a record without the key.
+fn projects_of(scratch: &Scratch, unit: &str) -> Vec<String> {
+    let records = scratch.store().records(unit).to_vec();
+    records.iter().map(|record| record.maker.by.get("project").cloned().unwrap_or_default()).collect()
+}
+
+fn keeps(of: &[(&str, usize)]) -> Keeps {
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    Keeps {
+        key: "project".to_owned(),
+        of: of.iter().map(|(text, newest)| ((*text).to_owned(), (*newest, month))).collect(),
+    }
+}
+
+#[test]
+fn a_collection_keeps_the_newest_of_each_text_of_the_callers_key_by_itself() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    for (project, text) in [("a", "a0"), ("a", "a1"), ("b", "b0"), ("b", "b1"), ("b", "b2")] {
+        scratch.write("in", text);
+        drive_by(&scratch, &mut plugin, Some(project));
+    }
+    assert_eq!(projects_of(&scratch, "u"), ["b", "b", "b", "a", "a"]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+
+    scratch.store().collect_by(month, 2, Some(&keeps(&[("a", 2), ("b", 2)])), &InUse::new()).unwrap();
+
+    assert_eq!(projects_of(&scratch, "u"), ["b", "b", "a", "a"], "b's later runs push out none of a's two newest");
+    // The control: counted together, the two newest of the unit are b's.
+    scratch.store().collect(month, 2).unwrap();
+    assert_eq!(projects_of(&scratch, "u"), ["b", "b"]);
+}
+
+#[test]
+fn a_text_without_a_promise_goes_and_a_record_without_the_key_is_counted_among_all() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    for (project, text) in [(Some("gone"), "g0"), (None, "n0"), (None, "n1"), (Some("a"), "a0")] {
+        scratch.write("in", text);
+        drive_by(&scratch, &mut plugin, project);
+    }
+    assert_eq!(projects_of(&scratch, "u"), ["a", "", "", "gone"]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+
+    scratch.store().collect_by(month, 2, Some(&keeps(&[("a", 1)])), &InUse::new()).unwrap();
+
+    // "gone" has no promise; of the two without the key, n1 is among the two newest of the unit and n0 is not.
+    assert_eq!(projects_of(&scratch, "u"), ["a", ""]);
+}
+
+#[test]
+fn a_store_of_records_without_the_key_is_collected_as_without_a_key() {
+    let run_in = |scratch: &Scratch, keyed: bool| {
+        let run = |name: &str| {
+            scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        for text in ["0", "1", "2", "3"] {
+            scratch.write("in", text);
+            drive_by(scratch, &mut plugin, None);
+        }
+        let month = Duration::from_secs(30 * 24 * 60 * 60);
+        if keyed {
+            scratch.store().collect_by(month, 2, Some(&keeps(&[("a", 5), ("b", 1)])), &InUse::new()).unwrap();
+        } else {
+            scratch.store().collect(month, 2).unwrap();
+        }
+        scratch.store().records("u").iter().map(|record| format!("{:?}", record.outputs)).collect::<Vec<_>>()
+    };
+    let (plain, keyed) = (Scratch::new(), Scratch::new());
+    let before = run_in(&plain, false);
+    assert_eq!(before.len(), 2);
+    assert_eq!(run_in(&keyed, true), before, "promises for texts that no record has change nothing");
+}
+
+/// The content of the output `all` of each record of the unit, the newest first.
+fn contents_of(scratch: &Scratch, unit: &str) -> Vec<String> {
+    let records = scratch.store().records(unit).to_vec();
+    let content = |record: &incremental::store::Record| match record.outputs.get("all") {
+        Some(Kept::Path(_, content)) => content.clone(),
+        other => panic!("the output `all` is {other:?}"),
+    };
+    records.iter().map(|record| content(record)).collect()
+}
+
+#[test]
+fn a_record_in_use_stays_whatever_its_age_and_its_text_and_of_two_with_those_outputs_the_newer() {
+    let scratch = Scratch::new();
+    // Two inputs that begin alike give the same output.
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", &scratch.read("in")[..1]));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    for (project, text) in [("gone", "y0"), ("gone", "x0"), ("a", "x1"), ("a", "z0")] {
+        scratch.write("in", text);
+        drive_by(&scratch, &mut plugin, Some(project));
+    }
+    assert_eq!(projects_of(&scratch, "u"), ["a", "a", "gone", "gone"]);
+    let [z, x1, x0, y] = <[String; 4]>::try_from(contents_of(&scratch, "u")).unwrap();
+    assert_eq!((x1 == x0, z == x1, y == x1), (true, false, false));
+    let one = |content: &str| BTreeMap::from([("all".to_owned(), content.to_owned())]);
+    let in_use = InUse::from([
+        ("u".to_owned(), vec![one(&y), one(&x1), BTreeMap::new(), BTreeMap::from([("other".to_owned(), z.clone())])]),
+        ("not a unit".to_owned(), vec![one(&z)]),
+    ]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+
+    scratch.store().collect_by(month, 1, Some(&keeps(&[("a", 1)])), &in_use).unwrap();
+
+    // "gone" has no promise, and its y is in use; of the two records with x, the newer one stays.
+    assert_eq!(contents_of(&scratch, "u"), [z.clone(), x1.clone(), y.clone()]);
+    assert_eq!(projects_of(&scratch, "u"), ["a", "a", "gone"]);
+
+    // Whatever its age: a collection with no age and no promise keeps what is in use alone.
+    scratch.store().collect_by(Duration::ZERO, 1, None, &in_use).unwrap();
+    assert_eq!(contents_of(&scratch, "u"), [x1.clone(), y.clone()]);
+
+    // A withdrawn record is not kept by it.
+    let first = scratch.store().records("u")[1].first().to_owned();
+    scratch.store().withdraw(&Withdrawal::Record { id: first, why: "a doubt".to_owned() }).unwrap();
+    scratch.store().collect_by(Duration::ZERO, 1, None, &in_use).unwrap();
+    assert_eq!(contents_of(&scratch, "u"), [x1]);
+
+    // The control: nothing in use, nothing stays.
+    scratch.store().collect_by(Duration::ZERO, 1, None, &InUse::new()).unwrap();
+    assert!(contents_of(&scratch, "u").is_empty());
+}
+
+/// Two projects that share one store. A run writes at most one file of records for each maker: its own, where a unit of it
+/// ran, and that of each record that it states anew, which keeps the maker that it had first. So a collection counts such a
+/// record under the text of the project that ran it.
+#[test]
+fn a_record_stated_anew_in_a_run_of_another_project_keeps_its_first_maker_in_a_file_of_its_own() {
+    let scratch = Scratch::new();
+    let (all, view) = (Cell::new("1"), Cell::new("x"));
+    let mut plugin = sees(&all, &view, true);
+    let files = || names(&scratch.store_dir().join("records"));
+    drive_by(&scratch, &mut plugin, Some("a"));
+    let first = files();
+    assert_eq!((first.len(), projects_of(&scratch, "u")), (1, vec!["a".to_owned()]));
+
+    // The answer for all changes, and the run of `b` keeps `u`: it states a's record anew.
+    all.set("2");
+    drive_by(&scratch, &mut plugin, Some("b"));
+    let stated = files();
+    assert_eq!(stated.len(), 2, "one file, of a's maker");
+    let again = scratch.store().records("u")[0].clone();
+    assert!(again.of.is_some(), "the record was stated anew: {again:?}");
+    assert_eq!(projects_of(&scratch, "u"), ["a"]);
+
+    // The view changes, and `u` runs in b's run: one more file, of b's own maker.
+    view.set("y");
+    drive_by(&scratch, &mut plugin, Some("b"));
+    assert_eq!(files().len(), 3);
+    assert_eq!(projects_of(&scratch, "u"), ["b", "a"]);
+
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    scratch.store().collect_by(month, 1, Some(&keeps(&[("a", 1), ("b", 1)])), &InUse::new()).unwrap();
+    assert_eq!(projects_of(&scratch, "u"), ["b", "a"], "each keeps its newest");
+    scratch.store().collect_by(month, 1, Some(&keeps(&[("b", 1)])), &InUse::new()).unwrap();
+    assert_eq!(projects_of(&scratch, "u"), ["b"], "the record stated anew in b's run is a's");
+}
+
+#[test]
+fn a_record_packed_without_the_callers_key_packs_again_to_the_same_file_after_a_pull() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.write("in", "a0");
+    drive_by(&scratch, &mut plugin, Some("a"));
+    let with = scratch.store().packed("u").unwrap().unwrap();
+    let packed = scratch.store().packed_without("u", &["project"]).unwrap().unwrap();
+    // The control: the key is in the bytes where it goes along, so the next line can fail.
+    assert!(String::from_utf8_lossy(&with.bytes).contains("project"));
+    assert!(!String::from_utf8_lossy(&packed.bytes).contains("project"));
+    assert_ne!(with.name, packed.name);
+
+    // A pull on the same machine puts the packed file into the store.
+    fs::write(scratch.store_dir().join("records").join(&packed.name), &packed.bytes).unwrap();
+    let store = scratch.store();
+    let again = store.packed_without("u", &["project"]).unwrap().unwrap();
+
+    assert_eq!(store.records("u").len(), 1, "the record and its packed statement count once");
+    assert_eq!((&again.name, &again.first), (&packed.name, &packed.first), "a second push sends the same file");
+    assert_eq!(names(&scratch.store_dir().join("records")).len(), 2);
+    // A withdrawal under its first name finds it, also as it came back.
+    scratch.store().withdraw(&Withdrawal::Record { id: packed.first.clone(), why: "a doubt".to_owned() }).unwrap();
+    let withdrawn = scratch.store().packed_without("u", &["project"]).unwrap().unwrap().withdrawn;
+    assert_eq!(withdrawn.as_deref(), Some("a doubt"));
 }
 
 /// Linux 6.18 gives a file that somebody looked at another time with each change, so there no two texts have the time of one
