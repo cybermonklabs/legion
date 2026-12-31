@@ -297,10 +297,15 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	if err != nil || !head.left {
 		return nil, err
 	}
+	if s.older != nil && s.older.err == nil && s.older.stored.Sequence <= head.cursor.Kept {
+		s.older = nil
+	}
 	stored, searched, err := nextKeptCopyOn(ctx, cfg, lane, head.cursor.Kept, s.searched)
 	s.searched = searched
 	claimed := head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)
-	if errors.As(err, new(*keptWalkAwaited)) {
+	var awaited *keptWalkAwaited
+	if errors.As(err, &awaited) {
+		cfg.roleKeepDrains.walks.ask(awaited)
 		return &olderKept{claimed: claimed, err: err}, nil
 	}
 	if err != nil {

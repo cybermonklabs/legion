@@ -847,7 +847,6 @@ func retryUnreadLanes(cfg listenerDeliveryHandlerConfig, role string) bool {
 	if _, waits := asleep.LoadOrStore(role, true); waits {
 		return true
 	}
-	// The retry holds none of the sweep's places, so it can wait for a walk.
 	cfg.sweeping = false
 	started := startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
@@ -1082,7 +1081,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			return result, nil
 		}
 		if errors.As(err, &result.awaited) {
-			result.end = roleKeepAwaitsWalk
+			result.end, result.waiting = roleKeepAwaitsWalk, kept+1
 			return result, nil
 		}
 		if err != nil {

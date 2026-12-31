@@ -116,6 +116,9 @@ func sweepWalkedRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sw
 		}
 		admitted := cfg.roleKeepDrains.run(func(context.Context) {
 			if waiting := handOverSweptRole(ctx, cfg, role, records, left, release); len(waiting) != 0 {
+				for i := range waiting {
+					waiting[i].walked = lanes[waiting[i].lane.keepFor]
+				}
 				raiseKeptRoleWake(ctx, cfg, role, waiting)
 			}
 			<-sweep.slots
@@ -338,8 +341,9 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk *keptCop
 }
 
 type keptLaneWait struct {
-	lane keptLane
-	from uint64
+	lane   keptLane
+	from   uint64
+	walked []walkedKeptCopy
 }
 
 func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, lanes []keptLane, release func()) []keptLaneWait {
@@ -418,6 +422,9 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
 		laneWakes, err := keptLaneWakesItsRole(readCtx, cfg, wait.lane, wait.from, now, cfg.keptScanBound())
+		if errors.As(err, new(*keptWalkAwaited)) || errors.Is(err, bus.ErrNotFromLeader) {
+			laneWakes, err = walkedCopyWakesItsRole(readCtx, cfg, wait, now, err)
+		}
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
@@ -447,22 +454,45 @@ func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, after+1, err)
 		}
 		after = stored.Sequence
-		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
-			continue
-		}
-		checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
-		if refusal != "" {
-			refuseStoredFrame(cfg, stored.Subject, stored.Data, refusal)
-			continue
-		}
-		frame, err := checked.RoleFrame()
-		if err != nil {
-			continue
-		}
-		if item := frame.Envelope(); !bus.InvalidKeptIdentity(stored, item, lane.role) &&
-			bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item, stored, lane.role) {
+		if keptCopyWakesItsRole(cfg, lane.role, stored, now) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func walkedCopyWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, wait keptLaneWait, now time.Time, unread error) (bool, error) {
+	ctx = bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, wait.lane.role)
+	left := wait.walked
+	for len(left) != 0 && left[0].Sequence < wait.from {
+		left = left[1:]
+	}
+	for _, listed := range left[:min(len(left), cfg.keptScanBound())] {
+		stored, stands, err := cfg.client.KeptMessageAt(ctx, listed.KeptPosition)
+		if err != nil {
+			return false, errors.Join(unread, err)
+		}
+		if stands && keptCopyWakesItsRole(cfg, wait.lane.role, stored, now) {
+			return true, nil
+		}
+	}
+	return false, unread
+}
+
+func keptCopyWakesItsRole(cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, now time.Time) bool {
+	if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
+		return false
+	}
+	checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
+	if refusal != "" {
+		refuseStoredFrame(cfg, stored.Subject, stored.Data, refusal)
+		return false
+	}
+	frame, err := checked.RoleFrame()
+	if err != nil {
+		return false
+	}
+	item := frame.Envelope()
+	return !bus.InvalidKeptIdentity(stored, item, role) &&
+		bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item, stored, role)
 }

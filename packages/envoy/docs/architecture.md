@@ -3516,13 +3516,21 @@ finds a copy of its role or ends. The role's other lanes are walked meanwhile, a
 of the drain's own sixty seconds. It ends with the handover's window, at ERROR, and the sweep hands over
 what is left.
 
+A send that Dispatch hands over waits behind the kept messages of its role, so it looks for the lane's
+next one too. Where that one lies far, the send asks for the walk itself, whether or not another
+listener's claim on the lane stands (`roleSend.readOlderKept`). That claim can be one of a listener that
+stopped while it handed over the same message. It stands for `bus.KeptRoleClaimWindow`, and the send has
+four seconds. With the walk's answer the send sees that the next kept message is its own, and goes on.
+Only the hand-over of an older message waits for the claim: the send starts a drain once none stands
+(`roleSend.behindKept`), and that drain gets the same walk.
+
 One loop of the process makes every walk (`startKeptRoleWalks`), so a listener never has two searches of
 its walks out at once. It starts before the listener serves claims and runs as long as the process, since a
 listener serves claims also while it stands by for the lease. The sweep joins it for each term of the lease
 (`startKeptRoleSweep`). What follows a pass belongs to the sweep: it alone hands copies over for roles that
 no claim asked about, raises their wakes and moves the next pass's start. While no sweep has joined, the
-loop makes a walk only for a drain that asks, or for a daemon's hand-over that looks for a kept match far
-past the cursor (`roleSend.keptByAnEarlierTry`), and only reads.
+loop makes a walk only for a drain that asks, for such a send of Dispatch's, or for a daemon's hand-over
+that looks for a kept match far past the cursor (`roleSend.keptByAnEarlierTry`), and only reads.
 
 A walk for the drains (`walkForClaims`) begins at the lowest cursor that a waiting drain asked from and
 runs to the newest kept message. It leaves out each stretch that a walk under the same leader has passed
@@ -3554,8 +3562,13 @@ A drain searches for itself, for `keptSearchMessages` kept messages at a time, i
 - A walk has passed the lane's newest copy and did not see it. Another walk would not see it either, so the
   drain's next search goes on from its own place and not from the end of a walk (`bus.KeptSearch.Alone`).
 
-A handover of the sweep's own waits for no walk, since it would hold its place from the roles behind it. It
-leaves a lane with a long stretch to the next pass.
+A handover of the sweep's own waits for no walk, since it would hold its place from the roles behind it.
+It leaves a lane with a long stretch to the next pass. The later read of a lane that it could not read
+(`retryUnreadLanes`) holds no such place and waits for a walk as any drain does. The role's wake does not
+wait for the next pass, which comes five minutes later (`roleWakeInterval`). Where the stream's leader
+changed after the sweep's walk, that walk counts for no drain. A copy that it listed still wakes its role
+if the stream holds it at the same place (`walkedCopyWakesItsRole`): the new leader can hold a message
+that the walk passed over, but none that makes this wake wrong.
 
 A walk asks who leads the stream at a find, at most once a second. Where another server leads, or the
 same one again, what it found counts for no drain (below), so it ends there. The drains stay set aside, and

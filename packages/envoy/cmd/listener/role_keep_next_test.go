@@ -767,6 +767,67 @@ func slowLeaderHarness(t *testing.T) (*testnats.UnansweredRelay, *bustest.Unread
 	return infos, reads, harness
 }
 
+func TestTheSweepWakesTheRoleOfAFarCopyInTheRoundInWhichTheLeaderChanges(t *testing.T) {
+	t.Parallel()
+	const role = "kept-woken-by-position"
+	const ofTheHandover, ofTheScan = 1, 2
+	for _, row := range []struct {
+		name    string
+		look    int32
+		cluster string
+	}{
+		{name: "before the handover looks at the copy", look: ofTheHandover, cluster: `{"name":"cluster","leader":"the next one"}`},
+		{name: "before the scan for wakes looks at the copy", look: ofTheScan, cluster: `{"name":"cluster","leader":"the next one"}`},
+		{name: "before the scan for wakes, and no server leads yet", look: ofTheScan, cluster: `{"name":"cluster"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			infos, reads, harness := slowLeaderHarness(t)
+			cfg := harness.config
+			cfg.keptSearchMax = 1
+			keepEndedOnOtherRoles(t, harness.client, role+"-before", 3)
+			var copies [2]uint64
+			for i := range copies {
+				kept, err := keepRoleMessage(cfg, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("%s-%d", role, i)), bus.Keep{})
+				if err != nil {
+					t.Fatalf("keep copy %d of role %s: %v", i, role, err)
+				}
+				copies[i] = kept.sequence
+			}
+			next := testnats.Connect(t, testnats.URL(t))
+			t.Cleanup(next.Close)
+			answered := "test.next-leader." + id.New()
+			testnats.RespondOn(t, next, answered, fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":%q},"total":1,"state":{"messages":%d,"last_seq":%d,"subjects":{%q:2}},"cluster":%s}`,
+				bus.Stream, copies[1], copies[1], bus.KeptRoleSubject(role), row.cluster))
+			var looks atomic.Int32
+			var searched atomic.Bool
+			reads.Before(func(read bustest.StoredRead) {
+				switch {
+				case read.Kind == bustest.SequenceRead && read.Seq == copies[0]:
+					if looks.Add(1) == row.look {
+						infos.Misdirect(0, 1<<10, answered)
+					}
+				case read.Kind == bustest.NextRead && bus.SubjectContains(bus.KeptTopicPrefix+">", read.Subject) && looks.Load() >= row.look:
+					searched.Store(true)
+				}
+			})
+
+			sweepAgain(t, cfg, newKeptRoleSweep())
+
+			infos.Arm(0)
+			if looks.Load() < row.look {
+				t.Fatalf("the sweep looked at the first copy %d times, so the leader never changed in this test; want it to change at look %d", looks.Load(), row.look)
+			}
+			if searched.Load() {
+				t.Error("the sweep searched the kept messages again after its walk, want it to read the copies that its walk listed")
+			}
+			if wakes := sweptRoleWakes(t, harness.client, role); len(wakes) != 1 {
+				t.Errorf("the sweep in whose round the leader changed raised %d wake reports for role %s, want one: its walk listed two copies that wait", len(wakes), role)
+			}
+		})
+	}
+}
+
 func TestAClaimSearchesForItselfWhereTheLeaderIsSlowTwiceAtACopyThatAWalkFound(t *testing.T) {
 	t.Parallel()
 	const looksWanted = 2
