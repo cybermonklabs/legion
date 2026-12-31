@@ -389,6 +389,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	if seed != nil {
 		seed.fill(t, numbers)
+		r.h.Exec(`update pull_request_window_facts set draft = true where repo = $1 and number = 2`, mergewindowtest.Repo)
 		seed.requireEqual(t, numbers)
 	}
 	r.h.Reconcile()
