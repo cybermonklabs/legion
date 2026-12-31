@@ -118,8 +118,8 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // that pod still runs: the broker's exchange verifies the token offline against the issuer's
 // published keys and asks the cluster nothing, so a token whose pod has been deleted is exchanged
 // until its own expiry, which tolerance allows up to 24 hours ahead. What bounds the reach that
-// follows is the access token each exchange mints, which lives BROKER_ACCESS_TOKEN_SECONDS (15
-// minutes by default). That trades immediate revocation of a pod's token for needing no access to
+// follows is the access token each exchange mints, which lives BROKER_ACCESS_TOKEN_SECONDS (540
+// seconds by default). That trades immediate revocation of a pod's token for needing no access to
 // a cluster's own interface.
 //
 // The principal is the account, not the pod: every pod of one account is one holder, so the
