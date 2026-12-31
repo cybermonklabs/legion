@@ -45,11 +45,14 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 	return s.intendMerge(ctx, repo, staging, unit, main, "", "")
 }
 
-func (s *Store) IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main, reason string) error {
+func (s *Store) IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main, kind, reason string) error {
+	if !slices.Contains(mergebot.RefusalKinds, kind) {
+		return fmt.Errorf("a merge refusal of kind %q is none of %v", kind, mergebot.RefusalKinds)
+	}
 	if reason == "" {
 		return errors.New("a merge refusal needs a reason")
 	}
-	_, err := s.intendMerge(ctx, repo, staging, unit, main, mergebot.RefusedMergedOutside, reason)
+	_, err := s.intendMerge(ctx, repo, staging, unit, main, kind, reason)
 	return err
 }
 

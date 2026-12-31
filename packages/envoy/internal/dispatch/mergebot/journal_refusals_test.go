@@ -62,6 +62,17 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 			t.Fatalf("the refused row's reason is %q, want one naming the merge that is not the bot's", a.Refused)
 		}
 	})
+	t.Run("merged into another branch", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.onMerge = func() {
+			g.onMerge = nil
+			g.pulls[1].base = "release"
+		}
+		r.step(t)
+		if a := refusedRow(t, r, 1, mergebot.RefusedAnotherBranch); !strings.Contains(a.Refused, "#1 merged into release, not "+botBranch) {
+			t.Fatalf("the refused row's reason is %q, want one naming the branch #1 merged into", a.Refused)
+		}
+	})
 }
 
 func refusedRow(t *testing.T, r *stagingRig, number int, kind string) mergebot.MergeAction {

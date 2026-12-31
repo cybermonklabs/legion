@@ -57,7 +57,8 @@
         "",
         "github_refused",
         "stack_merge_failed",
-        "merged_outside_landing"
+        "merged_outside_landing",
+        "merged_into_another_branch"
       ],
       "type": "string"
     },

@@ -93,12 +93,14 @@ const (
 	RefusedByGitHub         = "github_refused"
 	RefusedStackMergeFailed = "stack_merge_failed"
 	RefusedMergedOutside    = "merged_outside_landing"
+	RefusedAnotherBranch    = "merged_into_another_branch"
 )
 
 var Refusals = []struct{ Kind, Meaning string }{
 	{RefusedByGitHub, "GitHub refused the bot's merge call"},
 	{RefusedStackMergeFailed, "GitHub failed the merge of the unit's stack"},
 	{RefusedMergedOutside, "every layer merged, but not as the bot's merge lands it, so the merge is none of the bot's"},
+	{RefusedAnotherBranch, "the pull request merged into another branch than the landing's, or into one the bot could not read, so the merge is none of the bot's and lands nothing on the landing's branch"},
 }
 
 var RefusalKinds = func() []string {
@@ -184,6 +186,10 @@ func (a MergeAction) refusedByGitHub() bool {
 	return a.RefusedKind == RefusedByGitHub || a.RefusedKind == RefusedStackMergeFailed
 }
 
+func (a MergeAction) mergedOutside() bool {
+	return a.RefusedKind == RefusedMergedOutside || a.RefusedKind == RefusedAnotherBranch
+}
+
 func (a MergeAction) of(unit []Member) bool {
 	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
 }
@@ -206,7 +212,7 @@ type LandStore interface {
 	MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error)
 	TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
-	IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main, reason string) error
+	IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main, kind, reason string) error
 	IntentStands(ctx context.Context, id int64) error
 	LeaseStands(ctx context.Context) error
 	PostedSuccess(ctx context.Context, id int64) error

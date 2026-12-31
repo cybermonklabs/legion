@@ -47,7 +47,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		return unitOpen, "", pulls, nil
 	}
 	parent, action := mergeParent(merges, unit, mainAt)
-	if action.RefusedKind == RefusedMergedOutside {
+	if action.mergedOutside() {
 		return unitStopped, "", nil, l.fail(ctx, action.Refused)
 	}
 	for i, m := range unit {
@@ -81,7 +81,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if reason != "" {
 		switch {
 		case l.s.Verdict == StagingLands && action.ID == 0:
-			if err := l.store.IntendRefusedMerge(ctx, l.s.Repo, l.s.ID, unit, parent, "unconfirmed merge: "+reason); err != nil {
+			if err := l.store.IntendRefusedMerge(ctx, l.s.Repo, l.s.ID, unit, parent, kind, "unconfirmed merge: "+reason); err != nil {
 				return unitOpen, "", nil, err
 			}
 		case directTrailers && !action.settled() && action.Refused == "":
@@ -263,7 +263,7 @@ func foreignMerge(ctx context.Context, s Staging, action MergeAction, layers []M
 		return "", "", err
 	}
 	if reason := mergedElsewhere(layers[0].Number, pull, branch); reason != "" {
-		return RefusedMergedOutside, reason, nil
+		return RefusedAnotherBranch, reason, nil
 	}
 	return "", "", nil
 }
