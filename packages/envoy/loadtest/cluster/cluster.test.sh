@@ -11591,7 +11591,8 @@ prepare_setup() {
     --before-multiply-sql "$before" --before-multiply-sql "$fill" --before-multiply-sql "$index" "${tool_args[@]}"
     --mark-sql "$mark" --guard-sql "$guard" --neighbour-prefix loadtest_neighbour_ --production-flags "$prod_flags")
   prep_base=("${prep_core[@]}" --neighbour-profile "$nprofile" --neighbour-schema "$nschema")
-  prep_args=("${prep_base[@]}" --prod-address "$cloudsql_prod_addr" --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on --graph-build-timeout 18h)
+  prep_args=("${prep_base[@]}" --prod-address "$cloudsql_prod_addr" --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on --dispatch-env DISPATCH_MEANING_GRAPH_BUILD_MEMORY=44GB
+    --dispatch-env DISPATCH_MEANING_GRAPH_BUILD_CPUS=10 --dispatch-env DISPATCH_MEANING_GRAPH_BUILD_WORKERS=4 --graph-build-timeout 18h)
   export FAKE_FAST_SLEEP='70 30 10' FAKE_COPY_MULTIPLE=12 FAKE_MIGRATE=carries
   scratch_env "$inst"
 }
@@ -11779,7 +11780,7 @@ jq -e --arg i "$inst" --arg s "$restore_snapshot" '.instance.name == $i and .sna
   and .meaning_graphs_dropped.indexes == ["meaning_vectors_p0_hnsw", "meaning_vectors_p1_hnsw", "meaning_vectors_p1_issue_hnsw", "catalog_document_graph"]
   and .meaning_graphs_dropped.sql == ["drop index public.\"meaning_vectors_p0_hnsw\"", "drop index public.\"meaning_vectors_p1_hnsw\"", "drop index public.\"meaning_vectors_p1_issue_hnsw\"", "drop index public.\"catalog_document_graph\""]
   and (.meaning_graphs_dropped.listed_by | test("pg_inherits") and test("meaning_vectors") and test("pg_am") and test("hnsw"))
-  and .dispatch_env == {DISPATCH_MEANING_VECTOR_ARMS: "on"}
+  and .dispatch_env == {DISPATCH_MEANING_VECTOR_ARMS: "on", DISPATCH_MEANING_GRAPH_BUILD_MEMORY: "44GB", DISPATCH_MEANING_GRAPH_BUILD_CPUS: "10", DISPATCH_MEANING_GRAPH_BUILD_WORKERS: "4"}
   and .build_started_at == "2026-12-19T10:00:00Z" and ((has("graph_wait_estimate") or has("graph_wait_measured") or has("first_wave_replay_start")) | not)
   and .frozen_at >= ([.steps[] | select(.step == "checkpoint")][0].ended_at) and (.frozen_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"))
   and .search_items_before_multiply == {rows: {issue: 11, ask: 0}, eligible: {issue: 12, ask: 4}, queued: {issue: 0, ask: 0}}
@@ -11833,10 +11834,10 @@ grep -qF " sh /dump $restore_prefix 4" "$fake/restore-runs" ||
 [ "$(jq -r '"\(.restore.build_started_at) \(.copy.build_start)"' "$run_dir/state.json")" = "2026-12-19T10:00:00Z null" ] &&
   ! grep -qF -- '-run-start' "$fake/kubectl.log" ||
   fail "the copy's build start is not the restore's own: $(jq -c '[.restore.build_started_at, .copy.build_start]' "$run_dir/state.json")"
-in_order "dispatch-env=$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on')" "dispatch-serves=$(kline 'scale deployment dispatch --replicas 1')"
+in_order "dispatch-env=$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_MEANING_GRAPH_BUILD_MEMORY=44GB DISPATCH_MEANING_GRAPH_BUILD_CPUS=10 DISPATCH_MEANING_GRAPH_BUILD_WORKERS=4')" "dispatch-serves=$(kline 'scale deployment dispatch --replicas 1')"
 in_order "rank-env=$(kline 'set env deployment/dispatch-rank DISPATCH_MEANING_VECTOR_ARMS=on')" "rank-serves=$(kline 'scale deployment dispatch-rank --replicas 1')"
 in_order "fill-env=$(kline 'set env deployment/dispatch-fill DISPATCH_MEANING_VECTOR_ARMS=on')" "fill-serves=$(kline 'scale deployment dispatch-fill --replicas 1')"
-in_order "m1-env=$(kline 'set env deployment/dispatch-m1 DISPATCH_MEANING_VECTOR_ARMS=on')" "m1-serves=$(kline 'scale deployment dispatch-m1 --replicas 1')"
+in_order "m1-env=$(kline 'set env deployment/dispatch-m1 DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_MEANING_GRAPH_BUILD_MEMORY=44GB DISPATCH_MEANING_GRAPH_BUILD_CPUS=10 DISPATCH_MEANING_GRAPH_BUILD_WORKERS=4')" "m1-serves=$(kline 'scale deployment dispatch-m1 --replicas 1')"
 [ ! -f "$fake/lock.json" ] || fail "prepare did not run down"
 grep -qF "prepare: the instance $inst holds the prepared copy" "$tmp/out" || fail "prepare did not name the instance it keeps: $(cat "$tmp/out")"
 ! grep -rqF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/loadgen.log" "$fake/psql-runs" "$fake/hnsw-runs" "$fake/neighbour-runs" "$run_dir" ||
