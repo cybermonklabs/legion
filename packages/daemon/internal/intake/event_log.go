@@ -17,6 +17,10 @@ type issueEvent struct {
 }
 
 func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
+	return walkIssueEventsWhere(events, nil)
+}
+
+func walkIssueEventsWhere(events []json.RawMessage, keep func(seq int64) bool) iter.Seq2[issueEvent, error] {
 	return func(yield func(issueEvent, error) bool) {
 		for i, raw := range events {
 			var event dispatchEvent
@@ -24,7 +28,7 @@ func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
 				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)})
 				return
 			}
-			if !IsIssueEvent(event.Type) {
+			if !IsIssueEvent(event.Type) || (keep != nil && !keep(event.Seq)) {
 				continue
 			}
 			if !isJSONObject(event.Payload) {
