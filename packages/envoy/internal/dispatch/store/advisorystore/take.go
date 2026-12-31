@@ -3,6 +3,7 @@ package advisorystore
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -155,10 +156,12 @@ func LockSessionOwners(logins []string) Take {
 	return t
 }
 
-// TieSession binds the keys of sessionOwnerSharedFragment. Embed the fragment in the existing
-// session write with args (session, login, SessionOwnerName) before scanning that write's result.
-func TieSession(session, login string) Take {
-	return take(&SessionOwner, Shared, Transaction, login, session, login, SessionOwnerName)
+func LockSessionOwnerShared(login string) Take {
+	return take(&SessionOwner, Shared, Transaction, login, login)
+}
+
+func LockSessionTie(session string) Take {
+	return take(&SessionTie, Exclusive, Transaction, session, session)
 }
 
 func LockMachineLoginApprovals(email string, mode Mode) Take {
@@ -200,9 +203,10 @@ func LockIssueRank(project string) Take {
 // TryIssueRanks tries the issue rank key of each of projects once, in ascending key order, and
 // stops at the first key it is not granted, which its one row names: the least project of projects
 // that gives that key, and the key. It answers no row where it was granted every key. Read its
-// answer through Query; it goes out alone, never in a batch. A try that answers a row starts no
-// hold and records no take for any key, those it took below the refused one included: its row
-// names none of them, and a caller refused a key rolls its transaction back.
+// answer through Query; it goes out alone, never in a batch. Each key it took, those below a
+// refused one included, is held, timed and recorded to the end of its transaction, which a caller
+// refused a key rolls back: the statement names the projects of the keys below the refused one in
+// a last column of its row, which the registry reads and hides from the caller.
 func TryIssueRanks(projects []string) Take {
 	t := take(&IssueRank, Tried, Transaction, "", projects)
 	t.keys, t.firstRefused = projects, true
@@ -249,8 +253,17 @@ func LockDashboardAssets(mode Mode) Take {
 	return take(&DashboardAssets, mode, Transaction, "", DashboardAssetsName)
 }
 
-func LockDeployProgram(repo, program string) Take {
-	return take(&DeployProgram, Exclusive, Transaction, repo+":"+program, repo, program)
+// LockDeployProgram takes the lock of program's deploys of repo in mode: exclusive for a deploy
+// write, shared for a close that compares the program's current deploys.
+func LockDeployProgram(repo, program string, mode Mode) Take {
+	return take(&DeployProgram, mode, Transaction, repo+":"+program, repo, program)
+}
+
+// LockDeployProgramSet takes the lock of repo's set of deploy programs in mode: shared for a deploy
+// write, before its program's lock (LockDeployProgram), and exclusive for a close whose check of
+// the live deploy names no program.
+func LockDeployProgramSet(repo string, mode Mode) Take {
+	return take(&DeployProgramSet, mode, Transaction, repo, repo)
 }
 
 func LockDeliverySessionGroups() Take {
@@ -259,18 +272,16 @@ func LockDeliverySessionGroups() Take {
 
 func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
 
-// DrainDeliveryChanges calls delivery_changes_drain(limit), which takes the change log's lock in
-// SQL, untimed, and answers how many pending delivery changes it moved into the log.
-func DrainDeliveryChanges(ctx context.Context, q RowQuerier, limit int64) (int64, error) {
-	var moved int64
-	err := q.QueryRow(ctx, deliveryChangesDrainSQL, limit).Scan(&moved)
-	return moved, err
-}
+// TryDeliveryChangeLog is the try of the change log's key as an SQL expression, which the statement
+// that moves the waiting changes reads through Fragment (delivery.ChangeMover). That statement
+// tries the key only while a change waits, and its answer does not say whether it tried, so the
+// registry does not time it.
+func TryDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Tried, Transaction, "") }
 
 // DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
-// untimed, as DrainDeliveryChanges' call does, and logs one delivery change. Each argument is an SQL
-// expression for the function's parameter in that position. A statement embeds the call to log a change
-// as a write of the changed row would log it.
+// untimed, and logs one delivery change. Each argument is an SQL expression for the function's
+// parameter in that position. A statement embeds the call to log a change as a write of the changed
+// row would log it.
 func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) string {
 	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
 }
@@ -297,6 +308,10 @@ func LockProjectCopies(project string) Take {
 	return take(&ProjectCopies, Exclusive, Transaction, project, ProjectCopiesNamespace, project)
 }
 
+// TryProjectCopies is the try a document's settlement makes of its project's copy lock while it
+// holds the document's room. The published order puts project-copies before document-room, the
+// order in which an ask's block write takes them, so a settlement never waits for the copy lock
+// under a room: one refused the try starts again and takes LockProjectCopies before the room.
 func TryProjectCopies(project string) Take {
 	return take(&ProjectCopies, Tried, Transaction, project, ProjectCopiesNamespace, project)
 }
@@ -361,7 +376,16 @@ func LockDeferredIndexBuild() Take {
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
 // write does before it reads the head's row.
 func LockPullRequestLinkRead(repo string, number int) Take {
-	return take(&PullRequestLinkRead, Exclusive, Transaction, repo+"#"+strconv.Itoa(number), repo, number)
+	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
+}
+
+func linkReadIdentity(repo string, number int64) string {
+	return strings.ToLower(repo) + "#" + strconv.FormatInt(number, 10)
+}
+
+func distinctKeys(keys []string) []string {
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 // LockPullRequestLinkReads takes the link-read locks of numbers of repo in one statement, each key
@@ -371,8 +395,9 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[1], args: []any{repo, numbers}}
 	t.keys = make([]string, 0, len(numbers))
 	for _, number := range numbers {
-		t.keys = append(t.keys, repo+"#"+strconv.FormatInt(number, 10))
+		t.keys = append(t.keys, linkReadIdentity(repo, number))
 	}
+	t.keys = distinctKeys(t.keys)
 	return t
 }
 
@@ -383,8 +408,29 @@ func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
 	t.keys = make([]string, 0, len(numbers))
 	for i, number := range numbers {
-		t.keys = append(t.keys, repos[i]+"#"+strconv.Itoa(number))
+		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
 	}
+	t.keys = distinctKeys(t.keys)
+	return t
+}
+
+// LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
+// repository's default branch does before it records the branch.
+func LockRepositoryDefaultBranch(repo string) Take {
+	return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(repo), repo)
+}
+
+// LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
+// statement that takes each repository's key once, its name in lower case, as a pull request's
+// head write does for its repository and the walk of stored merged pull requests does for the
+// repositories it writes, before their link-read locks.
+func LockRepositoryHeadWrites(repos []string) Take {
+	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
+	t.keys = make([]string, 0, len(repos))
+	for _, repo := range repos {
+		t.keys = append(t.keys, strings.ToLower(repo))
+	}
+	t.keys = distinctKeys(t.keys)
 	return t
 }
 
@@ -479,7 +525,7 @@ func LockMergeBotStagingStart(repo string) Take {
 
 // LockCIMergedHead takes the lock of the CI runs kept of repo's merged head at sha.
 func LockCIMergedHead(repo, sha string) Take {
-	return take(&CIMergedHead, Exclusive, Transaction, repo+":"+sha, repo, sha)
+	return take(&CIMergedHead, Exclusive, Transaction, strings.ToLower(repo)+":"+sha, repo, sha)
 }
 
 // LockSessionMoves takes the lock of the moves of session, a session id.
@@ -716,7 +762,8 @@ func (r *takeRows) Next() bool {
 	}
 	tried := a.traced && a.take.statement.Mode == Tried
 	scalar := tried && !a.take.owners && !a.take.firstRefused && !a.take.answersGrants
-	if timed || scalar {
+	ranks := tried && a.take.firstRefused
+	if timed || scalar || ranks {
 		if cap(r.dest) < len(values) {
 			r.dest = make([]any, len(values))
 		} else {
@@ -728,6 +775,9 @@ func (r *takeRows) Next() bool {
 		}
 		if scalar {
 			r.dest[column] = &a.granted
+		}
+		if ranks {
+			r.dest[len(r.dest)-1] = &a.rankGrants
 		}
 		if err := r.Rows.Scan(r.dest...); err != nil {
 			a.untraced(err)
@@ -744,7 +794,7 @@ func (r *takeRows) Next() bool {
 			a.ownerGrants[string(values[column])] = struct{}{}
 		}
 	}
-	if tried && a.take.firstRefused {
+	if ranks {
 		a.refused = true
 	}
 	if tried && a.take.answersGrants {
@@ -770,10 +820,14 @@ func (r *takeRows) scan(dest []any) error {
 			return r.Rows.Scan(takeRowScanner{r, scanner})
 		}
 	}
-	if !r.timed() {
+	switch {
+	case r.timed():
+		r.dest = append(append(r.dest[:0], nil), dest...)
+	case r.a.take.firstRefused:
+		r.dest = append(append(r.dest[:0], dest...), nil)
+	default:
 		return r.Rows.Scan(dest...)
 	}
-	r.dest = append(append(r.dest[:0], nil), dest...)
 	return r.Rows.Scan(r.dest...)
 }
 
@@ -799,8 +853,12 @@ func (r *takeRows) FieldDescriptions() []pgconn.FieldDescription {
 }
 
 func ownColumns[T any](r *takeRows, s []T) []T {
-	if r.timed() && len(s) != 0 {
+	switch {
+	case len(s) == 0:
+	case r.timed():
 		return s[1:]
+	case r.a.take.firstRefused:
+		return s[:len(s)-1]
 	}
 	return s
 }
