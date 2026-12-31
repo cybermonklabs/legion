@@ -332,6 +332,9 @@ pub struct Engine<'a> {
     read_in_run: Option<ReadInRun>,
     /// The word for a person where nothing runs and this computes on for long ([`Engine::says_alone_after`]).
     pub(crate) alone: Alone,
+    /// How long a unit is held back behind one that runs only because its record read where that one writes
+    /// ([`Engine::holds_for`]).
+    pub(crate) hold: crate::hold::Times,
 }
 
 /// What the next run does with a unit that ran in this one and stays as it ended, though something is wrong with its record.
@@ -844,6 +847,7 @@ impl<'a> Engine<'a> {
             raced: HashMap::new(),
             read_in_run,
             alone: Alone::default(),
+            hold: crate::hold::Times::of_rule(),
         })
     }
 
@@ -1084,6 +1088,17 @@ impl<'a> Engine<'a> {
     /// how many units have their end and what it is doing. That is ten seconds where nobody says another time.
     pub fn says_alone_after(&mut self, long: Duration) {
         self.alone.after(long);
+    }
+
+    /// Holds a unit back behind one that runs, only because its record read where that one writes, for these times and not
+    /// for those of the rule ([`crate::hold`]): for a test, which shortens them.
+    pub fn holds_for(&mut self, times: crate::hold::Times) {
+        self.hold = times;
+    }
+
+    /// How long the newest record of this unit says that its run took. `None` where it has none.
+    pub fn took(&self, unit: &str) -> Option<Duration> {
+        self.results(unit).next().map(|record| Duration::from_millis(record.took_ms))
     }
 
     /// Begins a run: no unit ran in it yet.
@@ -4508,6 +4523,19 @@ impl<'a> Engine<'a> {
         let mut ways = Ways::new(&self.world);
         let at = paths.into_iter().filter_map(|path| places.at(path));
         at.flat_map(|at| ways.of_output(at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect()
+    }
+
+    /// The path at which a record of `reader` asked where `writer` writes, as far as its outputs and what the plug-in says
+    /// (`writes`) tell: the reason why `reader` waits for it ([`crate::plan`]). `None` where none of them names one.
+    pub fn read_where(&self, reader: &str, writer: &str, writes: &[Below]) -> Option<String> {
+        let mut at = self.writes();
+        for place in self.places_of(writer, writes) {
+            at.add(&place, writer);
+        }
+        let path = |no: QuestionNo, question: &Question| {
+            at.of(no, question).iter().any(|by| by == writer).then(|| path_of(question).map(str::to_owned)).flatten()
+        };
+        self.find_asked(reader, self.results(reader).take(LOOKED_AT + OLDER), path, path)
     }
 
     /// No places yet where units write, for [`Engine::reads_from`].

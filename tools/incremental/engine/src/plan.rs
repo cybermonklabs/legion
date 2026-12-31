@@ -391,6 +391,40 @@ impl Plan {
         Ok(!new.is_empty())
     }
 
+    /// The needed units that are not taken and wait for nothing but units from which they only turned out to read
+    /// ([`Wait::Reads`]), each with those units. Such an order saves a start: the run may let it go ([`Plan::let_go_of`]).
+    pub fn held_by_reads(&self) -> Vec<(&str, Vec<&str>)> {
+        let mut held: BTreeMap<No, Vec<&str>> = BTreeMap::new();
+        for one in &self.all {
+            for (behind, _) in one.behind.iter().filter(|(_, wait)| *wait == Wait::Reads) {
+                held.entry(*behind).or_default().push(one.unit.unit.as_str());
+            }
+        }
+        let only_reads = |one: &Planned| {
+            one.is_needed
+                && !one.is_decided
+                && one.waits + one.waits_after + one.waits_said == 0
+                && one.waits_to_read > 0
+        };
+        let held = held.into_iter().filter(|(no, _)| only_reads(&self.all[*no]));
+        held.map(|(no, by)| (self.all[no].unit.unit.as_str(), by)).collect()
+    }
+
+    /// This unit waits no more for `writer`, from which it only turned out to read ([`Wait::Reads`]): the run lets it go, as
+    /// that one ran longer than it may while nothing else could start or end ([`crate::hold`]). What the writer writes where it
+    /// read after it was decided is caught as for any reader decided before a writer wrote. False where it did not wait so for
+    /// it.
+    pub fn let_go_of(&mut self, unit: &str, writer: &str) -> Result<bool> {
+        let (no, other) = (self.number(unit)?, self.number(writer)?);
+        let Some(place) = self.all[other].behind.iter().position(|one| *one == (no, Wait::Reads)) else {
+            return Ok(false);
+        };
+        self.all[other].behind.remove(place);
+        self.all[no].waits_to_read -= 1;
+        self.look(no);
+        Ok(true)
+    }
+
     /// This unit was taken, and is ready again once [`Plan::release`] is called.
     pub fn hold_back(&mut self, unit: &str) -> Result<()> {
         let no = self.number(unit)?;

@@ -253,6 +253,38 @@ pub struct Closures<'a> {
     last: VecDeque<Event>,
     /// What it hears and checks, beside its version.
     pub abilities: Vec<incremental::ability::Ability>,
+    /// The units that run for a while: each request with one of them ends later, and each of its units runs at that end.
+    pub lasts: BTreeMap<String, Lasts>,
+    /// The units of each such request that ended at its time, though it waited for others to start.
+    pub timed_out: RefCell<Vec<String>>,
+    running: Vec<Running>,
+}
+
+/// How long a unit runs ([`Closures::lasts`]).
+#[derive(Clone, Default)]
+pub struct Lasts {
+    /// How long it runs at most.
+    pub time: Duration,
+    /// The units for which it waits in its own code: it ends as soon as each of them started after it.
+    pub waits_for: Vec<String>,
+}
+
+/// A request that runs for a while.
+struct Running {
+    id: u64,
+    units: Vec<Do>,
+    since: Instant,
+    until: Instant,
+    /// The units for which it still waits ([`Lasts::waits_for`]).
+    waits_for: BTreeSet<String>,
+    did_wait: bool,
+}
+
+impl Running {
+    /// When it ends.
+    fn due(&self) -> Instant {
+        if self.did_wait && self.waits_for.is_empty() { self.since } else { self.until }
+    }
 }
 
 impl<'a> Closures<'a> {
@@ -304,6 +336,30 @@ impl<'a> Closures<'a> {
             events: VecDeque::new(),
             last: VecDeque::new(),
             abilities: Vec::new(),
+            lasts: BTreeMap::new(),
+            timed_out: RefCell::default(),
+            running: Vec::new(),
+        }
+    }
+
+    /// Ends each request that runs for a while and whose time came: its units run now, and their records say how long
+    /// they took.
+    fn end_due(&mut self) {
+        let now = Instant::now();
+        let (due, running): (Vec<Running>, Vec<Running>) =
+            std::mem::take(&mut self.running).into_iter().partition(|one| one.due() <= now);
+        self.running = running;
+        for one in due {
+            if !one.waits_for.is_empty() {
+                self.timed_out.borrow_mut().extend(one.units.iter().map(|unit| unit.unit.clone()));
+            }
+            for unit in &one.units {
+                let mut ran = (self.run)(&unit.unit);
+                ran.took_ms = u64::try_from(one.since.elapsed().as_millis()).unwrap_or(u64::MAX);
+                self.ends(&mut ran);
+                self.events.push_back(Event::Ran(ran));
+            }
+            self.events.push_back(Event::Done(one.id));
         }
     }
 
@@ -405,6 +461,21 @@ impl Plugin for Closures<'_> {
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.started.borrow_mut().push(units.clone());
         self.not_taken.insert(id, units.iter().map(|one| one.unit.clone()).collect());
+        for running in &mut self.running {
+            for one in &units {
+                running.waits_for.remove(&one.unit);
+            }
+        }
+        let lasts: Vec<&Lasts> = units.iter().filter_map(|one| self.lasts.get(&one.unit)).collect();
+        if !lasts.is_empty() {
+            assert!(self.shared.is_empty(), "a request that runs for a while shares nothing here");
+            let time = lasts.iter().map(|lasts| lasts.time).max().unwrap_or_default();
+            let waits_for: BTreeSet<String> = lasts.iter().flat_map(|lasts| lasts.waits_for.iter().cloned()).collect();
+            let since = Instant::now();
+            let did_wait = !waits_for.is_empty();
+            self.running.push(Running { id, units, since, until: since + time, waits_for, did_wait });
+            return Ok(());
+        }
         let shared = format!("process {}", self.started.borrow().len());
         let world = self.root.clone().map(World::new);
         let got = |one: &Asked| match (one, &world) {
@@ -453,7 +524,17 @@ impl Plugin for Closures<'_> {
     }
 
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
+        self.end_due();
         let event = self.events.pop_front();
+        if event.is_none()
+            && let Some(next) = self.running.iter().map(Running::due).min()
+        {
+            // It waits for the end of a request that runs, as a plug-in does, but not past the time that the engine gave.
+            let to = until.map_or(next, |until| until.min(next));
+            std::thread::sleep(to.saturating_duration_since(Instant::now()));
+            self.end_due();
+            return Ok(self.events.pop_front());
+        }
         if event.is_some() || until.is_some() {
             return Ok(event);
         }

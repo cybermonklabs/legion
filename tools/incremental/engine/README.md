@@ -705,6 +705,9 @@ Where a unit read what another one writes and nobody declared that, the two can 
 Then the run ends with one line that says how many such results there are, and of the first three which path to declare and who writes it.
 A host gets all of them in `out_of_date` and can say it in its own way.
 A unit of which the engine knows that it read what is there in the end is not among them, and the exit code is the same as without.
+A unit whose last record read where a unit that runs writes waits for that one, though nobody declared the order.
+Where nothing else can start or end and that one ran twice its last time, at least 30 s (10 minutes where it has no time), the run lets the unit go and says so on standard error: the unit is decided before that one ends, and where that one then changes what the unit read, the unit runs after it, in this run or the next.
+A declared order, `needs` and `after` are never let go; `INCREMENTAL_HOLD_SCALE`, a number above 0 and at most 1, shortens these times for tests.
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
 A file that somebody has open for writing, such as a database that a notebook uses, does not run its units: only another content does.
 Who has a file mapped in memory can change it without another time, so each run reads such a file once for its decisions, and once more after each unit that had known it before.

@@ -437,6 +437,16 @@ struct Open {
     units: Vec<(Listed, Why)>,
     until: Option<Instant>,
     ended: bool,
+    /// When it started.
+    since: Instant,
+}
+
+/// A unit that waits for one that runs only because its record read where that one writes ([`Drive::let_go`]).
+struct Hold {
+    /// Since when nothing else in the run could start or end.
+    since: Instant,
+    /// Whether the run said why it waits.
+    is_said: bool,
 }
 
 /// Units that run at the same time.
@@ -561,6 +571,11 @@ struct Drive<'a, 'b> {
     standstill: Standstill,
     /// The orders by [`Unit::after`] that were dropped and said, so each is said once.
     dropped: BTreeSet<(String, String)>,
+    /// Each unit that waits for one that runs only because its record read where that one writes, while nothing else can
+    /// start or end, with that one ([`Drive::let_go`]).
+    holds: BTreeMap<(String, String), Hold>,
+    /// When [`Drive::let_go`] has something to do next, where it waits for that.
+    hold_at: Option<Instant>,
 }
 
 /// How long to wait before a claim is asked for again that another run held.
@@ -646,6 +661,8 @@ impl<'a, 'b> Drive<'a, 'b> {
             did: 0,
             standstill: Standstill::default(),
             dropped: BTreeSet::new(),
+            holds: BTreeMap::new(),
+            hold_at: None,
         }
     }
 
@@ -680,6 +697,9 @@ impl<'a, 'b> Drive<'a, 'b> {
                 // What waited for it can be decided.
                 continue;
             }
+            if !is_left && self.let_go()? {
+                continue;
+            }
             if !self.open.is_empty() || self.waits_for_others() {
                 self.wait(is_left && self.engine.can_ask())?;
                 if self.open.is_empty() && !self.waits_for_others() {
@@ -707,6 +727,85 @@ impl<'a, 'b> Drive<'a, 'b> {
                 return Ok(ends);
             }
         }
+    }
+
+    /// Lets a unit go that waits for one that runs only because its record read where that one writes (`Wait::Reads` in the
+    /// plan), where nothing else in the run can start or end and that one ran longer than it may ([`crate::hold`]). Such an
+    /// order saves the reader a start, and is no promise: the writer can wait in its own code for something that comes only
+    /// after the reader, and then the run would never end. The reader is then decided before the writer ends, and may be kept:
+    /// what the writer writes after that where the reader read is caught as for any reader decided before a writer writes, and
+    /// the reader runs after it, in this run or the next. An order that the plug-in said or that the units need is never let
+    /// go. True where it let one go.
+    fn let_go(&mut self) -> Result<bool> {
+        self.hold_at = None;
+        let now = Instant::now();
+        let mut running: HashMap<&str, (Instant, &Listed)> = HashMap::new();
+        for open in self.open.values() {
+            running.extend(open.units.iter().map(|(unit, _)| (unit.unit.as_str(), (open.since, unit))));
+        }
+        let held = self.plan.held_by_reads();
+        let held: Vec<(&str, Vec<&str>)> = held
+            .into_iter()
+            .map(|(unit, by)| (unit, by.into_iter().filter(|by| running.contains_key(by)).collect::<Vec<_>>()))
+            .filter(|(_, by)| !by.is_empty())
+            .collect();
+        let writers: HashSet<&str> = held.iter().flat_map(|(_, by)| by.iter().copied()).collect();
+        // Nothing else can start or end: no unit is ready or waits for another run, a request could start, and each unit
+        // that runs holds one back so.
+        let is_stuck = !held.is_empty()
+            && !self.is_late
+            && self.engine.can_ask()
+            && self.queue.is_empty()
+            && !self.waits_for_others()
+            && self.open.len() < self.jobs
+            && self.open.values().all(|open| open.units.iter().all(|(unit, _)| writers.contains(unit.unit.as_str())));
+        if !is_stuck {
+            self.holds.clear();
+            return Ok(false);
+        }
+        let edges: BTreeSet<(String, String)> =
+            held.iter().flat_map(|(unit, by)| by.iter().map(move |by| (unit.to_string(), by.to_string()))).collect();
+        self.holds.retain(|edge, _| edges.contains(edge));
+        let mut free = Vec::new();
+        let mut next: Option<Instant> = None;
+        for (unit, writer) in edges {
+            let (started, listed) = running[writer.as_str()];
+            let limit = self.engine.hold.limit(self.engine.took(&writer));
+            let hold = self.holds.entry((unit.clone(), writer.clone())).or_insert(Hold { since: now, is_said: false });
+            if started + limit <= now {
+                free.push((unit, writer, now - started));
+                continue;
+            }
+            next = next.into_iter().chain([started + limit]).min();
+            if hold.is_said {
+                continue;
+            }
+            if hold.since + self.engine.hold.said_after > now {
+                next = next.into_iter().chain([hold.since + self.engine.hold.said_after]).min();
+                continue;
+            }
+            hold.is_said = true;
+            let at = self.engine.read_where(&unit, &writer, &listed.writes);
+            let at = at.map_or_else(|| "something".to_owned(), |path| format!("{path:?}"));
+            crate::aside::tell(&format!(
+                "{unit} waits for {writer} to end: it read {at} last time, where {writer} writes"
+            ));
+        }
+        self.hold_at = next;
+        let mut is_free = false;
+        for (unit, writer, ran) in free {
+            self.holds.remove(&(unit.clone(), writer.clone()));
+            if self.plan.let_go_of(&unit, &writer)? {
+                is_free = true;
+                let ran = ran.as_secs_f64();
+                let ran = if ran < 10.0 { format!("{ran:.1}") } else { format!("{ran:.0}") };
+                crate::aside::tell(&format!(
+                    "{unit} is decided before {writer} ends: {writer} ran {ran} s, longer than it may; if {writer} \
+                     changes what {unit} read, {unit} runs after it, in this run or the next"
+                ));
+            }
+        }
+        Ok(is_free)
     }
 
     /// Whether a unit waits for another run in this project.
@@ -1260,7 +1359,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             self.did += 1;
             let until = time.map(|time| Instant::now() + Duration::from_millis(time));
-            self.open.insert(id, Open { units, until, ended: false });
+            self.open.insert(id, Open { units, until, ended: false, since: Instant::now() });
             if is_over {
                 return Ok(true);
             }
@@ -1279,7 +1378,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         let late = self.open.values().filter_map(|open| open.until).min();
         let write = self.engine.write_by();
         let ask = self.waits_for_others().then_some(self.ask_at);
-        let until = late.into_iter().chain(write).chain(ask).min();
+        let until = late.into_iter().chain(write).chain(ask).chain(self.hold_at).min();
         let now = Instant::now();
         let is_time = until.is_some_and(|until| until <= now);
         match self.engine.event(if is_left { Some(now) } else { until })? {
