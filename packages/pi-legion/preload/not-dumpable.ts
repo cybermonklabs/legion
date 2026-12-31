@@ -1,7 +1,12 @@
 import { dlopen, FFIType, type Library } from "bun:ffi";
 import { realpathSync } from "node:fs";
 import * as path from "node:path";
-import { LAUNCHED_AGENT, LAUNCH_REPORT_FD, matchesLaunchedAgent } from "./launched-agent";
+import {
+  LAUNCH_DATA_FD,
+  LAUNCH_REPORT_FD,
+  LAUNCHED_AGENT,
+  matchesLaunchedAgent,
+} from "./launched-agent";
 
 export const NOT_DUMPABLE_PARENT = "LEGION_NOT_DUMPABLE_PARENT";
 
@@ -144,6 +149,7 @@ try {
   if (parent !== undefined) setBoth(NOT_DUMPABLE_PARENT, undefined);
   setBoth(LAUNCHED_AGENT, undefined);
   setBoth(LAUNCH_REPORT_FD, undefined);
+  setBoth(LAUNCH_DATA_FD, undefined);
   const kept = withoutThisPreload(process.env.BUN_OPTIONS);
   if (kept !== undefined) setBoth("BUN_OPTIONS", kept === "" ? undefined : kept);
 } finally {

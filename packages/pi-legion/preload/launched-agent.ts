@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 export const LAUNCHED_AGENT = "LEGION_LAUNCHED_AGENT";
 export const LAUNCH_REPORT_FD = "LEGION_LAUNCH_REPORT_FD";
+export const LAUNCH_DATA_FD = "LEGION_LAUNCH_DATA_FD";
 
 export function matchesLaunchedAgent(marker: string | undefined): boolean {
   if (marker === undefined) return false;
