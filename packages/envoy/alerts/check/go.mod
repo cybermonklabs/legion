@@ -3,7 +3,7 @@
 // go.work lists it, so its commands run with GOWORK=off.
 module github.com/sjawhar/envoy/alerts/check
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/prometheus/common v0.72.1

@@ -1118,11 +1118,11 @@ class GazelleInputsTest(unittest.TestCase):
 class NativeVetTest(RequiredFixture):
     def test_native_vets_run_once_per_module_alongside_aggregate_vets(self):
         modules = {
-            'tools': 'go1.27.3',
-            'scripts/nats-census': 'go1.27.3',
-            'scripts/red-at-base': 'go1.27.3',
-            'packages/envoy/alerts/check': 'go1.27.3',
-            'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
+            'tools': 'go1.27.5',
+            'scripts/nats-census': 'go1.27.5',
+            'scripts/red-at-base': 'go1.27.5',
+            'packages/envoy/alerts/check': 'go1.27.5',
+            'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.5',
         }
         for module in modules:
             self.write(f'{module}/go.mod')

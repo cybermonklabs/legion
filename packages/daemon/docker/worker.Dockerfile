@@ -23,8 +23,8 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 ARG LEAK_CHECK_TAG=leak-check-v72
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-ARG GO_VERSION=1.27.3
-ARG GO_SHA256=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
+ARG GO_VERSION=1.27.5
+ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 # Held back: gopls v0.25.0 answers a rename sent right after an edit from the old text, https://go.dev/cl/865513
 ARG GOPLS_VERSION=0.23.0
 ARG UV_VERSION=0.13.5
@@ -291,7 +291,7 @@ RUN set -eu; \
     printf 'BAZELISK_HOME=/opt/bazelisk\n' > /out/bazeliskrc; \
     rm -rf "$t"
 
-FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
+FROM docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS go-base
 WORKDIR /src
 
 ENV GOPROXY=https://proxy.golang.org|direct

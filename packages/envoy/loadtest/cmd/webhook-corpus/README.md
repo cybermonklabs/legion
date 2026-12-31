@@ -386,7 +386,7 @@ The production reading remains to be taken, and the production corpus must be re
 
 The committed captured read comes from a fresh session listener built from commit `da67df11d1d53b299ca696c978749a0efdb5b539`, the listener whose webhook series this builder reads.
 A builds Job runs the procedure below: the listener, its NATS server and a Prometheus server run in one pod and talk over loopback, so it needs no user namespace and no cluster service.
-It needs Go 1.27.3, `git`, `curl` and `python3` on the `PATH`, and a checkout of this repository at the head under test in `$SRC`; `W` names an empty work directory (a new one by default).
+It needs Go 1.27.5, `git`, `curl` and `python3` on the `PATH`, and a checkout of this repository at the head under test in `$SRC`; `W` names an empty work directory (a new one by default).
 It leaves the listener, NATS and Prometheus running, so a check can post to them after the read.
 It prints each one's process id as it starts it (`nats_pid=`, `listener_pid=` and `prometheus_pid=`) and keeps it in `NATS_PID`, `LISTENER_PID` and `PROMETHEUS_PID`; end them by those process ids, or with the pod.
 

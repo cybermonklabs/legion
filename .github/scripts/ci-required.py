@@ -16,12 +16,12 @@ VETS = {
 }
 
 NATIVE_VETS = {
-    'tools': 'go1.27.3',
-    'scripts/nats-census': 'go1.27.3',
-    'scripts/red-at-base': 'go1.27.3',
-    'packages/atefake': 'go1.27.3',
-    'packages/envoy/alerts/check': 'go1.27.3',
-    'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
+    'tools': 'go1.27.5',
+    'scripts/nats-census': 'go1.27.5',
+    'scripts/red-at-base': 'go1.27.5',
+    'packages/atefake': 'go1.27.5',
+    'packages/envoy/alerts/check': 'go1.27.5',
+    'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.5',
 }
 
 # Trees of a module at the repository's root whose Go files no vet here reads.
