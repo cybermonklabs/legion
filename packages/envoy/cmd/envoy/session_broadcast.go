@@ -16,11 +16,11 @@ func addSessionBroadcast(program *clikit.Program, parent *cobra.Command) {
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
 		Kind: clikit.Composite, Source: "local",
-		Description: "Read every page of the matching session list, then send to each recipient other than the caller. A dry run reads the listener and prints that snapshot without sending. A later send reads a new snapshot and can reach a different set. Use session send for one recipient.",
+		Description: "Read the whole matching session list in one request, then send to each recipient other than the caller. A dry run reads the listener and prints that snapshot without sending. A later send reads a new snapshot and can reach a different set. Use session send for one recipient.",
 		Input:       "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them. A preview can run without a body.",
 		Output:      "The preview returns items and total. A send reports every recipient it reached. Each recipient has a key derived from the invocation ID and that session ID.",
 		Fields:      []string{"items", "total", "invocation_id", "sent", "failed"},
-		Errors:      "The snapshot or a delivery failed. The problem lists each write step and what happened to it.",
+		Errors:      "The session list read or a delivery failed. A listener whose session list is refilling answers refilling; run the command again. The problem lists each write step and what happened to it.",
 		Authority:   "Uses the configured listener bearer or broker credential. Managed calls use their owner session and cannot fall back to another session. A standalone call with no available credential requires a listener that accepts unauthenticated calls.",
 		Examples:    []clikit.Example{{Command: "envoy session broadcast --dry-run --all-machines --title example", Class: "fake"}},
 		Marks:       clikit.Marks{Writes: true, Idempotent: true},
