@@ -176,6 +176,7 @@ go_test(
         "suggestion_offers_test.go",
         "suggestion_outcomes_test.go",
         "suggestions_test.go",
+        "superseded_gates_sight_test.go",
         "text_read_costs_test.go",
         "text_read_documents_test.go",
         "text_read_inventory_test.go",

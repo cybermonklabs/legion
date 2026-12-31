@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,10 +113,15 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		missing(w, r)
 		return false
 	}
-	if sightReadsPathRow(mounted.Sight) || route.JudgesStoredSuccess(held) {
+	if route.JudgesStoredSuccess(held) {
 		return true
 	}
-	err := s.refuseKept(r, keptAnswerOf(mounted), held)
+	var err error
+	if sightReadsPathRow(mounted.Sight) {
+		err = s.refuseHiddenCheck(r.Context(), held)
+	} else {
+		err = s.refuseKept(r, keptAnswerOf(mounted), held)
+	}
 	switch {
 	case err == nil:
 		return true
@@ -137,6 +143,23 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 func (s *server) viewerHidingRows(r *http.Request, caller model.Actor) (viewer model.Viewer, hides bool, err error) {
 	viewer, err = s.RequestViewer(core.RequestWithViewer(r, caller).Context())
 	return viewer, err == nil && !access.SeesEveryRow(viewer), err
+}
+
+// A result of an issue can be of a check of its parent, which stands in another project. The gate reads the path's issue
+// alone.
+func (s *server) refuseHiddenCheck(ctx context.Context, held core.HeldRequestKey) error {
+	var result struct {
+		CheckIssue string `json:"check_issue_key"`
+	}
+	stored := held.StoredSuccess()
+	if stored == nil || !core.ViewerHidesRows(ctx) || json.Unmarshal(stored, &result) != nil || result.CheckIssue == "" {
+		return nil
+	}
+	seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{result.CheckIssue})
+	if err == nil && len(seen) == 0 {
+		err = errKeptUnjudged
+	}
+	return err
 }
 
 // A refusal can name what its caller saw then, such as a parent or an agent, so it goes back to whoever got it.

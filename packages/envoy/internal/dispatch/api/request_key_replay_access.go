@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -40,6 +41,7 @@ type keptPlace struct {
 	names      []keptName
 	text       keptSpan
 	unreadable []byte
+	member     keptSpan
 }
 
 func keptPlacesOf(stored []byte) []keptPlace {
@@ -53,7 +55,7 @@ func keptPlacesOf(stored []byte) []keptPlace {
 var keptMembers = map[string]bool{
 	"outcome": true, "code": true, "error": true,
 	"related": true, "other_projects": true, "title_matches": true, "likely_duplicate": true, "candidates": true,
-	"near_copy_check": true,
+	"near_copy_check": true, "design_gates": true,
 }
 
 func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) error {
@@ -103,6 +105,10 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 			case "related", "other_projects":
 				if names := keptNameList(member, start, offerReader); len(names) > 0 {
 					offers = append(offers, keptPlace{names: names})
+				}
+			case "design_gates":
+				if names := keptNameList(member, start, nearCopyReader); len(names) > 0 {
+					*places = append(*places, keptPlace{names: names, member: keptSpan{before, end}})
 				}
 			case "title_matches":
 				if names := keptNameList(member, start, nearCopyReader); len(names) > 0 {
@@ -186,12 +192,15 @@ func keptNameOf(value []byte, reader keptReader) (keptName, bool) {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 		Key  string `json:"key"`
+		// A design gate names its issue so.
+		Issue string `json:"issue"`
 	}
 	if json.Unmarshal(value, &item) != nil {
 		return keptName{}, false
 	}
 	if reader == nearCopyReader {
-		return keptName{kind: "issue", id: item.Key, reader: reader}, item.Key != ""
+		key := cmp.Or(item.Key, item.Issue)
+		return keptName{kind: "issue", id: key, reader: reader}, key != ""
 	}
 	return keptName{kind: item.Kind, id: item.ID, reader: reader}, item.Kind != "" && item.ID != ""
 }
@@ -215,6 +224,10 @@ func answerLessNames(stored []byte, places []keptPlace, readable []bool) []byte 
 		}
 		if place.unreadable != nil {
 			edits = append(edits, edit{keptSpan{place.names[0].start, place.names[0].end}, place.unreadable})
+			continue
+		}
+		if place.member != (keptSpan{}) && !slices.Contains(marks, true) {
+			edits = append(edits, edit{place.member, nil})
 			continue
 		}
 		var kept [][]byte
@@ -279,6 +292,9 @@ func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now c
 	ctx := asof.WithoutCut(r.Context())
 	var places []keptPlace
 	if held.Kept {
+		if held.Response, err = s.withoutHiddenAgents(r, held.Response); err != nil {
+			return held, false, err
+		}
 		places = keptPlacesOf(held.Response)
 	}
 	if len(places) == 0 {
@@ -301,6 +317,24 @@ func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now c
 		return err
 	})
 	return held, ended, err
+}
+
+// withoutHiddenAgents shows an agent of a project that the caller doesn't see as Dispatch, as a fresh answer does. A kept
+// answer names the agent that wrote it, and another agent of the same person can ask for it.
+func (s *server) withoutHiddenAgents(r *http.Request, answer []byte) ([]byte, error) {
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if !admitted || !json.Valid(answer) {
+		return answer, nil
+	}
+	viewer, hides, err := s.viewerHidingRows(r, caller)
+	if err != nil || !hides {
+		return answer, err
+	}
+	shown, _, err := contracts.RedactDispatchActors(answer, "", viewer.Reads, func(string) bool { return true })
+	if err != nil {
+		return nil, fmt.Errorf("hide the agents of hidden projects in a kept answer: %w", err)
+	}
+	return shown, nil
 }
 
 func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, places []keptPlace) ([]bool, error) {

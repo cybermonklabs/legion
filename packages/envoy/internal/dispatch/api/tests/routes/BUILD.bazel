@@ -41,6 +41,7 @@ go_test(
         "going_catalogue_v2_test.go",
         "id_prefix_hooks_test.go",
         "json_fault_words_test.go",
+        "kept_names_sight_test.go",
         "keyed_bookkeeping_test.go",
         "keyed_delivery_repeat_test.go",
         "keyed_detached_test.go",
