@@ -525,6 +525,9 @@ The launcher keeps the container's numbered Git configuration (`GIT_CONFIG_COUNT
 These select the GitHub helper with the repository path, pin `core.fsmonitor` and `core.hooksPath`, and bound pack memory.
 The operator can supply an `include.path` pair for Git routing without changing the repository's stored origin.
 The same includes reach the task-branch fetch when a role's shim creates its working copy.
+When curl reports that git could not connect to a host, or could not resolve its name, and such an include sends a URL to that host, Legion runs that `git fetch`, `git clone` or `git ls-remote`, or `jj git fetch` or `jj git clone`, once more at once and within the command's own time limit, without the `include.path` pairs whose files rewrite a URL to that host (`git config --show-origin` names them), so it reads the original URL, GitHub, with the same credential helpers (`execRunner.Run`, and `workspace.RunPastUnreachedRoutes` for `legion working-copy`).
+Other includes stay, and the pod's network egress rules still decide whether that run connects; this covers the issue clone too, whose init container names no includes of its own.
+The fetch's retries then wait only on a failure of that direct attempt.
 For pushes, the worker's Git wrapper omits the container's includes so the pre-push checks see the original destination.
 This preserves both a repository's own push rewrites and an explicit `remote.<name>.pushurl`.
 `legion gh` still ignores that include: it uses the GitHub remote to select an owner and starts its own Git with restricted configuration.
