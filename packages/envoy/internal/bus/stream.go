@@ -621,7 +621,7 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no filter
 // built from the stream's subjects does (StreamSubjects), and the listener's durable, whose filter
 // takes every subject the stream stores, acknowledges a record under it undelivered
-// (cmd/listener's durableNeedsDelivery). A reader of one of its notice families reads that family
+// (cmd/listener's jetStreamDeliveryHandler). A reader of one of its notice families reads that family
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
@@ -950,6 +950,13 @@ func StreamSubjects() []string {
 // the stream takes it.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
+}
+
+// StreamCapturableSubjects reports every subject the stream captures or can take: what
+// StreamCarriedSubjects reports and the two envoy lanes (streamFilterLanes). A caller that judges
+// what a deployed stream can hold takes it.
+func StreamCapturableSubjects() []string {
+	return slices.Concat(streamCarriedSubjects, streamFilterLanes)
 }
 
 // StreamCaptures reports whether the stream retains a publish to topic: some subject this binary

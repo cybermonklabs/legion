@@ -44,7 +44,7 @@ func (*clientTestHooks) beforeRequestWaitForTest(<-chan struct{}) {}
 
 func (*Client) publishAsyncTimeoutForTest(timeout time.Duration) time.Duration { return timeout }
 
-func (*Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) error) error {
+func (*Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, error)) (StoredAck, error) {
 	return acknowledged(future)
 }
 
