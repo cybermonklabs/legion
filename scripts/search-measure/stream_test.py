@@ -235,6 +235,14 @@ class HarvestTest(unittest.TestCase):
                 self.assertEqual([line for line in said if line.startswith("  issue items: ")],
                                  [f"  issue items: {min(done, 4)}/4" for done in range(chunk, 4 + chunk, chunk)])
 
+    def test_a_project_whose_pages_end_before_its_total_is_refused(self):
+        listed = [{"key": f"ALPHA-{number}"} for number in range(1, harvest.ISSUE_LIMIT + 2)]
+        client = V2Reads({"/api/v2/issues?project=ALPHA": listed})
+        self.assertEqual(harvest.project_issues(client, "ALPHA"), listed)
+        with mock.patch.object(client, "get_page", lambda path: (client.get(path), None)):
+            with self.assertRaisesRegex(RuntimeError, "ALPHA lists 251 issues, and its pages held 250"):
+                harvest.project_issues(client, "ALPHA")
+
     def test_a_harvest_reads_every_page_of_each_list(self):
         issues = [issue(f"ALPHA-{number}") for number in range(1, 252)]
         plans = [artifact(f"plan-{number}", "ALPHA", f"plan-{number}", versions=1) for number in range(1, 202)]

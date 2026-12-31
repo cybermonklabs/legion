@@ -127,7 +127,10 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         body = json.dumps({"items": [ISSUE]}).encode()
         for links, expected in (((f'<{following}>; rel="next"',), following),
                                 (('</docs>; rel="describedby"', f'<{following}>; rel="next"'), following),
-                                (('</docs>; rel="describedby"',), None), ((), None)):
+                                (('</docs>; rel="describedby"',), None), ((), None),
+                                ((f'</api/v2/openapi>; rel="service-desc", <{following}>; rel="next"',), following),
+                                ((f'<{following}>; rel="next", </api/v2/openapi>; rel="service-desc"',), following),
+                                (('</docs>; title="a, <b>; rel=next"; rel="describedby"',), None)):
             with self.subTest(links=links):
                 server, url = self.loopback((200, body, *links))
                 self.proxy.answers = [(200, body, *links)]

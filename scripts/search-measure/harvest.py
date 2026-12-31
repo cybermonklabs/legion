@@ -173,10 +173,13 @@ def project_issues(dispatch, project):
     An issue that changes status or rank moves in the list, so pages by offset could miss it or
     repeat it. With continuation=true the server keeps the list's keys and links each page to the next.
     """
-    rows, target = [], f"/api/v2/issues?project={project}&limit={ISSUE_LIMIT}&continuation=true"
+    page, target = dispatch.get_page(f"/api/v2/issues?project={project}&limit={ISSUE_LIMIT}&continuation=true")
+    rows, total = page["items"], page["total"]
     while target is not None:
         page, target = dispatch.get_page(target)
         rows.extend(page["items"])
+    if len(rows) != total:
+        raise RuntimeError(f"project {project} lists {total} issues, and its pages held {len(rows)}")
     return rows
 
 

@@ -405,11 +405,15 @@ def _problem_code(body):
 
 
 def _next_target(headers):
-    """The path-absolute target of an answer's rel="next" link, else None."""
-    for link in headers.get_all("Link") or ():
-        target = re.fullmatch(r'<(/[^>]*)>; rel="next"', link)
-        if target:
-            return target[1]
+    """The path-absolute target of an answer's rel="next" link, else None.
+
+    An answer carries other links too, and a proxy may join them with commas in one Link value.
+    """
+    for value in headers.get_all("Link") or ():
+        for target, parameters in re.findall(r'<([^>]*)>((?:[^",]|"[^"]*")*)', value):
+            named = dict(re.findall(r';\s*([\w*-]+)=("[^"]*"|[^";\s]+)', parameters))
+            if target.startswith("/") and named.get("rel") == '"next"':
+                return target
     return None
 
 
