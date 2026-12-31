@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -181,7 +182,7 @@ func TestStatusCommentSearchRanksVisibleTextWithAndWithoutCountIndex(t *testing.
 	newer := testserver.StoreLegacyStatusComment(t, rig, parent, "- "+hidden+" moved from `todo` to `done` (`include_children`)")
 	rig.MakePrivate(t)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
-	kinds, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	kinds, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
 		Project: apitest.BrokerTestProject, Kinds: kinds, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, Viewer: model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.BrokerTestProject}},

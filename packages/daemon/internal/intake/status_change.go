@@ -111,11 +111,13 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 
 // NewestParkUpTo is the newest status change up to upTo that moved the issue into a parked status
 // (TaskIssueParked) from a status outside them, with prior as the status the issue stood at before
-// the first of events, and the stored event of that change. It is nil where the issue stands outside
-// the parked statuses by upTo, or where each change into one up to upTo came from another parked
-// status: Dispatch's stop rule stops work only at a move into a parked status from outside them
-// (api/core issue_stop_fanout.go stopCauseOf), so a later move between two of them names neither the
-// park nor its mover. The change it answers is marked Parks.
+// the first of events, and the stored event of that change. The issue's creation among events sets
+// the status it stood at to the status it was created at, as existingHoldOf reads it. It is nil
+// where the issue stands outside the parked statuses by upTo, or where each change into one up to
+// upTo came from another parked status: Dispatch's stop rule stops work only at a move into a parked
+// status from outside them (api/core issue_stop_fanout.go stopCauseOf), so a later move between two
+// of them names neither the park nor its mover. An issue created at triage and moved to backlog is
+// such a move. The change it answers is marked Parks.
 func NewestParkUpTo(events []json.RawMessage, prior string, upTo int64) (*StatusChange, json.RawMessage, error) {
 	var park *StatusChange
 	var stored json.RawMessage
@@ -123,12 +125,18 @@ func NewestParkUpTo(events []json.RawMessage, prior string, upTo int64) (*Status
 	for i, raw := range events {
 		change, err := StatusChangeOf(raw)
 		var moved struct {
+			Type    string `json:"type"`
 			Payload struct {
 				Status string `json:"status"`
 			} `json:"payload"`
 		}
-		if err == nil && change.Changed {
-			err = json.Unmarshal(raw, &moved)
+		if err == nil {
+			var head struct {
+				Type string `json:"type"`
+			}
+			if err = json.Unmarshal(raw, &head); err == nil && (change.Changed || head.Type == "issue.created") {
+				err = json.Unmarshal(raw, &moved)
+			}
 		}
 		if err != nil {
 			var event struct {
@@ -142,6 +150,10 @@ func NewestParkUpTo(events []json.RawMessage, prior string, upTo int64) (*Status
 		}
 		if change.Seq > upTo {
 			break
+		}
+		if moved.Type == "issue.created" {
+			parked = TaskIssueParked(moved.Payload.Status)
+			continue
 		}
 		if !change.Changed {
 			continue

@@ -64,6 +64,7 @@ type idleWakeRig struct {
 	natsURL      string
 	js           jetstream.JetStream
 	board        *liveDispatch
+	tasks        *idleRigTaskWork
 	kube         *issueSandboxAPI
 	second       *issueSandboxAPI
 	kubeconfigs  map[*issueSandboxAPI]string
@@ -223,6 +224,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
 		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
 		streamSocket: streamSocket, apiSocket: apiSocket}
+	rig.tasks = newIdleRigTaskWork(rig)
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -275,6 +277,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		if child {
 			tree = rig.issue(parent).key
 		}
+		rig.pods.addIssueWorkspace(keys[i])
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	if options.controllerPlan != nil {
@@ -441,7 +444,7 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			return ready(ctx)
 		}
 	}
-	r.pods.podReady(cluster.prefix, pod, uid, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
+	r.pods.podReady(cluster.prefix, pod, uid, key, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
 func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
@@ -459,6 +462,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		tree, above = parent, &parent
 	}
 	r.board.place(key, "in_progress", parent, root)
+	r.board.mu.Lock()
+	revision := r.board.lastSeq(key)
+	r.board.mu.Unlock()
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -469,7 +475,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
 			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			HandedOver: root, Rank: "U",
+			DispatchStatus: "in_progress", HandedOver: root, Rank: "U", LastDispatchSeq: revision,
 		}, phase.Implementing); err != nil {
 			return err
 		}
@@ -507,6 +513,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 			r.t.Fatalf("record the queued %s of %s: %v", role, key, err)
 		}
 		writePrompt(r.t, r.cfg, token)
+		r.tasks.give(ctx, st, key, role, revision)
 		if seed.plan != nil {
 			r.agents.setPlan(key, string(role), *seed.plan)
 		}
@@ -1075,13 +1082,17 @@ func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 	})
 }
 
-func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
-	r.t.Helper()
-	data, err := json.Marshal(map[string]any{
+func idleRigNotification(subject, source, eventID, payload string) ([]byte, error) {
+	return json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
 		"dedupe_key": eventID, "issued_at": time.Now().UnixMilli(), "payload_summary": "idle rig event",
 		"payload": payload, "trace_id": eventID + "-trace",
 	})
+}
+
+func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
+	r.t.Helper()
+	data, err := idleRigNotification(subject, source, eventID, payload)
 	if err != nil {
 		r.t.Fatalf("encode the %s envelope: %v", subject, err)
 	}
@@ -1090,12 +1101,6 @@ func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
 	return ack.Sequence
-}
-
-func (r *idleWakeRig) publishDispatch(subject string, event map[string]any) {
-	r.t.Helper()
-	stored, eventID := r.board.storeNext(event)
-	r.publish(subject, "dispatch", eventID, string(stored))
 }
 
 func (r *idleWakeRig) logged(msg string, attributes map[string]string) int {

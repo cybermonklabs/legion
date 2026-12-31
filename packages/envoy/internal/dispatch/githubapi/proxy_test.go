@@ -148,7 +148,7 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 
 func proxy(client *githubapp.Client, method, target string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil)
+	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil, nil)
 	return response
 }
 
@@ -412,7 +412,7 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
 	cache := newResponseCache()
 	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
-		proxyREST(w, r, client, nil, cache)
+		proxyREST(w, r, client, nil, nil, cache)
 	}, nil)
 }
 

@@ -796,6 +796,84 @@ func TestBacklogStopTheGiveUpsReadDoesNotCreditAnUnprovenMover(t *testing.T) {
 	}
 }
 
+type backlogStopHold struct {
+	by, actor string
+	seq       int64
+	seen      string
+}
+
+func backlogStopHoldOf(t *testing.T, pool *store.Pool, key string) backlogStopHold {
+	t.Helper()
+	var hold backlogStopHold
+	if err := pool.QueryRow(t.Context(), `select i.stopped_by, i.stop_actor, i.stop_seq,
+			coalesce((select string_agg(s.by_key || '@' || s.by_seq, ',' order by s.by_key) from issue_stops_seen s where s.issue = i.key), '')
+		from issues i where i.key = $1`, key).Scan(&hold.by, &hold.actor, &hold.seq, &hold.seen); err != nil {
+		t.Fatalf("read the stop that holds %s: %v", key, err)
+	}
+	return hold
+}
+
+// TestBacklogStopAMoveBetweenParkedStatusesKeepsTheStopItFinds drives a park of the running root
+// through the native route, delivered, then a move of it to another parked status, delivered.
+// Dispatch stops work only at a move into a parked status from a status outside them (api/core
+// issue_stop_fanout.go stopCauseOf), so the second move is no stop: the root keeps the stop, actor,
+// stop sequence and stops seen the park recorded, and its record follows Dispatch to the new status.
+// A person's retitle at the parked status is the control. With both moves missed, the gap's roster
+// read takes the park at its own event with its own actor (R53), and the move after it changes
+// nothing of that stop.
+func TestBacklogStopAMoveBetweenParkedStatusesKeepsTheStopItFinds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		parks, moves dispatch.Actor
+		from, to     string
+		changed      string
+		actor        string
+	}{
+		{name: "a person's icebox after a session's backlog", parks: backlogStopSession, moves: backlogStopPerson,
+			from: "backlog", to: "icebox", changed: "status", actor: "session:ses_worker"},
+		{name: "a session's triage after a person's icebox", parks: backlogStopPerson, moves: backlogStopSession,
+			from: "icebox", to: "triage", changed: "status", actor: "user:a-person"},
+		{name: "a person's backlog after a session's triage", parks: backlogStopSession, moves: backlogStopPerson,
+			from: "triage", to: "backlog", changed: "status", actor: "session:ses_worker"},
+		{name: "control: a person's retitle after a session's backlog", parks: backlogStopSession, moves: backlogStopPerson,
+			from: "backlog", to: "backlog", changed: "title", actor: "session:ses_worker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", tc.parks, backlogStopTo(tc.from)))
+			parked := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot)
+			if parked.by != backlogStopRoot || parked.actor != tc.actor || parked.seq != 2 {
+				t.Fatalf("premise: %s after its delivered %s is held %+v, want its own stop by %s at 2", backlogStopRoot, tc.from, parked, tc.actor)
+			}
+			change := backlogStopTo(tc.to)
+			if tc.changed == "title" {
+				change = func(summary *dispatch.IssueSummary) { summary.Title = "retitled" }
+			}
+			rig.receive(t, rig.client.move(t, backlogStopRoot, tc.changed, tc.moves, change))
+			if got := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot); got != parked {
+				t.Errorf("%s after the delivered %s by %s %s is held %+v, want the stop its park made, %+v",
+					backlogStopRoot, tc.changed, tc.moves.Kind, tc.moves.ID, got, parked)
+			}
+			if view := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); view.DispatchStatus != tc.to || tc.changed == "status" && view.LastDispatchSeq != 3 {
+				t.Errorf("%s after the delivered move = %+v, want its record at %s at 3", backlogStopRoot, view, tc.to)
+			}
+		})
+	}
+	t.Run("control: both moves missed, then the gap's roster read", func(t *testing.T) {
+		t.Parallel()
+		rig := newBacklogStopRig(t, false)
+		rig.client.move(t, backlogStopRoot, "status", backlogStopSession, backlogStopTo("backlog"))
+		rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("icebox"))
+		rig.rosterRead(t)
+		rig.client.noWrites(t)
+		if got := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot); got.by != backlogStopRoot || got.actor != "session:ses_worker" || got.seq != 2 {
+			t.Errorf("%s after the gap's roster read is held %+v, want the session's park taken at its own event, 2", backlogStopRoot, got)
+		}
+	})
+}
+
 // TestBacklogStopAChildThatMissedItsStopsEndsAsTheirDeliveryLeavesIt takes a running child that missed
 // one stop, two stops by two actors in either order, or a backlog and then a removal of the label. The
 // daemon learns of them through the listing pass, a reload at the revision, or no read before the next
@@ -882,31 +960,37 @@ func TestBacklogStopAChildThatMissedItsStopsEndsAsTheirDeliveryLeavesIt(t *testi
 		{name: "a reload at the revision reads it first", run: reload},
 		{name: "no read before the next event"},
 	} {
+		// held is the 1-based number of the stop whose actor and sequence hold the child; zero is the last.
+		// Dispatch stops work only at a move into backlog, icebox or triage from a status outside them
+		// (api/core issue_stop_fanout.go stopCauseOf), so a person's icebox after a session's backlog
+		// makes no new stop: the session's stop holds, and the session's todo clears it. A move between
+		// parked statuses taken as a fresh stop is the fault this case must catch.
 		for _, order := range []struct {
 			name  string
 			stops []stop
+			held  int
 			actor string
 			todo  afterTodo
 		}{
 			{name: "a session's backlog alone", stops: []stop{session}, actor: "session:ses_worker", todo: todoClearsTheStop},
 			{name: "a person's icebox alone", stops: []stop{person}, actor: "user:a-person", todo: todoKeepsTheStop},
-			{name: "a session's backlog, then a person's icebox", stops: []stop{session, person}, actor: "session:ses_worker", todo: todoClearsTheStop},
+			{name: "a session's backlog, then a person's icebox", stops: []stop{session, person}, held: 1, actor: "session:ses_worker", todo: todoClearsTheStop},
 			{name: "a person's icebox, then a session's backlog", stops: []stop{person, session}, todo: todoKeepsTheStop},
 			{name: "a session's backlog, then a person's removal of the label", stops: []stop{session, unlabel}, todo: todoUnchecked},
 		} {
 			t.Run(read.name+"/"+order.name, func(t *testing.T) {
 				t.Parallel()
 				var stopped, after end
-				var firstSeq, lastSeq int64
+				var lastSeq, heldSeq int64
 				if !t.Run("the control, each event delivered", func(t *testing.T) {
 					rig := newRig(t)
-					for _, s := range order.stops {
+					for i, s := range order.stops {
 						fact := rig.client.move(t, child, s.changed, s.by, s.change)
 						rig.receive(t, fact)
-						if firstSeq == 0 {
-							firstSeq = fact.Seq
-						}
 						lastSeq = fact.Seq
+						if order.held == 0 || i+1 == order.held {
+							heldSeq = fact.Seq
+						}
 					}
 					stopped = endOf(t, rig)
 					rig.receive(t, rig.client.move(t, child, "status", backlogStopSession, backlogStopTo("todo")))
@@ -916,9 +1000,9 @@ func TestBacklogStopAChildThatMissedItsStopsEndsAsTheirDeliveryLeavesIt(t *testi
 				}
 				t.Logf("delivered, the stops leave %s at %+v; the todo then leaves it at %+v", child, stopped, after)
 				if stopped.view.StoppedBy != child || stopped.view.LastDispatchSeq != lastSeq ||
-					order.actor != "" && (stopped.actor != order.actor || stopped.stopSeq != firstSeq) {
+					order.actor != "" && (stopped.actor != order.actor || stopped.stopSeq != heldSeq) {
 					t.Fatalf("the delivered stops leave %s at %+v, want it stopped at revision %d (by %q at %d when named): the control cannot fail",
-						child, stopped, lastSeq, order.actor, firstSeq)
+						child, stopped, lastSeq, order.actor, heldSeq)
 				}
 				if order.todo == todoKeepsTheStop && after.view.StoppedBy != child || order.todo == todoClearsTheStop && after.view.StoppedBy != "" {
 					t.Fatalf("the delivered todo leaves %s at %+v, want the stop kept %t: the control cannot fail", child, after, order.todo == todoKeepsTheStop)
@@ -942,84 +1026,6 @@ func TestBacklogStopAChildThatMissedItsStopsEndsAsTheirDeliveryLeavesIt(t *testi
 			})
 		}
 	}
-}
-
-type backlogStopHold struct {
-	by, actor string
-	seq       int64
-	seen      string
-}
-
-func backlogStopHoldOf(t *testing.T, pool *store.Pool, key string) backlogStopHold {
-	t.Helper()
-	var hold backlogStopHold
-	if err := pool.QueryRow(t.Context(), `select i.stopped_by, i.stop_actor, i.stop_seq,
-			coalesce((select string_agg(s.by_key || '@' || s.by_seq, ',' order by s.by_key) from issue_stops_seen s where s.issue = i.key), '')
-		from issues i where i.key = $1`, key).Scan(&hold.by, &hold.actor, &hold.seq, &hold.seen); err != nil {
-		t.Fatalf("read the stop that holds %s: %v", key, err)
-	}
-	return hold
-}
-
-// TestBacklogStopAMoveBetweenParkedStatusesKeepsTheStopItFinds drives a park of the running root
-// through the native route, delivered, then a move of it to another parked status, delivered.
-// Dispatch stops work only at a move into a parked status from a status outside them (api/core
-// issue_stop_fanout.go stopCauseOf), so the second move is no stop: the root keeps the stop, actor,
-// stop sequence and stops seen the park recorded, and its record follows Dispatch to the new status.
-// A person's retitle at the parked status is the control. With both moves missed, the gap's roster
-// read takes the park at its own event with its own actor (R53), and the move after it changes
-// nothing of that stop.
-func TestBacklogStopAMoveBetweenParkedStatusesKeepsTheStopItFinds(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		parks, moves dispatch.Actor
-		from, to     string
-		changed      string
-		actor        string
-	}{
-		{name: "a person's icebox after a session's backlog", parks: backlogStopSession, moves: backlogStopPerson,
-			from: "backlog", to: "icebox", changed: "status", actor: "session:ses_worker"},
-		{name: "a session's triage after a person's icebox", parks: backlogStopPerson, moves: backlogStopSession,
-			from: "icebox", to: "triage", changed: "status", actor: "user:a-person"},
-		{name: "a person's backlog after a session's triage", parks: backlogStopSession, moves: backlogStopPerson,
-			from: "triage", to: "backlog", changed: "status", actor: "session:ses_worker"},
-		{name: "control: a person's retitle after a session's backlog", parks: backlogStopSession, moves: backlogStopPerson,
-			from: "backlog", to: "backlog", changed: "title", actor: "session:ses_worker"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newBacklogStopRig(t, false)
-			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", tc.parks, backlogStopTo(tc.from)))
-			parked := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot)
-			if parked.by != backlogStopRoot || parked.actor != tc.actor || parked.seq != 2 {
-				t.Fatalf("premise: %s after its delivered %s is held %+v, want its own stop by %s at 2", backlogStopRoot, tc.from, parked, tc.actor)
-			}
-			change := backlogStopTo(tc.to)
-			if tc.changed == "title" {
-				change = func(summary *dispatch.IssueSummary) { summary.Title = "retitled" }
-			}
-			rig.receive(t, rig.client.move(t, backlogStopRoot, tc.changed, tc.moves, change))
-			if got := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot); got != parked {
-				t.Errorf("%s after the delivered %s by %s %s is held %+v, want the stop its park made, %+v",
-					backlogStopRoot, tc.changed, tc.moves.Kind, tc.moves.ID, got, parked)
-			}
-			if view := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); view.DispatchStatus != tc.to || tc.changed == "status" && view.LastDispatchSeq != 3 {
-				t.Errorf("%s after the delivered move = %+v, want its record at %s at 3", backlogStopRoot, view, tc.to)
-			}
-		})
-	}
-	t.Run("control: both moves missed, then the gap's roster read", func(t *testing.T) {
-		t.Parallel()
-		rig := newBacklogStopRig(t, false)
-		rig.client.move(t, backlogStopRoot, "status", backlogStopSession, backlogStopTo("backlog"))
-		rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("icebox"))
-		rig.rosterRead(t)
-		rig.client.noWrites(t)
-		if got := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot); got.by != backlogStopRoot || got.actor != "session:ses_worker" || got.seq != 2 {
-			t.Errorf("%s after the gap's roster read is held %+v, want the session's park taken at its own event, 2", backlogStopRoot, got)
-		}
-	})
 }
 
 func (r *backlogStopRig) walk(t *testing.T) {
