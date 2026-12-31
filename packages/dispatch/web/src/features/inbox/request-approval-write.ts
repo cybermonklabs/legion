@@ -104,7 +104,13 @@ function retryHeldBecause(
   ) {
     return "unreadable";
   }
-  if (others.some((queryKey) => kindOf(queryKey) === "refused")) return "unreadable_other";
+  if (
+    others.some(
+      (queryKey) => kindOf(queryKey) === "refused" || newestTextRefused(client, String(queryKey[1]))
+    )
+  ) {
+    return "unreadable_other";
+  }
   if (requested !== null && namesNewerThanShown(kept, requested)) {
     if (!drawn || !namesNewer(client, requested)) return "newer_unshown";
     return kindOf(read) === "old" ? "newer" : "newer_loading";

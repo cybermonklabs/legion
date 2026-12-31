@@ -74,7 +74,7 @@ export function useStateNow(queryKey: QueryKey): () => ReadState {
 }
 
 export function useReadState(queryKey: QueryKey | undefined): ReadState {
-  const [state] = useStates([queryKey]);
+  const [state] = useReadStates([queryKey]);
   return state as ReadState;
 }
 
@@ -100,7 +100,7 @@ export function usePageReads(
   queries: readonly PageQuery[]
 ): readonly PageRead[] {
   const client = useQueryClient();
-  useStates(queryKeys);
+  useReadStates(queryKeys);
   return queries.map(({ data, error, fetchStatus, refetch }, at) => ({
     ...stateOf(failedRead(client, queryKeys[at] ?? []), data !== undefined),
     ended: { error },
@@ -111,7 +111,7 @@ export function usePageReads(
   }));
 }
 
-function useStates(queryKeys: readonly (QueryKey | undefined)[]): readonly ReadState[] {
+export function useReadStates(queryKeys: readonly (QueryKey | undefined)[]): readonly ReadState[] {
   const client = useQueryClient();
   const subscribe = useCallback(
     (changed: () => void) => {

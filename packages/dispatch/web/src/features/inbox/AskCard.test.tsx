@@ -2318,6 +2318,7 @@ const NOTE_DOCUMENTS = [
     document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
     read: CURRENT_READ,
     state: "awaiting" as const,
+    textRefused: false,
   },
 ];
 

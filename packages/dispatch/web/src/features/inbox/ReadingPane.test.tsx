@@ -1431,7 +1431,7 @@ test("Approve keeps the focus while a document of its request that never loaded 
         void page.client.invalidateQueries({ exact: true, queryKey: ["artifact", "artifact-v"] })
     );
     await afterFrameAndTasks();
-    expect(page.client.isFetching()).toBe(1);
+    expect(page.client.isFetching({ exact: true, queryKey: ["artifact", "artifact-v"] })).toBe(1);
     expect(page.approve()).toBe(approve);
     expect(approve).toHaveFocus();
   } finally {
@@ -5116,6 +5116,120 @@ test.each(
   }
 );
 
+const UNREADABLE = /^This document can no longer be read\./;
+const UNREADABLE_OTHER = /^A document of this request can no longer be read\./;
+
+function reasonsInSight(words: RegExp): readonly HTMLElement[] {
+  return within(heldFoot())
+    .queryAllByText(words)
+    .filter((reason) => reason.closest(".sr-only") === null);
+}
+
+function expectHeldFor(words: RegExp): void {
+  for (const name of ["Approve", "Request changes"]) {
+    const control = screen.getByRole("button", { name });
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).toHaveAccessibleDescription(words);
+  }
+  expect(reasonsInSight(words)).toHaveLength(1);
+}
+
+test("the Inbox holds Approve and Request changes, with the reason in sight, while Dispatch refuses the text of the version shown", async () => {
+  await warmMarkdownRenderer();
+  const client = neverStale();
+  const { view } = renderPane({
+    ask: { ...twoDocumentApproval(), ...APPROVAL_OPTIONS },
+    client,
+    seed: seedAwaitingPair,
+  });
+  const shownText = ["artifact", "artifact-1", "version", 4];
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    await approveOnceShown();
+    await readFor(client, shownText, () => Promise.reject(refusal()));
+    expectHeldFor(UNREADABLE);
+
+    await readFor(client, shownText, async () => versionText(4, "# Spec\n"));
+    await approveOnceShown();
+    expect(reasonsInSight(UNREADABLE)).toEqual([]);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("the Inbox holds Approve and Request changes once Dispatch refuses the text of a document that the reader picks, also back on the first one, until that text is read", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const client = neverStale();
+  const { view } = renderPane({
+    ask: { ...twoDocumentApproval(), ...APPROVAL_OPTIONS },
+    client,
+    seed: seedAwaitingPair,
+  });
+  const pick = (name: RegExp) => user.click(screen.getByRole("tab", { name }));
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    await approveOnceShown();
+    client.removeQueries({ queryKey: ["artifact", "artifact-v", "version", 2] });
+    defaultGetArtifactVersion.mockRejectedValue(refusal());
+    await pick(/verification/);
+    await screen.findByText("Could not open that version of the document.");
+    expectHeldFor(UNREADABLE_OTHER);
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+
+    await pick(/spec/);
+    await waitFor(() =>
+      expect(screen.queryByText("Could not open that version of the document.")).toBeNull()
+    );
+    expectHeldFor(UNREADABLE_OTHER);
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect(answerAsk).not.toHaveBeenCalled();
+
+    defaultGetArtifactVersion.mockResolvedValue(versionText(2, "# Verification\n"));
+    await pick(/verification/);
+    await screen.findByRole("region", { name: "Document version 2" });
+    await user.click(await approveOnceShown());
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
+  }
+});
+
+test("guard: an older version that Dispatch refuses, picked from the list, leaves Approve free for the version still drawn", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const client = neverStale();
+  const { view } = renderPane({
+    ask: { ...twoDocumentApproval(), ...APPROVAL_OPTIONS },
+    client,
+    seed: (seeded) => {
+      seedAwaitingPair(seeded);
+      seeded.setQueryData(["artifact", "artifact-1"], {
+        ...phoneSpec("awaiting"),
+        versions: [version(3), version(4)],
+      });
+    },
+  });
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    await approveOnceShown();
+    defaultGetArtifactVersion.mockRejectedValue(refusal());
+    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+    await screen.findByText("Could not open that version of the document.");
+    expect(screen.getByRole("region", { name: "Document version 4" })).toBeInTheDocument();
+    for (const name of ["Approve", "Request changes"])
+      expect(screen.getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
 test.each(CHANGES_READS)(
   "guard: the Inbox still sends Approve, and holds only Request changes, while $name got no answer",
   async ({ key }) => {
@@ -5225,6 +5339,22 @@ test.each([
     heals: (client: QueryClient) =>
       readFor(client, ["artifact", "artifact-v"], async () => verificationDocument()),
     name: "another document of its request can no longer be read",
+    why: "A document of this request can no longer be read. You can approve the request once it can be read again.",
+  },
+  {
+    breaks: async (client: QueryClient) => {
+      await readFor(client, ["artifact", "artifact-v"], async () =>
+        verificationDocument({ versions: [version(1), version(2)] })
+      );
+      await readFor(client, ["artifact", "artifact-v", "version", 2], () =>
+        Promise.reject(refusal())
+      );
+    },
+    heals: (client: QueryClient) =>
+      readFor(client, ["artifact", "artifact-v", "version", 2], async () =>
+        versionText(2, "# Verification\n")
+      ),
+    name: "Dispatch refuses the text of another document of its request",
     why: "A document of this request can no longer be read. You can approve the request once it can be read again.",
   },
   {

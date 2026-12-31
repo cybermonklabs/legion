@@ -175,6 +175,7 @@ Each concern goes through one module (paths under `web/src/`):
   The request comes with the Inbox's list, which can be read again without the document, so a request that names a newer version asks for its document once.
   Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.
   Once Dispatch refuses the document, none of them sends anything until it can be read again, and once it refuses any document of an approval request, the Inbox's Approve does not.
+  A refused text of the version that a request names counts there as its document refused, and the reason stands in sight, also when the reader is back on another document of the request.
   An approval request that is drawn as a question's card (`AskCard` or `DashboardAskBody`), as on the Dashboard, in the Conversation, in the margin or in the Inbox drawer, does not read its document, so it still sends; Dispatch refuses a reader who lost access.
   Request changes in the Inbox also waits for the visible text, and sends nothing while a read of any document of its request is old, failed or refused.
   In the card, that holds its first press, Send request for changes in the foot, and the Retry of a request for changes that has stopped; none of the three waits for the first read of another document of the request.

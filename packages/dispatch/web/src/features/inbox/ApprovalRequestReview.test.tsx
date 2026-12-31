@@ -104,6 +104,7 @@ const waitingDocuments = [
     document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
     read: currentRead,
     state: "awaiting" as const,
+    textRefused: false,
   },
   {
     artifact: { ...leadDocument(), id: "artifact-v", name: "verification.md", primary: false },
@@ -115,6 +116,7 @@ const waitingDocuments = [
     },
     read: currentRead,
     state: "awaiting" as const,
+    textRefused: false,
   },
 ];
 

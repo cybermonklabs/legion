@@ -7,9 +7,9 @@ import {
 } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
+import { versionTextQuery } from "../../api/artifact-version";
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import { type PageRead, usePageReads } from "../../api/page-error";
+import { type PageRead, usePageReads, useReadStates } from "../../api/page-error";
 import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
@@ -63,6 +63,7 @@ import { formRefusalVersionsOf } from "./useAskAnswerForm";
 export type RequestDocument = {
   readonly document: AskApprovalDocument;
   readonly read: PageRead;
+  readonly textRefused: boolean;
 } & (
   | { readonly artifact?: undefined; readonly state: "pending" | "failed" }
   | { readonly artifact: Artifact; readonly state: "approved" | "awaiting" }
@@ -82,14 +83,18 @@ export function useRequestDocuments(
     queries.map(({ queryKey }) => queryKey),
     results
   );
+  const texts = useReadStates(
+    documents.map(({ artifact_id, version }) => versionTextQuery(artifact_id, version).queryKey)
+  );
   return documents.map((document, index): RequestDocument => {
     const read = reads[index] as PageRead;
+    const asked = { document, read, textRefused: texts[index]?.kind === "refused" };
     const artifact = results[index]?.data;
-    if (read.replaced) return { document, read, state: "failed" };
-    if (artifact === undefined) return { document, read, state: "pending" };
+    if (read.replaced) return { ...asked, state: "failed" };
+    if (artifact === undefined) return { ...asked, state: "pending" };
     const { approval } = artifact;
     const approved = approval?.state === "approved" && approval.version === document.version;
-    return { artifact, document, read, state: approved ? "approved" : "awaiting" };
+    return { ...asked, artifact, state: approved ? "approved" : "awaiting" };
   });
 }
 
@@ -140,6 +145,10 @@ export function requestHold(
       quiet: false,
       words: `You are reading version ${version} of ${name}. This request is for version ${named}.`,
     };
+  }
+  if (shown?.textRefused) return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable };
+  if (documents.some(({ textRefused }) => textRefused)) {
+    return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable_other };
   }
   if (text === "drawn") return null;
   return {
