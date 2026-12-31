@@ -46,30 +46,46 @@ func newDependencyResultsReader(q store.Queryer) *dependencyResultsReader {
 	}
 }
 
-// UnresolvedAdmissionBlockers keeps legacy issue closure compatible before task plans are selected.
-func (w *TaskWorkflow) UnresolvedAdmissionBlockers(ctx context.Context, q store.Queryer) ([]string, error) {
+// ReadTaskAdmissionBlockers reads the issue's unresolved links and which of them closed without
+// delivery evidence. Before the planned-delivery cutover, an open blocker still holds admission.
+// The caller filters the names it displays without changing the eligibility decision.
+func ReadTaskAdmissionBlockers(ctx context.Context, q store.Queryer, issue string) (held, closed []string, err error) {
+	rows, err := q.Query(ctx, `
+		select target.key, target.status = 'done', issue_planned_blocker_delivery_enabled()
+		from issue_links link join issues target on target.key = link.target_key
+		where link.issue_key = $1 and link.kind = 'blocked_by'
+		order by target.key`, issue)
+	if err != nil {
+		return nil, nil, err
+	}
+	type blocker struct {
+		Key       string
+		Done      bool
+		AllowOpen bool
+	}
+	blockers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[blocker])
+	if err != nil || len(blockers) == 0 {
+		return nil, nil, err
+	}
+	evidenceCtx := WithDependencyVisibility(ctx, nil)
 	reader := newDependencyResultsReader(q)
-	reader.workflows[w.Issue] = w
-	var held []string
-	for _, issue := range w.blockedBy {
-		if !w.Plan.TaskForm() {
-			source, err := reader.workflow(ctx, issue)
-			if err != nil {
-				return nil, err
-			}
-			if source != nil && !source.Open && !source.Plan.TaskForm() {
-				continue
-			}
+	for _, blocker := range blockers {
+		if !blocker.Done && !blocker.AllowOpen {
+			held = append(held, blocker.Key)
+			continue
 		}
-		delivered, err := reader.issueDelivery(ctx, issue)
+		delivered, err := reader.issueDelivery(evidenceCtx, blocker.Key)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(delivered) == 0 {
-			held = append(held, issue)
+			held = append(held, blocker.Key)
+			if blocker.Done {
+				closed = append(closed, blocker.Key)
+			}
 		}
 	}
-	return held, nil
+	return held, closed, nil
 }
 
 type dependencyVisibilityKey struct{}
@@ -81,7 +97,7 @@ func WithDependencyVisibility(ctx context.Context, visible func(project string, 
 
 func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bool, error) {
 	visible, ok := ctx.Value(dependencyVisibilityKey{}).(func(string, bool) bool)
-	if !ok {
+	if !ok || visible == nil {
 		return true, nil
 	}
 	defer access.Span(ctx)()

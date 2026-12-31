@@ -2,14 +2,13 @@ package api
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -23,12 +22,14 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	facts := report.WorkflowIssueFacts{Children: []report.WorkflowChildSnapshot{}, Admission: report.WorkflowAdmissionFacts{BlockedBy: []string{}}}
 	var parent *string
-	var blockedBy []string
 	if err := tx.QueryRow(ctx, `
-		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
-		       `+store.IssueUnmetBlockersOf("i.key")+`
+		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key
 		from issues i where i.key = $1`, workflow.Issue).
-		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
+		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent); err != nil {
+		return report.WorkflowIssueFacts{}, err
+	}
+	blockedBy, closed, err := core.ReadWorkflowAdmissionBlockers(ctx, tx, workflow.Issue, workflow.Plan)
+	if err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
 	facts.Admission.Eligible = core.WorkflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
@@ -37,6 +38,11 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 		return report.WorkflowIssueFacts{}, err
 	}
 	facts.Admission.BlockedBy = append(facts.Admission.BlockedBy, visible...)
+	for _, blocker := range visible {
+		if slices.Contains(closed, blocker) {
+			facts.Admission.ClosedWithoutDelivery = append(facts.Admission.ClosedWithoutDelivery, blocker)
+		}
+	}
 	if err := workflow.ReadTaskRoles(ctx, tx); err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
