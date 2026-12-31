@@ -27,4 +27,6 @@ func GoingRunGoneStatedForTest(v *goingRunGone) bool { return v.stated }
 
 type GoingRunInputForTest = goingRunInput
 
+const GoingStoppedByPersonForTest = goingStoppedByPerson
+
 var SweepGoingRequestsForTest = SweepGoingRequests

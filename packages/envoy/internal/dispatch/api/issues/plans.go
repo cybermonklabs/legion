@@ -1,10 +1,11 @@
 package issues
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-
+	"maps"
 	"net/http"
 
 	"reflect"
@@ -21,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -516,6 +517,12 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
+	if write.taskForm && (write.previous == nil || write.previous.ID != write.written.ID ||
+		!samePlanTaskStructure(write.previous.Tasks, heldAttestForms(write.previous.Tasks, write.written.Tasks))) {
+		if err := requireJoinedAttestationInputs(ctx, tx, write.trees, write.written); err != nil {
+			return nil, nil, err
+		}
+	}
 	selected, err := workflowstore.NewestPlan(ctx, tx, write.issue)
 	if err != nil || selected == nil || selected.ID != write.written.ID {
 		return nil, nil, err
@@ -549,6 +556,77 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 	}
 	return selected, eligibility, nil
+}
+
+func requireJoinedAttestationInputs(ctx context.Context, tx pgx.Tx, trees *treelocks.Trees, plan *workflowstore.Plan) error {
+	needsJoinedInput := func(task workflowstore.PlanTask) bool {
+		return task.ChildIssue == "" && (task.Testing() || task.ReviewsWork()) && task.PullRequest == 0 && len(task.Attests) > 1
+	}
+	if !slices.ContainsFunc(plan.Tasks, needsJoinedInput) {
+		return nil
+	}
+	inherited, err := refs.IssueRepository(ctx, tx, plan.Issue)
+	if err != nil {
+		return err
+	}
+	var inheritedRepo string
+	if inherited != nil {
+		inheritedRepo = *inherited
+	}
+	repositories := make(map[string]string, len(plan.Tasks))
+	var holder treelocks.Holder
+	if trees != nil {
+		holder = trees
+	}
+	graph := workflowstore.NewDependencyGraph(tx, holder)
+	for _, task := range plan.Tasks {
+		if task.ChildIssue == "" {
+			repositories[task.ID] = strings.ToLower(cmp.Or(task.Repository, inheritedRepo))
+		}
+	}
+	for _, check := range plan.Tasks {
+		if !needsJoinedInput(check) {
+			continue
+		}
+		groups := make(map[string][]string)
+		for _, id := range check.Attests {
+			if repo, local := repositories[id]; local {
+				groups[repo] = append(groups[repo], id)
+			}
+		}
+		for _, repo := range slices.Sorted(maps.Keys(groups)) {
+			inputs := groups[repo]
+			if len(inputs) < 2 {
+				continue
+			}
+			candidates := slices.Clone(inputs)
+			add := func(id string) {
+				if candidateRepo, local := repositories[id]; local && candidateRepo == repo && !slices.Contains(candidates, id) {
+					candidates = append(candidates, id)
+				}
+			}
+			if check.Needs != nil {
+				for _, id := range *check.Needs {
+					add(id)
+				}
+			}
+			for _, need := range check.QualifiedNeeds {
+				if input := plan.TaskByKey(need.TaskKey); need.Issue == plan.Issue && input != nil {
+					add(input.ID)
+				}
+			}
+			slices.Sort(candidates)
+			joined, err := graph.JoinedAttestationTask(ctx, plan, candidates, inputs)
+			if err != nil {
+				return err
+			}
+			if joined == "" {
+				return core.Errorf(apicode.PlanInput, "task %s attests %s without a joined revision. Add a join that needs these tasks and include it as an input",
+					check.ID, strings.Join(inputs, ", "))
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,
