@@ -17,6 +17,7 @@ import {
 } from "../../envoy-client/src/launcher-client"
 import { machineID } from "../../envoy-client/src/machine"
 import { decodeRelayFrame } from "../../envoy-client/src/relay-frame"
+import { refusingEmptyTopics } from "../../envoy-client/src/stream-topics"
 import {
   EnvoyToolOperation,
   envoyToolSpecs,
@@ -449,7 +450,8 @@ export async function executeFallbackTool(
     }
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
-      const added = topicTracker.add(args.topics)
+      const { named, refusals } = refusingEmptyTopics(args.topics)
+      const added = topicTracker.add(named)
       const allTopics = topicTracker.topics() as string[]
       try {
         const result = await client.subscribe({
@@ -463,7 +465,8 @@ export async function executeFallbackTool(
           plugin: { name: "envoy-fallback", version: "1.0.0" },
           transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
         })
-        return { added, ...result }
+        if (refusals.length === 0) return { added, ...result }
+        return { added, ...result, warnings: [...refusals, ...(result.warnings ?? [])] }
       } catch (error) {
         topicTracker.remove(added)
         throw error

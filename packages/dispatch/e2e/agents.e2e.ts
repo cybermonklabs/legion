@@ -1301,7 +1301,7 @@ test("a second broadcast pressed while the first is on the wire waits its turn, 
     const page = await alice.newPage();
     const held = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     const posted: KeyedWrite<CreateBroadcastInput>[] = [];
-    await page.route("**/api/v1/broadcasts", async (route) => {
+    await page.route("**/api/v2/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       const send = keyedWrite(route.request(), isBroadcastInput);
       if (posted.some(({ key }) => key === send.key)) {
@@ -1452,7 +1452,7 @@ test("a second click on one Retry while the first is sending never retries the r
     }
     refusal.allow();
 
-    const held = await holdFirstRequest(page, /\/api\/v1\/broadcasts$/, { method: "POST" });
+    const held = await holdFirstRequest(page, /\/api\/v2\/broadcasts$/, { method: "POST" });
     await expect(sends.getByRole("listitem").first()).toContainText("Never retried.");
     const retry = row("Retried once.").getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();

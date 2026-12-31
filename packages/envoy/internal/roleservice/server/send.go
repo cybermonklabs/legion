@@ -6,7 +6,6 @@ package server
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -42,33 +42,26 @@ type RequestError struct {
 
 func (e *RequestError) Error() string { return e.Message }
 
-type statedEnvelope struct {
-	Source        string `json:"source"`
-	SourceSession string `json:"source_session"`
-	Topic         string `json:"topic"`
-	DedupeKey     string `json:"dedupe_key"`
-}
-
-func checkMessageOf(caller Caller, request native.RoleSendRequest) (stated statedEnvelope, fault *RequestError) {
+func checkMessageOf(caller Caller, request native.RoleSendRequest) (stated contracts.Envelope, fault *RequestError) {
+	stated, err := listenerwire.DecodeEnvelope(request.Envelope)
+	if err != nil {
+		return stated, &RequestError{Status: http.StatusBadRequest, Message: fmt.Sprintf("the envelope cannot be read: %v", err)}
+	}
 	kinds := []string{caller.kind()}
 	if caller.kind() == native.RoleCallerListener {
 		kinds = []string{native.RoleCallerSession, native.RoleCallerDispatch}
 	}
 	for _, kind := range kinds {
-		if stated, fault = checkMessage(kind, request); fault == nil {
+		if fault = checkMessage(kind, request, stated); fault == nil {
 			return stated, nil
 		}
 	}
 	return stated, fault
 }
 
-func checkMessage(kind string, request native.RoleSendRequest) (statedEnvelope, *RequestError) {
-	refuse := func(status int, format string, args ...any) (statedEnvelope, *RequestError) {
-		return statedEnvelope{}, &RequestError{Status: status, Message: fmt.Sprintf(format, args...)}
-	}
-	var stated statedEnvelope
-	if err := json.Unmarshal(native.StatedEnvelope(request.Envelope), &stated); err != nil {
-		return refuse(http.StatusBadRequest, "the envelope cannot be read: %v", err)
+func checkMessage(kind string, request native.RoleSendRequest, stated contracts.Envelope) *RequestError {
+	refuse := func(status int, format string, args ...any) *RequestError {
+		return &RequestError{Status: status, Message: fmt.Sprintf(format, args...)}
 	}
 	lane, _ := strings.CutPrefix(stated.Topic, contracts.RoleTopicPrefix)
 	claim, err := contracts.RoleClaimOf(lane)
@@ -84,7 +77,7 @@ func checkMessage(kind string, request native.RoleSendRequest) (statedEnvelope, 
 	if err := roleframe.SingleEnvelopeFields(request.Envelope); err != nil {
 		return refuse(http.StatusBadRequest, "the envelope states a field in two ways: %v", err)
 	}
-	return stated, nil
+	return nil
 }
 
 func sourceOf(kind string) string {
@@ -102,7 +95,7 @@ func namesOneMessage(kind, publicationID, dedupeKey, role string) bool {
 	return kind == native.RoleCallerDispatch && attempt >= 2 && publicationID == bus.KeptAttemptMsgID(dedupeKey, role, attempt)
 }
 
-func refusalOf(caller native.VerifiedDelegatedCaller, stated statedEnvelope) string {
+func refusalOf(caller native.VerifiedDelegatedCaller, stated contracts.Envelope) string {
 	switch {
 	case caller.Kind == native.RoleCallerListener || !caller.Scope.MaySend():
 		return native.RoleSendRefusalForbiddenCaller

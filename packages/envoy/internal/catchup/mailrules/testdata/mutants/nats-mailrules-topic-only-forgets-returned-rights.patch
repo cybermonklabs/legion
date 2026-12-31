@@ -1,0 +1,15 @@
+# nats-mailrules-topic-only-forgets-returned-rights: a topic-only change clears returned projects that another program has not seen.
+# package: ./internal/catchup/mailrules/
+# must fail: TestATopicOnlyChangeKeepsTheReturnedProjectsAndTheirNumber
+--- a/packages/envoy/internal/catchup/mailrules/list_rights.go
++++ b/packages/envoy/internal/catchup/mailrules/list_rights.go
+@@ -50,6 +50,9 @@
+ 	}
+ 	if returned {
+ 		out.After = beforeNumber
++	} else {
++		out.Projects = nil
++		out.Others = false
+ 	}
+ 	out.Others = out.Others || rights.Others > beforeRights.Others
+ 	slices.Sort(out.Projects)

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,7 +26,12 @@ type process struct {
 	done    chan struct{}
 	frozen  bool
 	timeout time.Duration
+
+	signals sync.Mutex
+	reaped  bool
 }
+
+var killGroup = func(pgid int, sig syscall.Signal) error { return syscall.Kill(-pgid, sig) }
 
 func metadataDir(root, execution string) string {
 	return filepath.Join(root, "run", "ate"+execution)
@@ -67,9 +73,9 @@ func (p *process) freeze(ctx context.Context, stop bool) error {
 	case p.group != "":
 		err = p.group.freeze(limited, stop)
 	case stop:
-		err = stopProcessGroup(limited, p.cmd.Process.Pid)
+		err = p.stopGroup(limited)
 	default:
-		err = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGCONT)
+		err = p.signalGroup(syscall.SIGCONT)
 	}
 	switch {
 	case err == nil:
@@ -149,6 +155,42 @@ func (p *process) signalLeader(sig syscall.Signal) error {
 	return err
 }
 
+func (p *process) signalGroup(sig syscall.Signal) error {
+	p.signals.Lock()
+	defer p.signals.Unlock()
+	if p.reaped {
+		return syscall.ESRCH
+	}
+	return killGroup(p.cmd.Process.Pid, sig)
+}
+
+func (p *process) stopGroup(ctx context.Context) error {
+	p.signals.Lock()
+	defer p.signals.Unlock()
+	if p.reaped {
+		return syscall.ESRCH
+	}
+	return stopProcessGroup(ctx, p.cmd.Process.Pid)
+}
+
+func (p *process) reap() {
+	defer close(p.done)
+	if err := waitExited(p.cmd.Process.Pid); err != nil {
+		_ = p.cmd.Wait()
+		p.signals.Lock()
+		p.reaped = true
+		p.signals.Unlock()
+		return
+	}
+	p.signals.Lock()
+	defer p.signals.Unlock()
+	if p.group == "" {
+		_ = killGroup(p.cmd.Process.Pid, syscall.SIGKILL)
+	}
+	_ = p.cmd.Wait()
+	p.reaped = true
+}
+
 func (p *process) stop() error {
 	if p.group != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
@@ -156,7 +198,7 @@ func (p *process) stop() error {
 		if err := p.group.kill(ctx); err != nil {
 			return err
 		}
-	} else if err := syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+	} else if err := p.signalGroup(syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
 	select {
@@ -196,7 +238,11 @@ func (s *Server) hasOrphans(a *localActor) bool {
 	return false
 }
 
-func (s *Server) forgetOrphan(p *process, a *localActor) error {
+func (s *Server) stopOrphan(p *process) error {
+	if err := p.stop(); err != nil {
+		return err
+	}
+	a := s.orphans[p].actor
 	delete(s.orphans, p)
 	if s.actors[metaID(a.record.Metadata)] != a && !s.hasOrphans(a) {
 		return os.RemoveAll(filepath.Dir(a.paths.Share))
@@ -206,14 +252,13 @@ func (s *Server) forgetOrphan(p *process, a *localActor) error {
 
 func (s *Server) observeExit(a *localActor, p *process) {
 	go func() {
-		_ = p.cmd.Wait()
-		close(p.done)
+		p.reap()
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if a.proc == p {
 			_ = a.crash("PID 1 exited")
-		} else if orphan, ok := s.orphans[p]; ok && p.stop() == nil {
-			_ = s.forgetOrphan(p, orphan.actor)
+		} else if _, ok := s.orphans[p]; ok {
+			_ = s.stopOrphan(p)
 		}
 	}()
 }

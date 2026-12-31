@@ -1662,6 +1662,23 @@ describe("executeFallbackTool state on failure", () => {
     expect(tracker.topics()).toContain("notifications.topic.alpha")
   })
 
+  test("an empty topic in a subscribe is refused by name, and the others are registered", async () => {
+    const tracker = createTopicTracker()
+    const topic = "notifications.topic.alpha"
+    const client = {
+      subscribe: async ({ topics }: { readonly topics: readonly string[] }) => ({ topics }),
+    } as never
+    const identity = { id: "test-session", directory: "/work" }
+    const answer = await executeFallbackTool(identity, client, tracker, "envoy_subscribe", {
+      topics: ["", topic],
+    })
+    expect(answer).toEqual({
+      added: [topic],
+      topics: [topic],
+      warnings: ['Envoy refused the empty topic ""'],
+    })
+  })
+
   test("unsubscribe failure: tracker retains topics when client throws", async () => {
     const tracker = createTopicTracker()
     tracker.add(["notifications.topic.alpha"])

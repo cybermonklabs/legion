@@ -454,7 +454,9 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 			}
 			request := sendOf(t, key, everyProject(), map[string]any{"source": source, "source_session": nil})
 			request.PublicationID = row.id
-			_, refusal := checkMessage(kind, request)
+			stated, err := listenerwire.DecodeEnvelope(request.Envelope)
+			require.NoError(t, err)
+			refusal := checkMessage(kind, request, stated)
 			var takes bool
 			for _, taken := range row.takes {
 				takes = takes || taken == kind
@@ -484,7 +486,9 @@ func TestAnEnvelopeStatesEachFieldOnce(t *testing.T) {
 		for kind, source := range map[string]string{native.RoleCallerSession: "agent", native.RoleCallerDispatch: "dispatch"} {
 			request := sendOf(t, key, everyProject(), map[string]any{"source": source, "source_session": nil})
 			request.Envelope = append([]byte("{"+row.member+","), request.Envelope[1:]...)
-			_, refusal := checkMessage(kind, request)
+			stated, err := listenerwire.DecodeEnvelope(request.Envelope)
+			require.NoError(t, err)
+			refusal := checkMessage(kind, request, stated)
 			if row.takes {
 				require.Nil(t, refusal, "%s from %s", row.name, kind)
 				continue
@@ -662,7 +666,7 @@ func TestAStopAnswersTheSendThatRunsAndTakesNoOther(t *testing.T) {
 		_, err := session.ask(t, encoded(t, sendOf(t, "publish.late", everyProject(), nil)))
 		return err == nats.ErrNoResponders
 	})
-	require.Empty(t, stopped, "the stop waits for the send that runs")
+	waitsForSends(t, r.endpoint, stopped)
 	close(release)
 	require.Equal(t, native.RoleSendOutcomeDelivered, testwait.Receive(t, "the running send's answer", running).Outcome)
 	require.NoError(t, testwait.Receive(t, "the stop", stopped))
@@ -800,4 +804,11 @@ func TestWhoStandsBehindASendIsInNoLogLineAndNoAnswer(t *testing.T) {
 	logs := r.logs.String()
 	require.Equal(t, 2*len(rows), strings.Count(logs, `"caller_kind"`), logs)
 	require.NotContains(t, logs, "lovelace")
+}
+
+func waitsForSends(t *testing.T, endpoint *Endpoint, stopped <-chan error) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "it took every free place and waited for the send that runs", "the stop", stopped, func() (int, bool) {
+		return len(endpoint.slots), len(endpoint.slots) == cap(endpoint.slots)
+	})
 }
