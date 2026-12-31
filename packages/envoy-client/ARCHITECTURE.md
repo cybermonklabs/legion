@@ -927,6 +927,7 @@ Calls whose answers settle nothing are bounded, whatever the answers are (`call-
 The pauses above each hold for one kind of answer, and a wrong service can always find two that send the calls round between them.
 An answer settles something where a wish of the host, a message, a gap or a refusal is through for good, or where a page shows a message or a gap for the first time on this connection; each counts once for each connection.
 So does a page without a copy that says `more` and takes the reading of its mailbox further than every page before it on this connection, and a receipt whose answer names a further place, since the rights can hide thousands of copies in a row.
+The size of the step does not matter, because the service can end a page after a single hidden copy.
 A message that is known already does not count under a higher number, or a wrong service could go on with one for ever.
 A follow that the library makes for itself is no wish of the host, since a service can name such topics for ever.
 An `unavailable` sets the pace itself and costs nothing, while a wait in `later` holds its own topic alone and counts as nothing settled.
