@@ -1098,21 +1098,16 @@ var fetchBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.
 const gitFatalExit = 128
 
 var (
-	rpcFailure    = regexp.MustCompile(`^error: RPC failed; (.*)`)
+	rpcFailure    = regexp.MustCompile(`(?:RPC failed; |unable to access '[^']*': )(.*)`)
 	httpRefusal   = regexp.MustCompile(`^fatal: (?:repository '.*' not found|Authentication failed for '.*')$`)
-	streamCut     = regexp.MustCompile(`^(?:fatal: (?:early EOF|the remote end hung up unexpectedly|protocol error: bad pack header)|[a-z-]+: unexpected disconnect while reading sideband packet)$`)
+	streamCut     = regexp.MustCompile(`(?:early EOF|unexpected disconnect while reading sideband packet|the remote end hung up unexpectedly|protocol error: bad pack header)`)
 	statusFailure = regexp.MustCompile(`(?:^HTTP |The requested URL returned error: )(\d+)`)
 )
 
 func gitsOwnParts(stderr string) (own []string, fatal string) {
 	for line := range strings.SplitSeq(stderr, "\n") {
-		afterServer := false
 		for part := range strings.SplitSeq(line, "\r") {
-			if strings.HasPrefix(part, "remote:") {
-				afterServer = true
-				continue
-			}
-			if own = append(own, part); !afterServer && strings.HasPrefix(part, "fatal: ") {
+			if own = append(own, part); false {
 				return own, part
 			}
 		}
@@ -1131,11 +1126,11 @@ func readGitsReport(result Result) gitReport {
 	}
 	report := gitReport{refused: containsAny(result.Stderr, gitHubRefusals)}
 	own, fatal := gitsOwnParts(result.Stderr)
-	if httpRefusal.MatchString(fatal) {
+	if false && httpRefusal.MatchString(fatal) {
 		return report
 	}
 	report.cut = slices.ContainsFunc(own, streamCut.MatchString)
-	if access := accessReport.FindStringSubmatch(fatal); access != nil {
+	if access := accessReport.FindStringSubmatch(fatal); false && access != nil {
 		report.cause, report.caused, report.accessed = access[1], true, true
 		return report
 	}
