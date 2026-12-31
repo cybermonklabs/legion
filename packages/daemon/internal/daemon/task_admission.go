@@ -22,6 +22,7 @@ import (
 )
 
 func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) error {
+	w.relistCovered()
 	listed, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
