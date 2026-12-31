@@ -258,7 +258,6 @@ func main() {
 	st, err := openStore(ctx, cfg)
 	fatal(err)
 	fatal(st.Migrate(ctx))
-	fatal(sessionUsesStartup(ctx, oauthstore.New(st.Pool), cfg.ProjectAccessURL))
 	registry := metrics.New()
 	natsMetrics := natscallout.NewMetrics(registry)
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
@@ -414,8 +413,9 @@ func main() {
 	_, err = oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
+	member := projectaccess.Members(projectAccess, cfg.WorkspaceDomains())
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors, Member: member,
 		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
@@ -472,14 +472,6 @@ func main() {
 		DispatchSignIn:   cfg.DispatchSignIn,
 		IntrospectionNow: introspectionNow,
 		Paths:            paths.inTokens(),
-		Uses: &oauth.UseSettings{
-			URL:     cfg.ProjectAccessURL,
-			Account: ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", cfg.ProjectAccessTokenFile),
-			HTTP:    projectAccessHTTPClient(),
-			Commit:  buildRelease(),
-			Metrics: registry,
-			Log:     slog.Default(),
-		},
 	}, oauthStore)
 	fatal(err)
 	if provider.DeviceGrant() {
@@ -634,6 +626,7 @@ func main() {
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
+			Member:              member,
 		}
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
@@ -709,7 +702,6 @@ func main() {
 	}
 	go sweeper.Run(ctx)
 	go paths.sweep(ctx, sweeper.Interval)
-	go provider.RunSessionUses(serving)
 	close(serveStarted)
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)

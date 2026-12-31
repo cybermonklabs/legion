@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,7 +23,7 @@ type GoingRig struct {
 	Database *store.Store
 }
 
-func (rig GoingRig) Record(t *testing.T, words string) api.GoingRequestForTest {
+func (rig GoingRig) Record(t *testing.T, words string) going.GoingRequestForTest {
 	t.Helper()
 	request, err := api.ServerRecordGoingRequestForTest(rig.Server, context.Background(), apitest.GoingAsker, "TEST", words)
 	if err != nil {
