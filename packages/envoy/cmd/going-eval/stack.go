@@ -160,6 +160,10 @@ type dispatchServer struct {
 
 const personHeader = "X-Dispatch-User"
 
+// healthTimeout bounds one health read of a starting server, so a server that stops serving
+// before it answers fails its start rather than holding the try.
+const healthTimeout = 10 * time.Second
+
 func startServer(ctx context.Context, settings serverSettings, dir, databaseURL, envoyURL string) (*dispatchServer, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -218,11 +222,13 @@ func startServer(ctx context.Context, settings serverSettings, dir, databaseURL,
 		_ = log.Close()
 		return nil, fmt.Errorf("start the server: %w", err)
 	}
+	_ = socket.Close()
 	s := &dispatchServer{command: command, origin: origin, log: log, exited: make(chan struct{})}
 	go func() {
 		_ = command.Wait()
 		close(s.exited)
 	}()
+	probe := &http.Client{Timeout: healthTimeout}
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/healthz", nil)
@@ -230,7 +236,7 @@ func startServer(ctx context.Context, settings serverSettings, dir, databaseURL,
 			s.stop()
 			return nil, err
 		}
-		if response, err := http.DefaultClient.Do(request); err == nil {
+		if response, err := probe.Do(request); err == nil {
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				return s, nil

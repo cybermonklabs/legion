@@ -1,6 +1,7 @@
 package changeplan
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -8,9 +9,10 @@ import (
 )
 
 const (
-	namesAsked    = 6
-	cannotFill    = "I cannot make this change from your words yet. Make it on its page."
-	cannotResolve = "I could not make this change from your words. Say it in other words."
+	namesAsked        = 6
+	cannotFill        = "I cannot make this change from your words yet. Make it on its page."
+	cannotResolve     = "I could not make this change from your words. Say it in other words."
+	cannotResolveRead = "I could not make this read from your words. Say it in other words."
 )
 
 func (f *filler) slotAsk(s slot) string {
@@ -48,14 +50,19 @@ func questioned(question string) string {
 
 func (f *filler) fieldAsk(field field) string {
 	word := f.operation.Word(field.name)
+	values := slices.Sorted(maps.Keys(field.options))
+	for at, value := range values {
+		values[at] = strings.ReplaceAll(value, "_", " ")
+	}
+	named := cmp.Or(word, strings.ReplaceAll(field.name, "_", " "))
 	switch {
+	case f.read && field.kind == fillChoice && len(values) > 0:
+		return questioned("Which " + named + " do you mean: " + either(values))
+	case f.read:
+		return "Which " + named + " do you mean?"
 	case word == "" || field.kind == fillOther || field.kind == fillRecord:
 		return cannotFill
 	case field.kind == fillChoice:
-		values := slices.Sorted(maps.Keys(field.options))
-		for at, value := range values {
-			values[at] = strings.ReplaceAll(value, "_", " ")
-		}
 		return questioned("Which " + word + " should it have: " + either(values))
 	case field.kind == fillPerson:
 		return "Who should be the " + word + "?"
@@ -66,8 +73,11 @@ func (f *filler) fieldAsk(field field) string {
 }
 
 func (f *filler) leftOut(field field) string {
-	if word := f.operation.Word(field.name); word != "" {
+	switch word := f.operation.Word(field.name); {
+	case word != "":
 		return "Left out: the " + word + ", which I cannot fill yet"
+	case f.read:
+		return "Left out: a part of this read that I cannot fill yet"
 	}
 	return "Left out: a part of this change that I cannot fill yet"
 }

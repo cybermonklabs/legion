@@ -23,17 +23,18 @@ type person struct {
 }
 
 type driven struct {
-	Line    string
-	Late    bool
-	Run     string
-	State   string
-	Answer  string
-	Blocks  []json.RawMessage
-	Reviews []string
-	Tokens  int
-	Outcome string
-	Error   string
-	Frames  []runFrame
+	Line        string
+	Late        bool
+	LineAnswers []lineAnswer
+	Run         string
+	State       string
+	Answer      string
+	Blocks      []json.RawMessage
+	Reviews     []string
+	Tokens      int
+	Outcome     string
+	Error       string
+	Frames      []runFrame
 }
 
 type runView struct {
@@ -152,7 +153,11 @@ func (p person) files(ctx context.Context, words, page string, timeout time.Dura
 const newIssueKind = "new_issue"
 
 func (p person) plansDocument(ctx context.Context, asked runRequest) (bool, string, error) {
-	_, run, status, err := p.begin(ctx, asked)
+	shown, _, err := p.lineOf(ctx, asked.words, pageContext(asked.page))
+	if err != nil {
+		return false, "", fmt.Errorf("read the line: %w", err)
+	}
+	run, status, err := p.start(ctx, asked, shown)
 	if err != nil {
 		return false, "", err
 	}
@@ -194,13 +199,42 @@ func (p person) plansDocument(ctx context.Context, asked runRequest) (bool, stri
 	}
 }
 
-func (p person) begin(ctx context.Context, asked runRequest) (firstLine, string, int, error) {
-	context := pageContext(asked.page)
-	shown, err := p.line(ctx, asked.words, context)
-	if err != nil {
-		return shown, "", 0, fmt.Errorf("read the line: %w", err)
+// lineAnswer is one answer of the line route to the words the person typed: when the person
+// asked, how long the route took, what it answered, and how long each decision call it made took.
+type lineAnswer struct {
+	At      time.Time `json:"at"`
+	RouteMS int64     `json:"route_ms"`
+	Line    string    `json:"line"`
+	Decided bool      `json:"decided"`
+	ModelMS []int64   `json:"model_ms,omitempty"`
+}
+
+// lineAsks is how many times the person asks for the line, as one who types the words again,
+// before taking that no line came in time.
+const lineAsks = 3
+
+// lineOf asks the line route for the words until it answers a line the decision model chose in
+// time, at most lineAsks times, and answers the last line with every answer the route gave.
+func (p person) lineOf(ctx context.Context, words string, page map[string]string) (firstLine, []lineAnswer, error) {
+	var shown firstLine
+	var answers []lineAnswer
+	for range lineAsks {
+		at := time.Now()
+		answer, err := p.line(ctx, words, page)
+		if err != nil {
+			return answer, answers, err
+		}
+		answers = append(answers, lineAnswer{At: at.UTC(), RouteMS: time.Since(at).Milliseconds(), Line: answer.Line, Decided: answer.Decided})
+		shown = answer
+		if answer.Decided {
+			break
+		}
 	}
-	start := map[string]any{"words": asked.words, "context": context, "level": asked.level, "mode": asked.mode}
+	return shown, answers, nil
+}
+
+func (p person) start(ctx context.Context, asked runRequest, shown firstLine) (string, int, error) {
+	start := map[string]any{"words": asked.words, "context": pageContext(asked.page), "level": asked.level, "mode": asked.mode}
 	taken := shown.Line
 	if taken == "search" {
 		taken = "ask"
@@ -212,9 +246,9 @@ func (p person) begin(ctx context.Context, asked runRequest) (firstLine, string,
 	var run goingrun.Run
 	status, err := p.call(ctx, http.MethodPost, "/api/v2/going-runs", start, &run)
 	if err != nil {
-		return shown, "", status, fmt.Errorf("start the run: %w", err)
+		return "", status, fmt.Errorf("start the run: %w", err)
 	}
-	return shown, run.ID, status, nil
+	return run.ID, status, nil
 }
 
 type runRequest struct {
@@ -225,8 +259,17 @@ type runRequest struct {
 
 func (p person) drive(ctx context.Context, asked runRequest) driven {
 	var d driven
-	shown, run, status, err := p.begin(ctx, asked)
-	d.Line, d.Late = shown.Line, !shown.Decided
+	shown, lines, err := p.lineOf(ctx, asked.words, pageContext(asked.page))
+	d.Line, d.Late, d.LineAnswers = shown.Line, !shown.Decided, lines
+	if err != nil {
+		d.Error = "read the line: " + err.Error()
+		return d
+	}
+	if d.Late {
+		d.Outcome = fmt.Sprintf("the line route chose no line in time %d times, so the person started no run", len(lines))
+		return d
+	}
+	run, status, err := p.start(ctx, asked, shown)
 	if err != nil {
 		d.Error = err.Error()
 		return d
