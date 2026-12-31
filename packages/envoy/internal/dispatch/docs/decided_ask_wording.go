@@ -115,8 +115,10 @@ func (c *decidedContent) copied() *decidedContent {
 }
 
 type wordingRepair struct {
-	blockID string
-	write   func(tree, ask *pmdoc.Node) (behind []*pmdoc.Node, err error)
+	blockID      string
+	ask          asks.Ask
+	droppedLinks int
+	write        func(tree, ask *pmdoc.Node) (behind []*pmdoc.Node, err error)
 }
 
 func (r wordingRepair) writeUnder(tree, parent *pmdoc.Node) (found bool, err error) {
@@ -210,11 +212,8 @@ func (s *Service) putDecidedWordingBack(ctx context.Context, tx pgx.Tx, tree *pm
 	if !changed {
 		return nil, nil, nil
 	}
-	s.log().Info("dispatch: wrote a decided ask's wording back into its block",
-		"ask", ask.ID, "artifact", read.artifactID, "block", block.id, "state", ask.State)
-	s.logStagedImageLinks(read.artifactID, whole.droppedLinks)
 	planned := whole.copied()
-	return &wordingRepair{blockID: block.id, write: func(tree, node *pmdoc.Node) ([]*pmdoc.Node, error) {
+	return &wordingRepair{blockID: block.id, ask: ask, droppedLinks: whole.droppedLinks, write: func(tree, node *pmdoc.Node) ([]*pmdoc.Node, error) {
 		live := planned.copied()
 		if !pmdoc.TypeWaitsOnPerson(node.Type) || !live.stillFits(tree, node) {
 			return nil, errPlanOvertaken
@@ -417,15 +416,25 @@ func (c *decidedContent) standingOptions(live, decided []*pmdoc.Node) (standing 
 		at, found := ofBlockID(item)
 		return at, found && optionOfItem(item) == optionOfItem(decided[at])
 	}
-	for _, find := range []func(item *pmdoc.Node) (int, bool){ofWordsAndBlockID, ofWords, ofBlockID, ofLabel} {
+	sharesWording := func(item *pmdoc.Node, at int) bool {
+		is, was := optionOfItem(item), optionOfItem(decided[at])
+		return is.Label == was.Label || is.Description == was.Description && was.Description != ""
+	}
+	ofWordingAndBlockID := func(item *pmdoc.Node) (int, bool) {
+		at, found := ofBlockID(item)
+		return at, found && sharesWording(item, at)
+	}
+	take := func(find func(item *pmdoc.Node) (int, bool)) {
 		for index, item := range live {
 			if at, found := find(item); found && optionOf[index] < 0 && standing[at].item == nil {
-				is, was := optionOfItem(item), optionOfItem(decided[at])
-				same := is.Label == was.Label || is.Description == was.Description && was.Description != ""
-				standing[at], optionOf[index] = standingOption{item: item, certain: same, certainLine: true}, at
+				standing[at], optionOf[index] = standingOption{item: item, certain: sharesWording(item, at), certainLine: true}, at
 			}
 		}
 	}
+	take(ofWordsAndBlockID)
+	take(ofWords)
+	take(ofWordingAndBlockID)
+	take(ofLabel)
 	optionsDescribed, itemsDescribed := map[string][]int{}, map[string][]int{}
 	for at, item := range decided {
 		if description := optionOfItem(item).Description; standing[at].item == nil && description != "" {
@@ -442,6 +451,7 @@ func (c *decidedContent) standingOptions(live, decided []*pmdoc.Node) (standing 
 			standing[options[0]], optionOf[items[0]] = standingOption{item: live[items[0]], certain: true, certainLine: true}, options[0]
 		}
 	}
+	take(ofBlockID)
 	before := -1
 	for index, item := range live {
 		if optionOf[index] >= 0 {

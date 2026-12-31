@@ -338,12 +338,14 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 	if err := recordChosenAskAuthors(ctx, tx, room, st.reconciliation.askAuthors); err != nil {
 		return st.abandon(err)
 	}
-	settled, err := s.committedTree(ctx, tx, room, st.queuedUpdates(st.stamp))
-	if err != nil {
-		return st.abandon(err)
-	}
-	if err := s.refreshSettledAnchors(ctx, tx, room, settled, SettlementActor); err != nil {
-		return st.abandon(err)
+	if again := next.next == settleOvertaken || errors.Is(next.err, errCopyLockBusy); !again {
+		settled, err := s.committedTree(ctx, tx, room, st.queuedUpdates(st.stamp))
+		if err != nil {
+			return st.abandon(err)
+		}
+		if err := s.refreshSettledAnchors(ctx, tx, room, settled, SettlementActor); err != nil {
+			return st.abandon(err)
+		}
 	}
 	if err := st.ledger.writes.Send(ctx); err != nil {
 		return st.abandon(err)

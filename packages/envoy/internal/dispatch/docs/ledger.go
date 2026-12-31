@@ -729,7 +729,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	l.creditRooms()
 	l.logUploads()
 	for _, prepared := range l.closing {
-		prepared.settlement.reconciliation.logCopiedBlocks(l.service.logger, prepared.settlement.room)
+		prepared.settlement.reconciliation.logWritten(l.service, prepared.settlement.room)
 	}
 	return nil
 }

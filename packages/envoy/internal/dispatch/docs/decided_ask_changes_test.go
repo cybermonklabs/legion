@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -81,6 +83,7 @@ type madeDocument struct {
 	asks          []*madeAsk
 	comments      []madeComment
 	changes       []madeChange
+	lockBusy      bool
 }
 
 type askMaker struct {
@@ -227,6 +230,7 @@ func makeDocument(seed uint64) *madeDocument {
 		}
 		made.changes = append(made.changes, change)
 	}
+	made.lockBusy = m.random.IntN(4) == 0
 	return made
 }
 
@@ -351,6 +355,9 @@ func (d *madeDocument) String() string {
 	}
 	for _, change := range d.changes {
 		text += change.String() + "\n"
+	}
+	if d.lockBusy {
+		text += "a document of the project, whose settlement finds the copy lock busy\n"
 	}
 	return text
 }
@@ -761,6 +768,43 @@ type changedAskRig struct {
 	refused, done  map[string]int
 	limits         map[string]string
 	limited        map[string]int
+	lockWaited     int
+}
+
+func (r *changedAskRig) settleUnderABusyCopyLock(t *testing.T, document string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	editAsPeer(t, r.service, document, appendUnidentifiedBlocks(t, "Closing note.\n"))
+	awaitRoomAppends(t, r.service, document, "reach persistence", r.service.waitForPendingUpdates)
+	awaitRoomAppends(t, r.service, document, "become durable", r.service.waitForDurableAppends)
+	holder, err := r.service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the copy lock's holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := advisorystore.LockProjectCopies("DOC").Exec(ctx, holder); err != nil {
+		t.Fatalf("take DOC's copy lock: %v", err)
+	}
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		settleNow(r.service, document)
+	}()
+	if testwait.Until(t, "the settlement to end or to wait for the copy lock", func() (waits, reached bool) {
+		select {
+		case <-settled:
+			return false, true
+		default:
+		}
+		waits = lockWaits(t, ctx, r.service.store, copyLockWait) > 0
+		return waits, waits
+	}) {
+		r.lockWaited++
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release DOC's copy lock: %v", err)
+	}
+	testwait.Receive(t, "the settlement to end", settled)
 }
 
 func newChangedAskRig(t *testing.T) *changedAskRig {
@@ -774,12 +818,19 @@ func newChangedAskRig(t *testing.T) *changedAskRig {
 		service.settle = time.Hour
 		holdRoomsResident(t, service)
 	}
+	createDocument(t, database, "# The issue of the comments")
 	return rig
 }
 
 func (r *changedAskRig) change(t *testing.T, document string, peer *roomPeer, change madeChange, options *optionsLeft) {
 	t.Helper()
 	tree, tried := liveTree(t, r.service, document), options.copied()
+	held := map[string]madeRef{}
+	for ask, origins := range options.origins {
+		for index, item := range optionsIn(madeAskIn(tree, ask)) {
+			held[item.ID()] = origins[index]
+		}
+	}
 	ops, done := change.on(t, tree, tried)
 	if !done {
 		return
@@ -815,7 +866,21 @@ func (r *changedAskRig) change(t *testing.T, document string, peer *roomPeer, ch
 	*options = *tried
 	r.done[change.way+" "+change.kind]++
 	for ask, origins := range options.origins {
-		if items := optionsIn(madeAskIn(liveTree(t, r.service, document), ask)); len(items) != len(origins) {
+		items := optionsIn(madeAskIn(liveTree(t, r.service, document), ask))
+		if change.way == "edit" && err == nil && len(items) > len(origins) {
+			options.origins[ask] = nil
+			for _, item := range items {
+				origin, stood := held[item.ID()]
+				if !stood {
+					origin = neverDecided
+				}
+				options.origins[ask] = append(options.origins[ask], origin)
+			}
+			r.limits["an agent's edit puts a list behind the last block of an option, and its items become options"] = change.String()
+			r.limited["an agent's edit puts a list behind the last block of an option, and its items become options"]++
+			continue
+		}
+		if len(items) != len(origins) {
 			t.Fatalf("after %s the ask %s has %d options, and the test counts %d", change, madeNames[ask], len(items), len(origins))
 		}
 	}
@@ -847,7 +912,11 @@ func (r *changedAskRig) answered(t *testing.T, document string, made *madeDocume
 func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string) {
 	t.Helper()
 	r.runs++
-	document := createDocument(t, r.service.store, "# First")
+	create := createDocument
+	if made.lockBusy {
+		create = createProjectDocument
+	}
+	document := create(t, r.service.store, "# First")
 	seedServiceText(t, r.service, document, idsOfRun(r.runs, made.markdown()))
 	settleCurrentGeneration(t, r.service, document)
 	for _, comment := range made.comments {
@@ -906,7 +975,11 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 			}
 		}
 	}
-	settleCurrentGeneration(t, r.service, document)
+	if made.lockBusy {
+		r.settleUnderABusyCopyLock(t, document)
+	} else {
+		settleCurrentGeneration(t, r.service, document)
+	}
 	judge("after the settlement", r.service)
 	typeWord(newRoomPeer(t, r.again, document, 2, typist, nil), "Closing words.", "words", "lines")
 	settleCurrentGeneration(t, r.again, document)
@@ -1322,6 +1395,9 @@ func (d *madeDocument) smaller() (smaller []*madeDocument) {
 			}
 		}
 	}
+	if d.lockBusy {
+		try(func(made *madeDocument) { made.lockBusy = false })
+	}
 	for index, change := range d.changes {
 		if change.way != "typing" {
 			try(func(made *madeDocument) {
@@ -1371,9 +1447,9 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 		seeds = append(seeds, uint64(seed)+1)
 	}
 	var counting sync.Mutex
-	broken, limited := map[string]int{}, map[string]int{}
+	broken, limited, lockWaited := map[string]int{}, map[string]int{}, 0
 	t.Cleanup(func() {
-		t.Logf("COUNTS %d documents, broken by kind %v, limits %v", len(seeds), broken, limited)
+		t.Logf("COUNTS %d documents, %d settled past a busy copy lock, broken by kind %v, limits %v", len(seeds), lockWaited, broken, limited)
 	})
 	for batch := range slices.Chunk(seeds, changedAskBatch) {
 		t.Run(fmt.Sprintf("seeds %d to %d", batch[0], batch[len(batch)-1]), func(t *testing.T) {
@@ -1382,9 +1458,10 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 			shrunk := map[string]bool{}
 			for _, seed := range batch {
 				made := makeDocument(seed)
-				rig.limited = map[string]int{}
+				rig.limited, rig.lockWaited = map[string]int{}, 0
 				faults := rig.play(t, made)
 				counting.Lock()
+				lockWaited += rig.lockWaited
 				for limit := range rig.limited {
 					limited[limit]++
 				}

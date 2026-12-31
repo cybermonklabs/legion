@@ -592,6 +592,26 @@ func TestAParagraphDeletedUnderAnOptionThatAnUploadRelabelsStaysDeleted(t *testi
 	}
 }
 
+func TestAnItemWithTheDescriptionIsTheOptionBeforeOneWithItsBlockIDAlone(t *testing.T) {
+	t.Parallel()
+	const ladder = "\n  Bring the long ladder.\n"
+	service, document, _ := answeredParcelsIn(t, parcelsWithUnderEvening(ladder+taskUnderIt))
+	typedInto(func(tree *pmdoc.Node) {
+		evening := optionsOf(tree).Children[1]
+		entered := *evening
+		entered.Attrs.BlockID = pmdoc.Attr[string]{}
+		entered.Children = append([]*pmdoc.Node{plainParagraph("Dusk: Leaves at six.")}, evening.Children[1:]...)
+		evening.Children = evening.Children[:1:1]
+		evening.Children[0].Children = plainParagraph("Noon: Leaves at noon.").Children
+		optionsOf(tree).Children = append(optionsOf(tree).Children, &entered)
+	})(t, service, document)
+	settleCurrentGeneration(t, service, document)
+	markdown := storedMarkdown(t, service.store, document)
+	if !strings.Contains(markdown, eveningOption+ladder+taskUnderIt) || strings.Count(markdown, "ladder") != 1 {
+		t.Errorf("the settled document reads\n%s\nwant in it, once\n%s", markdown, eveningOption+ladder+taskUnderIt)
+	}
+}
+
 func TestAQuestionThatComesBackWithItsOptionIsAskedInTheSameSettlement(t *testing.T) {
 	t.Parallel()
 	service, document, _ := answeredParcels(t)
