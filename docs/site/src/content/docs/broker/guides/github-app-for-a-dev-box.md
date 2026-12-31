@@ -83,7 +83,10 @@ The broker must use the secret's `github-app` and `github-owners` tags before yo
 The script requires version confirmation, which is available only when the client, broker and store support it.
 
 From the infrastructure checkout, run [`store-github-app-key.sh`](https://github.com/theorem-labs/agent-infra/blob/main/box-identity/setup/store-github-app-key.sh) with your person name, App ID, `.pem` file and Theorem Google account.
+That repository is internal to Theorem; everyone else stores the key with `agent-secrets secret set` ([manage a secret](/legion/broker/guides/manage-a-secret/)).
 The script confirms the stored version with the broker before deleting the local key.
+To store a new key over one stored before, add `--replace`; without it the script refuses and keeps the `.pem` file.
+On a box that agents use, add `--revoke`: the script then removes your Google sign-in from the box when it ends.
 
 The broker returns a JSON value with one entry for each active installation. The account name of
 each installation is the entry key.
