@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -284,7 +285,7 @@ func TestAWakeOnTheLaneIsStoredOnceUnderTheIDsOfItsRow(t *testing.T) {
 			if len(stored) != 1 {
 				t.Fatalf("the stream holds the wake %d times; want once", len(stored))
 			}
-			if refusal := bus.LaneMessageRefusal(stored[0]); refusal != "" {
+			if refusal := copyrules.LaneMessageRefusal(stored[0].Subject, stored[0].HeaderBlock); refusal != "" {
 				t.Fatalf("the lane's readers refuse the wake: %s", refusal)
 			}
 			if onAgent := storedOn(t, hub.client, contracts.LegacyAgentSubject(session)); len(onAgent) != 0 {
@@ -326,7 +327,7 @@ func TestTwoWakesOfOneRequestShareNoID(t *testing.T) {
 		t.Fatalf("two wakes of one request carry %+v and %+v; want no id in both", one, two)
 	}
 	for _, message := range stored {
-		if refusal := bus.LaneMessageRefusal(message); refusal != "" {
+		if refusal := copyrules.LaneMessageRefusal(message.Subject, message.HeaderBlock); refusal != "" {
 			t.Fatalf("the lane's readers refuse a wake: %s", refusal)
 		}
 		for _, known := range []string{session, requestID} {
@@ -583,5 +584,81 @@ func TestASessionHearsItsWakeOnceFromTheListener(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A wake is recorded only for a session that the path it takes names as a target: the listener's
+// send route (contracts.ServiceSendTarget) and, on the broker's own lane, the lane's subject too
+// (native.BrokerWakeSubject), which takes fewer names, so a name with a ':' is a target of the
+// route but not of the lane. Record refuses any other name with ErrSessionRefused and writes
+// nothing, so no wake stands that its own path refuses and then deletes. The wakes are counted in
+// Record's own transaction, before it ends: the sweep commits that transaction after a refusal,
+// so a row written before the refusal would stand.
+func TestAWakeIsRecordedOnlyForASessionItsPathTakes(t *testing.T) {
+	t.Parallel()
+	pool, now := storetest.Open(t).Pool, time.Now()
+	for _, row := range []struct {
+		session       string
+		onLane, takes bool
+	}{
+		{"ses-plain", true, true},
+		{"ses-plain", false, true},
+		{"ses:colon", true, false},
+		{"ses:colon", false, true},
+		{"legacy.dotted", true, false},
+		{"legacy.dotted", false, false},
+		{"takeover", false, false},
+		{" ses-padded ", false, false},
+	} {
+		w := &Wakes{Pool: pool, OnLane: row.onLane, Listener: &Envoy{}}
+		tx, err := pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = w.Record(t.Context(), tx, row.session, requestID, "expired", now)
+		var recorded int
+		if err := tx.QueryRow(t.Context(), `select count(*) from session_wakes where session_id = $1 and lane = $2`, row.session, row.onLane).Scan(&recorded); err != nil {
+			t.Fatalf("read the owed wakes: %v", err)
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatalf("end the transaction: %v", err)
+		}
+		if row.takes && (err != nil || recorded != 1) {
+			t.Errorf("Record(%q, lane %t) = %v with %d wakes recorded; want one wake and no error", row.session, row.onLane, err, recorded)
+		}
+		if !row.takes && (!errors.Is(err, ErrSessionRefused) || recorded != 0) {
+			t.Errorf("Record(%q, lane %t) = %v with %d wakes recorded; want ErrSessionRefused and none", row.session, row.onLane, err, recorded)
+		}
+	}
+}
+
+// A wake recorded before the broker held a receipt's session to its rule can name a session with
+// spaces around it. The listener's send route trims a target before it reads it, so such a wake,
+// sent, reaches the session that the trimmed name names, which can be another session. The broker
+// sends it to no session: it deletes the wake with a warning, as one the listener refused.
+func TestAStoredWakeForAPaddedNameReachesNoSessionAtTheTrimmedName(t *testing.T) {
+	t.Parallel()
+	server := listenerservertest.Start(t)
+	pool, now := storetest.Open(t).Pool, time.Now()
+	const trimmed = "ses-at-the-trimmed-name"
+	server.Register(t, trimmed, "Waits for a secret", "steer")
+	capture := &logtest.Recorder{}
+	w := &Wakes{Pool: pool, Log: slog.New(capture),
+		Listener: &Envoy{URL: server.URL, Account: staticAccount(listenerservertest.SharedToken), HTTP: listenerClient(t)}}
+	record(t, w, trimmed, requestID, "expired", now)
+	if _, err := pool.Exec(t.Context(), `update session_wakes set session_id = ' ' || session_id || ' '`); err != nil {
+		t.Fatalf("store the wake under the padded name: %v", err)
+	}
+	if err := w.SendOwed(t.Context(), now); err != nil {
+		t.Fatalf("send the owed wakes: %v", err)
+	}
+	if stored := server.StoredForSession(t, trimmed, requestID); stored != 0 {
+		t.Fatalf("the session %s was sent the wake of %q %d times; want none", trimmed, " "+trimmed+" ", stored)
+	}
+	if left := owedIn(t, pool); len(left) != 0 {
+		t.Fatalf("the broker still owes %+v; want the wake deleted", left)
+	}
+	if warnings := linesAt(capture, slog.LevelWarn); len(warnings) != 1 || warnings[0]["session"] != " "+trimmed+" " || warnings[0]["request"] != requestID {
+		t.Fatalf("the broker warned %v; want one warning naming the padded session and its request", warnings)
 	}
 }

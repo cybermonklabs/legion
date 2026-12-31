@@ -129,6 +129,7 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 	}
 	for _, group := range byIssue {
 		slices.SortFunc(group, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
+		forgetLeftPods(group)
 	}
 	slices.Sort(issues)
 	return issues, byIssue
@@ -1410,6 +1411,7 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 		}
 		read = append(read, viewed)
 	}
+	forgetLeftPods(read)
 	return read, deciding
 }
 
@@ -2086,7 +2088,7 @@ func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []super
 // reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
 func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
 	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
-	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || len(c.ReviewLaunchHead) != 64 || !commitid.Valid(c.ReviewLaunchHead) {
+	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || commitid.FormatName(c.ReviewLaunchHead) != commitid.SHA256 {
 		return runtime.DriftReason{}, false
 	}
 	live, reason, lacks := heads.PodLacksSHA256ReviewHeads(issue)
@@ -2285,6 +2287,29 @@ func groupPod(group []supervise.Claim) (string, bool) {
 		pod = found
 	}
 	return pod, false
+}
+
+// forgetLeftPods clears, in this reading of an issue's claims, the process of each claim that runs
+// nothing in a pod that no other claim of the issue runs in or waits on. A claim keeps the place of
+// its last process, and a replacement starts no agent whose work ended in the new pod, so that place
+// would read as a second pod for as long as the issue lives, and no round would open again. A claim
+// that records the round over that pod keeps it: the replacement is in flight.
+func forgetLeftPods(group []supervise.Claim) {
+	used := map[string]bool{}
+	for _, c := range group {
+		if c.Locator == nil || !c.RunsNothing() {
+			used[podOf(podLocator(c))] = true
+		}
+	}
+	delete(used, "")
+	if len(used) == 0 {
+		return
+	}
+	for i, c := range group {
+		if c.Locator != nil && c.RunsNothing() && !inRoundPod(c, c.UpdateRound) && !used[podOf(c.Locator)] {
+			group[i].Locator = nil
+		}
+	}
 }
 
 func podOf(locator *runtime.Locator) string {

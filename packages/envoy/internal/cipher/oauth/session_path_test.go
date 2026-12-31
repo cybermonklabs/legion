@@ -3,10 +3,12 @@ package oauth_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -19,6 +21,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -27,7 +32,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testpool"
 )
 
 var (
@@ -199,7 +206,7 @@ func answerWithoutAPath(kind string) string {
 		scope = "read"
 	}
 	return "200 map[Cache-Control:[no-store] Content-Type:[application/json; charset=utf-8] Pragma:[no-cache]]\n" +
-		`{"access_token":0,` + credential + `"expires_in":0,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","scope":"` + scope + `","token_type":"DPoP"}`
+		`{"access_token":0,"authority":` + tradeAuthorities[kind].text() + `,` + credential + `"expires_in":0,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","scope":"` + scope + `","token_type":"DPoP"}`
 }
 
 func TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion(t *testing.T) {
@@ -409,6 +416,69 @@ func TestAPathQuestionWithNoAnswerHoldsNoRequestUp(t *testing.T) {
 		answer, err := f.provider.IntrospectStoredPathAs(t.Context(), token, testReader)
 		if err != nil || !answer.Active || answer.StoredPath != "unknown" || answer.PathProblem != "try_again" {
 			t.Errorf("the introspection that asks for the path = %+v, %v; want a live token whose session's path is unknown, with try_again", answer, err)
+		}
+	}
+}
+
+//nolint:paralleltest // it captures the process's default logger.
+func TestATokenRequestWithoutAPathLogsItsTimeAndItsPool(t *testing.T) {
+	logs := capturedLog(t)
+	const waited, inThePodCluster = 3 * time.Second, 700 * time.Millisecond
+	arrived := time.Now().Add(-waited)
+	var ask func(context.Context, sessionpath.TokenRequest) (sessionpath.Told, error)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		c.Paths.Tell = func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) { return ask(ctx, r) }
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		answer.FromContext(r.Context()).NotePodClusterCall(inThePodCluster)
+		f.provider.Token(w, r, oauth.TokenHooks{})
+	})
+	recorded := httptest.NewServer(answer.MiddlewareOn(mux, nil, clocktest.New(arrived)))
+	t.Cleanup(recorded.Close)
+	f.url = recorded.URL
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+
+	busy, err := testpool.NewPool(t.Context(), f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(busy.Close)
+	for range testpool.PoolConns {
+		conn, err := busy.Acquire(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Release)
+	}
+	var before, after time.Time
+	paths := sessionpath.Store{Pool: busy, Schema: "unread"}
+	ask = func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
+		before = time.Now()
+		ended := sessionpath.Reading(ctx, clock.Real(), busy)
+		after = time.Now()
+		told, err := paths.Tell(ctx, sessionpath.Rules{Offer: sessionpath.Offered}, r)
+		return told, ended(err)
+	}
+	f.exchanged(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", url.Values{"envoy_paths": {"native"}}), newKey(t))
+
+	lines := logs.lines(`"msg":"broker: a token request could not be told its session's mail path"`)
+	if len(lines) != 1 {
+		t.Fatalf("the log has %d lines of a token request without a path, want 1: %v", len(lines), lines)
+	}
+	var line map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+		t.Fatalf("the line %s: %v", lines[0], err)
+	}
+	for field, want := range map[string]any{"session": "implementer-g1", "pod_cluster_ms": 700.0, "pool_busy": 4.0, "pool_open": 4.0, "pool_opening": 0.0,
+		"pool_busy_at_end": 4.0, "pool_open_at_end": 4.0, "pool_opening_at_end": 0.0} {
+		if line[field] != want {
+			t.Errorf("the line's %s is %v, want %v: %s", field, line[field], want, lines[0])
+		}
+	}
+	for field, within := range map[string][2]time.Duration{"used_ms": {before.Sub(arrived), after.Sub(arrived)}, "left_ms": {time.Millisecond, time.Second}} {
+		if got, _ := line[field].(float64); got < float64(within[0].Milliseconds()) || got > float64(within[1].Milliseconds()) {
+			t.Errorf("the line's %s is %v, want between %s and %s: %s", field, line[field], within[0], within[1], lines[0])
 		}
 	}
 }
@@ -703,7 +773,7 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 		grant := oauthstore.MintedGrant{ID: uuid.NewString(), Session: "Ada-Box-1", Subject: person, Principal: person, ExpiresAt: time.Now().Add(time.Hour),
 			Claims: oauthwire.Claims{Session: "Ada-Box-1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}
 		change(&grant)
-		token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
 		if err != nil {
 			t.Fatalf("mint the token: %v", err)
 		}
@@ -918,7 +988,7 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 						if row.token != nil {
 							row.token(&grant)
 						}
-						token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+						token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
 						if err != nil {
 							t.Fatalf("mint the token: %v", err)
 						}
@@ -967,8 +1037,8 @@ func TestAListenersWordCountsTheWaitForTheSigningKeys(t *testing.T) {
 			f := newExchangeFixture(t, paths.configure)
 			paths.store = sessionpath.Store{Pool: f.pool, Schema: f.idOf(t, `select current_schema()`)}
 			expires := time.Now().Add(time.Hour)
-			token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{ID: uuid.NewString(), Session: session, Subject: person, Principal: person, ExpiresAt: expires,
-				Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}, "example-key")
+			token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{ID: uuid.NewString(), Session: session, Subject: person, Principal: person, ExpiresAt: expires,
+				Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}), "example-key")
 			if err != nil {
 				t.Fatalf("mint the token: %v", err)
 			}
@@ -1086,7 +1156,7 @@ func TestAListenersWordReachesTheStoreForASessionsTokenAlone(t *testing.T) {
 				grant.Scopes = []string{oauthwire.ScopeRead}
 				grant.Claims.Person, grant.Claims.Service, grant.Claims.ProjectScope, grant.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
 			}
-			token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+			token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
 			if err != nil {
 				t.Fatalf("mint the token: %v", err)
 			}

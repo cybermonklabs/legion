@@ -67,8 +67,9 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 }
 
 func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, error) {
-	delivered := false
+	var delivered bool
 	err := store.TransactScoped(ctx, r.pool, "deliver a "+r.core.Name()+" point", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		delivered = false
 		h, err := r.lock(ctx, tx, p.Issue)
 		if err != nil {
 			return err

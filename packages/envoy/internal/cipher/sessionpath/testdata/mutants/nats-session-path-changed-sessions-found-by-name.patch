@@ -1,0 +1,17 @@
+# nats-session-path-changed-sessions-found-by-name: a page of the sessions that moved lately reads every change in the order of the names, by a plan that was kept while there were few.
+# package: ./internal/cipher/logindb/
+# must fail: TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled/plans_kept_from_0_rows
+# must fail: TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled/plans_kept_from_1_rows
+# must fail: TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled/plans_kept_from_20_rows
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -530,8 +530,7 @@
+ 		if _, err := tx.Exec(ctx, `lock table `+changes+` in share mode`); err != nil {
+ 			return false, fmt.Errorf("sessionpath: wait for open changes: %w", err)
+ 		}
+-		rows, err := tx.Query(ctx, `with recent as materialized (select c.session from `+changes+` c where c.at >= $1),
+-			changed as (select distinct recent.session from recent where recent.session > $2 order by recent.session limit $3)
++		rows, err := tx.Query(ctx, `with changed as (select distinct c.session from `+changes+` c where c.at >= $1 and c.session > $2 order by c.session limit $3)
+ 			select changed.session, coalesce(p.path, ''), `+s.changeColumns()+`
+ 			from changed
+ 			cross join lateral (select * from `+changes+` c where c.session = changed.session order by c.place desc limit 1) c

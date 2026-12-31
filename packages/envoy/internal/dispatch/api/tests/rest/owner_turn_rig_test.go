@@ -198,13 +198,22 @@ type turnProcess struct {
 
 func newTurnProcess(t *testing.T, database *store.Store, application string, connections int32) *turnProcess {
 	t.Helper()
+	return newTurnProcessOf(t, database, application, connections, testserver.TestServerOptions{})
+}
+
+func newTurnProcessOf(t *testing.T, database *store.Store, application string, connections int32, options testserver.TestServerOptions) *turnProcess {
+	t.Helper()
 	observer := &turnObserver{byPID: map[uint32]*turnCall{}}
 	pooled := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = connections, 0, 0
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: pooled, Settle: time.Hour, DocumentTestHooks: true})
+	options.Store, options.DocumentTestHooks = pooled, true
+	if options.DocumentClock == nil {
+		options.Settle = time.Hour
+	}
+	handler, _, deps := testserver.NewTestServer(t, options)
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's documents are a %T, want a *docs.Service", deps.Docs)

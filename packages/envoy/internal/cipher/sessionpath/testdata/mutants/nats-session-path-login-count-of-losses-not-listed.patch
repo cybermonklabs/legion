@@ -1,0 +1,14 @@
+# nats-session-path-login-count-of-losses-not-listed: the list of the tables that a sign-in reads leaves out the counts that it reads before it asks Dispatch, so a change of them may go over several trips.
+# package: ./cmd/cipherd/
+# must fail: TestASignInReadsNoOtherTableOfTheAuthServicesDatabase
+--- a/packages/envoy/internal/cipher/store/storetest/storetest.go
++++ b/packages/envoy/internal/cipher/store/storetest/storetest.go
+@@ -31,7 +31,7 @@
+ 
+ // SignInTables is the tables of the auth service's own database that a sign-in at the hub reads. The last two it reads
+ // where the service asks Dispatch about the person.
+-var SignInTables = []string{"oauth_access_tokens", "oauth_narrowed_access_tokens", "launcher_credentials", "access_counts", "person_standing"}
++var SignInTables = []string{"oauth_access_tokens", "oauth_narrowed_access_tokens", "launcher_credentials", "person_standing"}
+ 
+ func serverURL(t testing.TB) string {
+ 	t.Helper()

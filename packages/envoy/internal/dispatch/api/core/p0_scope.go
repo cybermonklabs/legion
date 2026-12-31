@@ -178,9 +178,9 @@ func (move priorityMove) makesP0() bool {
 // the write's own read of its parent refuses it (validateIssueParent). A key that no issue holds
 // answers the zero priorityMove and reads no parent.
 //
-// It takes no lock. writeIssue reads it once, under the dependency lock that every write of a
-// priority or a parent takes and before any owner lock, so the priorities and the parents it reads
-// stand until the write commits, and a write that moves nothing under key locks no issue there;
+// It takes no lock. writeIssue reads it once, under the locks of the trees of the issue and of the
+// parent it names, which every write of a priority or a parent in them takes, and before any owner
+// lock, so the priorities and the parents it reads stand until the write commits, and a write that moves nothing under key locks no issue there;
 // refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
 func readPriorityMove(ctx context.Context, q Queryer, key string, write p0Write) (priorityMove, error) {
 	standing, found, err := readIssuePriorityStanding(ctx, q, key)
@@ -391,7 +391,7 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q Queryer, writer IssueWr
 	if err != nil || !found {
 		return "", err
 	}
-	if writer.CallerProject != "" && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), standing.project, standing.private) {
+	if writer.CallerProject.Tied() && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), standing.project, standing.private) {
 		return "", nil
 	}
 	if !isPriorityZero(standing.resolved) {

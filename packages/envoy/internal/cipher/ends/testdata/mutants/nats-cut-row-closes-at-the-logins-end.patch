@@ -1,0 +1,19 @@
+# nats-cut-row-closes-at-the-logins-end: a row closes once each login from before the end is over, which the test build has after 14 seconds, though a server never answered.
+# package: ./internal/cipher/ends/
+# must fail: TestARowStaysOpenUntilALookFinishesItHoweverLongThatTakes
+# package: ./cmd/cipherd/
+# must fail: TestLoginExpiryCannotFinishACutWithASilentServer
+# must fail: TestFrozenMoveDoesNotWaitForItsCut
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -73,6 +73,10 @@
+ 	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set found_at = clock_timestamp()
+ 		where finished_at is null and found_at is null`); err != nil {
+ 		return nil, fmt.Errorf("ends: find the new rows: %w", err)
++	}
++	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
++		where finished_at is null and found_at <= clock_timestamp() - interval '14 seconds'`); err != nil {
++		return nil, err
+ 	}
+ 	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at from `+s.table("nats_cuts")+`
+ 		where finished_at is null and found_at is not null order by number`)

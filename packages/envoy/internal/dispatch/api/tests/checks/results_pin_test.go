@@ -19,6 +19,7 @@ import (
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -219,7 +220,7 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 					block   string
 					version int
 				}{{"k1", 1}, {"k3", 2}} {
-					indexed, err := dispatchapi.IndexedCheckBlockForTest(t.Context(), rig.Database.Pool, dispatchapi.CheckBlockRefForTest{ArtifactID: document, BlockID: stamp.block})
+					indexed, err := issues.IndexedCheckBlockForTest(t.Context(), rig.Database.Pool, issues.CheckBlockRefForTest{ArtifactID: document, BlockID: stamp.block})
 					if err != nil || indexed.Version != stamp.version {
 						t.Fatalf("indexed %s at v%d, want v%d: %v", stamp.block, indexed.Version, stamp.version, err)
 					}
@@ -553,7 +554,15 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 		}
 	}
 	hidden := testserver.UnseenCredentialClass(t, apitest.PrivateTestProject, rig.Check, rig.Call)
-	limited := rig.Class(t, "project-scoped")
+	limited, holder := rig.Class(t, "project-scoped"), testserver.NewBrokerCaller(t)
+	loss := apitest.LiveNamedToken(holder.Jkt)
+	loss.Projects, loss.IssuedProjects = []string{}, []string{apitest.PrivateTestProject}
+	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
+		twin.Broker.Says("lost", loss)
+	}
+	lost := apitest.CredentialClass{Name: "project-scoped-lost", Session: apitest.BrokerTestSession, Request: func(t *testing.T, method, path string, body any) *http.Request {
+		return holder.Presenting(t, method, path, "lost", body)
+	}}
 	ref := "dispatch://" + apitest.CapabilityPrivateIssue + "/artifact/verification-md#b-k1@v2"
 	for _, row := range []struct {
 		name, route string
@@ -577,14 +586,16 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 			}
 			answer := rig.Ask(t, hidden, "dispatch_result", targets, row.body).Answer
 			apitest.RequireUnreadableStep(t, row.name, answer, http.MethodPost, row.route)
-			limitedAnswer := rig.Ask(t, limited, "dispatch_result", targets, row.body).Answer
-			call := rig.Call.Serve(limited.Request(t, http.MethodPost,
-				strings.ReplaceAll(row.route, "{key}", apitest.CapabilityTitled), row.body))
-			if code, _ := testserver.RefusalOf(t, call); call.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
-				t.Errorf("the project-scoped call of a hidden check: status=%d body=%s, want 400 UNKNOWN_CHECK",
-					call.Code, call.Body)
+			for _, caller := range []apitest.CredentialClass{limited, lost} {
+				denied := rig.Ask(t, caller, "dispatch_result", targets, row.body).Answer
+				call := rig.Call.Serve(caller.Request(t, http.MethodPost,
+					strings.ReplaceAll(row.route, "{key}", apitest.CapabilityTitled), row.body))
+				if code, _ := testserver.RefusalOf(t, call); call.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
+					t.Errorf("the %s call of a hidden check: status=%d body=%s, want 400 UNKNOWN_CHECK",
+						caller.Name, call.Code, call.Body)
+				}
+				apitest.RequireDeniedAsItsCall(t, row.name+" by "+caller.Name, denied, http.MethodPost, row.route, call)
 			}
-			apitest.RequireDeniedAsItsCall(t, row.name, limitedAnswer, http.MethodPost, row.route, call)
 		})
 	}
 }
