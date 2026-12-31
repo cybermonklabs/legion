@@ -437,6 +437,12 @@ A switch stands until its project has a newer row with state `cancelled` in `pro
 No write of the replay or of the open-documents drive goes to either project, so the counts that *copy.json* records for the probe hold after an unprobed replay.
 See `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h`.
 
+**The title check.**
+Before the time shift, `loadgen copy` samples session titles and origin folders of 24 characters or more; after it, and before any replica, it counts the rows of every column that still hold one.
+A column that holds one stops the copy, unless `--title-check-accept LIST` of `cluster.sh copy`, `prepare` or `tenfold` names it as `table.column`, a column whose text people or agents wrote themselves.
+A copy of the replay's seed needs the list too, since that seed holds real rows; only `dispatch-seed`'s data has an empty sample, and its check is recorded as skipped.
+The log and *copy.json*'s `title_check` name columns and counts, never a value.
+
 **Where each run goes.**
 Runs execute as Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity;
 only the restore Job reads the dump bucket.
