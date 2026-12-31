@@ -806,7 +806,11 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	}
 	switch read.State {
 	case BuildFailed:
-		if result.Cause, err = t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, result, dbNow, cache); err != nil {
+		if result.Cause, err = t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, result, dbNow, cache); errors.Is(err, errPinnedBaseLost) {
+			t.log().Warn("dispatch: merge bot: the base builds of a first run's cause stayed unreadable or changed; the staging stalls",
+				"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
+			return b.endRun(ctx, s, GroupResult{Push: push, At: dbNow, Stalled: pinnedBaseStall})
+		} else if err != nil {
 			return false, err
 		}
 		if !secondRunDue(s, result) {
@@ -823,6 +827,29 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 
 const secondRunCause = "the failed tests run once more at the same commit before a cause is judged"
 
+const pinnedBaseStall = "for 30 minutes after the first run's result, the base builds that its cause compared stayed unreadable or no longer gave the failures that it left out, so no cause could keep the failures that the base already has"
+
+var errPinnedBaseLost = errors.New(pinnedBaseStall)
+
+func pinnedBaseError(err error, age time.Duration) error {
+	if age < StagingStallAfter {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errPinnedBaseLost, err)
+}
+
+func sameOmissions(a, b []OmittedTarget) bool {
+	key := func(o OmittedTarget) string { return o.Job + "\x00" + o.Label }
+	keys := func(list []OmittedTarget) []string {
+		out := make([]string, len(list))
+		for i, o := range list {
+			out[i] = key(o)
+		}
+		return slices.Compact(slices.Sorted(slices.Values(out)))
+	}
+	return slices.Equal(keys(a), keys(b))
+}
+
 func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, r GroupResult, dbNow time.Time, cache *causeCache) (Cause, error) {
 	placeholder := read.Cause != nil && read.Cause.Unknown == secondRunCause
 	if read.Cause != nil {
@@ -831,19 +858,19 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 			return *read.Cause, nil
 		}
 	}
+	var age time.Duration
+	if !read.ResultAt.IsZero() {
+		age = dbNow.Sub(read.ResultAt)
+	}
 	var base []BaseFile
 	if read.Failures.hasFailureRecords() {
 		var err error
 		if placeholder {
 			if base, err = t.baseFilesAt(ctx, s, read.Cause.BaseBuilds); err != nil {
-				return Cause{}, err
+				return Cause{}, pinnedBaseError(err, age)
 			}
 		} else if base, err = t.buildBaseFiles(ctx, s); err != nil {
-			since := read.ResultAt
-			if since.IsZero() {
-				since = dbNow
-			}
-			if dbNow.Sub(since) < StagingStallAfter {
+			if age < StagingStallAfter {
 				return Cause{}, err
 			}
 			t.log().Warn("dispatch: merge bot: the base's full builds stayed unread; the cause leaves out no failure of the base",
@@ -876,6 +903,9 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 		}
 	}
 	r.Cause = causeOf()
+	if placeholder && !sameOmissions(r.Cause.Omitted, read.Cause.Omitted) {
+		return Cause{}, pinnedBaseError(errors.New("the base builds that the first run's cause names no longer give the failures that it left out"), age)
+	}
 	cause := r.Cause
 	switch {
 	case secondRunDue(s, r):

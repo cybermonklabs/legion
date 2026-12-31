@@ -962,7 +962,7 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 			switch {
 			case target.result(tests[label]) == buildTargetBlocked:
 				out.blocked = append(out.blocked, label)
-			case tests[label] && !target.buildFailed && target.failedAttempt:
+			case tests[label] && target.failedAttempt:
 				out.attempted = append(out.attempted, label)
 			}
 			if setupOnly {
