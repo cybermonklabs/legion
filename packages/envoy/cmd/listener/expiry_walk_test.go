@@ -240,9 +240,13 @@ func (r *expiryRig) storeRaw(t *testing.T, subject string, data []byte) uint64 {
 	return ack.Sequence
 }
 
+// storeProjectMail stores a project's comment event on the session's own subject. A Dispatch copy there carries a
+// delivery class, and a routine one needs the delivery epoch that only the publisher adds, so a copy stored by hand is a
+// deliberate one, in the broker form the bus stores (deliberateFrame). The relay holds a classless one back as historical
+// Dispatch mail until Dispatch takes it into custody, which no rig here does.
 func (r *expiryRig) storeProjectMail(t *testing.T, project string) uint64 {
 	t.Helper()
-	return r.storeRaw(t, r.inbox(), routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), r.inbox(), ""))
+	return r.storeRaw(t, r.inbox(), deliberateFrame(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), r.inbox(), "")))
 }
 
 func (r *expiryRig) ageOut(t *testing.T, through uint64) {

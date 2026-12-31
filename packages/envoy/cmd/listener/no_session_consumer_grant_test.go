@@ -225,8 +225,10 @@ func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.
 }
 
 // The listener beside envoy-dispatch connects as Dispatch's user, here its static grant
-// (natsgrant.Dispatch), which holds none of the session consumers' calls, no read of their
-// selection bucket and no read of the private projects' bucket. Its configuration says so of the
+// (natsgrant.Dispatch), which holds no call of the session consumers but the read of a consumer's
+// state, no read of their selection bucket but its marker's, and no read of the private projects'
+// bucket. Dispatch makes those two reads to find where historical mail stands in a session's
+// mailbox (bus.Client.ReadHistoricalMailboxFloor). The listener's configuration says so of the
 // session consumers (config.Service.NoSessionConsumerGrant), and with that setting it sends no call
 // the grant refuses: the server logs no violation of its calls from its start to the row's end,
 // where the row reads the log once the listener's relays, session delivery and client have stopped.
@@ -250,10 +252,13 @@ func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.
 // The control is the same listener on the same server with the setting false, today's: the server
 // refuses it the consumer list of the ClickHouse durable's create, of the relays' list each time
 // and of the takeover pass's and the hold's grant probe once each backoff has passed (the 10-minute
-// re-probe), the marker read, the reap's and the unsubscribe's consumer calls and the private
-// projects' read; its claim writes this listener's machine on the entry and the row, the session's
-// own listener stops relaying the session and acknowledges its message as another listener's, and
-// this listener starts a relay whose read of the session's consumer the grant refuses.
+// re-probe), the reap's write of the gone session's resume record ahead of its consumer's delete,
+// the unsubscribe's filter write and the private projects' read. Since the grant reads a
+// consumer's state, a call on a session with no consumer ends at that read, so the reap and the
+// unsubscribe act on a session whose consumer the row creates first. Its claim writes this
+// listener's machine on the entry and the row, the session's own listener stops relaying the
+// session and acknowledges its message as another listener's, and this listener starts a relay
+// whose restart of the session's consumer, past the read of its state, the grant refuses.
 //
 // The last subtest is the control of the grant itself: a listener under a shared listener's grant
 // as the auth service answers it sends the marker read on both connections and the grant's probe,
@@ -288,6 +293,17 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			}
 			var backoff stateClock
 			l := startGrantedListenerWithRoutes(t, adminURL, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: noGrant}, backoff.Now)
+			ownConsumers, err := bus.ConnectSessionConsumers([]string{adminURL}, 0, nil, heldClient(t, bus.WithName("grant-test-consumers"))...)
+			if err != nil {
+				t.Fatalf("connect the test's own view of the session consumers: %v", err)
+			}
+			t.Cleanup(ownConsumers.Close)
+			withConsumer := func(sessionID string, topics ...string) {
+				t.Helper()
+				if _, err := ownConsumers.Ensure(ctx, sessionID, sessionConsumerFilter(sessionID, topics), 0); err != nil {
+					t.Fatalf("create the consumer of %s: %v", sessionID, err)
+				}
+			}
 			if noGrant && l.deps.privateProjects != nil {
 				t.Errorf("the listener beside envoy-dispatch reads the private projects; want no copy, since nothing it serves reads them")
 			}
@@ -332,7 +348,8 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				}},
 				{name: "a reap of a gone session", ask: func(string) {
 					calls++
-					l.reap(t, fmt.Sprintf("%sreaped_%d", prefix, calls), func() {})
+					reaped := fmt.Sprintf("%sreaped_%d", prefix, calls)
+					l.reap(t, reaped, func() { withConsumer(reaped) })
 				}},
 				{name: "the relays' list of the session consumers on regaining the durable binding", lists: true, ask: func(string) {
 					l.relays.setOwned(false)
@@ -342,6 +359,8 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					calls++
 					sessionID := fmt.Sprintf("%sunsubscribed_%d", prefix, calls)
 					l.register(t, sessionID, unrelayedMachine)
+					// The consumer still carries the topic the session has just unsubscribed from.
+					withConsumer(sessionID, "notifications.team.beside-unsubscribed")
 					if _, err := l.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: unrelayedMachine}, nil); err != nil {
 						t.Fatalf("store the emptied interest row of %s: %v", sessionID, err)
 					}
@@ -460,12 +479,15 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				}
 				return
 			}
-			relayRead := "$JS.API.CONSUMER.INFO." + bus.Stream + ".s-" + claimed
-			testwait.Until(t, "today's relay of "+claimed+" to send the read of its consumer", func() (string, bool) {
-				return relayRead, strings.Contains(granted.Log()[logged:], relayRead)
+			// The grant reads the consumer's state, so the first of the relay's calls the server
+			// refuses is a later one, its restart of the consumer.
+			relayCall := "." + bus.Stream + ".s-" + claimed
+			testwait.Until(t, "the server to refuse a call of today's relay of "+claimed+" on its consumer", func() (string, bool) {
+				refused := violations(granted.Log()[logged:])
+				return strings.Join(refused, "\n"), slices.ContainsFunc(refused, func(line string) bool { return strings.Contains(line, relayCall) })
 			})
 			refused := strings.Join(violations(granted.Log()[logged:]), "\n")
-			for _, call := range []string{consumerList, markerRead, ".s-" + prefix + "reaped_", ".s-" + prefix + "unsubscribed_", relayRead, "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket} {
+			for _, call := range []string{consumerList, bus.SessionResumeSubject(prefix + "reaped_"), ".s-" + prefix + "unsubscribed_", relayCall, "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket} {
 				if !strings.Contains(refused, call) {
 					t.Errorf("control: the server refused today's listener beside envoy-dispatch no call naming %s:\n%s", call, refused)
 				}
