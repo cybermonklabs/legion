@@ -1226,7 +1226,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, sta
 	if loc := m.claim.Locator; loc != nil && loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
 		m.forgetSession("the shared slot ended its outside task process")
 	}
+	awaits := m.awaitsPod
 	m.awaitRecord(m.letGo(ctx, noEnd))
+	m.awaitsPod = awaits
 	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding}, waited)
 	if err != nil {
 		return err

@@ -90,12 +90,22 @@ func TestATaskStartThatWaitsIsNotChargedToTheClaim(t *testing.T) {
 			h := newBareHarness(t)
 			h.store.PutClaim(h.ctx, queuedClaim())
 			h.start(queuedClaim())
-			h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
-			if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); !errors.Is(err, refusal) {
-				t.Fatalf("the task's start answered %v, want %v", err, refusal)
+			var began time.Time
+			for try := range 2 {
+				h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
+				if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); !errors.Is(err, refusal) {
+					t.Fatalf("the task's start answered %v, want %v", err, refusal)
+				}
+				h.wantState(StateQueued)
+				h.wantBudgets(Budgets{})
+				_, since := h.m.AwaitsPod()
+				if try == 0 {
+					began = since
+				} else if !since.Equal(began) {
+					t.Fatalf("the next try of the task's start gives the wait the beginning %s, want %s", since, began)
+				}
+				h.advance(time.Minute)
 			}
-			h.wantState(StateQueued)
-			h.wantBudgets(Budgets{})
 		})
 	}
 }
