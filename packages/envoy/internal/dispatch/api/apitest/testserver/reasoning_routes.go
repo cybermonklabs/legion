@@ -28,7 +28,12 @@ type ReasoningRig struct {
 
 func NewReasoningRig(t *testing.T) ReasoningRig {
 	t.Helper()
-	handler, database, deps := NewTestServer(t, TestServerOptions{})
+	return NewReasoningRigOn(t, TestServerOptions{})
+}
+
+func NewReasoningRigOn(t *testing.T, options TestServerOptions) ReasoningRig {
+	t.Helper()
+	handler, database, deps := NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "RSN", "Reasoned work",
 		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
 	rig := ReasoningRig{t: t, Handler: handler, Database: database, Deps: deps, Issue: issue.Key}
