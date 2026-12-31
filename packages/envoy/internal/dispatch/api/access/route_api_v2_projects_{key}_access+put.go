@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"PRIVATE_SWITCH_UNAVAILABLE in this release, before the write takes any lock or changes the project: a later release makes a project " +
 			"private. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). " +
 			"A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. " +
-			"Answers the project's access as the write left it.",
+			"A value the project has already is no change and writes nothing, except that visibility public cancels a switch " +
+			"to private that is not cancelled yet. Answers the project's access as the write left it.",
 		Handler:     (&Server{Server: s}).putProjectAccess,
 		GoingExempt: core.GoingWriteProjectAccess,
 		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: projectAccessInput{}},
