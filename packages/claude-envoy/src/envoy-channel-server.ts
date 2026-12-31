@@ -4128,7 +4128,7 @@ function installRoleRecord(
   }
 
   const lastLeft = (left: readonly LeftRole[]): LeftRole | undefined =>
-    left.at(-1)
+    left.findLast(({ until }) => until === undefined)
 
   const roleToLeave = (
     role: string,
@@ -4160,7 +4160,7 @@ function installRoleRecord(
     const left = await readLeft()
     if (vars.shuttingDown) return undefined
     const leaves = roleToLeave(role, askedBy, older?.record)
-    const others = left.filter((each) => !sameRole(each.role, role))
+    const others = left
     if (leaves !== undefined) {
       await writeLeft([...others.filter((each) => !sameRole(each.role, leaves.role)), leaves])
       endRole({ identity, vars, followedTopics, role: leaves.role })
@@ -4223,7 +4223,7 @@ function installRoleRecord(
       if (left.length === 0) return
       const file = roleStateFile(options.stateDirectory, identity.id)
       const recorded = await readPersistedRole(file).catch(undefinedOnUnparseable)
-      const wanted = [vars.heldRole, recorded?.role, requestedRole]
+      const wanted = [requestedRole]
       const owed: LeftRole[] = []
       for (const each of left) {
         const stays = vars.shuttingDown || wanted.some((role) => sameRole(each.role, role))
@@ -4260,6 +4260,7 @@ function installRoleRecord(
   }
 
   const leaveUnanswered = async (sessionID: string, role: string): Promise<void> => {
+    if (sameRole(role, vars.heldRole)) return
     const others = (await readLeft()).filter((each) => !sameRole(each.role, role))
     const unanswered: LeftRole = {
       role,

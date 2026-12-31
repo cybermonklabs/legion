@@ -488,7 +488,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         other !== undefined && listenerRoleKey(other) === listenerRoleKey(role);
       if (isLeft(heldRole())) return true;
       const topic = ROLE_TOPIC_PREFIX + role;
-      if (leftBy === clientInstanceID) return !holds.owes(topic, sessionID);
+      if (leftBy === clientInstanceID && !unanswered) return !holds.owes(topic, sessionID);
       guard();
       if (heldRole() === undefined && isLeft(deps.roleTopics.role()?.role)) endRole();
       try {

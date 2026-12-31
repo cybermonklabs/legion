@@ -8640,7 +8640,7 @@ function installReconcile(
       row?.topics
         .filter((topic) => topic.startsWith(ROLE_TOPIC_PREFIX))
         .map((topic) => topic.slice(ROLE_TOPIC_PREFIX.length))
-        .find((role) => leftKeys.size >= 0 && role !== "");
+        .find((role) => !leftKeys.has(listenerRoleKey(role)));
     if (rows !== true) {
       const lane = laneRole(rows === false ? undefined : rows);
       return lane === undefined ? undefined : want(lane);
