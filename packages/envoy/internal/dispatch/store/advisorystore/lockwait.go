@@ -33,9 +33,9 @@ const DefaultStatementTimeout = "dispatch.default_statement_timeout"
 // wait on a connection that recorded its default reads no pg_settings. A wait past the default
 // spends no CPU or I/O while it waits, though its backend still holds a connection slot. It names
 // each function and operator by its schema (pg_catalog), as the save and the restore do, so a
-// search_path the transaction set cannot put another in its place. Store's lock waits send the
-// same save and restore texts and this set_config (store.LiftDefaultStatementTimeout); a take that
-// waits in a timed batch sends the same set_config with the server's clock beside it (liftWithClock).
+// search_path the transaction set cannot put another in its place. It keeps no bound to restore, so
+// it is for a transaction that ends with the wait; a wait inside a longer one sends
+// SaveAndLiftStatementTimeout.
 const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` +
 	`case when coalesce(pg_catalog.current_setting('` + DefaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
 	`then case when pg_catalog.current_setting('statement_timeout') OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + DefaultStatementTimeout + `', true) ` +
@@ -46,26 +46,40 @@ const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_tim
 const statementTimeoutBefore = "dispatch.statement_timeout_before"
 
 const (
+	saveStatementTimeout    = `pg_catalog.set_config('` + statementTimeoutBefore + `', pg_catalog.current_setting('statement_timeout'), true)`
+	restoreStatementTimeout = `pg_catalog.set_config('statement_timeout', pg_catalog.current_setting('` + statementTimeoutBefore + `'), true)`
+
 	// SaveStatementTimeout keeps the statement_timeout in force in statementTimeoutBefore,
 	// transaction-local, for RestoreStatementTimeout.
-	SaveStatementTimeout = `select pg_catalog.set_config('` + statementTimeoutBefore + `', pg_catalog.current_setting('statement_timeout'), true)`
-	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout kept,
-	// transaction-local.
-	RestoreStatementTimeout = `select pg_catalog.set_config('statement_timeout', pg_catalog.current_setting('` + statementTimeoutBefore + `'), true)`
+	SaveStatementTimeout = `select ` + saveStatementTimeout
+	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout or
+	// SaveAndLiftStatementTimeout kept, transaction-local.
+	RestoreStatementTimeout = `select ` + restoreStatementTimeout
+	// SaveAndLiftStatementTimeout is SaveStatementTimeout and LiftDefaultStatementTimeout in one
+	// statement, which a lock wait sends before its lock. The save is the first operand that the
+	// outer case reads, so it runs on every path and before the bound changes; it answers the bound
+	// it kept, which the case compares with the session's recorded default.
+	SaveAndLiftStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` +
+		`case when ` + saveStatementTimeout + ` OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + DefaultStatementTimeout + `', true) then '0' ` +
+		`when coalesce(pg_catalog.current_setting('` + DefaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
+		`then pg_catalog.current_setting('statement_timeout') ` +
+		`else (select case when setting OPERATOR(pg_catalog.=) reset_val then '0' else setting end ` +
+		`from pg_catalog.pg_settings where name OPERATOR(pg_catalog.=) 'statement_timeout') end, true)`
 )
 
 func (t Take) waits() bool { return t.statement.Mode != Tried && !t.embedded }
 
-const liftWithClock = LiftDefaultStatementTimeout + `, clock_timestamp()`
+func (t Take) restoresItself() bool { return t.waits() && restoring[t.statement.sql] != "" }
 
-// QueueLift queues the save and the lift of a lock wait through queue, which queues one statement
-// at the end of batch, and answers end, which the caller calls once it has queued the statements
-// that wait: end queues the restore through queue and has the save carry the rewriter that
-// prepares every statement of the wait under the lift (liftedPrepare).
+const liftWithClock = SaveAndLiftStatementTimeout + `, clock_timestamp()`
+
+// QueueLift queues the save and the lift of a lock wait (SaveAndLiftStatementTimeout) through queue,
+// which queues one statement at the end of batch, and answers end, which the caller calls once it
+// has queued the statements that wait: end queues the restore through queue and has the lift carry
+// the rewriter that prepares every statement of the wait under the lift (liftedPrepare).
 func QueueLift(batch *pgx.Batch, queue func(sql string)) (end func()) {
 	from := batch.Len()
-	queue(SaveStatementTimeout)
-	queue(LiftDefaultStatementTimeout)
+	queue(SaveAndLiftStatementTimeout)
 	return func() {
 		queue(RestoreStatementTimeout)
 		new(liftedPrepare).arm(batch.QueuedQueries[from:])
@@ -194,7 +208,7 @@ const preparedUnderLiftKey = "dispatch.advisory.prepared-under-lift"
 // connection closes or deallocates the statement. A 0A000 taken for a statement of another text
 // leaves the connection open, as pgx does, so its caller goes on, as a search goes on past a
 // progress read whose plan changed: in a batch too, where a statement of a lifted text, such as
-// the save of the bound, runs beside it.
+// the lift of the bound, runs beside it.
 //
 // The error names no statement, so the tracer (TraceConn) takes one for it: the query it saw start
 // and not end, else in a batch the statement that follows as many of its statements as the tracer

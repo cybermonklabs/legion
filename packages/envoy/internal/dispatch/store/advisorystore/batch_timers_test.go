@@ -30,7 +30,7 @@ func instrumented(t *testing.T, pool *pgxpool.Pool) timerTest {
 
 func (r timerTest) holdLock(holder pgx.Tx, lock Take) {
 	r.t.Helper()
-	sql, args := lock.SQL()
+	sql, args := lock.Fragment()
 	r.sql(holder, sql, args...)
 }
 

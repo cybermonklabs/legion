@@ -3,6 +3,7 @@ package advisorystore
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,11 +82,13 @@ func (t Take) Embed(sql string, args ...any) Take {
 
 // SQL returns the statement the take sends, and its args. A take that waits goes out in a batch
 // (Batch.Send) as its timed statement (timedStatement), which answers the server's clock at its
-// grant before the statement's own columns. A try and a take that a statement of the caller's
+// grant before the statement's own columns, and before that the restored bound where the statement
+// restores it itself (restoringStatement). A try and a take that a statement of the caller's
 // embeds (Embed) go out alone as their own statement; a try queued on a batch goes out timed too
-// (Batch.Track). A batch that tracks the take's queued query (Batch.Track), a test that finds a
-// session waiting on the take in pg_stat_activity, and a holder that takes the same lock by hand
-// send or read this text.
+// (Batch.Track). A batch that tracks the take's queued query (Batch.Track) and a test that finds a
+// session waiting on the take in pg_stat_activity send or read this text. A holder that takes the
+// same lock by hand sends the take's Fragment: this text can restore a bound that only the lift
+// ahead of it kept.
 func (t Take) SQL() (string, []any) {
 	if t.waits() {
 		return t.timedSQL(), t.args
@@ -94,7 +97,7 @@ func (t Take) SQL() (string, []any) {
 }
 
 // Fragment returns the take's statement as its row holds it, and its args, for a statement of the
-// caller's that embeds it (Embed).
+// caller's that embeds it (Embed) and for a holder that takes the lock by hand.
 func (t Take) Fragment() (string, []any) { return t.statement.sql, t.args }
 
 const clockSQL = `select clock_timestamp()`
@@ -111,7 +114,26 @@ var timed = func() map[string]string {
 	return timed
 }()
 
+var oneRowLock = regexp.MustCompile(`^\s*select (pg_catalog\.)?pg_advisory_(xact_)?lock(_shared)?\(`)
+
+var restoring = func() map[string]string {
+	restoring := map[string]string{}
+	for _, row := range Rows {
+		for _, statement := range row.Statements {
+			if statement.Mode != Tried && oneRowLock.MatchString(statement.sql) && !readsRows.MatchString(statement.sql) {
+				restoring[statement.sql] = restoringStatement(statement.sql)
+			}
+		}
+	}
+	return restoring
+}()
+
+var readsRows = regexp.MustCompile(`(?i)\b(from|where|limit|unnest)\b`)
+
 func (t Take) timedSQL() string {
+	if t.restoresItself() {
+		return restoring[t.statement.sql]
+	}
 	sql, ok := timed[t.statement.sql]
 	if !ok {
 		panic("advisorystore: no timed statement for a take of " + t.row.Name)
@@ -121,6 +143,14 @@ func (t Take) timedSQL() string {
 
 func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
+}
+
+// restoringStatement is timedStatement with the restore of the bound ahead of the clock. Postgres
+// arms a statement's bound as the statement starts, so the wait keeps the lift and the next
+// statement has the bound again. The outer list runs once for each row of the lock, so only a
+// statement that always answers one row takes this form.
+func restoringStatement(sql string) string {
+	return `select ` + restoreStatementTimeout + `, clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
 func OwnerLocks(mode Mode, keys []string) Take {
@@ -674,8 +704,8 @@ func withOptions(options, args []any) []any {
 
 // Query returns the owner statement's rows. Consume or close them as with pgx.Query. For a try,
 // the returned locked_key column tells the tracker which keys were granted. A take that waits goes
-// out as Exec sends it: its rows read the answer of the statement after it, and free the batch's
-// connection, once they end (Next, Close or a Scan or Values failure).
+// out as Exec sends it: its rows read the answer of the restore after it, where it has one, and free
+// the batch's connection, once they end (Next, Close or a Scan or Values failure).
 func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
 	if t.waits() {
 		item, results := t.sendWaiting(ctx, q)
@@ -744,18 +774,24 @@ type takeRows struct {
 	dest []any
 }
 
-func (r *takeRows) timed() bool { return r.a.sent != nil }
+func (r *takeRows) hidden() int {
+	switch {
+	case r.a.sent == nil:
+		return 0
+	case r.a.restores:
+		return 2
+	default:
+		return 1
+	}
+}
 
 func (r *takeRows) Next() bool {
 	if !r.Rows.Next() {
 		r.a.untraced(r.Err())
 		return false
 	}
-	a, values, column := r.a, r.Rows.RawValues(), 0
-	timed := r.timed()
-	if timed {
-		column = 1
-	}
+	a, values, column := r.a, r.Rows.RawValues(), r.hidden()
+	timed := column > 0
 	tried := a.traced && a.take.statement.Mode == Tried
 	scalar := tried && !a.take.owners && !a.take.firstRefused && !a.take.answersGrants
 	ranks := tried && a.take.firstRefused
@@ -767,7 +803,7 @@ func (r *takeRows) Next() bool {
 			clear(r.dest)
 		}
 		if timed {
-			r.dest[0] = &a.serverGrant
+			r.dest[column-1] = &a.serverGrant
 		}
 		if scalar {
 			r.dest[column] = &a.granted
@@ -816,9 +852,9 @@ func (r *takeRows) scan(dest []any) error {
 			return r.Rows.Scan(takeRowScanner{r, scanner})
 		}
 	}
-	switch {
-	case r.timed():
-		r.dest = append(append(r.dest[:0], nil), dest...)
+	switch hidden := r.hidden(); {
+	case hidden > 0:
+		r.dest = append(append(r.dest[:0], nil, nil)[:hidden], dest...)
 	case r.a.take.firstRefused:
 		r.dest = append(append(r.dest[:0], dest...), nil)
 	default:
@@ -849,10 +885,10 @@ func (r *takeRows) FieldDescriptions() []pgconn.FieldDescription {
 }
 
 func ownColumns[T any](r *takeRows, s []T) []T {
-	switch {
+	switch hidden := r.hidden(); {
 	case len(s) == 0:
-	case r.timed():
-		return s[1:]
+	case hidden > 0:
+		return s[hidden:]
 	case r.a.take.firstRefused:
 		return s[:len(s)-1]
 	}

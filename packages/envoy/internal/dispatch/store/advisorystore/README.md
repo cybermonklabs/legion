@@ -195,7 +195,7 @@ S comes from the write clock that `TraceConn` installs with the tracer (`TracePo
 The opening query's `pgx.QueryRewriter` arms the clock for this part after any deallocation round trip, without changing its SQL or server arguments, even on a connection without the tracer.
 For frontend writes, S is the first flush after the latest frontend response read, above TLS.
 A cold batch's preparation round trip ends in a response read before that flush, so preparation stays out of the hold.
-So do the round trips in which the save of a take that waits has the wait's statements prepared under its lift, which pgx runs after the part's clock is armed (`lockwait.go`).
+So do the round trips in which the lift of a take that waits has the wait's statements prepared under it, which pgx runs after the part's clock is armed (`lockwait.go`).
 `QueryExecModeExec` sends the batch through `pgconn.ExecBatch`, which bypasses the frontend writer: S is its first transport write that can carry T0, and stays fixed until the part ends.
 Later writes and TLS records cannot overwrite the selected start; a large write's later records can block on the network while the server already runs the part.
 A part with no clock, or no eligible write for its own capture, logs an error, also where no timer is installed, and times nothing: its takes observe no wait and no hold, while the connection still keeps their holds for the skip rule and the lock-order recorder.
@@ -212,7 +212,8 @@ Beneath TLS 1.3 every record's outer type is application data; the client's only
 `TestADirectPartTakesNoGoTLSControlRecord` drives a real Go client through a KeyUpdate request and its close alerts, and pins these sizes on the running Go.
 
 A take in a batch sends its statement inside a select that answers the server's clock first, and hides that column from every reader of its result.
-A test that finds a take waiting in `pg_stat_activity` reads that text from the take (`Take.SQL`); a statement that embeds a take embeds the row's own statement (`Take.Fragment`).
+Where the statement of a take that waits always answers one row, that select also restores the bound that the lift kept, in a column before the clock; any other such take has the restore as a statement of its own after it, since a select that answers no row would not run it.
+A test that finds a take waiting in `pg_stat_activity` reads that text from the take (`Take.SQL`); a statement that embeds a take embeds the row's own statement (`Take.Fragment`), and a holder that takes the lock by hand sends that one too.
 
 A sender may send a part's queued queries, in their order, as several pgx batches on one transaction, each under the context that `Batch.Send` hands it.
 A take whose statement has not run when one of those pgx batches ends stays open on its connection, and is timed and recorded when a later one runs its statement.

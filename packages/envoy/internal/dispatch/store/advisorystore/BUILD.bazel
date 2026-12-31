@@ -34,6 +34,7 @@ go_test(
     srcs = [
         "batch_timers_test.go",
         "keys_test.go",
+        "lift_statements_test.go",
         "lockwait_test.go",
         "order_listed_edge_test.go",
         "order_note_test.go",

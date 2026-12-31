@@ -115,7 +115,8 @@ func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
 		lower := strings.ToLower(sql)
 		bounds := strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout")
 		ended := statement.settled && (strings.HasPrefix(lower, "set local ") || (strings.Contains(lower, "set_config(") && strings.HasSuffix(lower, ", true)")))
-		if bounds && !liftAround[sql] && !ended {
+		restores := strings.HasPrefix(sql, store.RestoreStatementTimeout+", clock_timestamp(), ")
+		if bounds && !liftAround[sql] && !restores && !ended {
 			return fmt.Sprintf("set a session timeout (%q)", sql)
 		}
 		if !statement.deadline.IsZero() && (notBefore.IsZero() || statement.deadline.Before(notBefore)) {
@@ -128,9 +129,8 @@ func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
 var liftAround = func() map[string]bool {
 	around := map[string]bool{}
 	for _, sql := range []string{
-		store.LiftDefaultStatementTimeout,
-		store.LiftDefaultStatementTimeout + ", clock_timestamp()",
-		store.SaveStatementTimeout,
+		store.SaveAndLiftStatementTimeout,
+		store.SaveAndLiftStatementTimeout + ", clock_timestamp()",
 		store.RestoreStatementTimeout,
 	} {
 		around[strings.Join(strings.Fields(sql), " ")] = true

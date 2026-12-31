@@ -109,9 +109,63 @@ func TestEachLockWaitHelperSendsItsLockUnchanged(t *testing.T) {
 			if err := helper.send(t.Context(), tx); err != nil {
 				t.Errorf("%s of %q: %v", helper.name, lock, err)
 			}
-			want := []string{SaveStatementTimeout, LiftDefaultStatementTimeout, lock, RestoreStatementTimeout}
+			want := []string{SaveAndLiftStatementTimeout, lock, RestoreStatementTimeout}
 			if !slices.Equal(tx.sent, want) {
 				t.Errorf("%s of %q sent %q, want %q", helper.name, lock, tx.sent, want)
+			}
+		}
+	}
+}
+
+func TestARunOfLockWaitsLiftsOnceAndRestoresOnce(t *testing.T) {
+	t.Parallel()
+	const first, second, third, read = `select pg_advisory_xact_lock(hashtext('a'))`, `select 1 from issues for no key update`, `select pg_advisory_xact_lock(hashtext('b'))`, `select 1`
+	type queue struct {
+		wait  func(sql string)
+		other func(sql string)
+		bound func() (restore func())
+	}
+	for _, helper := range []struct {
+		name string
+		send func(context.Context, pgx.Tx, func(queue)) error
+	}{
+		{"QueueLockWait and SendBatch", func(ctx context.Context, tx pgx.Tx, fill func(queue)) error {
+			batch := &LockBatch{}
+			fill(queue{
+				wait:  func(sql string) { QueueLockWait(batch, "take a lock", sql) },
+				other: func(sql string) { batch.Queue(sql) },
+				bound: func() func() { return QueueStatementTimeout(&batch.batch, time.Second) },
+			})
+			return SendBatch(ctx, tx, batch)
+		}},
+		{"a write phase's QueueLockWait", func(ctx context.Context, tx pgx.Tx, fill func(queue)) error {
+			batch := NewWriteBatch(ctx)
+			fill(queue{
+				wait:  func(sql string) { batch.QueueLockWait("take a lock", sql) },
+				other: func(sql string) { batch.Queue("read", sql) },
+				bound: func() func() { return batch.QueueStatementTimeout(time.Second) },
+			})
+			return batch.Send(ctx, tx)
+		}},
+	} {
+		for _, row := range []struct {
+			name string
+			fill func(queue)
+			want []string
+		}{
+			{"three locks in a row", func(q queue) { q.wait(first); q.wait(second); q.wait(third) },
+				[]string{SaveAndLiftStatementTimeout, first, second, third, RestoreStatementTimeout}},
+			{"a read between two locks", func(q queue) { q.wait(first); q.other(read); q.wait(second) },
+				[]string{SaveAndLiftStatementTimeout, first, RestoreStatementTimeout, read, SaveAndLiftStatementTimeout, second, RestoreStatementTimeout}},
+			{"a lock after a bounded read", func(q queue) { restore := q.bound(); q.other(read); restore(); q.wait(first) },
+				[]string{SaveStatementTimeout, StatementTimeoutConfig(time.Second), read, RestoreStatementTimeout, SaveAndLiftStatementTimeout, first, RestoreStatementTimeout}},
+		} {
+			tx := &queuedRecorder{}
+			if err := helper.send(t.Context(), tx, row.fill); err != nil {
+				t.Errorf("%s, %s: %v", helper.name, row.name, err)
+			}
+			if !slices.Equal(tx.sent, row.want) {
+				t.Errorf("%s, %s sent %d statements %q, want %d %q", helper.name, row.name, len(tx.sent), tx.sent, len(row.want), row.want)
 			}
 		}
 	}

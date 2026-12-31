@@ -534,9 +534,9 @@ func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.Tr
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
 // sent it, but the nine rewritten reads (rewrittenReads), whose text it sends in place of main's,
 // the statements it sends no more (narrowedReads), and the reads this head adds
-// (addedReads), each as often as its row says, plus SaveStatementTimeout,
-// LiftDefaultStatementTimeout and RestoreStatementTimeout once each, which ExecLockWait sends
-// around the cursor lock in two round trips: [save, lift], then [lock, restore], and no other.
+// (addedReads), each as often as its row says, plus SaveAndLiftStatementTimeout and
+// RestoreStatementTimeout once each, which ExecLockWait sends around the cursor lock in two round
+// trips: [save and lift], then [lock, restore], and no other.
 // Each statement is normalized
 // (normalizedSQL). Each rewritten read must be sent in this head's text as many times as
 // mainPassFile holds main's text of it, and in main's text never (rewrittenDifference); a file
@@ -635,8 +635,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 		t.Fatalf("%s holds no statement besides the rewritten reads, so the control has none to change", mainPassFile)
 	}
 	want = append(want,
-		normalizedSQL(store.SaveStatementTimeout),
-		normalizedSQL(store.LiftDefaultStatementTimeout),
+		normalizedSQL(store.SaveAndLiftStatementTimeout),
 		normalizedSQL(store.RestoreStatementTimeout),
 	)
 	if difference := statementsDifference(rest, want); difference != "" {

@@ -16,6 +16,8 @@ type WriteBatch struct {
 	run    string
 	locks  queuedLocks
 
+	restored int
+
 	ownerRules []OwnerRule
 	switches   []ownerSwitches
 	asOwner    bool
@@ -157,7 +159,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		b.Queue(what, sql, args...)
 	}
 	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
-	b.batch, b.builds, b.ownerRules, b.switches = pgx.Batch{}, nil, nil, nil
+	b.batch, b.builds, b.ownerRules, b.switches, b.restored = pgx.Batch{}, nil, nil, nil, 0
 	for _, rule := range rules {
 		if err := checkOwnerRule(ctx, rule); err != nil {
 			return err
@@ -228,13 +230,15 @@ func partEnd(queued []*pgx.QueuedQuery, start, bound int, size func(index int) (
 		}
 		total += bytes
 		switch queued[index].SQL {
-		case LiftDefaultStatementTimeout:
+		case SaveAndLiftStatementTimeout:
 			lifted = true
-			if !beganLifted && index+1 < len(queued) && mayDependOnRelation(queued[index+1].SQL) {
-				return index + 1, lifted, nil
-			}
 		case RestoreStatementTimeout:
 			lifted = false
+		}
+		if lifted && !beganLifted && index+1 < len(queued) {
+			if next := queued[index+1].SQL; next != RestoreStatementTimeout && mayDependOnRelation(next) {
+				return index + 1, lifted, nil
+			}
 		}
 	}
 	return len(queued), lifted, nil

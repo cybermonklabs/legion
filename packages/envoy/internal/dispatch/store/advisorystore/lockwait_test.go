@@ -644,7 +644,7 @@ func TestATakeThatWaitsOnAConnectionThatPreparedItsStatementsSendsOneRoundTrip(t
 		return sent
 	}
 	cold := wait()
-	waiting := []string{SaveStatementTimeout, liftWithClock, timed[prepareBlockedSQL], RestoreStatementTimeout}
+	waiting := []string{liftWithClock, timed[prepareBlockedSQL], RestoreStatementTimeout}
 	if lifted := slices.Sorted(maps.Keys(liftedTexts(conn.Conn().PgConn()))); !slices.Equal(lifted, slices.Sorted(slices.Values(waiting))) {
 		t.Fatalf("the first take on the connection prepared under its lift %q, want the %d statements a waiting take sends, %q", lifted, len(waiting), waiting)
 	}
@@ -658,7 +658,7 @@ func TestATakeThatWaitsOnAConnectionThatPreparedItsStatementsSendsOneRoundTrip(t
 	tx, err := fresh.Begin(ctx)
 	must(t, err)
 	batch := &pgx.Batch{}
-	for _, sql := range []string{clockSQL, SaveStatementTimeout, liftWithClock, timed[prepareBlockedSQL], RestoreStatementTimeout} {
+	for _, sql := range []string{clockSQL, liftWithClock, timed[prepareBlockedSQL], RestoreStatementTimeout} {
 		if sql == timed[prepareBlockedSQL] {
 			batch.Queue(sql, int64(7304))
 			continue
