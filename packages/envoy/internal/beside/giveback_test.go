@@ -35,13 +35,11 @@ func (p *pod) pluginClaims(t *testing.T, process string) {
 // sendBoth sends one message to the session and one to the role.
 func (p *pod) sendBoth(t *testing.T, role string) {
 	t.Helper()
-	for _, request := range []listenerwire.SendRequest{{TargetSession: hubSession}, {Role: role}} {
-		text := "for " + request.TargetSession + request.Role
-		request.MessageBody = listenerwire.MessageBody{Source: "agent", SourceSession: "session-2", Message: text, IdempotencyKey: text}
-		status, answer := p.call(t, http.MethodPost, "/v1/messages/send", request)
-		// The listener keeps a message for a role that nobody has, and says so with 202.
-		require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, status, "%s", answer)
-	}
+	status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
+		TargetSession: hubSession, MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: "session-2", Message: "for the session"},
+	})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+	p.tellRole(t, role)
 }
 
 // leaves asks the program to give back what it holds, and answers its status.

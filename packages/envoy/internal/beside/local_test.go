@@ -199,14 +199,21 @@ func TestLegionsRoleComesBackAfterALongSleep(t *testing.T) {
 	testwait.Eventually(t, "nobody to have the role", func() bool { return p.holder(t, role).Holder == "" })
 	p.wire.Restore()
 	testwait.Eventually(t, "the agent to have its role again", func() bool { return p.holder(t, role).Holder == hubSession })
-	status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
-		Role: role, MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: "session-2", Message: "for the role", IdempotencyKey: "for the role"},
-	})
-	require.Equal(t, http.StatusOK, status, "%s", answer)
+	require.Equal(t, http.StatusOK, p.tellRole(t, role))
 	p.awaitWaiting(t, 1)
 	// To the listener it is still the plugin's, so the plugin gets it when it asks.
 	require.Equal(t, plugin, p.holder(t, role).ClientInstanceID)
 	claim()
+}
+
+// tellRole sends a message to who has the role. The answer is 202 when nobody has it and the listener keeps it.
+func (p *pod) tellRole(t *testing.T, role string) int {
+	t.Helper()
+	status, answer := p.call(t, http.MethodPost, "/v1/messages/publish", listenerwire.PublishRequest{
+		Topic: contracts.RoleTopicPrefix + role, MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: "session-2", Message: "for the role"},
+	})
+	require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, status, "%s", answer)
+	return status
 }
 
 func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
@@ -339,7 +346,7 @@ func TestATopicThatEnvoyDoesNotRegisterIsRefused(t *testing.T) {
 		require.Empty(t, said.Already)
 		require.Len(t, said.Refused, 1)
 		require.Equal(t, typo, said.Refused[0].Topic)
-		require.Contains(t, said.Refused[0].Reason, "begin with notifications.")
+		require.Contains(t, said.Refused[0].Reason, "begin with the literal notifications.")
 	}
 	require.Equal(t, []followed{{contracts.AgentTopicPrefix + hubSession, "registry"}}, p.described(t).Topics)
 }
@@ -397,6 +404,9 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		status, said := answer(r.URL.Path, body)
+		if _, none := said.(listenerwire.SubscribeResponse); none && r.Method == http.MethodGet {
+			said = listenerwire.SessionInfo{SessionID: ownSession}
+		}
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(said)
 	}))
