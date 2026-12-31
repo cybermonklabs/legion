@@ -206,15 +206,6 @@ func (s *Server) Token(t testing.TB, subject string) string {
 	return s.issuer.Mint(t, s.key, s.issuer.Claims(subject, audience))
 }
 
-// TokenUntil is Token expiring at exp, as a projected token the kubelet rewrote later is: two
-// tokens minted for one subject in one second differ only by their exp.
-func (s *Server) TokenUntil(t testing.TB, subject string, exp time.Time) string {
-	t.Helper()
-	claims := s.issuer.Claims(subject, audience)
-	claims["exp"] = exp.Unix()
-	return s.issuer.Mint(t, s.key, claims)
-}
-
 // AccountTokenFile is a file of its own holding Dispatch's token (Token of DispatchPrincipal), as
 // the kubelet projects Dispatch's service-account token, which a client presents as Dispatch's
 // identity.
