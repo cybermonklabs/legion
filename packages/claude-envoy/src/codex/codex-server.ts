@@ -1727,7 +1727,7 @@ function startCodexThreadRuntime(
     }
     const takes = codexTakes({
       stateDirectory,
-      adds,
+      adds: codexAdds(),
       command,
       warn,
       sessionOf,
