@@ -155,6 +155,20 @@ const tellsAfter =
       }),
   });
 
+const tellsEachHolder: Change = ({ host, send }) => {
+  let named: string | undefined;
+  return {
+    send: (request, answer) =>
+      send(request, (given) => {
+        answer(given);
+        const holder = given.result === "lease" ? given.holder?.session : undefined;
+        if (holder === undefined || holder === ME.session || holder === named) return;
+        if (named !== undefined) host.tell(request.request, { kind: "lost", holder });
+        named = holder;
+      }),
+  };
+};
+
 const tellsNoHoldAfterALoss: Change = ({ host }) => {
   let isLost = false;
   return {
@@ -459,6 +473,30 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     order: ["earlier process holds", "want", "claim served"],
     fault: "the first claim of a pending role waits too long",
   },
+  "looks no more at a role that the host has given up": {
+    breaks: swallows(({ verb }, nth) => verb === "read" && nth > 10),
+    order: [
+      ...HELD,
+      "handled",
+      "receipt served",
+      "a quarter of an hour",
+      "release",
+      "release arrives",
+      "an old lease comes back",
+      "time",
+      "a second",
+      "ask",
+      "time",
+      "read served",
+      "release served",
+    ],
+    fault: "a role that the host gave up is still held",
+  },
+  "tells the host each holder of a role that it has given up": {
+    breaks: tellsEachHolder,
+    order: [...PASSED_ON, "a quarter of an hour", "other takes"],
+    fault: "the host hears of another holder than the one that the library knows",
+  },
   "looks for twice the 12 minutes": {
     breaks: ({ clock }) => {
       const from = clock.now();
@@ -698,22 +736,9 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     order: [...HELD, "want", "time", "other takes", "push", "read served", "other hands back"],
     fault: "the host hears lost, no other session keeps the role, and no claim goes",
   },
-  "looks once more after each look, also after the one that follows a crossed done": {
+  "looks once more after each look": {
     breaks: looksTwice,
-    order: [
-      ...HELD,
-      "leases are lost",
-      ...HELD,
-      "the lease before comes back",
-      "want",
-      "claim arrives",
-      "release",
-      "time",
-      "release lost",
-      "claim served",
-      "handled",
-      "rights go",
-    ],
+    order: [...PASSED_ON, "a quarter of an hour"],
     fault: "the same look goes again at once, and nothing has moved",
   },
   "makes up what its looks say": {
