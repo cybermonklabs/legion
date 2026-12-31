@@ -32,6 +32,7 @@ type ListenerConfig struct {
 	StreamsOperatorMade     bool
 	HostListener            bool
 	ConsumerNames           string
+	SourceCheck             bool
 }
 
 func TailnetHostName(hostname, tailnetDNSName string) string {
@@ -150,7 +151,7 @@ func (c ListenerConfig) Check() error {
 	if bus.HoldsSeed(c.MachineID) {
 		return InputErrorf("machineId", "%w", SeedRefusal("machineId"))
 	}
-	if err := CheckMachineIDInMode("machineId", c.MachineID, c.ConsumerNames); err != nil {
+	if err := CheckMachineID("machineId", c.MachineID); err != nil {
 		return err
 	}
 	if c.Port < 1 || c.Port > 65535 {
@@ -272,6 +273,9 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	}
 	if c.ConsumerNames != "" {
 		env = append(env, EnvConsumerNames+"="+c.ConsumerNames)
+	}
+	if c.SourceCheck {
+		env = append(env, "ENVOY_LISTENER_SOURCE_CHECK=true")
 	}
 	return env, nil
 }

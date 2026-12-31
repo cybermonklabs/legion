@@ -4,18 +4,24 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type heldCatchUpRead struct {
@@ -130,5 +136,398 @@ func TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting(t
 	requireRoomStillWrites(t, service, artifactID, 1)
 	if rows := storedUpdateRows(t, service, artifactID, persistence.Version(storedHead(t, service.store, artifactID))); rows != 1 {
 		t.Errorf("the room's latest update is stored in %d rows, want 1", rows)
+	}
+}
+
+func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice types once.\n"))
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+	notes := runCatchUps(t, pair.taskA)
+	drain(notes.decided)
+
+	for keystroke := range 3 {
+		editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice types again.\n"))
+		waitForLandedAppends(t, pair.taskA, pair.artifactID)
+		waitNote(t, notes.decided, pair.artifactID, fmt.Sprintf("keystroke %d's head announcement", keystroke))
+		waitNote(t, notes.decided, pair.artifactID, fmt.Sprintf("keystroke %d's bare announcement", keystroke))
+	}
+	awaitCatchUpLane(t, pair.taskA)
+	if reads := countNotes(notes.reads, pair.artifactID); reads != 0 {
+		t.Fatalf("task A's own appends cost %d catch-up reads, want none", reads)
+	}
+
+	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes.\n"))
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	waitNote(t, notes.reads, pair.artifactID, "the other process's append")
+}
+
+func TestABurstOfBareAnnouncementsCostsOneCatchUp(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+		t.Fatalf("load task A's room: %v", err)
+	}
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+	notes := runCatchUps(t, pair.taskA)
+	catchUps := pair.taskA.catchUps
+	catchUps.mu.Lock()
+	lane := catchUps.lane
+	catchUps.mu.Unlock()
+	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	testcleanup.Add(t, release)
+	holding := make(chan struct{})
+	lane.push(func(context.Context) {
+		close(holding)
+		<-held
+	})
+	testwait.Receive(t, "the lane to run the task that holds it", holding)
+
+	const burst = 5
+	update := paragraphUpdate()
+	for range burst {
+		if _, err := pair.database.Pool.Exec(context.Background(), `
+			with appended as (
+				insert into doc_updates (artifact_id, version, update, content_changed)
+				select $1, coalesce(max(version), 0) + 1, $2, true from doc_updates where artifact_id = $1
+			)
+			select pg_notify('`+documentChangedChannel+`', $3)
+		`, pair.artifactID, update, pair.artifactID); err != nil {
+			t.Fatalf("append as an old build: %v", err)
+		}
+	}
+	waitFor(t, roomWait(t), "the burst's announcements to queue on the lane", func() bool {
+		lane.mu.Lock()
+		defer lane.mu.Unlock()
+		return len(lane.queue) >= burst
+	})
+	release()
+	for range burst {
+		waitNote(t, notes.decided, pair.artifactID, "the burst's announcements")
+	}
+	waitNote(t, notes.reads, pair.artifactID, "the burst's catch-up")
+	awaitCatchUpLane(t, pair.taskA)
+	if reads := countNotes(notes.reads, pair.artifactID); reads != 0 {
+		t.Fatalf("a burst of %d bare announcements cost %d catch-up reads, want one", burst, reads+1)
+	}
+	if roomBehind(t, pair.taskA, pair.artifactID) {
+		t.Fatal("task A's room is behind the head after the burst's catch-up")
+	}
+}
+
+type catchUpAcquireRoomKey struct{}
+
+type catchUpAcquire struct {
+	pool *pgxpool.Pool
+	err  error
+}
+
+type catchUpAcquireBarrier struct {
+	entered  chan string
+	release  chan struct{}
+	acquired chan catchUpAcquire
+}
+
+func (*catchUpAcquireBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*catchUpAcquireBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b *catchUpAcquireBarrier) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	if room, marked := ctx.Value(catchUpAcquireRoomKey{}).(string); marked {
+		select {
+		case <-b.release:
+			return ctx
+		default:
+		}
+		select {
+		case b.entered <- room:
+		case <-ctx.Done():
+			return ctx
+		}
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+		}
+	}
+	return ctx
+}
+
+func (b *catchUpAcquireBarrier) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	if _, marked := ctx.Value(catchUpAcquireRoomKey{}).(string); marked {
+		select {
+		case b.acquired <- catchUpAcquire{pool: pool, err: data.Err}:
+		default:
+		}
+	}
+}
+
+func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	database := storetest.Open(t)
+	rooms := []string{
+		createIssueDocument(t, database, 1, "First.\n"),
+		createIssueDocument(t, database, 2, "First.\n"),
+	}
+	barrier := &catchUpAcquireBarrier{
+		entered: make(chan string, len(rooms)), release: make(chan struct{}), acquired: make(chan catchUpAcquire, len(rooms)),
+	}
+	small, shared := storetest.ReopenedWithPool(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
+		config.ConnConfig.Tracer = multitracer.New(barrier)
+	})
+	service, server := newTestServiceInstance(t, small)
+	holdRoomsResident(t, service)
+	other, _ := newTestServiceInstance(t, database)
+	readers := make([]func() error, 0, len(rooms))
+	heads := make(map[string]int64, len(rooms))
+	for _, room := range rooms {
+		seedServiceText(t, service, room, "First.\n")
+		reader := connectWithScope(t, server.URL, room, "alice", "read-write", "First.\n")
+		editAsBrowserPeer(t, other, room, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
+		waitForLandedAppends(t, other, room)
+		if !roomBehind(t, service, room) {
+			t.Fatalf("room %s already holds the other process's write", room)
+		}
+		heads[room] = storedHead(t, database, room)
+		readers = append(readers, func() error {
+			return reader.AwaitText(t, peerMarkdown, "First.\n\nBob's paragraph.\n")
+		})
+	}
+
+	locked, proceed := make(chan string, len(rooms)), make(chan struct{})
+	service.afterSettleLock = func(room string) {
+		locked <- room
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+		}
+	}
+	releaseCatchUps := sync.OnceFunc(func() { close(barrier.release) })
+	releaseSettlements := sync.OnceFunc(func() { close(proceed) })
+	var workers sync.WaitGroup
+	testcleanup.Add(t, func() {
+		cancel()
+		releaseCatchUps()
+		releaseSettlements()
+		workers.Wait()
+		service.afterSettleLock = nil
+	})
+	type settledRoom struct {
+		room    string
+		outcome settleOutcome
+	}
+	settled := make(chan settledRoom, len(rooms))
+	for _, room := range rooms {
+		state := service.lockState(room)
+		generation := state.roomGeneration
+		service.unlockState(room, state)
+		workers.Go(func() {
+			settled <- settledRoom{room: room, outcome: service.settleRoomWithin(ctx, room, generation, false)}
+		})
+	}
+	for range rooms {
+		testwait.Receive(t, "both settlements to hold their connection and document lock", locked)
+	}
+	if held := shared.Stat().AcquiredConns(); held != 2 {
+		t.Fatalf("settlements hold %d shared connections, want both", held)
+	}
+	caught := make(chan string, len(rooms))
+	for _, room := range rooms {
+		workers.Go(func() {
+			readCtx := context.WithValue(poolguard.ForConcurrentWorker(ctx), catchUpAcquireRoomKey{}, room)
+			service.roomReread.perform(readCtx, roomWorkKey{room: room}, roomWork{behind: true, head: heads[room]})
+			caught <- room
+		})
+	}
+	for range rooms {
+		testwait.Receive(t, "both catch-ups to ask for a read connection", barrier.entered)
+	}
+	releaseCatchUps()
+	for range rooms {
+		testwait.Receive(t, "a catch-up to finish while the settlements hold the shared connections", caught)
+	}
+	for range rooms {
+		acquired := testwait.Receive(t, "a catch-up to have taken its connection", barrier.acquired)
+		if acquired.err != nil || acquired.pool == shared {
+			t.Errorf("a catch-up asked the shared pool for its connection: %t, with error %v; want one from the rooms pool", acquired.pool == shared, acquired.err)
+		}
+	}
+	for _, room := range rooms {
+		live := service.srv.GetDoc(room)
+		if live == nil {
+			t.Fatalf("room %s closed while its settlement holds a shared connection", room)
+		}
+		cursor := service.cursorOf(live)
+		if cursor == nil {
+			t.Fatalf("room %s has no cursor after its catch-up", room)
+		}
+		if through, head := cursor.heldThrough(), storedHead(t, database, room); through != head {
+			t.Fatalf("room %s holds version %d while its settlement holds a shared connection, want the stored head %d", room, through, head)
+		}
+	}
+	if held := shared.Stat().AcquiredConns(); held != 2 {
+		t.Fatalf("settlements hold %d shared connections after both catch-ups, want both", held)
+	}
+	releaseSettlements()
+	for range rooms {
+		result := testwait.Receive(t, "a settlement to finish after the catch-up", settled)
+		if result.outcome.err != nil {
+			t.Fatalf("settle room %s: %v", result.room, result.outcome.err)
+		}
+	}
+	for i, read := range readers {
+		if err := read(); err != nil {
+			t.Fatalf("room %s's reader never received the other process's write: %v", rooms[i], err)
+		}
+		if roomBehind(t, service, rooms[i]) {
+			t.Errorf("room %s remains behind its stored head", rooms[i])
+		}
+	}
+}
+
+func watchCatchUps(t *testing.T, service *Service) catchUpNotes {
+	t.Helper()
+	notes := catchUpNotes{decided: make(chan string, 256), reads: make(chan string, 256)}
+	note := func(into chan string, what string) func(string) {
+		return func(room string) {
+			select {
+			case into <- room:
+			default:
+				t.Errorf("the test read no %s note for %s", what, room)
+			}
+		}
+	}
+	service.catchUps.decided = note(notes.decided, "decision")
+	service.catchUps.afterRead = note(notes.reads, "read")
+	return notes
+}
+
+func runCatchUps(t *testing.T, service *Service) catchUpNotes {
+	t.Helper()
+	notes := watchCatchUps(t, service)
+	runRoomSync(t, newRoomSync(service))
+	drain(notes.reads)
+	return notes
+}
+
+func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	runCatchUps(t, pair.taskA)
+	browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
+	if err := browser.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
+		t.Fatal(err)
+	}
+	room := pair.taskA.srv.GetDoc(pair.artifactID)
+
+	started := time.Now()
+	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2,
+		model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes on the other process.\n"))
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	stored := storedMarkdown(t, pair.database, pair.artifactID)
+	if !strings.Contains(stored, "Bob writes on the other process.") {
+		t.Fatalf("the stored document after the other process's write = %q, want its paragraph", stored)
+	}
+	if err := browser.AwaitText(t, peerMarkdown, stored); err != nil {
+		t.Fatalf("the browser on task A never saw task B's write: %v", err)
+	}
+	t.Logf("task B's write reached the browser on task A %v after it began", time.Since(started).Round(time.Millisecond))
+	select {
+	case <-browser.Ended:
+		t.Fatal("the browser's socket closed: the room was closed rather than caught up")
+	default:
+	}
+	if pair.taskA.srv.GetDoc(pair.artifactID) != room {
+		t.Fatal("task A's room was replaced rather than caught up")
+	}
+	waitFor(t, roomWait(t), "task A's room to stand at the head", func() bool {
+		return !roomBehind(t, pair.taskA, pair.artifactID)
+	})
+	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 3)
+}
+
+// TestARebuildOnTheOtherProcessClosesAResidentRoom: a rebuild by either build closes the room this
+// process holds. The build before raises no generation and its head goes up, so there the lowest
+// stored version is the only sign that the history the room holds is gone.
+func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
+	t.Parallel()
+	for _, build := range []struct {
+		name       string
+		rebuild    func(t *testing.T, database *store.Store, artifactID, markdown string)
+		generation int64
+	}{
+		{"this build's rebuild", replaceStoredHistory, 1},
+		{"the build before's rebuild", rebuildAsTheBuildBefore, 0},
+	} {
+		t.Run(build.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			runCatchUps(t, pair.taskA)
+			browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
+			if err := browser.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
+				t.Fatal(err)
+			}
+			cursor := pair.taskA.cursorOf(pair.taskA.srv.GetDoc(pair.artifactID))
+			if cursor == nil {
+				t.Fatal("this process holds no room of the document its browser reads")
+			}
+			through := cursor.heldThrough()
+
+			build.rebuild(t, pair.database, pair.artifactID, "Rebuilt elsewhere.\n")
+			if generation, _ := docRoomStateRow(t, pair.database, pair.artifactID); generation != build.generation {
+				t.Fatalf("the rebuild left generation %d, want %d", generation, build.generation)
+			}
+			if low, head := lowestStoredVersion(t, pair.database, pair.artifactID), storedHead(t, pair.database, pair.artifactID); low != through+1 || head != through+1 {
+				t.Fatalf("the rebuilt history runs from version %d to %d, want the one version %d, just past the room's %d", low, head, through+1, through)
+			}
+			requireSocketEndedAndReloadsNewHistory(t, pair, browser, build.name, "Rebuilt elsewhere.\n", "First.")
+		})
+	}
+}
+
+func TestACatchUpForADocumentWithNoRoomHereDoesNothing(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	elsewhere := createDocument(t, pair.database, "# Elsewhere")
+	seedServiceText(t, pair.taskB, elsewhere, "Only the other process holds this.\n")
+	waitForLandedAppends(t, pair.taskB, elsewhere)
+	notes := watchCatchUps(t, pair.taskA)
+
+	pair.taskA.catchUps.catchUp(context.Background(), elsewhere)
+	if pair.taskA.srv.GetDoc(elsewhere) != nil {
+		t.Fatal("the catch-up loaded a room for a document nobody here had open")
+	}
+	if reads := countNotes(notes.reads, elsewhere); reads != 0 {
+		t.Fatalf("the catch-up read %d time(s) for a document with no room here", reads)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACatchUpWhoseTimeEndsAfterItsReadStillReachesTheOpenEditor(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	editor := pair.openReader(t, pair.serverA, "alice")
+	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
+	ctx, end := context.WithCancel(context.Background())
+	pair.taskA.catchUps.afterRead = func(string) { end() }
+
+	outcome, err := pair.taskA.catchUpRoom(ctx, pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID))
+	if err != nil || outcome != catchUpApplied {
+		t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+	}
+	if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
+		t.Fatalf("task A's room failed because the time of its catch-up ended: %v", err)
+	}
+	if err := editor.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
+		t.Fatalf("the open editor of task A never received task B's edit: %v", err)
 	}
 }

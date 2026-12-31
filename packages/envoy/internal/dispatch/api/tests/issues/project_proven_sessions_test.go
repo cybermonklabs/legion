@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -33,12 +34,25 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 	const project, writer = "PROVEN", "ses-turns-proven-sessions-on"
 	path := "/api/v1/projects/" + project + "/proven-sessions"
 	created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Proven sessions"})
-	if apitest.AnsweredProvenSessions(t, "a person's create of "+project, http.StatusCreated, created) {
+	if apitest.AnsweredProvenSessions(t, "a person's create of "+project, http.StatusCreated, created) ||
+		apitest.DecodeBody[access.CreatedProjectForTest](t, created).ProvenSessions {
 		t.Errorf("the create of %s answers proven_sessions true, want false", project)
 	}
 	requireSetting := func(t *testing.T, what string, want bool, updates int) {
 		t.Helper()
-		if listed := apitest.ListedProvenSessions(t, rig.Handler, project); listed != want {
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/projects", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: list projects: status=%d body=%s", what, response.Code, response.Body.String())
+		}
+		projects := apitest.DecodeBody[[]model.Project](t, response)
+		at := slices.IndexFunc(projects, func(row model.Project) bool { return row.Key == project })
+		if at < 0 {
+			t.Fatalf("%s: project %s is not in the list: %s", what, project, response.Body.String())
+		}
+		if apitest.DecodeBody[[]apitest.ProvenSessionsRow](t, response)[at].ProvenSessions == nil {
+			t.Fatalf("%s: GET /api/v1/projects lists %s with no proven_sessions: %s", what, project, response.Body.String())
+		}
+		if listed := projects[at].ProvenSessions; listed != want {
 			t.Errorf("%s: GET /api/v1/projects lists %s with proven_sessions %t, want %t", what, project, listed, want)
 		}
 		if count := apitest.ProjectUpdates(t, rig.Database, project); count != updates {
@@ -58,7 +72,7 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 	}
 	requireRefused := func(t *testing.T, what string, response *httptest.ResponseRecorder) {
 		t.Helper()
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() ||
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() ||
 			response.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
 			t.Errorf("%s: status=%d body=%s, want 403 %s naming settings", what, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
@@ -96,12 +110,15 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 	turnOn := func(t *testing.T) *httptest.ResponseRecorder {
 		return rig.Serve(apitest.BrokerRequest(t, http.MethodPut, path, actor, "Bearer "+settingsOnly, ""))
 	}
-	if !apitest.AnsweredProvenSessions(t, "the settings-scoped token's PUT", http.StatusOK, turnOn(t)) {
+	on := turnOn(t)
+	if !apitest.AnsweredProvenSessions(t, "the settings-scoped token's PUT", http.StatusOK, on) || !apitest.DecodeBody[model.Project](t, on).ProvenSessions {
 		t.Errorf("the settings-scoped token's PUT answers proven_sessions false, want true")
 	}
 	requireSetting(t, "after the settings-scoped token's PUT", true, 1)
+	apitest.RequireProjectUpdateRecorded(t, rig.Database, project)
 	requireWriter(t, "the settings-scoped token's PUT", model.Actor{Kind: "session", ID: writer}, true)
-	if !apitest.AnsweredProvenSessions(t, "the settings-scoped token's second PUT", http.StatusOK, turnOn(t)) {
+	again := turnOn(t)
+	if !apitest.AnsweredProvenSessions(t, "the settings-scoped token's second PUT", http.StatusOK, again) || !apitest.DecodeBody[model.Project](t, again).ProvenSessions {
 		t.Errorf("the settings-scoped token's second PUT answers proven_sessions false, want true")
 	}
 	requireSetting(t, "after the settings-scoped token's second PUT", true, 1)
@@ -123,7 +140,7 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 
 	personal := apitest.MintPersonalToken(t, rig.Handler, apitest.BrokerTestPerson, "a person's settings token", []string{model.ScopePerson, model.ScopeSettings}).Token
 	turnOff := rig.Serve(apitest.BrokerRequest(t, http.MethodDelete, path, nil, "Bearer "+personal, ""))
-	if apitest.AnsweredProvenSessions(t, "the person's settings token's DELETE", http.StatusOK, turnOff) {
+	if apitest.AnsweredProvenSessions(t, "the person's settings token's DELETE", http.StatusOK, turnOff) || apitest.DecodeBody[model.Project](t, turnOff).ProvenSessions {
 		t.Errorf("the person's settings token's DELETE answers proven_sessions true, want false")
 	}
 	requireSetting(t, "after the person's settings token's DELETE", false, 2)

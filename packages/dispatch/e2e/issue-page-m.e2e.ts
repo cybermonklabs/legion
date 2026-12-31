@@ -11,7 +11,6 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
-import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -24,6 +23,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
+import { ENTRY_CONTROLS } from "../web/src/features/shell/roving";
 import {
   agentRow,
   collaboratorRowNameSelector,
@@ -78,7 +78,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
-import { PRESS_SQUARE } from "./design-audits";
+import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -1148,59 +1148,7 @@ test("on a touch screen the history's Reply and Hide fields are the shared butto
         "data-palette",
         "page"
       );
-      await control.scrollIntoViewIfNeeded();
-      const read = await control.evaluate((element, square) => {
-        const pressed = (one: Element) => {
-          const box = one.getBoundingClientRect();
-          const before = getComputedStyle(one, "::before");
-          const width = Number.parseFloat(before.width);
-          const height = Number.parseFloat(before.height);
-          if (before.content === "none" || before.position !== "absolute") return box;
-          if (!Number.isFinite(width) || !Number.isFinite(height)) return box;
-          return new DOMRect(
-            box.x + box.width / 2 - width / 2,
-            box.y + box.height / 2 - height / 2,
-            width,
-            height
-          );
-        };
-        const words = (one: Element) => one.textContent?.trim() ?? one.tagName;
-        const own = pressed(element);
-        const misses: string[] = [];
-        const over: string[] = [];
-        const middle = own.y + own.height / 2;
-        for (const away of [1 - square / 2, 0, square / 2 - 1]) {
-          const hit = document.elementFromPoint(own.x + own.width / 2, middle + away);
-          if (hit === null || !element.contains(hit)) {
-            misses.push(
-              `${Math.round(away)} px from its middle reads ${hit?.tagName ?? "nothing"}`
-            );
-          }
-        }
-        const panel = element.closest('[data-testid="issue-history"]');
-        if (panel === null) throw new Error("the control stands in no history panel");
-        let scanned = 0;
-        for (const other of panel.querySelectorAll("a, button")) {
-          if (other === element || other.contains(element) || element.contains(other)) continue;
-          const box = other.getBoundingClientRect();
-          if (box.width === 0 || box.height === 0) continue;
-          scanned += 1;
-          const near = pressed(other);
-          const across = Math.min(own.right, near.right) - Math.max(own.left, near.left);
-          const down = Math.min(own.bottom, near.bottom) - Math.max(own.top, near.top);
-          if (across > 0.5 && down > 0.5) {
-            over.push(`${words(other)} by ${Math.round(down)} px`);
-          }
-        }
-        return { high: Math.round(own.height), misses, over, scanned };
-      }, PRESS_SQUARE);
-      expect(read.high, `${name} holds no press area ${PRESS_SQUARE} px high`).toBe(PRESS_SQUARE);
-      expect(read.misses, `${name} answers no press over the whole of its square`).toEqual([]);
-      expect(read.over, `${name}'s press square covers a control beside it`).toEqual([]);
-      expect(
-        read.scanned,
-        `the history drew no control beside ${name} to read the square against`
-      ).toBeGreaterThan(0);
+      expect(await pressFaults(control, `${HISTORY} :is(a, button)`), name).toEqual([]);
     }
   } finally {
     await alice.close();
@@ -1696,68 +1644,101 @@ test("loading older keeps the reader's place on an upload run the older page ext
   }
 });
 
+async function expectShowMoreKeepsTheFocusInView(
+  page: Page,
+  { between, events, key, newestUpload }: Awaited<ReturnType<typeof seedRunAcrossPage>>
+): Promise<void> {
+  const created = events.find((event) => event.type === "issue.created");
+  if (created === undefined) throw new Error(`${key} recorded no issue.created`);
+  await newestHistoryEntry(page);
+  await readHistoryDown(
+    page,
+    key,
+    events.length,
+    (control) => control.dispatchEvent("click"),
+    "reads"
+  );
+  const run = historyPanel(page).locator("[data-history-uploads]");
+  await seededHistoryEntry(page, run, newestUpload.created_at);
+  await expect(run).toHaveCount(1);
+  const firstPage = Number(await run.getAttribute("data-history-uploads"));
+  expect(
+    firstPage > 0 && firstPage < 10,
+    `the log's first page holds ${firstPage} of the run's 10 uploads, so the run does not straddle the page and the row proves nothing`
+  ).toBe(true);
+  const betweenLine = historyPanel(page).locator(`[data-event-seq="${between.seq}"]`);
+  await seededHistoryEntry(page, betweenLine, between.created_at);
+  await expect(
+    betweenLine,
+    "the status move between the uploads is not drawn on the first page"
+  ).toHaveCount(1);
+  const lastBefore = await historyEntries(page).last().getAttribute("data-event-seq");
+  const showMore = historyNextPage(page);
+  await showMore.focus();
+  await nextFrames(page);
+  await page.keyboard.press("Enter");
+  await expect(run, "the older page did not extend the run").toHaveAttribute(
+    "data-history-uploads",
+    "10"
+  );
+  await seededHistoryEntry(
+    page,
+    historyPanel(page).locator(`[data-event-seq="${created.seq}"]`),
+    created.created_at
+  );
+  await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
+  await nextFrames(page);
+  await expect(
+    historyPanel(page).locator(`[data-event-seq="${lastBefore}"] + [data-event-seq] :focus`),
+    "Show more did not hand the focus to the first entry it added"
+  ).toHaveCount(1);
+  const clip = await historyViewport(page);
+  const focused = await page.evaluate(() => {
+    const box = document.activeElement?.getBoundingClientRect();
+    return box === undefined ? null : { bottom: box.bottom, top: box.top };
+  });
+  expect(focused, "Show more left the focus nowhere").not.toBeNull();
+  expect(
+    (focused?.top ?? -1) >= clip.top - 1 && (focused?.bottom ?? 0) <= clip.bottom + 1,
+    `Show more handed the focus to a control out of Details' view (${Math.round(focused?.top ?? 0)} px, the view ${Math.round(clip.top)} to ${Math.round(clip.bottom)})`
+  ).toBe(true);
+}
+
 test("Show more by keyboard keeps the focus in view when the older page it reads extends a run above the entries under it", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
-  const { between, events, key, newestUpload } = await seedRunAcrossPage(
-    "A run above a message",
-    20
-  );
-  const created = events.find((event) => event.type === "issue.created");
-  if (created === undefined) throw new Error(`${key} recorded no issue.created`);
-
+  const seeded = await seedRunAcrossPage("A run above a message", 20);
   const context = await reader(browser, "alice");
   try {
     const page = await context.newPage();
-    await gotoIssue(page, `/issues/${key}/activity`);
+    await gotoIssue(page, `/issues/${seeded.key}/activity`);
+    await expectShowMoreKeepsTheFocusInView(page, seeded);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): writes 200 events and reads the history down to its older page.
+test("Show more by keyboard keeps the focus in view on an issue the reader comes back to", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  const seeded = await seedRunAcrossPage("A run read before", 20);
+  const context = await reader(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${seeded.key}/activity`);
     await newestHistoryEntry(page);
-    await readHistoryDown(
-      page,
-      key,
-      events.length,
-      (control) => control.dispatchEvent("click"),
-      "reads"
-    );
-    const run = historyPanel(page).locator("[data-history-uploads]");
-    await seededHistoryEntry(page, run, newestUpload.created_at);
-    await expect(run).toHaveCount(1);
-    const firstPage = Number(await run.getAttribute("data-history-uploads"));
-    expect(
-      firstPage > 0 && firstPage < 10,
-      `the log's first page holds ${firstPage} of the run's 10 uploads, so the run does not straddle the page and the row proves nothing`
-    ).toBe(true);
-    const betweenLine = historyPanel(page).locator(`[data-event-seq="${between.seq}"]`);
-    await seededHistoryEntry(page, betweenLine, between.created_at);
-    await expect(
-      betweenLine,
-      "the status move between the uploads is not drawn on the first page"
-    ).toHaveCount(1);
-    const showMore = historyNextPage(page);
-    await showMore.focus();
-    await nextFrames(page);
-    await page.keyboard.press("Enter");
-    await expect(run, "the older page did not extend the run").toHaveAttribute(
-      "data-history-uploads",
-      "10"
-    );
-    await seededHistoryEntry(
-      page,
-      historyPanel(page).locator(`[data-event-seq="${created.seq}"]`),
-      created.created_at
-    );
-    await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
-    await nextFrames(page);
-    const clip = await historyViewport(page);
-    const focused = await page.evaluate(() => {
-      const box = document.activeElement?.getBoundingClientRect();
-      return box === undefined ? null : { bottom: box.bottom, top: box.top };
-    });
-    expect(focused, "Show more left the focus nowhere").not.toBeNull();
-    expect(
-      (focused?.top ?? -1) >= clip.top - 1 && (focused?.bottom ?? 0) <= clip.bottom + 1,
-      `Show more handed the focus to a control out of Details' view (${Math.round(focused?.top ?? 0)} px, the view ${Math.round(clip.top)} to ${Math.round(clip.bottom)})`
-    ).toBe(true);
+    await closeDetails(page);
+    await iconRail(page)
+      .getByRole("link", { name: /^Inbox/u })
+      .click();
+    await expect(historyPanel(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(historyEntries(page).first()).toBeAttached();
+    await openDetails(page);
+    await expectShowMoreKeepsTheFocusInView(page, seeded);
   } finally {
     await context.close();
   }
@@ -2366,7 +2347,7 @@ const FILED_LATER = "LATE-1";
 const CITED_BY_REQUEST = "Cited by the approval request";
 
 // SLOW(>=2s): three issues, an approval request and 20 notes written, a sign-in, one load of the
-test("a link Show more focused that leaves the page as a live update draws its words again leaves the focus on the body", async ({
+test("a link Show more focused that a live update draws again with its words keeps the focus on the link's new copy and scrolls nothing", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2439,7 +2420,19 @@ test("a link Show more focused that leaves the page as a live update draws its w
       "data-event-seq",
       String(opened.seq)
     );
-    await expectStillOnBody(page, offsets, before, "the words were drawn again");
+    await expect(
+      link,
+      "the focus did not stay on the cited issue's link as the words were drawn again"
+    ).toBeFocused();
+    await nextFrames(page);
+    await expect(
+      link,
+      "the focus left the cited issue's link a frame after the words were drawn again"
+    ).toBeFocused();
+    expect(
+      await offsets(),
+      "the page or a box in it scrolled as the words were drawn again"
+    ).toEqual(before);
   } finally {
     await context.close();
   }
@@ -3420,6 +3413,8 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         `/api/v1/issues/${seeded.key}/events`,
         `/api/v1/issues/${seeded.key}/collaborators`,
         "/api/v1/references",
+        "/api/v2/reference-rows",
+        "/api/v2/reference-row-count",
       ]) {
         expect(read, `the page read ${path} with Details shut`).not.toContain(path);
       }
@@ -5576,6 +5571,14 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
           `the asker's handles hold no "${name}"`
         ).toBeVisible();
       }
+      const copyId = facts.getByRole("button", { exact: true, name: handles[0] });
+      await copyId.focus();
+      await page.keyboard.press("Enter");
+      await expect(
+        facts.getByRole("status").filter({ hasText: "Copied" }),
+        "a copy from the asker's handles says nothing"
+      ).toBeVisible();
+      await expect(copyId, "a copy from the asker's handles took the focus").toBeFocused();
 
       await expectNothingLater(page, opened, () => expect(askerName(true)).toBeVisible());
       const most = threadHeld ? 0 : 1;
@@ -5585,6 +5588,113 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       ).toBeLessThanOrEqual(most);
     }
   );
+});
+
+// SLOW(>=2s): a question written, and one load of the issue and six copies at each of four sizes.
+test("the note of a copy from a question's asker covers no words, with a mouse, on a phone, on a wide touch screen and with a 32 px font at 280 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A question and its asker" });
+  const asker = {
+    ...factsAsker,
+    actor: {
+      ...factsAsker.actor,
+      origin: {
+        ...factsAsker.actor.origin,
+        tmux: "legion-workspace-for-the-nightly-release-pipeline:12.3",
+      },
+    },
+  };
+  const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
+  for (const [hasTouch, width, font] of [
+    [false, DESKTOP.width, 16],
+    [true, 390, 16],
+    [true, DESKTOP.width, 16],
+    [true, 280, 32],
+  ] as const) {
+    const alice = await asUser(browser, "alice", { hasTouch });
+    try {
+      await withIssuePage(alice, "alice");
+      const page = await alice.newPage();
+      await page.addInitScript(() => {
+        navigator.clipboard.writeText = () =>
+          document.documentElement.hasAttribute("data-refuse-copies")
+            ? Promise.reject(new Error("refused"))
+            : Promise.resolve();
+        document.execCommand = () => false;
+      });
+      await page.setViewportSize({ height: DESKTOP.height, width });
+      await gotoIssue(page, `/issues/${issue.key}/conversation`);
+      await nodeRow(page, ask.id).first().focus();
+      await openDetails(page);
+      const facts = focusedNodeFacts(page);
+      await facts
+        .getByRole("button", { expanded: false, name: factsAsker.actor.origin.session_title })
+        .click();
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}px`;
+      }, font);
+      for (const says of ["Copied", "Copy failed"]) {
+        await page.evaluate(
+          (refuse) => document.documentElement.toggleAttribute("data-refuse-copies", refuse),
+          says === "Copy failed"
+        );
+        for (const copy of ["Copy session ID ", "Copy session title ", "Copy tmux target "]) {
+          const button = facts.getByRole("button", { name: new RegExp(`^${copy}`) });
+          const part = button.locator("..");
+          await button.click();
+          const note = part.getByRole("status");
+          await expect(note).toHaveText(says);
+          const said = `at ${width} px ${hasTouch ? "by touch" : "with a mouse"} with a font of ${font} px, "${says}" of "${copy.trim()}"`;
+          expect.soft(await wordsUnder(note), said).toEqual([]);
+          if (says === "Copied") continue;
+          expect.soft(await wordsUnder(part.locator("code")), `${said}, its text`).toEqual([]);
+        }
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
+// SLOW(>=2s): a question written, and one load of the issue on a wide touch screen.
+test("on a wide touch screen the press areas of a question's copy handles cover no other control", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A question asked by touch" });
+  const asker = {
+    ...factsAsker,
+    actor: {
+      ...factsAsker.actor,
+      origin: { ...factsAsker.actor.origin, tmux: "nightly-release-pipeline-on-the-shared:2.1" },
+    },
+  };
+  const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await nodeRow(page, ask.id).first().focus();
+    await openDetails(page);
+    const facts = focusedNodeFacts(page);
+    await facts
+      .getByRole("button", { expanded: false, name: factsAsker.actor.origin.session_title })
+      .tap();
+    const tmux = facts.getByRole("button", { name: /^Copy tmux target / });
+    await expect(tmux).toBeInViewport({ ratio: 1 });
+    const [first, last] = await Promise.all([
+      facts.getByRole("button", { name: /^Copy session ID / }).boundingBox(),
+      tmux.boundingBox(),
+    ]);
+    expect(last?.y, "the tmux target is not on a line of its own").toBeGreaterThan(first?.y ?? 0);
+    expect(await coveredPresses(page, "dd:has([aria-label^='Copy session ID'])")).toEqual([]);
+  } finally {
+    await alice.close();
+  }
 });
 
 const LISTS_ARCHITECTURE = "acme/lists-architecture";
@@ -7170,7 +7280,6 @@ interface AddressSeed {
   readonly earlierAt: string;
   readonly key: string;
   readonly large: readonly string[];
-  readonly newestRun: string;
   readonly paged: { readonly key: string; readonly older: string };
   readonly today: string;
   readonly yesterdayAt: string;
@@ -7211,8 +7320,7 @@ async function seedAddresses(): Promise<AddressSeed> {
     task: "default",
     type: "planning",
   });
-  const newestRun = crypto.randomUUID();
-  await putStep(issue.key, newestRun, {
+  await putStep(issue.key, crypto.randomUUID(), {
     agent: agent("implementer"),
     generation: 1,
     kind: "step",
@@ -7246,7 +7354,6 @@ async function seedAddresses(): Promise<AddressSeed> {
     earlierAt,
     key: issue.key,
     large,
-    newestRun,
     paged: { key: paged.key, older },
     today,
     yesterdayAt,
@@ -7320,16 +7427,19 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     ).toHaveText(ANSWER_LINES.handoff_missing);
     await expect(historyPanel(page).locator('[aria-current="true"]')).toHaveCount(0);
 
-    await gotoIssue(page, `/issues/${seeded.key}/steps`);
-    await expect(marginShell(page), "/steps did not open Details").toBeVisible();
-    const newestHead = stepRun(page, seeded.newestRun).locator('[data-step-field="task"]');
-    await expect(newestHead, "/steps did not draw the newest run").toHaveCount(1);
-    await expect
-      .poll(() => whollyInHistoryView(newestHead), {
-        message: "/steps did not open Details at the newest run",
-      })
-      .toBe(true);
-    await expect(marginShell(page), "Details shut after /steps landed").toBeVisible();
+    const query = "?issue_page=new#runs";
+    await gotoIssue(page, `/issues/${seeded.key}/steps${query}`);
+    await expect(page).toHaveURL(`/issues/${seeded.key}/plan${query}`);
+    const history = issuePage(page)
+      .locator("[data-plan-body]")
+      .locator("details[open]", {
+        has: page.getByText("Other task runs", { exact: true }),
+      });
+    const newest = history
+      .getByRole("table", { name: "Steps of task default" })
+      .getByRole("row")
+      .filter({ has: page.getByRole("cell", { exact: true, name: "implementer" }) });
+    await expect(newest.getByRole("cell").first()).toBeInViewport({ ratio: 1 });
   } finally {
     await alice.close();
   }

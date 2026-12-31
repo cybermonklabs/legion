@@ -774,6 +774,46 @@ test("an upload's file survives a reload and the upload resumes with it", async 
   });
 });
 
+test("a kept upload whose file is read after another person signed in is dropped unsent, and after a lapse it waits", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockResolvedValue({ artifact: {}, version: {} } as never);
+    const left: unknown[] = [];
+    try {
+      for (const next of ["bob", undefined]) {
+        const tab = keptTab();
+        const files = memoryFiles();
+        const read = Promise.withResolvers<File | undefined>();
+        const before = new Writes(signedIn(), tab.page(), files);
+        void uploadWrite(before, spec, () => Promise.withResolvers<never>().promise).catch(
+          () => {}
+        );
+        await settle();
+        const key = row(before)?.key ?? "";
+
+        const after = new Writes(signedIn(), tab.page(), { ...files, get: () => read.promise });
+        after.signedIn("alice");
+        after.resume("alice");
+        after.signedIn(next);
+        read.resolve(spec);
+        await settle();
+        left.push([
+          next,
+          after.rows().map((write) => [write.login, write.status]),
+          tab.kept(key) !== undefined,
+        ]);
+        tab.close();
+      }
+      expect(left).toEqual([
+        ["bob", [], false],
+        [undefined, [["alice", "queued"]], true],
+      ]);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
+  });
+});
+
 function sentDeleteCount(body: unknown): unknown {
   if (body instanceof FormData) return body.get("delete_count");
   return typeof body === "object" && body !== null && "delete_count" in body
@@ -1902,7 +1942,7 @@ test("a resent DELETE answered 404 lands", async () => {
     const { writes } = storeOf();
     const remove: WriteRequest = {
       method: "DELETE",
-      path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
+      path: "/api/v2/projects/CORE/architecture-sources/legion/arch",
     };
     const landed = resentToNothing(writes, remove);
     await tick(1_500);

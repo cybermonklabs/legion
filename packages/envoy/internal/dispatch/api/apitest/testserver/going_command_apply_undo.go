@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -29,6 +32,7 @@ type CommandWitness struct {
 	Alice, Bob  http.Handler
 	Handler     http.Handler
 	AliceCookie *http.Cookie
+	Person      func(login string) http.Handler
 	Server      *api.ServerForTest
 }
 
@@ -39,33 +43,66 @@ func NewCommandWitness(t *testing.T) CommandWitness {
 
 func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
 	t.Helper()
+	return NewCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
+}
+
+func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandWitness {
+	t.Helper()
+	db := options.Store
 	people := peoplestore.NewPgPeopleStore(db.Pool, apitest.TestSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
-	mux, _, _, served := NewRegisteredTestServer(t, TestServerOptions{Store: db, TestHooks: testHooks, Identity: identity.CookieIdentity{
-		SigningKey: apitest.TestSigningKey, Sessions: sessions,
+	options.Identity = identity.CookieIdentity{
+		SigningKey: apitest.TestSigningKey, Sessions: sessions, Principals: people,
 		Membership: &identity.Membership{People: people},
-	}})
+	}
+	mux, _, _, served := NewRegisteredTestServer(t, options)
 	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
-		if err := people.SignIn(t.Context(), login, "fixture-refresh-token", login); err != nil {
+		run, err := people.SignInPrincipal(t.Context(), login, "fixture-refresh-token", login, auth.Principal{Issuer: "https://issuer.example", Subject: login})
+		if err != nil {
 			t.Fatal(err)
 		}
 		generation, err := sessions.EnsureSession(t.Context(), login)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, apitest.TestSigningKey, false))
+		session, principal := auth.IssuePrincipalSession(login, generation, run, apitest.TestSigningKey, false)
+		cookie, err := http.ParseSetCookie(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding, err := http.ParseSetCookie(principal)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return cookie, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.AddCookie(cookie)
+			r.AddCookie(binding)
 			mux.ServeHTTP(w, r.WithContext(t.Context()))
 		})
 	}
 	aliceCookie, alice := signIn(apitest.CommandWitnessAlice)
 	_, bob := signIn(apitest.CommandWitnessBob)
 	return CommandWitness{Db: db, Alice: alice, Bob: bob, Handler: mux, AliceCookie: aliceCookie, Server: served}
+}
+
+func NewHeaderCommandWitnessWithOptions(t *testing.T, options TestServerOptions) CommandWitness {
+	t.Helper()
+	mux, db, _, served := NewRegisteredTestServer(t, options)
+	return HeaderCommandWitness(mux, db, served, t.Context())
+}
+
+func HeaderCommandWitness(mux http.Handler, db *store.Store, served *api.ServerForTest, ctx context.Context) CommandWitness {
+	asPerson := func(login string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set(identity.UserHeader, login)
+			if r.Context().Done() == nil {
+				r = r.WithContext(ctx)
+			}
+			mux.ServeHTTP(w, r)
+		})
+	}
+	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
 }
 
 func (w CommandWitness) Issues(t *testing.T) []apitest.CommandIssue {
@@ -122,7 +159,7 @@ func (w CommandWitness) ReadPlan(t *testing.T, path string) goingplan.Plan {
 
 func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire.PlanChange) (string, agentwire.Client) {
 	t.Helper()
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words}, "")
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: words}, "")
 	apitest.RequireCommandStatus(t, "start command run", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
@@ -138,7 +175,7 @@ func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire
 	_, err = client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: request.LeaseToken,
 		Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: changes[0].Tool, Arguments: changes[0].Arguments,
 		Row: &agentwire.PlanRow{Plan: plan.Plan, Row: 0}})
-	apitest.RequireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+	apitest.RequireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
 	return apitest.CommandBarRuns + "/" + id, client
 }
 

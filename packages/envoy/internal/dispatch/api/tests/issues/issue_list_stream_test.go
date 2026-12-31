@@ -29,14 +29,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -425,7 +428,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 
 func scaleListingFilters(corpus issuelistseed.Corpus) []string {
 	longerThanOneBlock := []string{"project=" + corpus.LargestProject, "advances=" + apitest.ScaleEveryPriority}
-	if largest := corpus.Priorities[0]; largest.Issues > api.DefaultIssueStreamBlockCapForTest {
+	if largest := corpus.Priorities[0]; largest.Issues > apiMoveIssues.DefaultIssueStreamBlockCapForTest {
 		longerThanOneBlock = append(longerThanOneBlock, "advances="+largest.ID)
 	}
 	return longerThanOneBlock
@@ -564,7 +567,7 @@ func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testin
 		http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 	}))
 	testcleanup.Add(t, listener.Close)
-	existence := &deadlineOfStatement{sql: api.ListingTextNeedsRosterOfForTest(api.ListingTextPairPickForTest(*api.ListingTextsNowForTest(&api.ListingTextsV1ForTest), false))}
+	existence := &deadlineOfStatement{sql: apiMoveIssues.ListingTextNeedsRosterOfForTest(apiMoveIssues.ListingTextPairPickForTest(*apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest), false))}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: existence})
 	const bound = 30 * time.Second
 	setIssueStreamBound(served, bound)
@@ -666,7 +669,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 						root := explaintest.Nodes(t, plan)[0]
 						return root.SharedHitBlocks + root.SharedReadBlocks
 					}
-					streamSettings := []string{"select " + api.IssueStreamPlanSettingsForTest}
+					streamSettings := []string{"select " + apiMoveIssues.IssueStreamPlanSettingsForTest}
 
 					var streamBuffers float64
 					var listing *apitest.SpeedStatement
@@ -695,12 +698,12 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 							listing = &st
 						}
 						if inStreamTransaction {
-							if tempWritten, diskSorts := planSpills(t, plan); n == 7558 && (tempWritten > 0 || diskSorts > 0) {
+							if tempWritten, diskSorts := apitest.PlanSpills(t, plan); n == 7558 && (tempWritten > 0 || diskSorts > 0) {
 								t.Errorf("Scale(%d): under %v a statement of the stream writes %.0f temporary blocks and sorts on disk %d times, want none:\n%s", n, streamSettings, tempWritten, diskSorts, st.Sql)
 							}
 						}
 						switch st.Sql {
-						case api.IssueFactsQueryForTest:
+						case apiMoveIssues.IssueFactsQueryForTest:
 							runs++
 							runKeys += len(st.Arguments[0].([]string))
 							for _, node := range explaintest.Nodes(t, plan) {
@@ -708,7 +711,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 									t.Errorf("Scale(%d): run %d reads %s %.0f times for one kind of value, want once", n, runs, node.CTE, node.Loops)
 								}
 							}
-						case api.IssueRowsQueryForTest:
+						case apiMoveIssues.IssueRowsQueryForTest:
 							blocks++
 							blockKeys += len(st.Arguments[0].([]string))
 						}
@@ -720,7 +723,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 						t.Fatalf("the trace holds the values of %d keys in %d runs and the rows of %d in %d blocks, want the same keys in as many blocks as runs or more, and a long list in at least 2 runs", runKeys, runs, blockKeys, blocks)
 					}
 					base := mainListing(t, *listing)
-					if listing.Sql == api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest) {
+					if listing.Sql == apiMoveIssues.PriorityListingTextsKeysForTest(&apiMoveIssues.PriorityListingsForTest) {
 						base = apitest.SpeedStatement{Sql: mainEf59383ePriorityList, Arguments: listing.Arguments}
 					}
 					baseBuffers := buffers(explain(base.Sql, base.Arguments, nil))
@@ -730,7 +733,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 						t.Errorf("Scale(%d): streamed listing read %.0f buffers vs base %.0f (%.3fx), want <= 1.20x", n, streamBuffers, baseBuffers, ratio)
 					}
 
-					if n == 7558 && listing.Sql != api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest) {
+					if n == 7558 && listing.Sql != apiMoveIssues.PriorityListingTextsKeysForTest(&apiMoveIssues.PriorityListingsForTest) {
 						var offsetBuffers float64
 						const pageSize = 250
 						for offset := 0; offset < n; offset += pageSize {
@@ -771,8 +774,8 @@ func TestAStreamPlansEachBlockForItsKeys(t *testing.T) {
 		what, statement string
 		times           int64
 	}{
-		{"runs", api.IssueFactsQueryForTest, 4},
-		{"blocks", api.IssueRowsQueryForTest, 8},
+		{"runs", apiMoveIssues.IssueFactsQueryForTest, 4},
+		{"blocks", apiMoveIssues.IssueRowsQueryForTest, 8},
 	} {
 		generic, custom := plannedRuns(t, forced.Pool, apitest.SpeedStatement{Sent: read.statement})
 		if generic != 0 || custom != read.times {
@@ -789,7 +792,7 @@ func TestAStreamPlansEachBlockForItsKeys(t *testing.T) {
 func TestAStreamReachesTheRowsOfItsLargestBlockByKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	const list = api.DefaultIssueStreamBlockSizeForTest + api.DefaultIssueStreamRunForTest + 1000
+	const list = apiMoveIssues.DefaultIssueStreamBlockSizeForTest + apiMoveIssues.DefaultIssueStreamRunForTest + 1000
 	seedLongStreamIssues(t, database, "LONG", list)
 	seedSmallStreamIssues(t, database, "SHORT", 5)
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum (analyze)"); err != nil {
@@ -831,7 +834,7 @@ func TestAStreamReachesTheRowsOfItsLargestBlockByKey(t *testing.T) {
 
 	ran := plansOf("LONG", list)
 	var runs, blocks []int
-	for _, plan := range ran[api.IssueFactsQueryForTest] {
+	for _, plan := range ran[apiMoveIssues.IssueFactsQueryForTest] {
 		scansNoHeap(t, plan)
 		for _, node := range explaintest.Nodes(t, plan) {
 			if node.SubplanName == "CTE listed" {
@@ -839,15 +842,15 @@ func TestAStreamReachesTheRowsOfItsLargestBlockByKey(t *testing.T) {
 			}
 		}
 	}
-	for _, plan := range ran[api.IssueRowsQueryForTest] {
+	for _, plan := range ran[apiMoveIssues.IssueRowsQueryForTest] {
 		reachesRowsByKey(t, plan)
 		blocks = append(blocks, int(explaintest.Nodes(t, plan)[0].Rows))
 	}
-	if want := []int{api.DefaultIssueStreamBlockSizeForTest, api.DefaultIssueStreamRunForTest, 1000}; !slices.Equal(runs, want) {
+	if want := []int{apiMoveIssues.DefaultIssueStreamBlockSizeForTest, apiMoveIssues.DefaultIssueStreamRunForTest, 1000}; !slices.Equal(runs, want) {
 		t.Errorf("the stream's session ran its values' statement for runs of %v issues, want %v", runs, want)
 	}
-	if len(blocks) != 12 || slices.Max(blocks) != api.DefaultIssueStreamBlockCapForTest {
-		t.Errorf("the stream's session ran its rows' statement for blocks of %v issues, want 12 of at most %d", blocks, api.DefaultIssueStreamBlockCapForTest)
+	if len(blocks) != 12 || slices.Max(blocks) != apiMoveIssues.DefaultIssueStreamBlockCapForTest {
+		t.Errorf("the stream's session ran its rows' statement for blocks of %v issues, want 12 of at most %d", blocks, apiMoveIssues.DefaultIssueStreamBlockCapForTest)
 	}
 
 	setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, tx pgx.Tx) error {
@@ -858,13 +861,13 @@ func TestAStreamReachesTheRowsOfItsLargestBlockByKey(t *testing.T) {
 		return err
 	})
 	control := plansOf("SHORT", 5)
-	if len(control[api.IssueFactsQueryForTest]) != 1 || len(control[api.IssueRowsQueryForTest]) != 1 {
-		t.Fatalf("the control ran %d statements of values and %d of rows, want one each", len(control[api.IssueFactsQueryForTest]), len(control[api.IssueRowsQueryForTest]))
+	if len(control[apiMoveIssues.IssueFactsQueryForTest]) != 1 || len(control[apiMoveIssues.IssueRowsQueryForTest]) != 1 {
+		t.Fatalf("the control ran %d statements of values and %d of rows, want one each", len(control[apiMoveIssues.IssueFactsQueryForTest]), len(control[apiMoveIssues.IssueRowsQueryForTest]))
 	}
-	explaintest.RequireControlFails(t, "a block's rows", "index scans off", "a read by key from a scan", control[api.IssueRowsQueryForTest][0],
-		func(t testing.TB) { reachesRowsByKey(t, control[api.IssueRowsQueryForTest][0]) })
-	explaintest.RequireControlFails(t, "a run's children", "index scans off", "an index's read from the heap's", control[api.IssueFactsQueryForTest][0],
-		func(t testing.TB) { scansNoHeap(t, control[api.IssueFactsQueryForTest][0]) })
+	explaintest.RequireControlFails(t, "a block's rows", "index scans off", "a read by key from a scan", control[apiMoveIssues.IssueRowsQueryForTest][0],
+		func(t testing.TB) { reachesRowsByKey(t, control[apiMoveIssues.IssueRowsQueryForTest][0]) })
+	explaintest.RequireControlFails(t, "a run's children", "index scans off", "an index's read from the heap's", control[apiMoveIssues.IssueFactsQueryForTest][0],
+		func(t testing.TB) { scansNoHeap(t, control[apiMoveIssues.IssueFactsQueryForTest][0]) })
 }
 
 func seedLongStreamIssues(t *testing.T, database *store.Store, project string, count int) {
@@ -891,31 +894,6 @@ func seedLongStreamIssues(t *testing.T, database *store.Store, project string, c
 		t.Fatalf("seed %d issues of %s: %v", count, project, err)
 	}
 	recomputePriorityProjections(t, database)
-}
-
-func planSpills(t *testing.T, plan json.RawMessage) (float64, int) {
-	t.Helper()
-	type node struct {
-		TempWrittenBlocks float64 `json:"Temp Written Blocks"`
-		SortSpaceType     string  `json:"Sort Space Type"`
-		Plans             []node  `json:"Plans"`
-	}
-	var root node
-	if err := json.Unmarshal(plan, &root); err != nil {
-		t.Fatalf("decode the plan: %v", err)
-	}
-	diskSorts := 0
-	var walk func(node)
-	walk = func(n node) {
-		if n.SortSpaceType == "Disk" {
-			diskSorts++
-		}
-		for _, child := range n.Plans {
-			walk(child)
-		}
-	}
-	walk(root)
-	return root.TempWrittenBlocks, diskSorts
 }
 
 func heapBytes(name string) uint64 {
@@ -959,11 +937,13 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it: loadtest/job/issue-list-run.sh
-// takes its two heaps from the line "streamed heap delta: Scale(7558)=".
+// takes its two heaps from the line "streamed heap delta: Scale(7558)=", and the listings' times and
+// bytes from their request lines, so the test writes those to stderr, where runTests discards them.
 //
 //nolint:paralleltest // it measures the process's live heap (runtime.GC, metrics.Read of /gc/heap/live:bytes).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	scales := requireIssueListScales(t)
+	testcleanup.Add(t, accesslog.SetOutput(os.Stderr))
 	var peak, allocated, largestStep atomic.Uint64
 	read := func() { peak.Store(max(peak.Load(), liveHeap())) }
 	step := func() {
@@ -1153,6 +1133,71 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	requireStreamPoolClean(t, db, 0)
 }
 
+//nolint:paralleltest // it captures the default access logger.
+func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
+	for _, name := range []string{"issues", "artifacts"} {
+		t.Run(name, func(t *testing.T) {
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+			const project = "SBDY"
+			target := "/api/v1/issues?project=" + project
+			if name == "issues" {
+				seedSmallStreamIssues(t, database, project, 6)
+				setIssueStreamBlockSize(served, 2)
+			} else {
+				seedProjectArtifactStreamHistory(t, handler, database, project)
+				target = "/api/v1/projects/" + project + "/artifacts"
+			}
+			const bound = 2 * time.Second
+			setIssueStreamBound(served, bound)
+			requireStreamPoolClean(t, database, 0)
+			logged := apitest.CaptureLog(t)
+			ts := httptest.NewServer(handler)
+			defer ts.Close()
+
+			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ts.Listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial the list server: %v", err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(bound + 3*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: alice\r\nContent-Length: 1\r\n\r\n",
+				target, ts.Listener.Addr().String()); err != nil {
+				t.Fatalf("write the list request: %v", err)
+			}
+
+			testwait.Eventually(t, "the stream to hold its database connection", func() bool {
+				return database.Pool.Stat().AcquiredConns() > 0 && countIdleInTransaction(t, database.Pool) == 1
+			})
+			if _, err := io.Copy(io.Discard, conn); err != nil {
+				t.Fatalf("the server did not end the list before the client deadline: %v (acquired=%d)", err, database.Pool.Stat().AcquiredConns())
+			}
+			requireStreamPoolClean(t, database, 0)
+
+			path, _, _ := strings.Cut(target, "?")
+			line := testwait.Until(t, "the stream deadline in the request log", func() (string, bool) {
+				for _, candidate := range accesslogtest.Lines(logged.String()) {
+					if loggedPath, _ := horizontest.Field(candidate, "path"); loggedPath == path {
+						return candidate, true
+					}
+				}
+				return "", false
+			})
+			end, _ := horizontest.Field(line, "stream_end")
+			aborted, _ := horizontest.Field(line, "aborted")
+			if end != "timeout" || aborted != "true" {
+				t.Errorf("list request log = %s, want stream_end=timeout and aborted=true", line)
+			}
+			hold, _ := horizontest.Field(line, "stream_hold_ms")
+			ms, err := strconv.ParseInt(hold, 10, 64)
+			if err != nil || ms <= 0 || ms > (bound+time.Second).Milliseconds() {
+				t.Errorf("list request held its connection for %q ms, want a hold within one second of the %s bound: %s", hold, bound, line)
+			}
+		})
+	}
+}
+
 // TestABrokenScaleStreamEndsBeforeItsLastByte proves c-stream's third term over Scale(7558) and
 // the large scale, on the unpaged listing of the corpus's largest project: a database error (its
 // backend ended), a statement timeout and a write error that is not the client's close, each made
@@ -1251,8 +1296,8 @@ func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
 				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != strconv.Itoa(middle) {
 					t.Errorf("line %q: stream_fetches=%q (%v), want %d", line, fetches, ok, middle)
 				}
-				if !strings.Contains(logged.String(), "SQLSTATE 57014") {
-					t.Errorf("the stream's warning names no statement timeout (SQLSTATE 57014):\n%s", logged.String())
+				if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
+					t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logged.String())
 				}
 			})
 
@@ -1703,8 +1748,8 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != "2" {
 			t.Errorf("line %q: stream_fetches=%q (%v), want 2", line, fetches, ok)
 		}
-		if logs := logged.String()[mark:]; !strings.Contains(logs, "SQLSTATE 57014") {
-			t.Errorf("the stream's warning names no statement timeout (SQLSTATE 57014):\n%s", logs)
+		if logs := logged.String()[mark:]; !store.TextNamesSQLState(logs, pgerrcode.QueryCanceled) {
+			t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logs)
 		}
 		requireStreamPoolClean(t, database, 0)
 	})
@@ -2517,9 +2562,9 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 		for _, statement := range sent.Statements()[before:] {
 			keys, _ := statement.Strings(0)
 			switch {
-			case statement.SQL == api.IssueFactsQueryForTest:
+			case statement.SQL == apiMoveIssues.IssueFactsQueryForTest:
 				ran.runs = append(ran.runs, len(keys))
-			case statement.SQL == api.IssueRowsQueryForTest:
+			case statement.SQL == apiMoveIssues.IssueRowsQueryForTest:
 				ran.blocks = append(ran.blocks, len(keys))
 			case isCursorFetch(statement.SQL):
 				asked, err := strconv.Atoi(strings.Fields(statement.SQL)[2])
@@ -2632,9 +2677,9 @@ func tripsOfItsTransaction(sent []storetest.RoundTrip) []string {
 		var words []string
 		for _, statement := range trip.Statements {
 			switch word, _, _ := strings.Cut(strings.TrimSpace(statement.SQL), " "); {
-			case statement.SQL == api.IssueFactsQueryForTest:
+			case statement.SQL == apiMoveIssues.IssueFactsQueryForTest:
 				words = append(words, "values")
-			case statement.SQL == api.IssueRowsQueryForTest:
+			case statement.SQL == apiMoveIssues.IssueRowsQueryForTest:
 				words = append(words, "rows")
 			case slices.Contains([]string{"begin", "declare", "fetch", "commit"}, word):
 				words = append(words, word)
@@ -2955,7 +3000,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		}
 	}
 	cut := time.Now().UTC().Format(time.RFC3339)
-	cursor := api.PriorityPageCursorOfForTest(displaymodel.IssueSummary{Key: parentKey, Status: "todo", Rank: "a", CreatedAt: time.Now().UTC()})
+	cursor := apiMoveIssues.PriorityPageCursorOfForTest(displaymodel.IssueSummary{Key: parentKey, Status: "todo", Rank: "a", CreatedAt: time.Now().UTC()})
 
 	type formRow struct {
 		key          string
@@ -2998,7 +3043,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 			covered[r.key] = true
 		}
 	}
-	qType := reflect.TypeOf(api.IssueListQueryForTest{})
+	qType := reflect.TypeOf(apiMoveIssues.IssueListQueryForTest{})
 	declared := map[string]bool{}
 	for i := range qType.NumField() {
 		tag := qType.Field(i).Tag.Get("query")

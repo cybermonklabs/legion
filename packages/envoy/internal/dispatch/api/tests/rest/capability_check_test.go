@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -15,12 +16,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -682,6 +683,7 @@ func TestThePatchStillLocksTheControllerBindingItRechecks(t *testing.T) {
 func TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	contract := testserver.NewTourContract(t)
 	writer := rig.Class(t, "person-broker")
 	for _, row := range []struct {
 		name   string
@@ -689,12 +691,20 @@ func TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict(t *testing.T) {
 		naming string
 	}{
 		{"a declared argument of the wrong kind", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"title": 5}), "title"},
+		{"a null that the argument may not be", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"title": nil}),
+			`argument "title" is null, which it may not be`},
+		{"a list with one item of the wrong kind", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"labels": []any{"urgent", 5}}),
+			`argument "labels" item 1 must be a string`},
+		{"a nested object with a list of the wrong kind", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled},
+			map[string]any{"components": map[string]any{"mode": "explicit", "ids": "worker"}}),
+			`argument "components" holds no valid value: argument "ids" must be an array`},
 		{"a name in both targets and policy", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"issue": apitest.CapabilityOwnP0, "title": "Two issues"}), "issue"},
 		{"actor in targets", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled, "actor": apitest.BrokerTestSession}, map[string]any{"title": "Named by two actors"}), "actor"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := rig.Send(t, writer, row.body, nil).Response
-			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, response)
+			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
 			if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_BODY" || !strings.Contains(refusal.Error, row.naming) {
 				t.Fatalf("%s answered %d %s, want 400 INVALID_BODY naming %s", row.name, response.Code, response.Body, row.naming)
 			}
@@ -708,30 +718,36 @@ func TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict(t *testing.T) {
 func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	contract := testserver.NewTourContract(t)
 	writer := rig.Class(t, "person-broker")
 	for _, row := range []struct {
 		name string
 		body map[string]any
 		code string
+		text string
 	}{
-		{"an empty body", map[string]any{}, "INVALID_BODY"},
-		{"a call with no command", map[string]any{"targets": map[string]string{"issue": apitest.CapabilityTitled}, "policy": map[string]any{"title": "Renamed by no command"}}, "INVALID_BODY"},
-		{"an empty command", map[string]any{"command": ""}, "INVALID_BODY"},
-		{"a null command", map[string]any{"command": nil}, "INVALID_BODY"},
-		{"no command and actor in targets", map[string]any{"targets": map[string]string{"actor": apitest.BrokerTestSession}}, "INVALID_BODY"},
-		{"a command of the wrong kind", map[string]any{"command": 5}, "INVALID_JSON"},
+		{"an empty body", map[string]any{}, "INVALID_BODY", "command"},
+		{"a call with no command", map[string]any{"targets": map[string]string{"issue": apitest.CapabilityTitled}, "policy": map[string]any{"title": "Renamed by no command"}}, "INVALID_BODY", "command"},
+		{"an empty command", map[string]any{"command": ""}, "INVALID_BODY", "command"},
+		{"a null command", map[string]any{"command": nil}, "INVALID_BODY", "command"},
+		{"no command and actor in targets", map[string]any{"targets": map[string]string{"actor": apitest.BrokerTestSession}}, "INVALID_BODY", "command"},
+		{"a command of the wrong kind", map[string]any{"command": 5}, "INVALID_JSON", "command"},
+		{"a policy of the wrong kind", map[string]any{"command": "dispatch_comment", "policy": []int{1}}, "INVALID_JSON", "invalid JSON body: policy takes an object, not a list"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := rig.Send(t, writer, row.body, nil).Response
-			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			if response.Code != http.StatusBadRequest || refusal.Code != row.code || !strings.Contains(refusal.Error, "command") {
-				t.Fatalf("%s answered %d %s, want 400 %s naming command", row.name, response.Code, response.Body, row.code)
+			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, response)
+			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+			if response.Code != http.StatusBadRequest || refusal.Code != row.code || !strings.Contains(refusal.Error, row.text) {
+				t.Fatalf("%s answered %d %s, want 400 %s with the text %q", row.name, response.Code, response.Body, row.code, row.text)
 			}
 		})
 	}
 	t.Run("a command path no binding holds", func(t *testing.T) {
 		const command = "issue no-such-command"
-		answer := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil).Answer
+		answered := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil)
+		contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, answered.Response)
+		answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, answered.Response)
 		if answer.Command != command || answer.Decision != "at-call" || len(answer.Steps) != 0 ||
 			len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "NO_DECLARATION" || answer.Gaps[0].Input != command {
 			t.Errorf("%s answered %+v, want decision at-call and one NO_DECLARATION gap naming the command", command, answer)
@@ -830,21 +846,6 @@ func TestABlankUploadPastTheRenderingBoundIsDenied(t *testing.T) {
 	}
 }
 
-func TestAQuestionWhoseOptionsAlonePassTheWordingBoundIsDeniedBeforeItsWordsAreKnown(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
-	writer := rig.Class(t, "person-broker")
-	const what = "a question with options past the bound"
-	targets := map[string]string{"issue": apitest.CapabilityTitled}
-	options := []any{map[string]any{"label": "This way", "description": strings.Repeat("x", contracts.DispatchEventBodyMax)}}
-	step := apitest.OneStep(t, what, rig.Ask(t, writer, "dispatch_ask", targets, map[string]any{"options": options}).Answer)
-	if step.Verdict != "denied" || step.Code != "CAP_EXCEEDED" {
-		t.Errorf("the check of %s, its words left out, answered %+v, want denied CAP_EXCEEDED", what, step)
-	}
-	asked := callArguments(targets, map[string]any{"question": "Which way?", "options": options})
-	requirePairedWithCall(t, what, step, rig.MakeCall(t, writer, "dispatch_ask", asked, nil))
-}
-
 func TestARewordOfABlockAskIsDecidedAtTheCallByTheRoomInItsDocument(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
@@ -887,19 +888,28 @@ func TestARewordOfABlockAskIsDecidedAtTheCallByTheRoomInItsDocument(t *testing.T
 func TestACheckKeepsEachNumberAsItsRequestWritesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	contract := testserver.NewTourContract(t)
 	writer := rig.Class(t, "person-broker")
 	create := `"project":"` + apitest.BrokerTestProject + `","title":"Numbered","force":true,"priority":`
-	for _, row := range []struct{ name, check, method, path, call string }{
-		{"priority 1.0", `{"command":"dispatch_issue","policy":{` + create + `1.0}}`, http.MethodPost, "/api/v2/issues", `{` + create + `1.0}`},
-		{"priority 1e0", `{"command":"dispatch_issue","policy":{` + create + `1e0}}`, http.MethodPost, "/api/v2/issues", `{` + create + `1e0}`},
+	for _, row := range []struct{ name, check, method, pattern, path, call string }{
+		{"priority 1.0", `{"command":"dispatch_issue","policy":{` + create + `1.0}}`, http.MethodPost, "/api/v2/issues", "/api/v2/issues", `{` + create + `1.0}`},
+		{"priority 1e0", `{"command":"dispatch_issue","policy":{` + create + `1e0}}`, http.MethodPost, "/api/v2/issues", "/api/v2/issues", `{` + create + `1e0}`},
+		{"priority 1e999", `{"command":"dispatch_issue","policy":{` + create + `1e999}}`, http.MethodPost, "/api/v2/issues", "/api/v2/issues", `{` + create + `1e999}`},
+		{"priority 1, repeated as 1.0", `{"command":"dispatch_issue","policy":{` + create + `1,"priority":1.0}}`, http.MethodPost, "/api/v2/issues", "/api/v2/issues", `{` + create + `1,"priority":1.0}`},
 		{"expected_sequence 1.0", `{"command":"dispatch_issue_update","targets":{"issue":"` + apitest.CapabilityTitled + `"},"policy":{"title":"Numbered","expected_sequence":1.0}}`,
-			http.MethodPatch, "/api/v2/issues/" + apitest.CapabilityTitled, `{"title":"Numbered","expected_sequence":1.0}`},
+			http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/" + apitest.CapabilityTitled, `{"title":"Numbered","expected_sequence":1.0}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			checked := rig.Check.Serve(writer.Request(t, http.MethodPost, apitest.CapabilityChecksPath, json.RawMessage(row.check)))
-			step := apitest.OneStep(t, row.name, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, checked))
+			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, checked)
+			answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, checked)
+			if len(answer.Steps) != 1 {
+				t.Fatalf("%s: %d steps, want one: %+v", row.name, len(answer.Steps), answer)
+			}
+			step := answer.Steps[0]
 			call := rig.Call.Serve(writer.Request(t, row.method, row.path, json.RawMessage(row.call)))
-			if call.Code != http.StatusBadRequest || step.Verdict == "allowed" || step.Code != apitest.ResponseCode(t, call) {
+			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: row.method, Pattern: row.pattern}}, call)
+			if call.Code != http.StatusBadRequest || step.Verdict == "allowed" || step.Code != apitest.DecodeBody[core.ErrorBodyForTest](t, call).Code {
 				t.Errorf("the check answered %+v, and its call %d %s, want the refusal of a number that is no whole one", step, call.Code, call.Body)
 			}
 		})
@@ -952,6 +962,7 @@ func TestACommandBindingOfARouteIsOneStepOfItsRoute(t *testing.T) {
 	update.CLI[0].Bind = []core.CLIBind{
 		{CLIInput: core.CLIInput{In: api.PartPath, Name: "id"}, Flag: "--comment"},
 		{CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true},
+		{CLIInput: core.CLIInput{In: core.PartQuery, Name: "limit"}, Flag: "--limit"},
 	}
 	update.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct {
 		Body string `json:"body"`
@@ -979,7 +990,7 @@ func TestACommandBindingOfARouteIsOneStepOfItsRoute(t *testing.T) {
 		routes = append(routes, api.MountRowForTest(row)...)
 	}
 
-	steps, gaps, held := api.CliBindingStepsForTest(routes, "comment update", map[string]any{"id": "c1", "body": "Revised", "colour": "blue"})
+	steps, gaps, held := api.CliBindingStepsForTest(routes, "comment update", apitest.GoingArguments(t, map[string]any{"id": "c1", "body": "Revised", "colour": "blue"}))
 	if !held || len(steps) != 1 {
 		t.Fatalf("comment update planned %d steps (held %t), want one", len(steps), held)
 	}
@@ -996,16 +1007,25 @@ func TestACommandBindingOfARouteIsOneStepOfItsRoute(t *testing.T) {
 	if len(gaps) != 1 || gaps[0].Reason != api.GapInputNotDeclaredForTest || gaps[0].Input != "colour" {
 		t.Errorf("comment update's gaps %+v, want one INPUT_NOT_DECLARED gap naming colour", gaps)
 	}
+	for given, want := range map[string]string{
+		`"a b"`: "a b", `1.0`: "1.0", `1e999`: "1e999", `true`: "true", `null`: "<nil>",
+		`["a b",null,1e3]`: "[a b <nil> 1e3]", `{"b":[],"a":{"z":"","y":-0}}`: "map[a:map[y:-0 z:] b:[]]",
+	} {
+		steps, _, _ := api.CliBindingStepsForTest(routes, "comment update", goingtools.Arguments{"id": goingtools.ArgumentString("c1"), "limit": json.RawMessage(given)})
+		if len(steps) != 1 || (*api.PlannedStepPathForTest(&steps[0])) != "/api/v2/comments/c1?limit="+url.QueryEscape(want) {
+			t.Errorf("comment update with the limit %s planned %+v, want one step with limit %q in its query", given, steps, want)
+		}
+	}
 
-	steps, gaps, held = api.CliBindingStepsForTest(routes, "note add", map[string]any{"key": "ACME-1", "body": "hello"})
+	steps, gaps, held = api.CliBindingStepsForTest(routes, "note add", apitest.GoingArguments(t, map[string]any{"key": "ACME-1", "body": "hello"}))
 	if !held || len(steps) != 1 || (*api.PlannedStepPathForTest(&steps[0])) != "/api/v2/issues/ACME-1/notes" || len(gaps) != 0 {
 		t.Errorf("note add naming its issue planned %+v with gaps %+v, want one step on the issue's notes", steps, gaps)
 	}
-	steps, gaps, held = api.CliBindingStepsForTest(routes, "note add", map[string]any{"key": "ACME-1", "id": "a1", "body": "hello"})
+	steps, gaps, held = api.CliBindingStepsForTest(routes, "note add", apitest.GoingArguments(t, map[string]any{"key": "ACME-1", "id": "a1", "body": "hello"}))
 	if !held || len(steps) != 0 || len(gaps) != 1 || gaps[0].Reason != api.GapRouteNotChosenForTest {
 		t.Errorf("note add naming both target flags planned %+v with gaps %+v, want no step and one ROUTE_NOT_CHOSEN gap", steps, gaps)
 	}
-	if _, _, held := api.CliBindingStepsForTest(routes, "note remove", map[string]any{}); held {
+	if _, _, held := api.CliBindingStepsForTest(routes, "note remove", goingtools.Arguments{}); held {
 		t.Errorf("a command path no binding holds was held")
 	}
 }

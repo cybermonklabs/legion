@@ -34,7 +34,10 @@ export async function openList(user: UserEvent, label: string): Promise<HTMLElem
 export function rows(list: HTMLElement): string[] {
   return within(list)
     .getAllByRole("option")
-    .map((option) => option.textContent ?? "");
+    .map(
+      (option) =>
+        `${option.querySelector('svg[data-icon="check"]') === null ? "" : "✓"}${option.textContent ?? ""}`
+    );
 }
 
 export function valuedRows(list: HTMLElement): { picked: string[]; rows: string[][] } {

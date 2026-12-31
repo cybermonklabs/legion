@@ -55,11 +55,13 @@ import {
   resolveComment,
   retractCheckResult,
 } from "./api";
+import { PRESS_SQUARE } from "./design-audits";
 import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
 import {
   expectStillOnBody,
   nextFrames,
   openAt,
+  paintedBox,
   scrollOffsets,
   settledPageHeight,
   settledScrollTop,
@@ -78,6 +80,7 @@ import {
 } from "./issue-layout-seed";
 import { asPlanner, HEAD_SHA, PROJECT, recorderActor } from "./issue-layout-seed-support";
 import {
+  CITATION_BLOCK_ID,
   decisionClosingWords,
   OPEN_QUESTION_BLOCK_ID,
   planTaskBlockId,
@@ -186,12 +189,16 @@ interface OpenedTree {
   readonly seeded: WholeIssueSeed;
 }
 
-async function openTree(browser: Browser): Promise<OpenedTree> {
+async function openTree(
+  browser: Browser,
+  beforeLoad?: (page: Page) => Promise<unknown>
+): Promise<OpenedTree> {
   const seeded = await seedWholeIssue();
   const context = await asUser(browser, "alice");
   await withIssuePage(context, "alice");
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width: 1280 });
+  await beforeLoad?.(page);
   await gotoIssue(page, `/issues/${seeded.key}/conversation`);
   await expectOpeningLanded(page);
   await focusThePage(page);
@@ -214,11 +221,25 @@ async function focusedRow(page: Page): Promise<string | null> {
   return (await focusedNodeId(page)) ?? (await treeActiveDescendant(page));
 }
 
+const holdNamesUntil = (names: Promise<void>) => (page: Page) =>
+  page.route("**/api/v1/reference-targets?**", async (route) => {
+    await names;
+    await route.continue();
+  });
+
+async function stepWithJTo(page: Page, id: string): Promise<void> {
+  await page.keyboard.press("Tab");
+  const above = (await visibleIds(page)).indexOf(id);
+  expect(above, `the tree draws no row ${id} under its first`).toBeGreaterThan(0);
+  for (let step = 0; step < above; step += 1) await page.keyboard.press("j");
+  expect(await focusedRow(page), `${above} moves with j did not reach ${id}`).toBe(id);
+  await expectFocusedRowClear(page, `${above} moves with j`);
+}
+
 async function expectFocusedRowClear(page: Page, after: string): Promise<void> {
   const id = await focusedRow(page);
   expect(id, `${after} left the focus on no row`).not.toBeNull();
-  const row = (await drawnRows(page)).find((candidate) => candidate.id === id);
-  const box = row?.box ?? null;
+  const box = await paintedBox(nodeRow(page, id ?? "").first());
   expect(box, `${after} left the focus on a row with no box`).not.toBeNull();
   const header = (await identityBlockBottom(page)) ?? 0;
   expect(
@@ -255,7 +276,8 @@ function zoomMisplaced(page: Page): Promise<string[]> {
       const wrong: string[] = [];
       const line = element.parentElement
         ?.querySelector("[data-crumb]")
-        ?.parentElement?.getBoundingClientRect();
+        ?.closest("p")
+        ?.getBoundingClientRect();
       if (line === undefined) wrong.push("no crumb line is drawn");
       else if (line.top < top - 1) {
         wrong.push(
@@ -2732,13 +2754,12 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
     ).toBe(0);
     const drawn = await crumbs.evaluateAll((all) => {
       const [first] = all;
-      const line = first?.parentElement?.getBoundingClientRect();
-      const style = first === undefined ? null : getComputedStyle(first);
+      const line = first?.closest("p");
       const crumbBox = first?.getBoundingClientRect();
       return {
         heights: all.map((crumb) => crumb.getBoundingClientRect().height),
-        line: line?.height ?? Number.NaN,
-        oneLine: [...(first?.parentElement?.children ?? [])].every((element) => {
+        line: line?.getBoundingClientRect().height ?? Number.NaN,
+        oneLine: [...(line?.children ?? [])].every((element) => {
           const box = element.getBoundingClientRect();
           return (
             crumbBox !== undefined &&
@@ -2746,23 +2767,13 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
             box.bottom <= crumbBox.bottom + 1
           );
         }),
-        oneLineTall:
-          style === null
-            ? Number.NaN
-            : Number.parseFloat(style.lineHeight) +
-              Number.parseFloat(style.paddingTop) +
-              Number.parseFloat(style.paddingBottom),
       };
     });
     for (const [index, height] of drawn.heights.entries()) {
       expect(
         height,
-        `crumb ${index + 1} is a 44 px control box, not a word in a line of text`
-      ).toBeLessThan(44);
-      expect(
-        height,
-        `crumb ${index + 1} is shorter than WCAG 2.2's 24 px target`
-      ).toBeGreaterThanOrEqual(24);
+        `crumb ${index + 1} is shorter than a finger's ${PRESS_SQUARE} px target`
+      ).toBeGreaterThanOrEqual(PRESS_SQUARE);
     }
     expect(
       drawn.oneLine,
@@ -2770,8 +2781,8 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
     ).toBe(true);
     expect(
       drawn.line,
-      `the crumb line is taller than one line of a crumb's words and its padding, ${drawn.oneLineTall} px`
-    ).toBeLessThanOrEqual(drawn.oneLineTall + 1);
+      "the crumb line is taller than the press square of one line of crumbs"
+    ).toBeLessThanOrEqual(PRESS_SQUARE + 1);
     await assertPageFits(page);
 
     await page.setViewportSize({ height: 664, width: 390 });
@@ -3319,6 +3330,92 @@ test("Tab enters and leaves the tree at one stop and every move keeps the row on
     await expectZoomPlaced(page, traffic, ". on a row taller than the window at 390x664");
   } finally {
     await context.close();
+  }
+});
+
+// SLOW(>=2s): the whole issue seeded and loaded in a context of its own
+test("a read that lands after j and grows the rows above leaves the focused row on screen", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const names = Promise.withResolvers<void>();
+  let opened: OpenedTree | undefined;
+  try {
+    opened = await openTree(browser, holdNamesUntil(names.promise));
+    const { page, seeded } = opened;
+    const cites = blockNodeId((await getArtifact(seeded.specArtifactId)).slug, CITATION_BLOCK_ID);
+    await stepWithJTo(page, cites);
+
+    const floor = await page.evaluate(
+      (property) =>
+        window.scrollY +
+        window.innerHeight -
+        (Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(property)) ||
+          0),
+      FOOT_HEIGHT_PROPERTY
+    );
+    names.resolve();
+    await expect
+      .poll(
+        () =>
+          nodeRow(page, cites)
+            .first()
+            .evaluate((element) => element.getBoundingClientRect().bottom + window.scrollY),
+        { message: "the read grew the rows above too little to push the focused row off screen" }
+      )
+      .toBeGreaterThan(floor);
+    await expectFocusedRowClear(page, "the read");
+    expect(await focusedRow(page), "the read moved the focus").toBe(cites);
+  } finally {
+    names.resolve();
+    await opened?.context.close();
+  }
+});
+
+// SLOW(>=2s): the whole issue seeded and loaded in a context of its own
+test("a script's scroll that takes the row j moved to off screen stands when a late read grows the rows", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const names = Promise.withResolvers<void>();
+  let opened: OpenedTree | undefined;
+  try {
+    opened = await openTree(browser, holdNamesUntil(names.promise));
+    const { page, seeded } = opened;
+    const moved = blockNodeId(
+      (await getArtifact(seeded.specArtifactId)).slug,
+      requirementBlockId(1)
+    );
+    await stepWithJTo(page, moved);
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await nextFrames(page);
+    expect(await onScreen(nodeRow(page, moved).first()), "the script left the row on screen").toBe(
+      false
+    );
+    const header = (await identityBlockBottom(page)) ?? 0;
+    const height = await settledPageHeight(page);
+    const topRow = await nodeRows(page).evaluateAll((rows, under) => {
+      const row = rows.find((one) => one.getBoundingClientRect().top >= under);
+      return { id: row?.getAttribute("data-node-id") ?? "", top: row?.getBoundingClientRect().top };
+    }, header);
+
+    names.resolve();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollHeight), {
+        message: "the read grew no row",
+      })
+      .toBeGreaterThan(height);
+    await nextFrames(page);
+    const now = await paintedBox(nodeRow(page, topRow.id).first());
+    expect(
+      Math.abs((now?.y ?? Number.NaN) - (topRow.top ?? Number.NaN)),
+      "the read moved the rows the script had scrolled to"
+    ).toBeLessThanOrEqual(1);
+    expect(await focusedRow(page), "the read moved the focus").toBe(moved);
+  } finally {
+    names.resolve();
+    await opened?.context.close();
   }
 });
 
@@ -4587,7 +4684,7 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded, then the row's editor opened twice, each waited
-test("Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
+test("Control+M and Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -4634,6 +4731,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
     };
 
     await enter();
+    await page.keyboard.press("Control+m");
     await page.keyboard.press("Tab");
     const afterTab = await focusAt();
     expect(
@@ -4649,6 +4747,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
     expect(await caretInNode(page), "a caret stayed in a row after Tab").toBe(false);
 
     await enter();
+    await page.keyboard.press("Control+m");
     await page.keyboard.press("Shift+Tab");
     await expect(row, "Shift+Tab from the row's editor did not go to the row").toBeFocused();
     await expect(editable, "Shift+Tab from the row's editor did not end the editing").toHaveCount(
@@ -4665,7 +4764,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
 });
 
 // SLOW(>=2s): the whole issue seeded with two more anchored comments and loaded, then the row's
-test("Tab from a row's editor stops at the references button of the node's own block, and at no other block's", async ({
+test("Control+M and Tab from a row's editor stops at the references button of the node's own block, and at no other block's", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -4706,6 +4805,7 @@ test("Tab from a row's editor stops at the references button of the node's own b
           message: "the row's editor draws no references button for each statement commented on",
         })
         .toBeGreaterThanOrEqual(3);
+      await page.keyboard.press("Control+m");
       await page.keyboard.press("Tab");
       const reached = await page.evaluate((block) => {
         const active = document.activeElement;

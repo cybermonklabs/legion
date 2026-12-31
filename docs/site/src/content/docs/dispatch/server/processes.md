@@ -25,8 +25,10 @@ These are the builds with source change `993265ea`, first released as `legion-en
 Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
 A missing or incomplete record allows no such build, also after the first repaired release.
 Where no release with #6846 serves, this rule forbids none of these builds.
+Do not deploy a release from `legion-envoy-v64.7.0` on that lacks `pmdoc.AsServed`, `legion-envoy-v65.5.0` and each release before it included, and do not roll back to one on a database that `20261229064000_graph_supertags_linked_images` has raised.
+Such a build creates an element from the store's number alone, and the store holds at 26 the elements that builds with `pmdoc.AsServed` hold back until block schema 27, so it would write what they do not.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
-A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
+A priority change of an existing issue must take the deployment's dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 
 The qualified-need floor requires every serving process to support block schema 25.
 The deployment owner confirms that a compatible process is ready, fences incompatible registrations, and verifies the departure of every incompatible listener in its serving inventory, including any whose registry rows were pruned.
@@ -40,7 +42,7 @@ A restart of a step-on process without `worker`, such as an `api` pod, repairs n
 
 A model or thinking switch is a person's one-line direct message `/model <value>` or `/effort <value>`, as the live view sends.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
-Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
+Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conversations/messages.go`, enforced in `api/conversations/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
@@ -76,13 +78,14 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - A send that failed says when Dispatch first tried it and when it stopped.
   The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
   A try includes looking up the session, so an intent that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
-  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/delivery_attempt_times.go`); no stored event carries either.
+  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/core/delivery_attempt_times.go`); no stored event carries either.
   The API leaves `first_tried_at` out where the reason starts with `not sent:` and no failed try was counted, whatever the row holds.
 
 - These times, which one process writes and another compares, come from the database's clock:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
 
-- The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.
+- The keyword fill stays on one holder, so that one process reads the load of the whole database for it, at most once a second, and pauses on that reading; with a lease per batch, each process would act on a reading of its own.
+  It checks before each batch, and a batch that has started finishes.
 
 - <a id="parent-status-repair"></a>The parent status repair reopens each closed issue of a listed project with an open descendant, and changes no links.
   A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run or the step-off boot with exit 1 and writes no new receipt: on Kubernetes the migrate Job's failure stops the Deployment's update (elsewhere, do not roll out after a failed run), and a failed step-off boot keeps that process from serving.
@@ -100,10 +103,57 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
   The metric `envoy_dispatch_nats_stream_missing` is `1` when it is missing and `0` when present, keeps its last value while NATS is down, and has no sample before the first read that could tell or while the last read that reached NATS could not, and no metric family when NATS is disabled.
 
-Document rooms use Postgres, not NATS, so a bus outage alone does not stop room sync.
-Yjs updates commute, so admitted appends from different processes can converge through stored history without a message-bus relay.
+**Document rooms follow the stored history in Postgres, and a message between processes is only a hint to read it.**
+Yjs updates commute, so admitted appends from different processes converge once each room holds the stored rows, in whatever order the messages came.
+Every process, whatever its roles, keeps a NATS connection of its own for rooms, and seals what it sends there under a key derived from `DISPATCH_SIGNING_KEY`.
+A process drops a room message that none of its keys opens, or that was sealed more than a minute ahead of its own clock or behind it.
+No save waits for the bus: a process publishes once the commit has returned, through a bounded queue that drops what does not fit.
 A browser's edit from a room behind a compaction is usually still accepted, because the fold keeps every item the edit builds on.
-Room sync takes membership from the named listener connections, not `server_processes`: a registered process can be draining or reconnecting and unable to hear, which would make queries wait out `roomQueryWait`.
+
+- **Edits.**
+  A browser's append offers its stored rows to the other processes on the bus; an API write, a settlement, a prune, a rebuild and a history delete announce the new head and generation there.
+  A room applies offered rows that follow the rows it holds at the same generation, and otherwise reads the rows it lacks from `doc_updates` and applies them as one batch, or closes the room where the stored history was replaced.
+
+- **Lost messages.**
+  Every process rereads the stored state of its rooms in one statement every 10 seconds (`roomRereadInterval`): the head, the generation, the owner, whether the document still stands and whether its issue is open.
+  It also rereads when its bus or its Postgres listener connection comes back, and when a full receiving queue dropped a signal; a dropped append makes it read that document's rows alone.
+  So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails waits for the next interval.
+  Awareness is not stored, so no reread repairs it.
+
+- **The owner.**
+  The `doc_room_state` row names the process that may replace the document's stored history (`owner`) and a fence that rises each time a process takes the document (`owner_fence`).
+  Compaction, a prune and a rebuild check both in the transaction that writes.
+  An append and a history delete check neither, and take only the room lock.
+  A process takes a document that it has open, or that it is about to compact, prune or rebuild, when the row names no owner or an owner with no responder on the bus.
+  It gives the document up when it no longer has it open, and at shutdown.
+  A process that has lost its own bus connection cannot tell whether an owner lives, so it takes no document from one.
+  With `DISPATCH_NATS_DISABLED=1` a process counts every other owner as gone, so that a restart takes over from its own earlier run.
+  Run only one process on a database with that setting, and stop it before its replacement starts, because two would take each document from each other.
+
+- **Questions to the owner.**
+  An API edit's check for lost text asks what another process has not stored yet, and a rebuild asks whether the document is open.
+  The question reaches the owner and each other process with a room of the document, and the asker waits for the owner alone, at most half a second (`roomQueryWait`); it uses another answer only if that comes first.
+  A process that is the owner itself, or that finds no owner, asks nobody.
+  An edit whose question fails is judged by the stored history and the answers that came.
+  A rebuild is refused when an answer says that the document is open, when the requesting process or the owner hears through awareness a browser on another process, and when the owner does not answer and is not known to be gone.
+  A browser that announced no awareness is not heard.
+  The question names the ownership fence the asker read, so a late copy gives up no later ownership.
+
+- **The Postgres channels.**
+  The build before hears only Postgres, so this build also sends and hears each room change there, keeps the trigger `issues_open_notify`, and answers the questions that the build before asks on `dispatch_doc_query`.
+  Every login that can connect to the database can `LISTEN` to these channels.
+  So such an answer holds only what the edits that are not stored yet delete, as numbers of a writer, a position and a length, and names who has the document open by kind and id alone.
+  An answer that also said which block has an id now would carry typed words, because a writer can type an id (`:::ask{#some-words}`).
+  Only the count of the conditional edits that wait for one document takes the live processes from the named listener connections, not `server_processes`; it drops the rows of a process without such a connection.
+
+Awareness travels on both paths: a process sends each change on the bus and on `dispatch_doc_awareness`, so cursors cross to the build before, and between processes while the bus is down.
+A process numbers the states it sends (`n`), and a receiver drops one that it already heard from that sender, because a late copy could show a cursor again after its removal.
+A process with no bus connection marks what it sends with `o`.
+A process marks with `c` the browsers that have just come to one of its sockets.
+The others then ignore a removal from the process that such a browser left, unless it names a newer state than the last one they heard from where the browser came to.
+Only one message carries the mark, on both paths: where both copies are lost, that removal can hide the browser's cursor until its next state.
+The build before ignores the keys `n`, `o` and `c`.
+A process whose bus connection changed asks again for the readers of each room that a browser has open there.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
@@ -112,7 +162,8 @@ Some test-hook calls fan out across processes because the request can reach a di
 Split large test-hook calls across notifications because PostgreSQL's `NOTIFY` payload must be shorter than 8000 bytes.
 Use a document socket upgrade's `X-Dispatch-Process` header to check which host a load-balanced connection reached.
 
-`maxAwarenessClientsPerSocket` leaves room for echoes because Hocuspocus sends every client touched by an awareness update, including other readers whose presence the tab just received.
+A page answers only for its own awareness client, which the server learns from the message right after the page's sync request (`SyncStep1`); from then on the server drops every other client's state that the page sends.
+Until then, `maxAwarenessClientsPerSocket` leaves room for echoes because Hocuspocus sends every client touched by an awareness update, including other readers whose presence the tab just received.
 Discarding an echo loses no new presence state, while bounding the clients that a socket holds at once bounds the cursors that it shows, but not how often it can notify.
 A room's limits on awareness clients and bytes are a last resort: at the default `DISPATCH_MAX_DOC_CONNECTIONS` they stand above what real readers put in a room, so that they refuse none of them.
 A room asks the other processes for their readers' states when a reader joins it, so that a reader who opens second sees the first reader's cursor at once.
@@ -153,7 +204,8 @@ A client can race an idle connection's close; a proxied `POST` can then receive 
 Keep `idleTimeout` above Google's [fixed 600-second backend keepalive](https://cloud.google.com/load-balancing/docs/l7-internal#timeout-keepalive-backends) for an internal Application Load Balancer.
 Closing the backend connection first can race the balancer's next request and produce `502`.
 
-Set `preStopSeconds` long enough for endpoint removal to reach the proxies and load balancers before SIGTERM stops new connections.
+Set `preStopSeconds` long enough for endpoint removal to reach the proxies and load balancers before SIGTERM stops accepting application work.
+During shutdown, the original address can still answer `/metrics`; new requests to other paths receive `503 NOT_READY`.
 The kubelet runs the hook before sending SIGTERM, but spends both the hook and the server's `stopGrace` inside `terminationGracePeriodSeconds`, so raise that grace period when raising the wait.
 The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md) define these controls.
 
@@ -221,22 +273,46 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Stored documents: the block schema.**
 
-  - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it.
+  - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it: what a release reads anew, the next release creates.
     The manifest's `since`, `creatable_since` and, for issue-tree needs, `issue_tree_creatable_since` define that boundary.
-    Keep `attests`, `workspace` and issue-tree needs staged until the consuming daemon reads each; defer still-staged creation past an unrelated schema raise so that raise alone cannot enable the writer.
+    A build creates an element from the later of the store's number and the one in its own `pmdoc/schema/blocks.json` (`pmdoc.Install`), so each build holds back what it may not create yet, and a store can put a creation off but not bring it forward.
+    `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` opens `role`, `agent`, `model`, `fixes_defect` and `attests` of a plan task on the process that has it, from the store's number, and no other staged element.
+    Give it to every process of the database at once, only when the consuming daemon reads the five and no server or open page below schema version 25 is left: beside it such a page is read-only.
+    A test seeds a staged element through the test hook `PUT /api/v1/artifacts/_test/create-staged` or `DISPATCH_TEST_CREATE_STAGED=1`, which only a test build has.
+    Keep `attests`, `workspace` and issue-tree needs staged until the consuming daemon reads each; defer still-staged creation in `blocks.json` past an unrelated schema raise so that raise alone cannot enable the writer.
     In particular, creating `workspace` before every consuming daemon uses it would let an older daemon put the task in a working copy it chose itself.
+
+  - A migration raises the store's `version` and moves no `creatable_since` or `issue_tree_creatable_since` to stage an element.
+    A server of the release before serves those numbers at its own version, and it closes every open document connection where what it serves changes, so a moved number cuts off whoever types while `envoy-dispatch migrate` runs.
+    `TestThisTreesMigrationsLeaveThePreviousReleasesDocumentConnectionsOpen` runs the previous release with an open document beside this build's migrations.
+    A migration that writes a block type also runs without announcing it to the servers that still run (`quietTypeMigrations` in `store/quiet_types.go`): the release in production can be older than the previous one, and one announcement makes its servers read what every migration since has written.
+    `TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType` is red for a new one that is not named there.
 
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
 
-  - This build serves and creates manifest version 25.
+  - Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build serves manifest version 26 and creates only what version 18 reads, as `legion-envoy-v59.3.0` does.
     A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
     Its `role`, `agent` and `model` are readable from version 25.
+    Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build creates none of them, nor `attests`: `legion-envoy-v59.3.0` creates none, and its open pages would be read-only beside a server that does.
     Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
+
+  - An image's `link` and `linkTitle` are read from version 26 and created from 27, so an open page of `legion-envoy-v59.3.0` goes on writing beside this build and after it, in every document that holds no linked picture.
+    A page of a release that creates more than this build, such as `role` or a linked picture, is read-only once no server of that release is left, until it is loaded again.
+    In a document that holds one, that page is read-only, because it would drop the link; a page of this build writes there.
+    A write that brings a linked picture into a document that holds none stores the picture without its link, and the server logs the document and the number of links.
+    A write to a document that holds one keeps every link of its text.
+    The next release sets both numbers and those of the five task fields back to 26 in `blocks.json` and raises no version, since a version 27 would also create `workspace`, `pull_request`, `component` and each other element staged there.
+    It then takes out `pmdoc.CreateImageLinksForTest` with its calls, and the `image_links_only` member of the test hook.
+    It also takes out `DISPATCH_CREATE_HELD_PLAN_FIELDS` with `pmdoc.CreateHeldPlanFields`, their files and their tests, and names the setting in `retiredSettings`, so that `envoy-dispatch config check` still knows it where a deployment sets it.
+    A process of 25 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 26 that reads or writes the document writes the link again.
+    Where a process of 25 replaces the whole text, the link is lost.
+    A stored version declares the version its text needs, without the image's attributes, so a process of 25 reads it, such as the approved version that it compares an edit with.
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
     A document socket admitted read-only does not become writable on that connection; reload to obtain a new admission after the incompatible build leaves.
+    A page that sends no `schema_creatable` is admitted read-only: the version it presents is one it fetched, which does not say what the page itself can keep.
 
 - **Stored documents: renderings.**
   A renderer change and a reference-grammar change are reader-first too, so an unchanged document is not versioned merely for a different rendering and a rewrite preserves references to unknown node kinds.
@@ -265,6 +341,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The build before drops `g`, the generation, from a `dispatch_doc_head` payload, and this build reads a payload without it as the build before's.
   A sender announces each new head on `dispatch_doc_changed` too, because earlier builds hear of a change only there.
   Both builds lock a document's room on one key, `hashtext` of the document, so this build's transaction locks and the build before's session locks exclude each other.
+  The build before compacts, prunes and rebuilds without reading the row's `owner` or `owner_fence`, so only the room lock orders its writes with this build's.
+  This build refuses a rebuild while a process of another build is live.
 
 - Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
@@ -272,8 +350,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **NATS.**
   Retire a stream subject only after no deployed build needs it; reconciliation cannot decide when callers are gone, so it keeps a deployed subject that its own list lacks, unless the subject captures role lanes or overlaps one of its own.
-  A configuration change of the delivery or job durable needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
+  A configuration change of the delivery durable needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
   The Legion state intake's durable carries no generation, so there an older intake does revert it; the CI intake's three durables carry none either, and no takeover changes them.
+  Remove a durable that this build no longer binds only while no process holds it, as the delivery reconcile does for `delivery-jobs`: an older process that serves during a roll or after a rollback makes it again.
   A takeover of a push durable must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
   An intake's nominal takeover window is not a bound on a PostgreSQL stall, because takeover must execute database statements.
   Keep `IntakeWriteDeadline`: nats.go writes while holding the connection mutex that `Client.Close` needs, so a write to a frozen link can hang shutdown.
@@ -329,8 +408,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   It takes no lock on `server_processes` or `dashboard_builds`.
   After five minutes, cancellation or a failed observation, the migration refuses without drops or a recorded contract version.
   Let the transactions its error lists finish, then retry the same migrate or boot command.
-  An older `dispatch-migrate` reading this migration from an external directory requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
-  Otherwise its SQL guard refuses before any drop; use the current runner or let those transactions finish and retry.
+  A `dispatch-migrate` built before this migration, reading it from an external directory, requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
+  Otherwise its SQL guard refuses before any drop; use `envoy-dispatch migrate` of a release that holds this migration, or let those transactions finish and retry.
   An isolated fresh copy needs no newer tool.
 
 

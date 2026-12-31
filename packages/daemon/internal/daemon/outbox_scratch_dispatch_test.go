@@ -1310,11 +1310,16 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 	return d.base, d.token
 }
 
+// createsStaged starts a scratch Dispatch that creates what its block schema reads and leaves to the
+// next release, such as a plan task's role.
+var createsStaged = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
+
 type scratchDispatchOptions struct {
 	natsURL      string
 	natsSetupURL string
 	root         string
 	binary       string
+	database     string
 	log          io.Writer
 	env          []string
 	github       string
@@ -1362,10 +1367,13 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
-	binary, database := options.binary, ""
-	if binary == "" {
+	binary, database := options.binary, options.database
+	switch {
+	case binary == "" && database != "":
+		t.Fatal("a prepared scratch Dispatch database requires the executable that migrated it")
+	case binary == "":
 		binary, database = scratchDispatchClone(t, root)
-	} else {
+	case database == "":
 		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
 	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))

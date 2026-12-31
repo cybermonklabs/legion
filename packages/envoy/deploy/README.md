@@ -6,6 +6,8 @@ listener serves `127.0.0.1:9020` for local session registration and webhook ingr
 serves `127.0.0.1:8766` by default for the SPA, Google sign-in through a Cognito sign-in pool or
 with Google directly, and the native Dispatch API.
 
+[Session mail](session-mail.md) gives the operator's report and give-again commands, the response to each session-mail alarm and the steps after a restore.
+
 ## Host configuration lives in `compose/.env`
 
 Docker Compose reads `compose/.env` next to the compose files on every
@@ -142,9 +144,10 @@ A plugin pair from before the change keeps every live delivery, because its card
 
 ### Stored privacy answer
 
-`envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry whose one key, `answer`, says `open` while nothing in Dispatch is private and `restricted` otherwise.
-No server of this release reads or writes it.
-A listener that reads it must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
+`envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry.
+It holds `answer` (`open` while nothing in Dispatch is private and `restricted` otherwise) and reserves the key `session_use_floor` (`bus.SessionUseFloorKey`), which the grants let Dispatch's user alone write.
+No server of this release reads or writes either key.
+A listener that reads `answer` must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
 
 1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../ARCHITECTURE.md#session-access).
    A listener that connects as a static NATS user reads the answer too, and its grant comes from the hub configuration.
@@ -157,16 +160,49 @@ Rely on the answer for a private project only once the hub is split into account
 Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
 Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
 
+### Waiting-items store
+
+`envoy-infra topology apply` also creates `envoy_waiting_items`, which keeps the items whose receivers a listener cannot judge while Dispatch's session-access answer is missing ([its invariants](../ARCHITECTURE.md#invariants)).
+No listener of this release uses it, so deploying the store changes no delivery.
+
+At its limit of 4 GiB the store refuses new items and drops none.
+A full store is a delivery incident, since a listener cannot acknowledge the source of an item that the store refused.
+Restore the session-access answers and let the listener drain the store, and never purge or delete it to end an alert ([Waiting-items monitoring](../infra/docs/nats-hub.md#waiting-items-monitoring)).
+
+The logins of hosts, sessions and daemons must stand in another account than the store before the first project of the hub turns private.
+In the store's account such a login can fill the store, or store text of its choice under the key of an item that the listener has not stored yet, and the listener then loses that item.
+
+Before you deploy a listener that uses the store, take these steps in this order:
+
+1. Update every hub configuration and the NATS auth service to a build with the waiting-items grants, since the hub refuses step 2 without them.
+   Give each cluster listener a user of its own: a listener that connects as its host's or Dispatch's user gets none of the grants.
+   On a hub without the auth service, copy `natsgrant.Topology()` into the topology user's `permissions` again, and check that no other static user with `permissions` of its own reaches the store.
+   Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
+   On a VM hub the new grants [replace the VM](../infra/docs/nats-hub.md#updating-a-hub); a clustered hub reloads them without a restart.
+
+2. Make room on three servers, then create the store.
+   `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each server.
+   The `maxFileStoreGb` that a clustered hub derives does not cover them all, so set it, and expect the pods to roll one at a time.
+   To grow the disks, expand the three volume claims first, then bring the StatefulSet to the new size without replacing it, and raise `maxFileStoreGb` last: a changed `diskSizeGb` alone makes Pulumi plan to replace the protected StatefulSet and fail.
+   Run `envoy-infra topology apply` while the topology user stands in the store's account, and again after each error, since it stops at the first stream that the server refuses.
+   Then `envoy-infra topology check` must report no difference.
+
+3. Set the clustered hub's `waitingItemsMetricsImage` to a digest-pinned Envoy image that contains the metadata collector, which also rolls the pods, and install the three waiting-items rules of `packages/envoy/alerts/delivery.rules.yaml` with alert policies and destinations of your own.
+   Check that the metrics are scraped, that `envoy_waiting_items_metadata_present` is `1` on exactly one server, and that this server reports an empty store.
+
+4. Deploy the listener only once the grants, the stream and the alerts are live.
+   Where the hub sets `accountLayout`, first run `envoy-infra step-read` with the hub's `auth.conf` as its `--expected-render`: it must pass.
+
 ### Listener settings
 
 | Var | Required | Notes |
 | --- | --- | --- |
-| `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata and the fixed durable consumer name (`listener-<machine id>`). Pods for the same machine share that consumer; in a leased deployment only the holder receives from it. A space in the ID becomes a hyphen in the name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses IDs containing `%`, producing the reserved durable name `listener-ci-repairs`, or producing a durable name longer than the NATS limit of 255 bytes. The fresh naming mode appends `~` and 22 characters to the durable name, so an unescaped ID may be at most 223 bytes. |
+| `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata and the fixed durable consumer name (`listener-<machine id>`). Pods for the same machine share that consumer; in a leased deployment only the holder receives from it. A space in the ID becomes a hyphen in the name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses IDs containing `%`, producing the reserved durable name `listener-ci-repairs`, or producing a durable name longer than the NATS limit of 255 bytes. An unescaped ID may be at most 246 bytes, whatever the session naming mode. |
 | `NATS_URLS` | yes | Comma-separated NATS URLs. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`; otherwise the start refuses the list, naming the URL by its position. |
 | `ENVOY_ALLOW_REMOTE_NATS` | yes, for a shared NATS | Set to `1` to reach NATS on another host. Otherwise the listener refuses a non-loopback entry in `NATS_URLS` and names its position. `compose/listener.compose.yml` sets it. Point it only at the intended deployment, because a stream-owning listener can reconcile shared topology. |
 | `NATS_NKEY_SEED_FILE` | no | Path to a file holding the NATS user seed. The listener trims its contents and uses it instead of `NATS_NKEY_SEED`. An empty path, an unreadable file or contents that are not a user seed refuses startup. An unreadable file is reported without its path; the listener never logs the seed. With `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE` set, the listener uses that identity instead, and it refuses startup when a seed setting stands beside it. With none of the four set, it connects without a credential. Startup waits up to 180 seconds for NATS to accept a refused credential, measured from the first attempt. A credential still refused at the end of that wait stops the listener. A connection that gets in but lacks a required grant is a separate case; see [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-waits-out). |
 | `NATS_NKEY_SEED` | no | The NATS nkey user seed itself, when `NATS_NKEY_SEED_FILE` is unset. |
-| `ENVOY_NO_SESSION_CONSUMER_GRANT` | no | `true` for a listener whose NATS user holds none of the session consumers' calls and no read of their selection bucket, as Dispatch's user (`natsgrant.Dispatch`) holds none; `false`, empty or unset otherwise, and any other value refuses startup naming the variable. Such a listener sends none of those calls, each of which its hub would refuse and both sides would log at ERROR: it answers every registration `503 no_grant` with no call, runs no takeover pass, holds no copy for a session's consumer, sends no request for ClickHouse's durable, deletes no consumer of a session its reaper takes (it still deletes the session's record), relays no session and lists no consumers when it gains its durable binding, writes no session's consumer filter after an unsubscribe or a role takeover (answering as a refused write answers), and reads no cutover marker at its start or at a reconnect, running fixed names as a refused read would have it. A role claim through it keeps the machine the session's record names and writes that machine on its interest row too, so the session's own listener goes on relaying it and holding its messages. It reads no list of private projects either, so it may take no broker token. `ENVOY_CONSUMER_NAMES=fresh`, `ENVOY_EDGE_PROJECTS` and `ENVOY_AGENT_SECRETS_URL` beside it each refuse startup naming both variables. Set it only while the user's grant holds none of those calls: a grant that gains the bucket's read, as Dispatch's fresh-names change gives Dispatch's user, needs the marker read, so that change unsets it. `gcp:Dispatch` renders it on the dispatch-listener. A listener build older than the variable ignores it. |
+| `ENVOY_NO_SESSION_CONSUMER_GRANT` | no | `true` for a listener whose NATS user holds none of the session consumers' calls and no read of their selection bucket, as Dispatch's user (`natsgrant.Dispatch`) holds none; `false`, empty or unset otherwise, and any other value refuses startup naming the variable. Such a listener sends none of those calls, each of which its hub would refuse and both sides would log at ERROR: it answers every registration `503 no_grant` with no call, runs no takeover pass, never takes the expiry walk (it may not read where a session's consumer stands, so mail that the session has read would count as unread), holds no copy for a session's consumer, sends no request for ClickHouse's durable, deletes no consumer of a session its reaper takes (it still deletes the session's record), relays no session and lists no consumers when it gains its durable binding, writes no session's consumer filter after an unsubscribe or a role takeover (answering as a refused write answers), and reads no cutover marker at its start or at a reconnect, running fixed names as a refused read would have it. A role claim through it keeps the machine the session's record names and writes that machine on its interest row too, so the session's own listener goes on relaying it and holding its messages. It reads no list of private projects either, so it may take no broker token. Its lists, role and session reads, claims, publishes and sends require `ENVOY_DISPATCH_PRINCIPAL`'s verified identity; the shared bearer is no fallback. It raises no followed-topic wake. `ENVOY_CONSUMER_NAMES=fresh`, `ENVOY_EDGE_PROJECTS` and `ENVOY_AGENT_SECRETS_URL` beside it each refuse startup naming both variables. Set it only while the user's grant holds none of those calls: a grant that gains the bucket's read, as Dispatch's fresh-names change gives Dispatch's user, needs the marker read, so that change unsets it. `gcp:Dispatch` renders it on the dispatch-listener. A listener build older than the variable ignores it. |
 | `ENVOY_LISTENER_PORT` | no | Defaults to `9020`. |
 | `ENVOY_LISTEN_HOST` | no | Defaults to `127.0.0.1`. |
 | `ENVOY_TRUSTED_PROXY_RANGES` | no | Comma-separated CIDRs of the proxies whose `X-Forwarded-For` the listener reads its caller from, such as an internal Application Load Balancer's proxy-only subnet; each is written as the network it names, none is `/0` and none is an IPv4-mapped IPv6 prefix, or the listener refuses to start, naming the entry's position. From a peer in them, the caller is the second-to-last entry of the one `X-Forwarded-For` line, the client the proxy appended, an IPv6 client by its /64; entries left of it choose nothing. That address is the caller record's `peer` and the broker-token check's per-address bucket. A `/v1` request from such a peer without that line gets `400`, logged as `listener: request from a forwarding proxy without the address it forwards`. A `/v1` request from such a peer without a broker token that verifies (no credential, the `ENVOY_API_TOKEN` bearer, an identity token, or a broker token the broker refuses) gets `401`, counted in `envoy_listener_proxy_refusals_total{path}` and logged as `listener: request through a trusted proxy without a broker token` with its forwarded `caller`, the class it `presented` and the `reason`, since every machine that reaches the proxy reaches the listener through it; a peer outside the ranges is served as before. A body-less request from such a peer that a route answers `503` gets its DPoP proof back, so the balancer's one retry of it is served. Unset, a listener that is no edge trusts no proxy, and every caller is its connection's address or, on `ENVOY_PROXY_PORT`, the one that the PROXY header names; an edge listener (`ENVOY_EDGE_PROJECTS`) trusts Google's front ends whether this is set or not. The boot line `listener API forwarding proxies:` names the ranges read. Every listener keeps an idle client connection open for 650 seconds, above the 600 seconds such a balancer keeps one to a backend. |
@@ -181,6 +217,18 @@ Keep no project private while a listener of the hub runs under a host's user: gi
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | conditional | Required when GitHub webhooks are enabled. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
 
+### Rolling out the exact-copy absence proof
+
+Before a session-serving listener uses the exact-copy absence proof, install `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside its existing copy GET.
+For static users, apply a hub render from the updated infrastructure plugin; add the same exact allow to an explicit `permissions` user whose configuration copies an edge grant.
+For callout users, deploy the updated auth service to every answering replica and reconnect the listeners afterward so their issued grants include it.
+A reload does not rewrite issued claims; a reconnecting client receives the grant its answering auth replica issues.
+At `first-hold`, `CLIENTS` reaches the copy stream through the whole JetStream API import from `JETSTREAM`; at `containment`, the exact INFO and GET are already imported from `STORE`.
+No new bridge, advisory, body-read or write permission is required.
+Check the INFO response through the listener's real credential and account, including its copy-stream name, epoch and detailed deletion metadata.
+Then observe one retained copy delivered, one genuinely expired reference settled, and an unknown or denied proof left pending with its stored copy intact.
+Grant arrays and local rendered fixtures do not establish that these rights reached a deployed connection.
+
 ### Recreating `ENVOY_CI_COPIES`
 
 A CI receipt names its copy by sequence and by the epoch of `ENVOY_CI_COPIES`, the stream's creation time. After the stream is deleted and created again, a server that still holds the deleted stream and counts itself its leader can answer the webhook listener's epoch read with the old epoch, and a receipt can then name the old epoch with the new stream's sequence ([envoy.md](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/envoy.md) describes the check and its limit). Dispatch still applies the copy when it reads it from the new stream. If the copy is lost first, the receipt's debt stays open, since Dispatch repairs a receipt only of the epoch its copy reader holds. While a head has an open debt, its window evidence is not current, so the merge window reads that head's checks as unread and does not merge it; it does not fall back to GitHub reads. The head stays unmerged until a new push or until you clear the debt.
@@ -192,40 +240,82 @@ To recreate the stream without this race:
 3. From the system account, send the request `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}` and collect every server's reply. Each reply lists the streams its server holds under `data.account_details[].stream_detail[]`, each with its `name` and `created`.
 4. Wait until every server of the cluster has replied and each one that lists `ENVOY_CI_COPIES` shows the new stream's `created`. Then set `ENVOY_GITHUB_CI_COPIES=on` again and restart the webhook listeners.
 
-A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read answered the epoch of a stream that a newer one had replaced before the read was sent. It sees such an answer only when a read also answers the newer epoch. After a recreation that skipped the steps above, or after that line, wait until the `ENVOY_CI_COPIES.dispatch-ci` consumer has no pending messages, then list the open debts that name an earlier epoch than the one Dispatch's copy reader holds:
+A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read sent more than 200 ms after a newer stream was created answered the epoch of the stream that the newer one replaced. It sees such an answer only when a read also answers the newer epoch. The line names the smaller of the two epochs `stale_epoch`, and a replacement's `created` can be earlier than that of the stream it replaced, so take stream identities from the servers, as below. After a recreation that skipped the steps above, or after that line, clear the open debts of each retired stream with these steps. They keep the copies on: [ci-lane.md](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/server/ci-lane.md#a-planned-shutdown-of-the-copies) says what turning them off needs. Do not delete or create `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS` from step 1 until step 7 ends.
 
-```sql
-select u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.delivery_guid,
-       u.stream_epoch, u.raw_seq, u.received_at
-from ci_receipt_uncovered u
-where u.raw_stream = 'ENVOY_CI_COPIES'
-  and u.stream_epoch <> (select stream_epoch from ci_event_positions
-                         where durable = 'dispatch-ci-copies' and worker = 0);
-```
+1. From the system account, send `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}`, as in the recreation steps above. Step 1 passes when every server of the cluster has replied, at least one server lists `ENVOY_CI_COPIES` and all that list it show the same `created`, and at least one server lists `ENVOY_CI_RECEIPTS` and all that list it show the same `created`. These are the live streams. Until step 1 passes, wait and read again: a server that does not reply can come back still holding a retired stream. A receipt names a retired epoch only when a server that still holds the retired stream answers the listener's epoch read after the copy is stored (`internal/webhook/ci_copy.go`). So once no server holds it, only a request that read the epoch before this step can still publish such a receipt.
+2. List the epochs of the open copy debts. An epoch is a stream's `created` in Unix microseconds.
 
-No stream holds the copy of a listed delivery. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not restore the copy, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first, then clear the debts:
+   ```sql
+   select stream_epoch, count(*) as debts, min(received_at) as first_received
+   from ci_receipt_uncovered
+   where raw_stream = 'ENVOY_CI_COPIES'
+   group by stream_epoch
+   order by stream_epoch;
+   ```
 
-```sql
-update ci_receipt_debts d set answered_through = d.raw_seq
-from ci_receipt_uncovered u
-where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
-    = (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
-  and u.raw_stream = 'ENVOY_CI_COPIES'
-  and u.stream_epoch <> (select stream_epoch from ci_event_positions
-                         where durable = 'dispatch-ci-copies' and worker = 0);
-```
+   Each epoch other than that of the live `ENVOY_CI_COPIES` is retired: after step 1, no server holds its stream, so its copies are gone. Do not pick retired epochs by their order. Clear one retired epoch at a time with steps 3 to 7, each time in a new `psql` session. Stop when this list holds no retired epoch, or when, for each retired epoch that it still holds, step 5 lists no debt except those that you keep open in step 6. Step 5 leaves out a debt whose delivery Dispatch holds or will try again, until Dispatch applies that delivery, which settles the debt, or marks it poison, after which step 5 lists it. So when only such debts are left, check again later with steps 1 to 5. Dispatch tries such a delivery again, waiting at most an hour between tries, once its release handles that kind, and marks it poison after 24 tries that end in a retry (`internal/dispatch/cievents/handlers.go`).
+3. Start step 3 at least one minute after step 1 passes. A webhook request reads the epoch and publishes its receipt within one 15-second deadline (`githubHandleDeadline` in `internal/webhook/github.go`), so after that minute every receipt that names a retired epoch is stored, and the sequence that you read next includes it. Read `state.last_seq` from the stream info of `ENVOY_CI_RECEIPTS`, and then from that of `ENVOY_CI_COPIES`, in that order. A listener stores a copy before its receipt. Wait until the consumer `dispatch-ci` of `ENVOY_CI_COPIES` shows an `ack_floor.stream_seq` at or past the copy sequence. Dispatch keeps a copy that it holds in progress and hands back a copy that it must try again, so neither is acknowledged yet (`internal/dispatch/delivery/ci_event_intake.go`).
+4. Start a new `psql` session for this epoch. Until step 7's update commits, if a statement fails, start again at step 4 in a new session. Set the retired epoch from step 2, the two live `created` values from step 1, and the two sequences from step 3, then make the fence. The fence prints the retired epoch only while Dispatch's copy reader reads the live `ENVOY_CI_COPIES`, its receipt reader reads the live `ENVOY_CI_RECEIPTS`, both have passed the sequences of step 3, and the retired epoch is not the live one. It drops the digits of `created` past the microsecond, as the epoch does. Continue only when it prints the retired epoch. While it prints no row, wait, and run its last line again. To see which condition fails, compare the values you set with `select durable, stream_epoch, last_applied_seq from ci_event_positions where worker = 0 and durable in ('dispatch-ci-copies', 'dispatch-ci-receipts');`.
 
-When Dispatch holds no position for `dispatch-ci-copies`, or its `stream_epoch` is null, both statements match no row: check that row first. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
+   ```sql
+   \set retired_epoch 1798495804517302
+   \set copies_created '2026-12-29T05:33:19.123456789Z'
+   \set receipts_created '2026-12-20T09:14:52.004211Z'
+   \set receipts_last 81
+   \set copies_last 640
+   create temp view receipt_clear_fence as
+   with expected as (
+     select :'retired_epoch'::bigint as retired_epoch,
+            extract(epoch from regexp_replace(:'copies_created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000 as live_epoch,
+            extract(epoch from regexp_replace(:'receipts_created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000 as receipt_epoch
+   )
+   select e.retired_epoch
+   from expected e
+   join ci_event_positions c on c.durable = 'dispatch-ci-copies' and c.worker = 0 and c.stream_epoch = e.live_epoch
+   join ci_event_positions r on r.durable = 'dispatch-ci-receipts' and r.worker = 0 and r.stream_epoch = e.receipt_epoch
+   where e.retired_epoch <> e.live_epoch
+     and c.last_applied_seq >= :'copies_last'::bigint
+     and r.last_applied_seq >= :'receipts_last'::bigint;
+   select retired_epoch from receipt_clear_fence;
+   ```
+
+5. In the same session, keep the open debts of the retired epoch in the table `listed`, and list them. The list leaves out a debt whose delivery Dispatch has set aside to try again (`ci_event_parked` with the reason `no_handler` or `lock_conflict`), as its own repair does, and a debt whose delivery Dispatch holds (`ci_event_held`): that copy can still apply.
+
+   ```sql
+   create temp table listed as
+   select u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.delivery_guid,
+          u.stream_epoch, u.raw_seq, u.received_at
+   from ci_receipt_uncovered u
+   join receipt_clear_fence f on f.retired_epoch = u.stream_epoch
+   where u.raw_stream = 'ENVOY_CI_COPIES'
+     and not exists (select 1 from ci_event_held h where h.delivery_id = u.delivery_guid and h.effect = 'ci_' || u.kind)
+     and not exists (select 1 from ci_event_parked k where k.delivery = u.delivery_guid and k.kind = u.kind
+                       and k.reason in ('no_handler', 'lock_conflict'));
+   select * from listed order by received_at;
+   ```
+
+6. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not apply the delivery, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first. To keep a debt open, delete its row from `listed`. If `listed` is then empty, end this pass here. The clear does not touch a debt of the live stream: Dispatch settles such a debt from an applied copy of the same delivery when it has one, and otherwise repairs it as usual.
+7. Do step 1 again. If it does not pass with the same two live `created` values, start again at step 1 in a new session. Otherwise clear the debts that are still in `listed`. The update clears the listed debts that are still open and not held or set aside, only while the fence still prints the retired epoch, and prints each debt that it cleared. If you do not see its result, for example because the connection dropped, start again at step 4 in a new session: step 5 does not list a debt that the update cleared.
+
+   ```sql
+   update ci_receipt_debts d set answered_through = d.raw_seq
+   from listed l
+   join receipt_clear_fence f on f.retired_epoch = l.stream_epoch
+   join ci_receipt_uncovered u
+     on (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
+      = (l.repo, l.head_sha, l.kind, l.object_id, l.context, l.attempt, l.stream_epoch, l.delivery_guid)
+   where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
+       = (l.repo, l.head_sha, l.kind, l.object_id, l.context, l.attempt, l.stream_epoch, l.delivery_guid)
+     and d.raw_stream = 'ENVOY_CI_COPIES' and d.answered_through < d.raw_seq
+     and not exists (select 1 from ci_event_held h where h.delivery_id = d.delivery_guid and h.effect = 'ci_' || d.kind)
+     and not exists (select 1 from ci_event_parked k where k.delivery = d.delivery_guid and k.kind = d.kind
+                       and k.reason in ('no_handler', 'lock_conflict'))
+   returning d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.delivery_guid, d.stream_epoch, d.raw_seq;
+   ```
+
+The fence, the list and the clear match no row when Dispatch holds no position for `dispatch-ci-copies` or `dispatch-ci-receipts`, or when a position's `stream_epoch` is not the live epoch that you set. The clear changes only debts that step 5 listed, that are still open and that name the retired epoch, never a debt of the live stream. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
 
 ## Recreating a listener's durable
-
-This procedure holds in the fixed naming mode alone: `ENVOY_CONSUMER_NAMES` unset or `fixed`. In
-the fresh mode the durable is `listener-<machine id>~<random>`, and its record in the KV bucket
-`envoy_session_consumers` names it ([the consumer names' record](../consumernames/README.md#the-record)).
-No consumer named `listener-<machine id>` exists there, and a consumer added under that name is
-one the listener never reads. In the fresh mode the durable changes only through its record, by
-the operator's recovery inside a writer hold
-([`consumernames/README.md`](../consumernames/README.md#recovery)).
 
 Each listener reads the `ENVOY_NOTIFICATIONS` stream through one durable consumer of its machine,
 `listener-<machine id>` (`bus.ListenerDurable`). A space in the machine id becomes `-`. Each other
@@ -245,12 +335,14 @@ includes each message the old durable had not acknowledged. Each session's own c
 delivers such a message to its session. But this listener's own decision on the message goes with
 the old durable. For a message on a session's agent subject, that decision is the wake report of
 a session with no record, which brings a released Legion pod back. Only another listener's
-durable can still decide the message. Another listener leaves a message to a session whose
-interest row names this listener (`session.AgentOwnedElsewhere`). With no other listener to
-decide the message, its wake is lost, and the released pod that it would wake stays released.
+durable can still decide the message. Each other listener whose user holds the session consumers'
+calls decides such a message, whichever listener the session's interest row names. While the
+session has a record, another listener leaves its messages to this one where the row names this one
+(`session.AgentOwnedElsewhere`). With no other listener to decide the message, its wake is lost,
+and the released pod that it would wake stays released.
 
-To keep the durable's cursor, recreate it from its own config at one past its ack floor. Do it
-while no listener runs for that machine. A listener that holds the machine's delivery lease, or runs without one, and
+To keep the durable's cursor, recreate it from its own config at the start that "Where the new
+durable starts" gives. Do it while no listener runs for that machine. A listener that holds the machine's delivery lease, or runs without one, and
 reads the durable between the delete and the add creates it again at deliver policy `new` before
 the add can recreate it at its cursor.
 
@@ -262,17 +354,152 @@ That delete is refused until a later release gives Dispatch's grant the delete o
 
 ```bash
 d='listener-<machine id>'
-nats consumer info ENVOY_NOTIFICATIONS "$d" --json > "$d.json"
-jq '(.ack_floor.stream_seq + 1) as $next | .config | del(.idle_heartbeat, .flow_control) | .ack_policy = "explicit" | .deliver_policy = "by_start_sequence" | .opt_start_seq = $next' "$d.json" > "$d.recreate.json"
-nats consumer rm ENVOY_NOTIFICATIONS "$d" -f
-nats consumer add ENVOY_NOTIFICATIONS --config "$d.recreate.json"
+nats consumer info ENVOY_NOTIFICATIONS "$d" --json > old.json
 ```
+
+Set `start` from `old.json` as the next section says, and then:
+
+```bash
+jq -e --argjson start "$start" '.config | del(.idle_heartbeat, .flow_control, .opt_start_seq, .opt_start_time, .filter_subject, .filter_subjects) + $start | .ack_policy = "explicit"' old.json > new.json &&
+  nats consumer add ENVOY_NOTIFICATIONS --config new.json --validate &&
+  nats consumer rm ENVOY_NOTIFICATIONS "$d" -f &&
+  nats consumer add ENVOY_NOTIFICATIONS --config new.json
+```
+
+The new config leaves out the old filters, and the listener sets its own when it starts. With several
+filters, NATS moves a start by time forward to the first stored message of another one, and so skips
+messages.
+
+If the `rm` worked and the last line did not, keep `old.json` and `new.json`, and run that last
+line alone again before any listener of the machine starts. A listener that has started has made the
+durable at new messages: stop it, delete that durable, and then run the last line.
 
 The next holder of the machine's delivery lease, or the next listener that runs without one, applies the rest of its consumer policy to the
 recreated durable (its filter, the full wildcard `>`, ack wait, max ack pending, max deliver and
 inactive threshold) and subscribes to its deliver subject. It keeps the durable's start. The
-durable then delivers again each message past the ack floor that the old durable had acknowledged
-out of order.
+durable then delivers again each message past its start that the old durable had acknowledged.
+
+### Where the new durable starts
+
+Start one past the old durable's ack floor, the position up to which it had acknowledged every
+message. That skips no message, and delivers again each one past the floor that was acknowledged
+already:
+
+```bash
+start=$(jq -c '{deliver_policy: "by_start_sequence", opt_start_seq: (.ack_floor.stream_seq + 1)}' old.json)
+```
+
+But the floor that `nats consumer info` shows can stand still for days while the durable goes on:
+after a message that NATS stopped delivering without an acknowledgement, it moves only once no
+message waits for one. A start there delivers again everything that the stream still holds. So look
+first:
+
+```bash
+nats stream info ENVOY_NOTIFICATIONS --json > stream.json
+jq --slurpfile stream stream.json '{next: (.ack_floor.stream_seq + 1), first: $stream[0].state.first_seq, delivered: .delivered.stream_seq, waiting: .num_ack_pending, to_deliver: .num_pending}' old.json
+```
+
+The floor stands still where `next` lies below `first`, or where `delivered` is far past `next`
+while only a few messages are `waiting`. There, and nowhere else, you can start by time instead: two
+hours before the listener last ran normally, in UTC. It ran normally while it was up and had nearly
+nothing `to_deliver`. This leaves `start` empty for a time that is not a past one in this form, and
+the recipes then stop before they change anything:
+
+```bash
+start=$(jq -cn --arg at '<YYYY-MM-DDThh:mm:ssZ>' 'if ($at | fromdate | todate) == $at and ($at | fromdate) < now then {deliver_policy: "by_start_time", opt_start_time: $at} else error("not a past time as YYYY-MM-DDThh:mm:ssZ") end')
+```
+
+Two hours, because the listener can keep giving a message back for about 88 minutes before it gives
+it up, and a restart begins that anew. With `ENVOY_UNPLACEABLE_RETRY_WINDOW` above 5 minutes (it is
+60 seconds by default), go back 20 times that window and half an hour more. A start by time delivers
+every message stored since then again, and skips an older one that the old durable still owes. In
+doubt, start at the floor.
+
+### Moving a listener off a fresh durable name
+
+A listener of an earlier build that ran with `ENVOY_CONSUMER_NAMES=fresh` read the stream through
+a durable named `listener-<machine id>~` and 22 random characters. This build reads through
+`listener-<machine id>` alone. Where that consumer does not exist, the listener creates it at
+deliver policy `new`, and skips each message that the old one had not acknowledged.
+
+So before such a listener gets this build, look for the old consumer. List the names with the
+operator's login: its grant reads them in every phase of the writer hold, and an edge machine's
+grant does not.
+
+```bash
+names=$(nats --inbox-prefix _INBOX_envoy._operator consumer ls ENVOY_NOTIFICATIONS --names) &&
+  { grep -E '^listener-.*~[0-9A-Za-z]{22}$' <<< "$names" || echo 'no old consumer'; }
+```
+
+An error of `nats` is no answer: go on only after a name or `no old consumer`.
+This list only says whether there is one: take the name that you paste below from the machine's record.
+Any listener's login can create a consumer, and one with a `'` in its name would run as a command there.
+
+A machine can have two such consumers: the one that its listener reads through, and one that the
+listener gave up while its create was still under way. Take the first. The second can stand at a
+later place, and a copy of that place skips messages that the old listener still owes. The machine's
+record in `envoy_session_consumers` names the first as `current`. Read it with the operator's login,
+whose grant holds this one read of the bucket and not the direct read that `nats kv get` sends.
+
+```bash
+d='listener-<machine id>'
+key="durable.$(jq -rn --arg d "$d" '$d | @uri | gsub("%"; "=") | gsub("~"; "=7E")')"
+nats --inbox-prefix _INBOX_envoy._operator req --raw '$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers' \
+  "$(jq -cn --arg key "$key" '{last_by_subj: ("$KV.envoy_session_consumers." + $key)}')" |
+  jq -er --arg d "$d" '.message.data // empty | @base64d | fromjson | .current // empty
+    | select(startswith($d + "~") and (ltrimstr($d + "~") | length == 22 and (test("[^0-9A-Za-z]") | not)))'
+```
+
+While the old listener runs, `nats consumer info` of that consumer also shows `push_bound: true`.
+The command prints only a name of this machine's durable, `~` and 22 letters or digits.
+Stop if it prints none, or if another one is the bound one, and find out why first.
+
+If there is an old consumer, and `listener-<machine id>` does not exist, make the fixed durable first, with
+that machine's own listener credential, as above. The old listener can run meanwhile, and nothing
+is deleted. The new consumer takes one thing from the old one, its position. Copy no other setting: another listener can have changed one, such as `headers_only`,
+and the new listener's start corrects only its own consumer policy. The deliver subject is a new
+one too, since the old listener holds the old one and would get the new consumer's messages.
+For an edge machine, `inbox` starts with the prefix that `--inbox-prefix` takes, not `_INBOX`.
+
+```bash
+old='listener-<machine id>~<22 characters>'
+d="${old%~*}"
+inbox="_INBOX.$RANDOM$RANDOM$RANDOM"
+nats consumer info ENVOY_NOTIFICATIONS "$old" --json > old.json
+```
+
+Set `start` from `old.json` as "Where the new durable starts" says. For a start by time, count back
+from now if the old listener runs and has nearly nothing `to_deliver`. Then:
+
+```bash
+jq -n --arg d "$d" --arg inbox "$inbox" --argjson start "$start" '{name: $d, durable_name: $d, deliver_subject: $inbox, ack_policy: "explicit", replay_policy: "instant"} + $start' > new.json &&
+  nats consumer add ENVOY_NOTIFICATIONS --config new.json --validate &&
+  nats consumer add ENVOY_NOTIFICATIONS --config new.json
+```
+
+Then stop the old listener, and start the first listener of this build only once the old one has ended.
+The two read through different consumers, so this build does not wait for the old one, as it does for an old build that is bound to `listener-<machine id>`.
+Beside an old build without the delivery lease, or without the grant for it, both deliver each message and both relay each session.
+An old build that holds the lease shares it with this one, so only one of the two receives, each from its own consumer.
+A Deployment that starts its new pod before it stops the old one goes to zero replicas first.
+
+The new listener delivers again each message that the old one acknowledged after the `info`. With a
+start at the floor, none is skipped. Once the new listener has bound `listener-<machine id>`, delete the old consumer
+by hand, or leave it: NATS removes it after 7 days with no listener bound to it.
+
+If `listener-<machine id>` exists too, the new listener goes on at that consumer's own place.
+That skips nothing, and delivers again what the old listener has acknowledged since the change to fresh names.
+To start at the old listener's place instead, go through the same two blocks with that machine's own listener credential, and put this line before the last line of the second:
+
+```bash
+  nats consumer rm ENVOY_NOTIFICATIONS "$d" -f &&
+```
+
+Where that `rm` worked and the last line did not, go on as "Recreating a listener's durable" says.
+The delete gives up each message that `listener-<machine id>` still owes from before the change to fresh names: the fresh-named consumer was made at new messages then, so no other consumer owes them.
+
+A listener that goes back to an earlier build with `ENVOY_CONSUMER_NAMES=fresh` reads through its old consumer again, and delivers again what this build acknowledged meanwhile.
+Where that consumer is gone, it makes one at new messages, and skips what this build had not acknowledged.
 
 ## Dispatch configuration
 
@@ -397,7 +624,8 @@ A user name or password in any `NATS_URLS` entry overrides the file credential, 
 - The directory sits on a file system that keeps it across reboots and logouts, not a tmpfs such as `/run`, and not `/run/user/<uid>`, which goes at the user's last logout unless lingering is on; or the writer makes it before Docker starts at boot, since Docker's restart policy (`restart: unless-stopped`) also starts Dispatch at boot.
   `DISPATCH_NATS_TOKEN_DIR` names the directory itself, not a symlink that is repointed later: Docker resolves a symlink once, at start.
 
-- Dispatch reads the file at each connect and reconnects with a later token 10 minutes before the one it holds expires, so the writer replaces the token more than 10 minutes before it expires.
+- Dispatch reads the file at each connect and at each login that it renews.
+  It uses a token for another login only while that has more than 10 minutes left, so the writer replaces the token more than 10 minutes before it expires.
 
 - The image's user `envoy` has no fixed uid, and its uid can change with the image's base, so the token's directory and the file are readable by every user: the file at mode 0644, as Kubernetes projects a token, and the directory, with every directory under it, at mode 0755, since the bind's target takes its permissions.
   A directory above the token's directory is closed to other users of the host, since that directory is what keeps them from the token; the container sees only the directory it binds.

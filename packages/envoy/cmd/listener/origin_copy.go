@@ -109,9 +109,9 @@ func (e endedOriginCopy) told() (addressed, received string) {
 		if e.path != originCopyLane || errors.Is(e.refusal, errRepeatTooLarge) {
 			received = rolenotice.FormerHolder
 		}
-		return e.sentTo(), received
+		return rolenotice.ShownValue(e.sentTo()), received
 	}
-	session := sessionNamedBy(e.addressed)
+	session := rolenotice.ShownValue(sessionNamedBy(e.addressed))
 	if session == "" {
 		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
 	}
@@ -123,9 +123,22 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 	level := slog.LevelError
 	if _, publishers := contracts.PublisherOf(e.item.Source); e.item.SourceSession != "" && !publishers {
 		letter, key := e.deadLetter(cfg.now())
-		refusal := deadLetterRefusal(e.item.SourceSession, letter)
+		path, err := chooseSessionNoticePath(ctx, cfg, e.item.SourceSession)
+		if err != nil && !errors.Is(err, errNoticeLaneRequired) {
+			return err
+		}
+		if err == nil && path.onLane {
+			letter, key, err = identifyNotice(letter, newNoticeIdentity())
+			if err != nil {
+				return err
+			}
+		}
+		refusal := err
 		if refusal == nil {
-			refusal = cfg.publishDeadLetter(ctx, letter.Topic, letter, key)
+			refusal = deadLetterRefusal(e.item.SourceSession, letter)
+		}
+		if refusal == nil {
+			refusal = path.publish(ctx, cfg, letter, key)
 			if refusal != nil && !forwardRefused(refusal) {
 				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo(), refusal)
 			}

@@ -133,7 +133,7 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 		`time=2026-12-03T08:00:00.000Z level=INFO msg="dispatch: listening" addr=127.0.0.1:10005`,
 		`{"time":"2026-12-03T08:00:00Z","level":"INFO","msg":"dispatch: rate reading"}`,
 		`time=2026-12-03T08:00:01.000Z level=WARN msg="dispatch: request served with the previous shared token" caller=x`,
-		`{"time":"2026-12-03T08:00:01Z","severity":"WARNING","message":"dispatch: request served with the previous shared token","caller":"x"}`,
+		`{"time":"2026-12-03T08:00:01Z","severity":"WARNING","message":"dispatch: request served with the previous shared token","caller":"x","detail":"dispatch: request"}`,
 		accessText(time.Date(2026, 12, 3, 8, 0, 2, 0, time.UTC), "GET", "/api/v1/whoami", 200, 3),
 	}, "\n")
 	got, err := readAccessLog(strings.NewReader(mixed), time.Time{}, time.Time{})
@@ -147,7 +147,10 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	}
 	for name, line := range map[string]string{
 		"a JSON line whose elapsed_ms does not read": strings.Replace(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), `"elapsed_ms":3`, `"elapsed_ms":"three"`, 1),
-		"a cut JSON line": strings.TrimSuffix(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), "}"),
+		"a cut JSON line":                                  strings.TrimSuffix(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), "}"),
+		"a JSON line that lost its front":                  strings.SplitN(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), "INFO", 2)[1],
+		"a JSON line behind a partial JSON line":           `{"time":"2026-12-03T08:00:01Z","severity":"ERROR","message":"dispatch: stream wri` + accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3),
+		"a JSON line behind another writer's partial line": "gc 52 @0.554s 28%: 0.18" + accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3),
 	} {
 		if _, err := readAccessLog(strings.NewReader(mixed+"\n"+line), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 6") {
 			t.Errorf("%s was refused with %v, want its line named", name, err)
@@ -321,6 +324,30 @@ func TestTheAccessLogJudgeFailsARouteOverItsLimit(t *testing.T) {
 	}
 	if r := rows["GET /api/v2/me"]; r.Completed != 0 || len(r.Failures) != 1 || !strings.Contains(r.Failures[0], "no request of the route was served") {
 		t.Fatalf("a route of the mix the log never served judged %+v", r)
+	}
+}
+
+func TestTheAccessLogJudgesCompleteV1ProjectArtifactLists(t *testing.T) {
+	t.Parallel()
+	const legacy = "/api/v1/projects/{key}/artifacts"
+	const paged = "/api/v2/projects/{key}/artifacts"
+	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	line := func(route string) string {
+		return accessText(at, "GET", route, 200, 1200) + " stream_fetches=3 first_byte_ms=80"
+	}
+	reports := judged(t, line(legacy)+"\n"+line(paged), nil, nil)
+	for _, want := range []struct {
+		route       string
+		ms          int64
+		failedRules int
+	}{
+		{legacy, 1200, 2},
+		{paged, 80, 0},
+	} {
+		r := reports["GET "+want.route]
+		if r.Completed != 1 || r.P50Ms != want.ms || r.P95Ms != want.ms || r.P99Ms != want.ms || len(r.Failures) != want.failedRules {
+			t.Errorf("GET %s report = %+v, want one read at %d ms and %d failed rules", want.route, r, want.ms, want.failedRules)
+		}
 	}
 }
 

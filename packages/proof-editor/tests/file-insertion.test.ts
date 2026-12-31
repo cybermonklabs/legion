@@ -7,8 +7,18 @@ import { yDocToProsemirrorJSON, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import type { FileInsertion, PendingPicture, ProofEditorHandle } from "../src/lib";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { pressKey } from "./marks-editor";
-import { DOM_GLOBALS, drag, pasteHtml, placeCaret, withDomGlobals } from "./paste";
+import { pressKey, withMarksEditor } from "./marks-editor";
+import {
+  DOM_GLOBALS,
+  drag,
+  endOfText,
+  endTheComposition,
+  inputOf,
+  offerToTheDomHandlers,
+  pasteHtml,
+  placeCaret,
+  withDomGlobals,
+} from "./paste";
 import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const STORED = "dispatch://EXAMPLE-1/artifact/shot-png@v1";
@@ -70,7 +80,7 @@ function attrs(doc: Node) {
 }
 
 function pendingAttrs({ address, name }: PendingPicture) {
-  return { src: address, alt: name, title: "" };
+  return { src: address, alt: name, title: "", link: null, linkTitle: null };
 }
 
 function host(handle: ProofEditorHandle) {
@@ -250,7 +260,7 @@ for (const outcome of ["refusal and Retry", "PDF settlement"] as const) {
           .children.slice(1)
           .map((node) => node.toJSON());
         expect(others).toHaveLength(2);
-        const check = (expected: Record<string, string>[], question: string) => {
+        const check = (expected: Record<string, string | null>[], question: string) => {
           for (const doc of [
             alice.state.doc,
             bob.state.doc,
@@ -452,6 +462,8 @@ test("P16: a copied pending image and the moved original both settle in both edi
             src: STORED,
             alt: picture.name,
             title: "",
+            link: null,
+            linkTitle: null,
           });
         }
         expect(images(view.state.doc)).toHaveLength(2);
@@ -784,6 +796,76 @@ test("office paste: image-only whitespace ignores Office header text and uploads
     },
     SHARED_UNDO
   );
+});
+
+function whileComposing<T>(view: EditorView, run: () => T): T {
+  const { input } = view as unknown as { input: { composing: boolean } };
+  input.composing = true;
+  try {
+    return run();
+  } finally {
+    input.composing = false;
+  }
+}
+
+test("a PNG pasted during a composition inserts its pending picture", async () => {
+  await withTwoEditors(
+    WORD,
+    ({ alice, aliceHandle }) => {
+      const calls = host(aliceHandle);
+      placeCaret(alice, GAP);
+      expect(whileComposing(alice, () => paste(alice, [png()])).defaultPrevented).toBe(true);
+      expect(calls).toHaveLength(1);
+      expectGap(alice.state.doc, calls[0][0].picture);
+    },
+    SHARED_UNDO
+  );
+});
+
+test("a PNG pasted with HTML during a composition inserts its pending picture and not the HTML", async () => {
+  await withTwoEditors(
+    WORD,
+    ({ alice, aliceHandle }) => {
+      const calls = host(aliceHandle);
+      placeCaret(alice, GAP);
+      expect(
+        whileComposing(alice, () =>
+          paste(alice, [png()], "<p>Clipboard HTML must not appear.</p>", "Not pasted")
+        ).defaultPrevented
+      ).toBe(true);
+      expect(calls).toHaveLength(1);
+      expectGap(alice.state.doc, calls[0][0].picture);
+      expect(alice.state.doc.textContent).toBe(WORD);
+    },
+    SHARED_UNDO
+  );
+});
+
+test("a file pasted with text during a composition, in an editor that takes no file, reaches the editor's paste handlers with its file once the composition ends", async () => {
+  await withMarksEditor("Alpha.\n", async ({ view }) => {
+    const files: string[][] = [];
+    const handlePaste = view.props.handlePaste;
+    view.setProps({
+      handlePaste: (pasted, event, slice) => {
+        files.push(Array.from(event.clipboardData?.files ?? [], (file) => file.name));
+        return handlePaste?.(pasted, event, slice) ?? false;
+      },
+    });
+    placeCaret(view, endOfText(view.state.doc, "Alpha."));
+    const browserClipboard = {
+      types: ["Files", "text/plain"],
+      files: [png()],
+      getData: (type: string) => (type === "text/plain" ? "Words" : ""),
+    };
+    const event = new window.ClipboardEvent("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: browserClipboard });
+    inputOf(view).composing = true;
+    offerToTheDomHandlers(view, event);
+    await endTheComposition(view);
+
+    expect(view.state.doc.textContent).toBe("Alpha.Words");
+    expect(files).toEqual([["shot.png"]]);
+  });
 });
 
 test("P32: paste keeps the selected text and inserts at the selection's end", async () => {

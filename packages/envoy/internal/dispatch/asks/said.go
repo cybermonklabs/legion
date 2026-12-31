@@ -30,6 +30,8 @@ type Said struct {
 	Token   *model.MyAnswerToken
 	Reply   *SaidReply
 
+	tokenWithoutScopes string
+
 	AskID, Ref, Question, AskKind, State string
 	EditedAt                             *time.Time
 	// Person is whom the ask waits on, or "".
@@ -37,7 +39,8 @@ type Said struct {
 	Scope    model.TextScope
 	Issue    *SaidIssue
 	Document *model.OpenAskDocument
-	// Root is the topmost issue above the ask's, or "".
+	// Root is the topmost issue over the ask's that the viewer reaches through issues that they read,
+	// which is the ask's own where they reach none. It is "" for an ask of no issue.
 	Root string
 }
 
@@ -52,23 +55,32 @@ type SaidReply struct {
 // SaidIssue is the issue of an ask. Project is "" where the issue's row is gone.
 type SaidIssue struct{ Key, Title, Project string }
 
-var saidItem = rows.OwnRoute + ` as ref,
+func saidItem(topIssue func(issue string) string) string {
+	return rows.OwnRoute + ` as ref,
 			       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
 			       a.issue_key, a.issue_title, a.document_project, a.document_slug, a.document_name, a.person as waiting_on_person,
-			       a.project_key, ` + refs.TopIssueOf("coalesce(a.issue_key, a.document_issue)") + `,
+			       a.project_key, ` + topIssue("coalesce(a.issue_key, a.document_issue)") + `,
 			       ` + readerScope(`$4`) + `,
 			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
+}
 
-// SaidByUnchecked reads a page of what who said to asks, newest first, and how many there are, also
-// where the page is past the last. It checks nobody against the asks: a person reads their own words.
-func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+// SaidBy reads a page of what who said to asks that viewer reads, newest first, and how many there
+// are, also where the page is past the last. A token has the scopes that its act recorded, else those
+// that it holds now. One that is gone, or that is another person's, then has none.
+func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
+	seen, under, topIssue := "", refs.IssuesUnder, refs.TopIssueOf
+	if !access.SeesEveryRow(viewer) {
+		args = append(args, access.VisibilityArgument(viewer))
+		seen = " and " + access.ProjectClause("mine.project_key", "$5")
+		under, topIssue = refs.IssuesUnderSeen("$5"), refs.TopIssueSeen("$5")
+	}
 	mine := `
 			from person_answers mine
-			where mine.login = $1` + filters.Where(&args, ownhistory.Columns{
+			where mine.login = $1` + seen + filters.Where(&args, ownhistory.Columns{
 		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
-	}, refs.IssuesUnder)
+	}, under)
 	matched := ""
 	if filters.NamesRoot() {
 		matched = `matched as materialized (
@@ -93,7 +105,7 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 			       c.deleted_at, c.deleted_by,
 			       case when m.event_id is null then c.author->'act'
 			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
-			       `+saidItem+`
+			       `+saidItem(topIssue)+`
 			from page m
 			left join events e on e.id = m.event_id
 			left join comments c on c.id = m.reply_id
@@ -110,7 +122,6 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 	defer found.Close()
 	var listed []Said
 	var total int
-	unscoped := map[int]string{}
 	for found.Next() {
 		if values := found.RawValues(); values[1] == nil {
 			dest := make([]any, len(values))
@@ -154,7 +165,7 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 				return nil, 0, fmt.Errorf("decode the act of answer event %d: %w", *said.Event, err)
 			}
 			if said.Token != nil && len(said.Token.Scopes) == 0 {
-				unscoped[len(listed)] = id
+				said.tokenWithoutScopes = id
 			}
 		} else {
 			reply.ID, reply.Body, reply.Scope = *replyID, *body, model.ScopeNamed(replyScope)
@@ -168,7 +179,10 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 	if err := found.Err(); err != nil {
 		return nil, 0, fmt.Errorf("list what a person answered: %w", err)
 	}
-	return listed, total, r.scopeTokens(ctx, listed, unscoped)
+	if err := r.scopeTokens(ctx, who, listed); err != nil {
+		return nil, 0, err
+	}
+	return listed, total, nil
 }
 
 func answeredThrough(act []byte) (*model.MyAnswerToken, string, error) {
@@ -185,24 +199,28 @@ func answeredThrough(act []byte) (*model.MyAnswerToken, string, error) {
 	return &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}, recorded.TokenID, nil
 }
 
-func (r *Reads) scopeTokens(ctx context.Context, listed []Said, unscoped map[int]string) error {
+func (r *Reads) scopeTokens(ctx context.Context, who model.Actor, listed []Said) error {
 	var ids []string
-	for index, id := range unscoped {
-		listed[index].Token.Scopes = []string{}
-		if parsed, err := uuid.Parse(id); err == nil {
-			unscoped[index] = parsed.String()
+	for index := range listed {
+		said := &listed[index]
+		if said.tokenWithoutScopes == "" {
+			continue
+		}
+		said.Token.Scopes = []string{}
+		if parsed, err := uuid.Parse(said.tokenWithoutScopes); err == nil {
+			said.tokenWithoutScopes = parsed.String()
 			ids = append(ids, parsed.String())
 		}
 	}
 	if len(ids) == 0 {
 		return nil
 	}
-	held, err := access.TokenScopes(ctx, r.db, ids)
+	held, err := access.TokenScopes(ctx, r.db, model.CanonicalLogin(who.ID), ids)
 	if err != nil {
 		return err
 	}
-	for index, id := range unscoped {
-		if scopes := held[id]; scopes != nil {
+	for index := range listed {
+		if scopes := held[listed[index].tokenWithoutScopes]; scopes != nil {
 			listed[index].Token.Scopes = scopes
 		}
 	}

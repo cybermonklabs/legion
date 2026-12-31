@@ -89,7 +89,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 		return 0, 0, err
 	}
 	if plan.announces {
-		noteDocumentChanges(ctx, tx, 1)
+		handRoomSignals(ctx, tx, headSignal(room, read.generation, int64(plan.last)))
 	}
 	if pending != nil {
 		pending.head = int64(plan.last)
@@ -108,9 +108,7 @@ func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *Ro
 	if cursor != nil {
 		cursor.markReplaced()
 	}
-	if p.storedHistoryHeld != nil {
-		p.storedHistoryHeld(room)
-	}
+	p.persistenceSeams.onHistoryHeld(room)
 }
 
 var appendUpdatesStatement = `

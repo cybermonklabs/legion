@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,10 +21,10 @@ import (
 )
 
 var (
-	overWindowRule = regexp.MustCompile(`msg="dispatch embedqueue: search coverage of a kind" kind=(\S+) .*over_window=true`)
-	failedRule     = regexp.MustCompile(`msg="dispatch embedqueue: search coverage of a kind" kind=(\S+) .*failed=[1-9]`)
-	wholeRule      = regexp.MustCompile(`level=INFO msg="dispatch embedqueue: search coverage reported"`)
-	refusedRule    = regexp.MustCompile(`level=ERROR msg="dispatch embedqueue: search coverage not reported"`)
+	overWindowRule = regexp.MustCompile(`"message":"dispatch embedqueue: search coverage of a kind","kind":"(\w+)",.*"over_window":true`)
+	failedRule     = regexp.MustCompile(`"message":"dispatch embedqueue: search coverage of a kind","kind":"(\w+)",.*"failed":[1-9]`)
+	wholeRule      = regexp.MustCompile(`"severity":"INFO","message":"dispatch embedqueue: search coverage reported"`)
+	refusedRule    = regexp.MustCompile(`"severity":"ERROR","message":"dispatch embedqueue: search coverage not reported"`)
 )
 
 func kindsFound(rule *regexp.Regexp, logged string) []string {
@@ -110,7 +109,7 @@ func TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes(t *testing.T) {
 				*kinds[kind] = model.SearchCoverageCounts{Lacking: counts.lacking, Failed: counts.failed, OldestLackingSeconds: counts.oldest}
 			}
 			var logs logtest.Buffer
-			ReportDeps{Window: row.window, Logger: slog.New(slog.NewTextHandler(&logs, nil))}.write(t.Context(), report)
+			ReportDeps{Window: row.window, Log: &logs}.write(t.Context(), report, nil)
 
 			logged := logs.String()
 			if over := kindsFound(overWindowRule, logged); !slices.Equal(over, row.over) {
@@ -126,14 +125,56 @@ func TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes(t *testing.T) {
 			if linesFound(wholeRule, logged) != whole || linesFound(refusedRule, logged) != refused {
 				t.Errorf("want %d lines of a whole report and %d of a refused one", whole, refused)
 			}
-			if says := `cause="` + errKindWithoutAge.Error() + `"`; strings.Contains(logged, says) != row.withoutAge {
+			if says := `"cause":"` + errKindWithoutAge.Error() + `"`; strings.Contains(logged, says) != row.withoutAge {
 				t.Errorf("the log says %s: %t, want %t", says, !row.withoutAge, row.withoutAge)
 			}
-			if windows := strings.Count(logged, " window_seconds="+row.seconds); windows != len(coverageKinds)+whole {
+			if windows := strings.Count(logged, `"window_seconds":`+row.seconds); windows != len(coverageKinds)+whole {
 				t.Errorf("%d lines give the window %s, want %d", windows, row.seconds, len(coverageKinds)+whole)
 			}
 			if t.Failed() {
 				t.Logf("the log:\n%s", logged)
+			}
+		})
+	}
+}
+
+type losingWriter struct {
+	kept         logtest.Buffer
+	lose, writes int
+}
+
+func (w *losingWriter) Write(lines []byte) (int, error) {
+	w.writes++
+	if w.writes == w.lose {
+		return len(lines), nil
+	}
+	return w.kept.Write(lines)
+}
+
+func TestAReportThatLosesAWriteNeverKeepsItsLastLineWithoutEveryKind(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		lacking int64
+		last    *regexp.Regexp
+	}{
+		{name: "a whole report", last: wholeRule},
+		{name: "a report with a kind that has no age", lacking: 1, last: refusedRule},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var report model.SearchCoverage
+			countsByKind(&report.Kinds)["ask_part"].Lacking = row.lacking
+			for lose := range len(coverageKinds) + 2 {
+				log := &losingWriter{lose: lose}
+				ReportDeps{Window: DefaultCoverageWindow, Log: log}.write(t.Context(), report, nil)
+				kinds, last := strings.Count(log.kept.String(), reportKindLine), linesFound(row.last, log.kept.String())
+				if lose == 0 && last != 1 {
+					t.Errorf("with no write lost, the log holds %d last lines, want 1:\n%s", last, log.kept.String())
+				}
+				if last != 0 && kinds != len(coverageKinds) {
+					t.Errorf("with write %d lost, the log holds the last line and %d of the %d kinds", lose, kinds, len(coverageKinds))
+				}
 			}
 		})
 	}
@@ -161,7 +202,7 @@ func startReport(t *testing.T, ticks *clocktest.Fake, leases, database *store.St
 	deps := ReportDeps{
 		Store: database, Leases: storetest.Leases(t, leases.Pool), Identity: configuredIdentity,
 		Window: DefaultCoverageWindow, Interval: ReportInterval, Clock: ticks,
-		Logger: slog.New(slog.NewTextHandler(&worker.logs, nil)),
+		Log: &worker.logs,
 	}
 	done := make(chan struct{})
 	go func() {
@@ -179,7 +220,7 @@ func startReport(t *testing.T, ticks *clocktest.Fake, leases, database *store.St
 func (w *reportWorker) reported() int { return linesFound(wholeRule, w.logs.String()) }
 
 func (w *reportWorker) kindLines() int {
-	return strings.Count(w.logs.String(), `msg="dispatch embedqueue: search coverage of a kind"`)
+	return strings.Count(w.logs.String(), `"message":"dispatch embedqueue: search coverage of a kind"`)
 }
 
 var reportStart = time.Date(2026, 12, 28, 12, 3, 0, 0, time.UTC)
@@ -218,14 +259,14 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 	worker.stop()
 
 	logged := worker.logs.String()
-	got := regexp.MustCompile(`(?m)^time=\S+ `).ReplaceAllString(worker.logs.Lines(`msg="dispatch embedqueue: `), "")
-	got = regexp.MustCompile(`oldest_lacking_seconds=\d+`).ReplaceAllString(got, "oldest_lacking_seconds=AGE")
-	want := `level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=issue items=2 current=0 lacking=2 failed=0 oldest_lacking_seconds=AGE window_seconds=43200 over_window=false
-level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=document_block items=2 current=2 lacking=0 failed=0 window_seconds=43200 over_window=false
-level=ERROR msg="dispatch embedqueue: search coverage of a kind" kind=comment_block items=2 current=0 lacking=2 failed=0 oldest_lacking_seconds=AGE window_seconds=43200 over_window=true
-level=ERROR msg="dispatch embedqueue: search coverage of a kind" kind=message_block items=2 current=0 lacking=0 failed=2 window_seconds=43200 over_window=false
-level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=ask_part items=4 current=4 lacking=0 failed=0 window_seconds=43200 over_window=false
-level=INFO msg="dispatch embedqueue: search coverage reported" items=12 current=6 lacking=4 failed=2 window_seconds=43200
+	got := regexp.MustCompile(`(?m)^\{"time":"[^"]+",`).ReplaceAllString(worker.logs.Lines(`"message":"dispatch embedqueue: `), "{")
+	got = regexp.MustCompile(`"oldest_lacking_seconds":\d+`).ReplaceAllString(got, `"oldest_lacking_seconds":AGE`)
+	want := `{"severity":"INFO","message":"dispatch embedqueue: search coverage of a kind","kind":"issue","items":2,"current":0,"lacking":2,"failed":0,"oldest_lacking_seconds":AGE,"window_seconds":43200,"over_window":false}
+{"severity":"INFO","message":"dispatch embedqueue: search coverage of a kind","kind":"document_block","items":2,"current":2,"lacking":0,"failed":0,"window_seconds":43200,"over_window":false}
+{"severity":"ERROR","message":"dispatch embedqueue: search coverage of a kind","kind":"comment_block","items":2,"current":0,"lacking":2,"failed":0,"oldest_lacking_seconds":AGE,"window_seconds":43200,"over_window":true}
+{"severity":"ERROR","message":"dispatch embedqueue: search coverage of a kind","kind":"message_block","items":2,"current":0,"lacking":0,"failed":2,"window_seconds":43200,"over_window":false}
+{"severity":"INFO","message":"dispatch embedqueue: search coverage of a kind","kind":"ask_part","items":4,"current":4,"lacking":0,"failed":0,"window_seconds":43200,"over_window":false}
+{"severity":"INFO","message":"dispatch embedqueue: search coverage reported","items":12,"current":6,"lacking":4,"failed":2,"window_seconds":43200}
 `
 	if got != want {
 		t.Errorf("the round wrote\n%s\nwant\n%s", got, want)
@@ -273,7 +314,7 @@ func TestARoundNeedsNoKeptCountsOnceTheUpkeepAnswers(t *testing.T) {
 			ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
 			worker.stop()
 			logged := worker.logs.String()
-			if worker.reported() != 1 || linesFound(refusedRule, logged) != 0 || !strings.Contains(logged, "kind=issue items=1 current=0 lacking=1 failed=0 ") {
+			if worker.reported() != 1 || linesFound(refusedRule, logged) != 0 || !strings.Contains(logged, `"kind":"issue","items":1,"current":0,"lacking":1,"failed":0,`) {
 				t.Errorf("the round wrote\n%s\nwant one whole report whose one issue lacks its vector", logged)
 			}
 		})
@@ -320,13 +361,13 @@ func TestARoundChoosesAndReadsItsCountsInOneSnapshot(t *testing.T) {
 	worker := startReport(t, ticks, database, storetest.TracedStore(t, database, registers))
 	ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
 	first := worker.logs.String()
-	if worker.reported() != 1 || linesFound(refusedRule, first) != 0 || !strings.Contains(first, "kind=issue items=1 current=0 lacking=1 failed=0 ") {
+	if worker.reported() != 1 || linesFound(refusedRule, first) != 0 || !strings.Contains(first, `"kind":"issue","items":1,"current":0,"lacking":1,"failed":0,`) {
 		t.Errorf("the round beside the registration wrote\n%s\nwant one whole report whose one issue lacks its vector", first)
 	}
 	ticks.Advance(ReportInterval)
 	ticks.AwaitArmedAt(t, "the round after the second", reportStart.Add(2*ReportInterval))
 	second := strings.TrimPrefix(worker.logs.String(), first)
-	if linesFound(wholeRule, second) != 0 || linesFound(refusedRule, second) != 1 || !strings.Contains(second, `cause="no recount of the counts has ended yet"`) {
+	if linesFound(wholeRule, second) != 0 || linesFound(refusedRule, second) != 1 || !strings.Contains(second, `"cause":"no recount of the counts has ended yet"`) {
 		t.Errorf("the round after the registration wrote\n%s\nwant one error that no recount has ended", second)
 	}
 }

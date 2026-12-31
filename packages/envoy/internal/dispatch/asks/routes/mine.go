@@ -126,6 +126,23 @@ func (h *Routes) PutAgreement(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Routes) personAndViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
+	person, ok := h.person(w, r)
+	if !ok {
+		return model.Actor{}, model.Viewer{}, false
+	}
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return model.Actor{}, model.Viewer{}, false
+	}
+	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, model.Viewer{}, false
+	}
+	return person, viewer, true
+}
+
 // ListMyAgreements lists the marks of the person who asks, on /api/v1.
 func (h *Routes) ListMyAgreements(w http.ResponseWriter, r *http.Request) {
 	person, ok := h.person(w, r)
@@ -177,11 +194,6 @@ func namedAsks(r *http.Request) ([]string, error) {
 	return ids, nil
 }
 
-// MyAnswersV2Query names a page of a person's own answers.
-type MyAnswersV2Query struct {
-	routing.PageQuery
-}
-
 // ListMyAnswers lists what the person who asks answered and replied, on /api/v1.
 func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 	person, ok := h.person(w, r)
@@ -198,11 +210,13 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	answers, err := h.myAnswers(r, person, asks.Page{Limit: limit, Offset: offset}, filters)
+	page := asks.Page{Limit: limit, Offset: offset}
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, *model.ServerViewer, filters, page)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	answers := h.myAnswers(r, said, total, page)
 	if len(answers.Rows) == 0 {
 		answers.Total = 0
 	}
@@ -210,35 +224,38 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 }
 
 // ListMyAnswersV2 lists what the person who asks answered and replied, on /api/v2.
-func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query MyAnswersV2Query) {
-	person, ok := h.person(w, r)
+func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query ownhistory.V2Query) {
+	person, viewer, ok := h.personAndViewer(w, r)
 	if !ok {
 		return
 	}
-	answers, err := h.myAnswers(r, person, asks.Page(query.PageQuery), ownhistory.Filters{})
+	filters, err := query.Filters()
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index := range answers.Rows {
-		items[index] = answers.Rows[index].MyAnswerItem
+	page := asks.Page(query.PageQuery)
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, filters, page)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	answers := h.myAnswers(r, said, total, page)
+	items := make([]displaymodel.MyAnswerV2, len(answers.Rows))
+	for index, row := range answers.Rows {
+		items[index] = displaymodel.MyAnswerV2(row)
 	}
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, answers.Total, query.PageQuery))
 }
 
-func (h *Routes) myAnswers(r *http.Request, person model.Actor, page asks.Page, filters ownhistory.Filters) (displaymodel.MyAnswersResponse, error) {
-	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, filters, page)
-	if err != nil {
-		return displaymodel.MyAnswersResponse{}, err
-	}
+func (h *Routes) myAnswers(r *http.Request, said []asks.Said, total int, page asks.Page) displaymodel.MyAnswersResponse {
 	reader := h.Kit.Trees(r.Context(), texttrees.Wanted(r))
 	response := displaymodel.MyAnswersResponse{Rows: make([]displaymodel.MyAnswerRow, len(said)), Total: total, Limit: page.Limit, Offset: page.Offset}
 	for index, one := range said {
 		fillMyAnswer(&response.Rows[index], one, reader)
 	}
 	reader.Resolve()
-	return response, nil
+	return response
 }
 
 func fillMyAnswer(row *displaymodel.MyAnswerRow, said asks.Said, reader *texttrees.Reader) {

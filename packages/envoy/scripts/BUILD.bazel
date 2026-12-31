@@ -11,7 +11,6 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
-load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
 harness_test(
@@ -27,24 +26,6 @@ harness_test(
         "scoped_daemon_proof_test.py",
     ],
     tags = ["block-network"],
-)
-
-tool_harness_test(
-    name = "corpus_copy_test",
-    size = "small",
-    src = "corpus-copy.test.sh",
-    data = [
-        "corpus-copy.sh",
-        "corpus-copy-tables.txt",
-        "testdata/corpus-copy/versions.sql",
-        "//bazel/sh:load-function.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    services = ["postgres_dispatch"],
-    tools = [
-        "jq",
-        "postgresql",
-    ],
 )
 
 tool_harness_test(
@@ -86,6 +67,25 @@ harness_test(
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     tags = ["block-network"],
+)
+
+tool_harness_test(
+    name = "legacy_subjects_gate_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "legacy_subjects_gate_test",
+    ],
+    data = [
+        "legacy_subjects_gate_test.py",
+        "lib/legacy-subjects-gate-callout-publishers.json",
+        "lib/legacy-subjects-gate-forms.jq",
+        "lib/legacy-subjects-gate-judge.jq",
+        "lib/legacy-subjects-gate-publishers.jq",
+    ],
+    tags = ["block-network"],
+    tools = ["jq"],
 )
 
 sh_binary(
@@ -174,6 +174,8 @@ filegroup(
         "fixtures/pg-url.json",
         "lib/nats-host.sh",
         "lib/pg-url.sh",
+        "nats-server-stamp.sh",
+        "//bazel/go:nats_server_stamp.bzl",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -207,10 +209,7 @@ filegroup(
 
 filegroup(
     name = "reads_scripts_search_measure",
-    srcs = [
-        "corpus-copy-tables.txt",
-        "fixtures/pg-url.json",
-    ],
+    srcs = ["fixtures/pg-url.json"],
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
@@ -352,9 +351,20 @@ with_tools_test(
     name = "legacy_subjects_gate_reader_test",
     size = "small",
     args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
-    data = ["lib/legacy-subjects-gate-publishers.jq"] + _GATE_READER_GOLDENS,
+    data = [
+        "lib/hub-file.sh",
+        "lib/legacy-subjects-gate-publishers.jq",
+    ] + _GATE_READER_GOLDENS,
     test = ":legacy-subjects-gate-reader.test.sh",
     tools = ["jq"],
+)
+
+exports_files(
+    ["nats-server-stamp.sh"],
+    visibility = [
+        "//packages/envoy/internal/cmdtest:__pkg__",
+        "//tests/models:__pkg__",
+    ],
 )
 
 _FORCED_ORDER_INTAKE = ["./internal/intake"]
@@ -658,6 +668,64 @@ go_srcs(
     deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
+_FORCED_ORDER_SCRIPT_PARTS = [
+    "hook-sets-and-flags",
+    "cut-records",
+    "member-cuts",
+    "ended-window",
+    "first-fixed-release",
+    "later-fixed-releases",
+    "fixed-bases",
+    "reverted-releases",
+    "missing-files",
+]
+
+# keep
+[
+    tool_harness_test(
+        name = "forced_order_script_" + part.replace("-", "_") + "_test",
+        size = "small",
+        src = "forced-order.test.sh",
+        args = [
+            part,
+            "$(rootpath //packages/envoy/internal/lastseqfault/window/cmd/plan)",
+        ],
+        data = glob(["testdata/forced-order/**"]) + [
+            "forced-order.sh",
+            "go-test-report.sh",
+            "//bazel/sh:test-lib.sh",
+            "//packages/envoy/internal/lastseqfault/window/cmd/plan",
+        ],
+        env = {"FORCED_ORDER_SCRIPT_DECLARED_PARTS": " ".join(_FORCED_ORDER_SCRIPT_PARTS)},
+        tags = ["cpu:2"],
+        tools = [
+            "go_stdlib_trimpath",
+            "jq",
+            "patch",
+        ],
+    )
+    for part in _FORCED_ORDER_SCRIPT_PARTS
+]
+
+test_suite(
+    name = "forced_order_script_test",
+    tests = [":forced_order_script_" + part.replace("-", "_") + "_test" for part in _FORCED_ORDER_SCRIPT_PARTS],
+)
+
+_LASTSEQFAULT_SRCS = [
+    "forced-order.sh",
+    ":lastseqfault_go_srcs",
+    "//:go_work",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
+_LASTSEQFAULT_LISTENER_SRCS = [
+    "forced-order.sh",
+    ":lastseqfault_listener_go_srcs",
+    "//:go_work",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
 go_module_seed(
     name = "lastseqfault_seed",
     testonly = True,
@@ -671,34 +739,6 @@ go_module_seed(
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/internal/lastseqfault:lastseqfault_test",
     ],
-)
-
-hooked_test_binaries(
-    name = "lastseqfault_binaries",
-    testonly = True,
-    srcs = [
-        "forced-order.sh",
-        ":lastseqfault_go_srcs",
-        "//:go_work",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
-    module = "packages/envoy",
-    packages = ["./internal/lastseqfault/"],
-    seed = ":lastseqfault_seed",
-)
-
-hooked_test_binaries(
-    name = "lastseqfault_listener_binaries",
-    testonly = True,
-    srcs = [
-        "forced-order.sh",
-        ":lastseqfault_listener_go_srcs",
-        "//:go_work",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
-    module = "packages/envoy",
-    packages = ["./cmd/listener/"],
-    seed = ":lastseqfault_seed",
 )
 
 _LASTSEQFAULT_AFTER_LANDING = [
@@ -727,31 +767,34 @@ _LASTSEQFAULT_BEFORE_LANDING = [
 
 lastseqfault_tests(
     name = "lastseqfault",
-    binaries = ":lastseqfault_binaries",
-    cases = {
-        "TestLastSeqFaultTheRoleClaim": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
+    packages = {
+        "./cmd/listener/": dict(
+            srcs = _LASTSEQFAULT_LISTENER_SRCS,
+            cases = {
+                "TestLastSeqFaultTheHandoverRecord": _LASTSEQFAULT_AFTER_LANDING,
+                "TestLastSeqFaultTheHandoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
+                "TestLastSeqFaultTheKeptRoleCursor": _LASTSEQFAULT_AFTER_LANDING,
+                "TestLastSeqFaultTheKeptRoleCursorBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
+                "TestLastSeqFaultTheTakeoverRecord": _LASTSEQFAULT_AFTER_LANDING,
+                "TestLastSeqFaultTheTakeoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
+            },
+            data = [
+                "//packages/envoy/cmd/listener:all_files",
+                "//packages/envoy/internal/lastseqfault:all_files",
+            ],
+            suffix = "_listener",
+        ),
+        "./internal/lastseqfault/": dict(
+            srcs = _LASTSEQFAULT_SRCS,
+            cases = {
+                "TestLastSeqFaultTheRoleClaim": _LASTSEQFAULT_AFTER_LANDING,
+                "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
+            },
+            data = ["//packages/envoy/internal/lastseqfault:all_files"],
+            suffix = "",
+        ),
     },
-    data = ["//packages/envoy/internal/lastseqfault:all_files"],
-    package = "./internal/lastseqfault/",
-)
-
-lastseqfault_tests(
-    name = "lastseqfault_listener",
-    binaries = ":lastseqfault_listener_binaries",
-    cases = {
-        "TestLastSeqFaultTheHandoverRecord": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultTheHandoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
-        "TestLastSeqFaultTheKeptRoleCursor": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultTheKeptRoleCursorBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
-        "TestLastSeqFaultTheTakeoverRecord": _LASTSEQFAULT_AFTER_LANDING,
-        "TestLastSeqFaultTheTakeoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
-    },
-    data = [
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/internal/lastseqfault:all_files",
-    ],
-    package = "./cmd/listener/",
+    seed = ":lastseqfault_seed",
 )
 
 # keep
@@ -998,11 +1041,13 @@ sh_binary(
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/githubreads:__pkg__",
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
         "//packages/envoy/internal/dispatch/issues:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )
@@ -1075,9 +1120,9 @@ tool_harness_test(
 )
 
 tool_harness_test(
-    name = "forced_order_test",
+    name = "forced_order_module_test",
     size = "small",
-    src = "forced-order.test.sh",
+    src = "forced-order-module.test.sh",
     data = [
         "forced-order.sh",
         "go-test-report.sh",
@@ -1110,6 +1155,14 @@ tool_harness_test(
         "go_stdlib",
         "jq",
     ],
+)
+
+exports_files(
+    [
+        "forced-order.test.sh",
+        "lastseqfault-without-fix.sh",
+    ],
+    visibility = ["//packages/envoy/internal/lastseqfault:__subpackages__"],
 )
 
 exports_files(

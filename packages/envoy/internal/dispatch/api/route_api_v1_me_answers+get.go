@@ -8,13 +8,15 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/me/answers",
-	Caller:  core.CallerRule{Kind: core.CallerPersonForAPI},
-	Sight:   core.SightUntilPrivateForAPI,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/me/answers",
+	Caller:     core.CallerRule{Kind: core.CallerPersonForAPI},
+	Sight:      core.SightUntilPrivateForAPI,
+	OwnerRules: []store.OwnerRule{store.OwnerReadsOwnAnswerTokenScopes},
 	Description: fmt.Sprintf("The caller's own answers and replies on asks across issues and project documents, newest first: each row is an answer (the ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link; pages with limit (1-%d, default %d) and offset; {rows, total, limit, offset}.",
 		ownhistory.MaxLimit, ownhistory.DefaultLimit) +
 		" A row is an answer with current, or a reply. Each row gives the ask's question, kind, state, owner, " +
@@ -29,9 +31,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"recorded write's time; a malformed bound, or since after until, returns 400 INVALID_QUERY. The filters " +
 		"combine before the total and the page are read. Issue rows also carry optional project and root keys, " +
 		"root being the root of the issue's whole tree even when the filter starts at an intermediate issue. " +
-		"GET /api/v2/me/answers keeps its unfiltered row shape and takes only limit and offset.",
+		"GET /api/v2/me/answers takes the same filters as project, root, through_token (true or false), token_name (the " +
+		"token's name), from, and to, which is exclusive.",
 	Handler:   askRoute((*askroutes.Routes).ListMyAnswers),
 	Successor: core.SuccessorIs(http.MethodGet, "/me/answers"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyAnswersResponse{}, Params: myHistoryQuery{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyAnswersResponse{}, Params: core.MyHistoryQuery{}},
 })

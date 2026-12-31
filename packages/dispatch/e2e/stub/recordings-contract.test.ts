@@ -24,6 +24,7 @@ import {
   readAloneFromItsBatch,
   recordable,
   recordedWrite,
+  retargeted,
 } from "../stub/recording";
 import {
   familyOf,
@@ -129,6 +130,9 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "AgentMessageV2.body",
   "ArtifactReferenceV2.excerpt",
   "ArtifactV2.markdown",
+  "AskCreatedV2.question",
+  "AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "AskThreadV2.question",
   "AskV2.question",
   "AskWriteV2.question",
   "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
@@ -877,6 +881,12 @@ describe("every committed recording answers what the generated contract declares
       ],
       ["a check state's reason word", changed, "payload.reason", true],
       [
+        "an empty check state reason",
+        { ...changed, payload: { reason: "" } },
+        "payload.reason",
+        true,
+      ],
+      [
         "a check state's written reason",
         { ...changed, payload: { reason: "the runner lost its disk" } },
         "payload.reason",
@@ -885,6 +895,12 @@ describe("every committed recording answers what the generated contract declares
       [
         "a check state word on a claim",
         { ...changed, type: "issue.claimed" },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a check state word on a comment",
+        { ...changed, type: "comment.created" },
         "payload.reason",
         false,
       ],
@@ -898,15 +914,13 @@ describe("every committed recording answers what the generated contract declares
   });
 
   test("no layout recording replays an answer whose body it never read", () => {
-    const layout = [
-      "layout.stub.e2e.ts",
-      "issue-header-layout.stub.e2e.ts",
-      "inbox-approval-layout.stub.e2e.ts",
-    ].flatMap((spec) => {
-      const family = files.filter((file) => recordingFamily(file) === familyOf(spec));
-      expect(family.length, `recordings for ${spec}`).toBeGreaterThan(0);
-      return family;
-    });
+    const layout = ["issue-header-layout.stub.e2e.ts", "inbox-approval-layout.stub.e2e.ts"].flatMap(
+      (spec) => {
+        const family = files.filter((file) => recordingFamily(file) === familyOf(spec));
+        expect(family.length, `recordings for ${spec}`).toBeGreaterThan(0);
+        return family;
+      }
+    );
     const unread = layout.flatMap((file) =>
       (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
         .filter(bodyUnread)
@@ -1161,6 +1175,41 @@ describe("every committed recording answers what the generated contract declares
     expect(recordedWrite(har, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
     expect(recordedWrite(har, "PUT", url, bytes)?.status).toBe(200);
     expect(recordedWrite(har, "PUT", url, Buffer.from(postData.text))).toBeUndefined();
+  });
+
+  test("retargeting a recorded write preserves its literal request bytes", () => {
+    const live = "http://replay.example";
+    const path = "/api/v1/me/threads/thread-1/read";
+    const recordedUrl = `${recordedOrigin}${path}`;
+    const unrelatedUrl = `${recordedOrigin}.example${path}`;
+    const literal = JSON.stringify({ text: recordedOrigin });
+    const changed = JSON.stringify({ text: live });
+    const write = answered("PUT", recordedUrl, 202, { accepted: true });
+    const har: Har = {
+      log: {
+        entries: [
+          {
+            ...write,
+            request: {
+              ...write.request,
+              postData: { mimeType: "application/json", text: literal },
+            },
+          },
+          answered("DELETE", recordedUrl, 204, {}),
+          answered("DELETE", unrelatedUrl, 200, {}),
+        ],
+      },
+    };
+    const replayed = retargeted(JSON.stringify(har), live);
+    const url = `${live}${path}`;
+
+    expect(recordedWrite(replayed, "PUT", url, Buffer.from(changed))).toBeUndefined();
+    const answer = recordedWrite(replayed, "PUT", url, Buffer.from(literal));
+    expect(answer?.status).toBe(202);
+    expect(answer?.body.toString("utf8")).toBe('{"accepted":true}');
+    expect(recordedWrite(replayed, "DELETE", url, null)?.status).toBe(204);
+    expect(recordedWrite(replayed, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
+    expect(recordedWrite(replayed, "DELETE", unrelatedUrl, null)?.status).toBe(200);
   });
 
   for (const file of files) {

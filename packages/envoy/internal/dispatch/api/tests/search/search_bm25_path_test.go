@@ -11,10 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -115,7 +115,7 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 	full := model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"BIG", "MID", "SMALL"}}
 	restricted := model.Viewer{Person: "bob@example.com", Restricted: true, Sees: []string{"SMALL"}}
 	seesBig := model.Viewer{Person: "bob@example.com", Restricted: true, Sees: []string{"BIG"}}
-	issues, _ := api.ParseSearchKindsForTest([]string{"issue"})
+	issues, _ := search.ParseSearchKindsForTest([]string{"issue"})
 	with := func(parameters core.SearchParametersForTest, change func(*core.SearchParametersForTest)) core.SearchParametersForTest {
 		change(&parameters)
 		return parameters
@@ -130,13 +130,13 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"every project, of issues alone", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersKindsForTest(p)) = issues }), core.SearchBM25WideForTest},
 		{"BIG", pathSearch("BIG"), core.SearchBM25WideForTest},
 		{"BIG, for a restricted member who sees it", with(pathSearch("BIG"), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = seesBig }), core.SearchBM25WideForTest},
-		{"every project, by an author", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }), core.SearchBM25NarrowForTest},
+		{"every project, by an author", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }), core.SearchBM25AuthorForTest},
 		{"every project, of an issue status", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersStatusForTest(p)) = "triage" }), core.SearchBM25NarrowForTest},
 		{"every project, since a time", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersSinceForTest(p)) = &since }), core.SearchBM25NarrowForTest},
 		{"every project, until a time", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersUntilForTest(p)) = &until }), core.SearchBM25NarrowForTest},
 		{"every project, a query with a condition", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersTextForTest(p)) = "sextant -orrery" }), core.SearchBM25NarrowForTest},
 		{"every project, for a restricted member", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = restricted }), core.SearchBM25NarrowForTest},
-		{"BIG, by an author", with(pathSearch("BIG"), func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }), core.SearchBM25NarrowForTest},
+		{"BIG, by an author", with(pathSearch("BIG"), func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }), core.SearchBM25AuthorForTest},
 		{"BIG, a query with a condition", with(pathSearch("BIG"), func(p *core.SearchParametersForTest) {
 			(*core.SearchParametersTextForTest(p)) = `"sextant calibration"`
 		}), core.SearchBM25NarrowForTest},
@@ -248,7 +248,7 @@ func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	if err := tx.QueryRow(ctx, "select current_schema()").Scan(&current); err != nil || current != "path_shadow" {
 		t.Fatalf("current_schema() is %q (%v), want path_shadow, which holds no search_items", current, err)
 	}
-	path, err := core.SearchBM25PathForForTest(ctx, tx, pathSearch("BIG"), *core.NewSearchEngineForTest(core.SearchEngineFieldsForTest{Ranked: "sextant"}))
+	path, err := core.SearchBM25PathForForTest(ctx, tx, pathSearch("BIG"), *core.NewSearchEngineForTest(core.SearchEngineFieldsForTest{Ranked: "sextant"}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
 	apitest.DrainSearchItems(t, ctx, w.database)

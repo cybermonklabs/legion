@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -76,6 +77,7 @@ const (
 const (
 	hiddenRowsWide   = "wide"
 	hiddenRowsNarrow = "narrow"
+	hiddenRowsAuthor = "author"
 	hiddenRowsNoRead = ""
 )
 
@@ -547,7 +549,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 	var capped bool
 	var degraded string
 	if strings.HasPrefix(target, "/api/v2/") {
-		page := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
 		results, total, reachable, capped, degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -707,7 +709,7 @@ func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hi
 func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
-	limit := fmt.Sprintf("&limit=%d", api.SearchMaxLimitForTest)
+	limit := fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
 	search := func(name, target string, shape hiddenRowsSearchShape, login, path string) hiddenRowsRead {
 		route, _, _ := strings.Cut(target, "?")
 		return hiddenRowsRead{name: name, reader: login, route: route, family: hiddenRowsSearchFamily(shape),
@@ -747,7 +749,7 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 	reads = append(reads,
 		search("the meaning list of one project", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list with status set", results+meaning+"&status=triage"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
-		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsAuthor),
 		search("the meaning list with updated_since set", results+meaning+"&updated_since=2000-01-01T00:00:00Z"+limit, hiddenRowsMeaningList,
 			hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list of two projects", "/api/v2/search-results?q="+meaning+"&project=HOME&project=SIDE"+limit, hiddenRowsMeaningList,
@@ -823,7 +825,7 @@ func hiddenRowsPastReads(cut func(w *hiddenTwinWorld) asof.Cut, family hiddenRow
 				return w.searchAnswer(t, testserver.WithAsOf(t, target, cut(w)), hiddenRowsReader, shape, hiddenRowsNoRead)
 			}}
 	}
-	limit := fmt.Sprintf("&limit=%d", api.SearchMaxLimitForTest)
+	limit := fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
 	reads := []hiddenRowsRead{
 		past("keywords_only", "/api/v1/search/results?q="+query+"&keywords_only=true"+limit, hiddenRowsKeywords),
 		past("full", "/api/v1/search/results?q="+query+limit, hiddenRowsFused),
@@ -1204,7 +1206,7 @@ func requireSearchesHold(t *testing.T, w *hiddenTwinWorld, state string, matched
 	t.Helper()
 	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
-	limit := fmt.Sprintf("&limit=%d", api.SearchMaxLimitForTest)
+	limit := fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		since := hiddenRowsSince(route)
 		for _, search := range []struct {

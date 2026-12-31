@@ -68,6 +68,16 @@
         "array"
       ]
     },
+    "design_gates_open": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "dry_run": {
       "type": "boolean"
     },
@@ -211,6 +221,18 @@
       ]
     },
     "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done",
+        null
+      ],
       "type": [
         "null",
         "string"

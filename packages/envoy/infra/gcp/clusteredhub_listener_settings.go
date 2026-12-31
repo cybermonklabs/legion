@@ -69,7 +69,7 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 	default:
 		return nil, nil, core.InputErrorf(path+".machineId", "%s.machineId is required without tailnet, whose serviceName is the listener's machine id by default", path)
 	}
-	if err := core.CheckMachineIDInMode(path+".machineId", machineID, l.ConsumerNames); err != nil {
+	if err := core.CheckMachineID(path+".machineId", machineID); err != nil {
 		return nil, nil, err
 	}
 	byToken := l.NatsAudience != ""
@@ -161,6 +161,7 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		SenderMessageBurst:      burst,
 		StreamsOperatorMade:     args.StreamsOperatorMade != nil && *args.StreamsOperatorMade,
 		ConsumerNames:           l.ConsumerNames,
+		SourceCheck:             l.SourceCheck,
 	}).Env([]string{s.serviceURL}); err != nil {
 		return nil, nil, err
 	}

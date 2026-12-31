@@ -145,7 +145,7 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 		t.Fatalf("%s: collect the replaced statement's rows: %v", query, err)
 	}
 	for index, id := range tokens {
-		held, err := access.TokenScopes(r.Context(), api.ServerDepsForTest(served).Store.Pool, []string{id})
+		held, err := access.TokenScopes(r.Context(), api.ServerDepsForTest(served).Store.Pool, login, []string{id})
 		if err != nil {
 			t.Fatalf("%s: read the scopes of token %s: %v", query, id, err)
 		}
@@ -181,9 +181,9 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 		if filters != "" {
 			continue
 		}
-		items := make([]displaymodel.MyAnswerItem, len(replaced.Rows))
-		for index := range replaced.Rows {
-			items[index] = replaced.Rows[index].MyAnswerItem
+		items := make([]displaymodel.MyAnswerV2, len(replaced.Rows))
+		for index, row := range replaced.Rows {
+			items[index] = displaymodel.MyAnswerV2(row)
 		}
 		want = httptest.NewRecorder()
 		core.WriteJSON(want, http.StatusOK, routing.NewPage(items, total, routing.PageQuery{Limit: page[0], Offset: page[1]}))
