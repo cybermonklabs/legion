@@ -295,6 +295,7 @@ go_library(
         "accesslog_issuelist.go",
         "accesslog_v1forms.go",
         "afterhour.go",
+        "age_exception.go",
         "api.go",
         "attribution_pass.go",
         "background.go",
@@ -1032,6 +1033,7 @@ go_test(
         "accesslog_test.go",
         "accesslog_v1forms_test.go",
         "afterhour_test.go",
+        "age_exception_test.go",
         "api_transport_test.go",
         "background_inventory_test.go",
         "background_judge_test.go",
@@ -1759,6 +1761,7 @@ go_test(
 # gazelle:exclude copy_multiple_test.go
 # gazelle:exclude copy_row_text_test.go
 # gazelle:exclude copy_seed_test.go
+# gazelle:exclude restore_accept_dump_test.go
 # gazelle:exclude restore_output_test.go
 # gazelle:exclude restore_seed_test.go
 # gazelle:exclude restore_test.go
@@ -1777,6 +1780,7 @@ go_test(
         "copy_test_target_test.go",
         "copy_tree_fill_test.go",
         "own_postgres_test.go",
+        "restore_accept_dump_test.go",
         "restore_output_test.go",
         "restore_seed_test.go",
         "restore_test.go",

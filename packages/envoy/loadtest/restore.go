@@ -231,14 +231,6 @@ func (m *dumpManifest) checkMaskedColumns() error {
 	return nil
 }
 
-func checkBuildFresh(snapshot, buildStart time.Time) error {
-	if age := buildStart.Sub(snapshot); age > buildMaxAge {
-		return fmt.Errorf("the source's snapshot (%s) is %s before the copy's build started (%s), more than %s",
-			snapshot.UTC().Format(time.RFC3339Nano), age.Round(time.Second), buildStart.UTC().Format(time.RFC3339Nano), buildMaxAge)
-	}
-	return nil
-}
-
 func verifyDumpParts(dir string, m *dumpManifest) error {
 	for _, p := range m.Parts {
 		f, err := os.Open(filepath.Join(dir, filepath.FromSlash(p.Name)))
@@ -414,6 +406,7 @@ type restoreOptions struct {
 	Start      time.Time
 	Jobs       int
 	OutputDir  string
+	Accept     *acceptedDump
 }
 
 func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.Logger) (copySource, error) {
@@ -426,8 +419,12 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	}
 	logger.Printf("the dump's snapshot is at %s; the restore, which starts the copy's build, starts at %s",
 		m.snapshot.Format(time.RFC3339Nano), opts.Start.UTC().Format(time.RFC3339Nano))
-	if err := checkBuildFresh(m.snapshot, opts.Start); err != nil {
+	source := copySource{SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC()}
+	if err := source.checkFresh(opts.Accept); err != nil {
 		return copySource{}, err
+	}
+	if a := source.AcceptedDump; a != nil {
+		logger.Printf("accepted the dump by -%s, %.2f hours old at the build's start: %s", acceptDumpFlag, a.AgeHours, a.Reason)
 	}
 	if err := verifyDumpParts(opts.Dir, m); err != nil {
 		return copySource{}, err
@@ -514,6 +511,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	src := copySource{
 		Kind: copySourceDump, SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
 		ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
+		AcceptedDump: source.AcceptedDump,
 	}
 	if err := writeRestoreSource(ctx, conn, src); err != nil {
 		return copySource{}, err
@@ -668,7 +666,7 @@ func readRestoreSource(ctx context.Context, q interface {
 }
 
 func runRestore(args []string) error {
-	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
+	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
 build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
@@ -677,7 +675,8 @@ manifest.json and every part it lists.
 Before it loads anything, it refuses a manifest that lacks a field, has another format or does not
 name each column of the masking decision as masked, while more masked columns are taken; a part
 whose SHA-256 or size differs, naming it;
-a dump whose snapshot is more than 24 hours before the restore's own start, printing both times;
+a dump whose snapshot is more than 24 hours before the restore's own start, printing both times,
+unless -accept-dump names that snapshot;
 and an extension the dump creates that the target's server does not offer, naming it. It then
 makes the roles of Dispatch's migrations that the target's server lacks, creates the dump's
 extensions from its custom-format parts, leaving out their comments, and loads the parts in the
@@ -705,6 +704,7 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	seedWait := flags.Duration("seed-wait", time.Hour, "the most the restore waits for the carrier's ready in -seed-dir")
 	dsnFile := flags.String("dsn-file", "", "file holding the target database's DSN; the database must hold no table in public (required)")
 	jobs := flags.Int("jobs", 4, "pg_restore's parallel jobs for each custom-format section")
+	acceptDumpFlags(flags)
 	if err := parseCommandFlags(flags, args); err != nil {
 		return err
 	}
@@ -728,6 +728,13 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	case *jobs < 1:
 		return fmt.Errorf("-jobs must be at least 1, not %d", *jobs)
 	}
+	accept, err := acceptedDumpOf(flags)
+	switch {
+	case err != nil:
+		return err
+	case accept != nil && *dir == "":
+		return errors.New("-accept-dump goes with -dump: a seed is taken at any age")
+	}
 	start := time.Now().UTC()
 	raw, err := os.ReadFile(*dsnFile)
 	if err != nil {
@@ -745,7 +752,7 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 			Poll: 10 * time.Second, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile)}, logger); err != nil {
 			return err
 		}
-	} else if src, err = restoreDump(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile)}, logger); err != nil {
+	} else if src, err = restoreDump(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile), Accept: accept}, logger); err != nil {
 		return err
 	}
 	record, err := json.Marshal(src)

@@ -31,7 +31,7 @@ func TestACopyOfARestoredSeedNamesTheSeedAndTakesNoBuildBoundFromItsSnapshot(t *
 		if err != nil {
 			t.Fatal(err)
 		}
-		return readCopySource(ctx, database, newStoreTestCopyTarget(t, database), time.Time{}, time.Time{})
+		return readCopySource(ctx, database, newStoreTestCopyTarget(t, database), time.Time{}, time.Time{}, nil)
 	}
 	src, err := read(recorded)
 	if err != nil {

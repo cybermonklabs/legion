@@ -35,6 +35,7 @@ type copyOptions struct {
 	OutDir            string
 	RecoveryPoint     time.Time
 	BuildStart        time.Time
+	Accept            *acceptedDump
 	WriteTargetsFrom  time.Time
 	WriteTargetsTo    time.Time
 	Candidates        int
@@ -183,7 +184,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 	}
 
 	seed := opts.scrubSeed()
-	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint, opts.BuildStart)
+	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint, opts.BuildStart, opts.Accept)
 	if err != nil {
 		return nil, err
 	}
@@ -912,7 +913,7 @@ restore's start) the restore recorded; a target no restore loaded is a seed, or 
 the pod for -target cloudsql, whose snapshot -recovery-point gives (required there) and whose build
 start, its creation, -build-start gives (required for -target cloudsql; a seed's is its snapshot).
 The copy refuses a build that starts more than 24 hours after its source's snapshot, unless
--accept-dump names that snapshot, as the restore of such a dump needed too; a table without a copy
+-accept-dump names that snapshot or the restore that loaded the dump took it so; a table without a copy
 rule or a column its rule does not classify; and a copy whose chosen multiple leaves a kind below
 its floor. The live catalog is checked after migrations and before the census on every run.
 
@@ -958,6 +959,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
 	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (required there); a restored dump's own snapshot otherwise")
 	fs.StringVar(&cfg.buildStart, "build-start", "", "start of the copy's build on a source no restore loaded, the database's creation, RFC3339 UTC (required for -target cloudsql; a seed's snapshot by default); a restored dump's restore start otherwise")
+	acceptDumpFlags(fs)
 	fs.StringVar(&cfg.writeTargetsDay, "write-targets-day", "", "UTC day (YYYY-MM-DD) for census write_targets")
 	fs.StringVar(&cfg.writeTargetsFrom, "write-targets-from", "", "start of write_targets window in RFC3339 UTC (inclusive)")
 	fs.StringVar(&cfg.writeTargetsTo, "write-targets-to", "", "end of write_targets window in RFC3339 UTC (exclusive)")
@@ -1188,6 +1190,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 			return nil, copyOptions{}, fmt.Errorf("-build-start %q: %w", cfg.buildStart, err)
 		}
 		opts.BuildStart = bs.UTC()
+	}
+	if opts.Accept, err = acceptedDumpOf(fs); err != nil {
+		return nil, copyOptions{}, err
 	}
 	if strings.TrimSpace(cfg.endBy) != "" {
 		eb, err := time.Parse(time.RFC3339, strings.TrimSpace(cfg.endBy))

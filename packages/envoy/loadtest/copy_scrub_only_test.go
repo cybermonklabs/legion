@@ -253,18 +253,19 @@ func TestTheSecondPartMovesTheFirstPartsOwnTimesOnce(t *testing.T) {
 }
 
 // TestTheAgeOfASourceIsJudgedOnce reads a source that is more than a day older than its build, which
-// the copy refuses, from a database whose census took that same source, and then one of other times.
+// the copy refuses, from a database whose census took that same source, and then one of other times. A
+// run that names a snapshot takes that one alone, whatever the census took.
 func TestTheAgeOfASourceIsJudgedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
 	snapshot := time.Now().Add(-5 * 24 * time.Hour).UTC()
 	build := snapshot.Add(61 * time.Hour)
-	read := func(snapshot, build time.Time) error {
-		_, err := readCopySource(ctx, database, newStoreTestCopyTarget(t, database), snapshot, build)
+	read := func(snapshot, build time.Time, accept *acceptedDump) error {
+		_, err := readCopySource(ctx, database, newStoreTestCopyTarget(t, database), snapshot, build, accept)
 		return err
 	}
-	if err := read(snapshot, build); err == nil || !strings.Contains(err.Error(), "24h") {
+	if err := read(snapshot, build, nil); err == nil || !strings.Contains(err.Error(), "24h") {
 		t.Errorf("a source 61 hours older than its build answered %v, want a refusal", err)
 	}
 	progress := copyProgress{pool: database.Pool, copyID: "taken"}
@@ -274,11 +275,14 @@ func TestTheAgeOfASourceIsJudgedOnce(t *testing.T) {
 	if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, &copyRecord{CopyID: "taken", Source: copySource{SnapshotTime: snapshot, BuildStartedAt: build}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := read(snapshot, build); err != nil {
+	if err := read(snapshot, build, nil); err != nil {
 		t.Errorf("the source that the database's copy took answered %v, want it taken again", err)
 	}
-	if err := read(snapshot.Add(time.Second), build); err == nil {
+	if err := read(snapshot.Add(time.Second), build, nil); err == nil {
 		t.Error("another source of the same age was taken")
+	}
+	if err := read(snapshot, build, &acceptedDump{SnapshotTime: snapshot.Add(time.Second), Reason: "a test"}); err == nil || !strings.Contains(err.Error(), "-accept-dump") {
+		t.Errorf("a run that names another snapshot answered %v, want a refusal", err)
 	}
 }
 

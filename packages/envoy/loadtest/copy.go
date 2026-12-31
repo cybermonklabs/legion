@@ -104,16 +104,17 @@ const (
 )
 
 type copySource struct {
-	Kind                 string     `json:"kind"`
-	SnapshotTime         time.Time  `json:"snapshot_time"`
-	BuildStartedAt       time.Time  `json:"build_started_at"`
-	DumpPrefix           string     `json:"dump_prefix,omitempty"`
-	ManifestSHA256       string     `json:"manifest_sha256,omitempty"`
-	ReleaseLastMigration string     `json:"release_last_migration,omitempty"`
-	SeedDumpSHA256       string     `json:"seed_dump_sha256,omitempty"`
-	SeedManifest         string     `json:"seed_manifest,omitempty"`
-	SeedIssue            string     `json:"seed_issue,omitempty"`
-	RestoredAt           *time.Time `json:"restored_at,omitempty"`
+	Kind                 string        `json:"kind"`
+	SnapshotTime         time.Time     `json:"snapshot_time"`
+	BuildStartedAt       time.Time     `json:"build_started_at"`
+	DumpPrefix           string        `json:"dump_prefix,omitempty"`
+	ManifestSHA256       string        `json:"manifest_sha256,omitempty"`
+	ReleaseLastMigration string        `json:"release_last_migration,omitempty"`
+	SeedDumpSHA256       string        `json:"seed_dump_sha256,omitempty"`
+	SeedManifest         string        `json:"seed_manifest,omitempty"`
+	SeedIssue            string        `json:"seed_issue,omitempty"`
+	RestoredAt           *time.Time    `json:"restored_at,omitempty"`
+	AcceptedDump         *acceptedDump `json:"accepted_dump,omitempty"`
 }
 
 type copyMultipleRule struct {
