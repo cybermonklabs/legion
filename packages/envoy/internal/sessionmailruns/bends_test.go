@@ -249,7 +249,7 @@ var bentFlaws = []flaw{
 		word.Since = word.Since.Add(time.Minute)
 		return true
 	}}},
-	{name: "tells of a standstill that is none", statement: "standstill", says: "stands still, and it has moved", script: "one after the other", bend: tells(runs.Told{Kind: runs.ToldMailSilent})},
+	{name: "tells of a standstill that is none", statement: "standstill", says: "and that is no two minutes ago", script: "one after the other", bend: tells(runs.Told{Kind: runs.ToldMailSilent})},
 	{name: "says unasked that the mail moves", statement: "standstill", says: "hears that the mail moves again", script: "one after the other", bend: tells(runs.Told{Kind: runs.ToldMailAnswers})},
 	{name: "says unasked that a wish waits long", statement: "standstill", says: "has had no answer for two minutes", script: "one after the other", bend: tells(runs.Told{Kind: runs.ToldChangesSilent, Topics: []string{topic1}})},
 	{name: "says unasked that a wish has its answer", statement: "standstill", says: "has an answer: it still waits", script: "one after the other", bend: tells(runs.Told{Kind: runs.ToldChangesAnswered, Topics: []string{topic1}})},
