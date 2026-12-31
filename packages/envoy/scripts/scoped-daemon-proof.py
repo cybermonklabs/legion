@@ -93,7 +93,7 @@ def refused(args, env, options, subject, action, argv):
                 return
             raise Unreadable(f'the hub refused {action} to {subject} at the second try alone; run the proof again on a new scratch hub')
         completed = completed or result.returncode == 0
-        request(args, env, options, API + 'STREAM.INFO.' + STREAM)
+        request(args, env, options, API + 'CONSUMER.INFO.' + STREAM + '.' + args.consumer)
     if not completed:
         raise CheckFailed(f'neither try of {action} to {subject} completed, so whether the broker refuses it is not known')
     raise CheckFailed(f'no broker permission refusal for {action} to {subject}')

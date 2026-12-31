@@ -31,6 +31,8 @@ for ((word = 1; word < $#; word++)); do
     [ "${!word}" = --raw ] && subject=$((word + 1)) && subject=${!subject}
 done
 case "$*" in
+    *' --inbox-prefix '*'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) refuse Publish "$subject" ;;
+    *'$JS.API.CONSUMER.INFO.'*) [ -e "$0.lost" ] && exit 1 ;;&
     *'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) [ ! -e "$0.lost" ] && echo '{"state":{"messages":0}}' ;;
     *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake'*)
         echo '{"config":{"filter_subject":"private.EXAMPLE.notifications.legion.wake","ack_policy":"explicit"},"ack_floor":{"stream_seq":'$floor'}}' ;;
@@ -150,7 +152,7 @@ esac
                                     (first("echo +OK", then="exit 1"), 1, "no broker permission refusal"),
                                     ("exit 1", 1, "neither try of Publish to $JS.ACK."), ("exit 124", 1, "neither try of Publish to $JS.ACK."),
                                     (first("echo +OK"), 3, "at the second try alone"), (first("exit 1"), 3, "at the second try alone"),
-                                    ('touch "$0.lost"; exit 1', 3, "STREAM.INFO")):
+                                    ('touch "$0.lost"; exit 1', 3, "CONSUMER.INFO")):
             with self.subTest(answer=answer):
                 (self.scratch / "nats.first").unlink(missing_ok=True)
                 self.acknowledge(answer)

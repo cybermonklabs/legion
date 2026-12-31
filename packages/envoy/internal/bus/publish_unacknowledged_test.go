@@ -95,8 +95,11 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		}()
 		reads := testwait.Context(t)
 		testwait.Until(t, "the stream to store the publish its server's answer is held from", func() (string, bool) {
-			failIfReturned(t, "the publish", "the stream stored it", published)
-			stored := server.StoredOn(t, reads, bus.Stream, topic)
+			failIfReturnedWithin(ctx, t, "the publish", "the stream stored it", published)
+			stored, gaveUp := server.StoredOnInWait(t, reads, bus.Stream, topic)
+			if gaveUp != nil {
+				return fmt.Sprintf("the stream's read had no answer by the give-up: %v", gaveUp), false
+			}
 			return fmt.Sprintf("the stream holds %d messages on %s", stored, topic), stored == 1
 		})
 		cancel()
@@ -124,12 +127,17 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ctx := testwait.Context(t)
 		go func() {
 			ack, err := client.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
-			answered <- answer{ack, err}
+			if err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- answer{ack, err}
+			}
 		}()
 		reads := testwait.Context(t)
 		testwait.Until(t, "the stream to store the publish before its connection closes", func() (string, bool) {
-			failIfReturned(t, "the publish", "the stream stored it", answered)
-			stored := server.StoredOn(t, reads, bus.Stream, topic)
+			failIfReturnedWithin(ctx, t, "the publish", "the stream stored it", answered)
+			stored, gaveUp := server.StoredOnInWait(t, reads, bus.Stream, topic)
+			if gaveUp != nil {
+				return fmt.Sprintf("the stream's read had no answer by the give-up: %v", gaveUp), false
+			}
 			return fmt.Sprintf("the stream holds %d messages on %s", stored, topic), stored == 1
 		})
 		closing.Close()
@@ -164,10 +172,12 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ctx := testwait.Context(t)
 		go func() {
 			ack, err := reconnecting.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
-			answered <- answer{ack, err}
+			if err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- answer{ack, err}
+			}
 		}()
 		testwait.Until(t, "the publish to reach the server before reconnecting", func() (string, bool) {
-			failIfReturned(t, "the publish", "the stream stored it", answered)
+			failIfReturnedWithin(ctx, t, "the publish", "the stream stored it", answered)
 			stored := storedOn(t, topic)
 			return fmt.Sprintf("the stream holds %d messages on %s", stored, topic), stored == 1
 		})
@@ -204,12 +214,13 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
-			_, err := reconnecting.PublishCursorAt(ctx, subject, body, 0)
-			answered <- err
+			if _, err := reconnecting.PublishCursorAt(ctx, subject, body, 0); err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- err
+			}
 		}()
 		testwait.Until(t, "the cursor write to be stored before reconnecting (the last read is how many writes the stream held on the subject)",
 			func() (uint64, bool) {
-				failIfReturned(t, "the cursor write", "the stream stored it", answered)
+				failIfReturnedWithin(ctx, t, "the cursor write", "the stream stored it", answered)
 				stored := storedOn(t, subject)
 				return stored, stored == 1
 			})
@@ -253,11 +264,13 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
-			answered <- reconnecting.WriteTakeoverRecord(ctx, subject, record)
+			if err := reconnecting.WriteTakeoverRecord(ctx, subject, record); err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- err
+			}
 		}()
 		testwait.Until(t, "the takeover record to be stored before reconnecting (the last read is how many records the stream held on the subject)",
 			func() (uint64, bool) {
-				failIfReturned(t, "the takeover record write", "the stream stored it", answered)
+				failIfReturnedWithin(ctx, t, "the takeover record write", "the stream stored it", answered)
 				stored := storedOn(t, subject)
 				return stored, stored == 1
 			})
@@ -300,11 +313,13 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
-			answered <- reconnecting.WriteHandoverRecord(ctx, subject, record)
+			if err := reconnecting.WriteHandoverRecord(ctx, subject, record); err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- err
+			}
 		}()
 		testwait.Until(t, "the handover record to be stored before reconnecting (the last read is how many records the stream held on the subject)",
 			func() (uint64, bool) {
-				failIfReturned(t, "the handover record write", "the stream stored it", answered)
+				failIfReturnedWithin(ctx, t, "the handover record write", "the stream stored it", answered)
 				stored := storedOn(t, subject)
 				return stored, stored == 1
 			})
