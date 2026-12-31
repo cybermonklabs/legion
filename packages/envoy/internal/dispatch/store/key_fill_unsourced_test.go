@@ -140,37 +140,37 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 			unkeyed = append(unkeyed, statement)
 		}
 	}
-	for _, name := range catalog.tables {
-		for way, step := range map[string]func(tx pgx.Tx) error{
-			"the fill": func(tx pgx.Tx) error {
-				if err := inReplicaRole(t.Context(), tx, unkeyed...); err != nil {
-					return err
+	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
+		if err := inReplicaRole(t.Context(), tx, unkeyed...); err != nil {
+			return fmt.Errorf("take the catalog's keys away: %w", err)
+		}
+		for _, name := range catalog.tables {
+			for way, step := range map[string]func(pgx.Tx) error{
+				"the fill": func(trial pgx.Tx) error {
+					return fillAlone(t.Context(), trial, name)
+				},
+				"a save": func(trial pgx.Tx) error {
+					if err := inReplicaRole(t.Context(), trial, takeAway(name)...); err != nil {
+						return err
+					}
+					return saveKept(t.Context(), trial, name)
+				},
+			} {
+				trial, err := tx.Begin(t.Context())
+				if err != nil {
+					return fmt.Errorf("begin %s of %s: %w", way, name, err)
 				}
-				return fillAlone(t.Context(), tx, name)
-			},
-			"a save": func(tx pgx.Tx) error {
-				if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, takeAway(name))...); err != nil {
-					return err
-				}
-				return saveKept(t.Context(), tx, name)
-			},
-		} {
-			if err := catalog.rolledBack(t, func(tx pgx.Tx) error {
-				if err := step(tx); err != nil {
-					return err
-				}
-				if rows := catalog.read(t, tx, name); rows.closed {
+				if err := step(trial); err != nil {
+					t.Errorf("%s of %s before its sources have a key: %v", way, name, err)
+				} else if rows := catalog.read(t, trial, name); rows.closed {
 					t.Errorf("%s of %s closes a row whose source is there without a key: %s", way, name, rows.keys)
 				}
-				return nil
-			}); err != nil {
-				t.Errorf("%s of %s before its sources have a key: %v", way, name, err)
+				if err := RollbackAndRelease(t.Context(), trial); err != nil {
+					return fmt.Errorf("restore the unkeyed catalog after %s of %s: %w", way, name, err)
+				}
 			}
 		}
-	}
-
-	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
-		return inReplicaRole(t.Context(), tx, append(unkeyed, `delete from public.key_fills`)...)
+		return inReplicaRole(t.Context(), tx, `delete from public.key_fills`)
 	}); err != nil {
 		t.Fatal(err)
 	}
