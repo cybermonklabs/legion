@@ -58,13 +58,15 @@ cat "$dir/manifest.json"
 `
 
 // pipelineFixture is a full build Job whose engine is pipelineEngine and whose source is a
-// one-commit bundle staged in fake Cloud Storage.
+// one-commit bundle staged in fake Cloud Storage. tree is that commit's tree, read with git from
+// the fixture repository.
 type pipelineFixture struct {
 	fake       *publicationStorage
 	store      *codegraphbases.Store
 	job        *buildJob
 	scratch    string
 	generation string
+	tree       string
 }
 
 func newPipelineFixture(t *testing.T) *pipelineFixture {
@@ -102,10 +104,11 @@ func newPipelineFixtureWithEngine(t *testing.T, runtime string) *pipelineFixture
 		Sources: codegraphbases.Sources{Revision: 1, Sources: []codegraphbases.Source{}},
 		Buckets: codegraphbases.BucketPair{"example-west": publicationWest, "example-central": publicationCentral},
 	}
-	p := &pipelineFixture{fake: fake, store: store, job: j, scratch: t.TempDir(), generation: "6f7c58a4-0c6e-4f4e-9d61-2b8f6c3a9e15"}
+	p := &pipelineFixture{fake: fake, store: store, job: j, scratch: t.TempDir(), generation: "6f7c58a4-0c6e-4f4e-9d61-2b8f6c3a9e15",
+		tree: sourceFixtureGit(t, origin, "rev-parse", commit+"^{tree}")}
 	j.result.Job, j.result.RepositoryID, j.result.Generation = "example-build", fixtureRepoID, p.generation
 	manifest := fmt.Sprintf(`{"repo":%q,"repositoryId":%d,"generation":%q,"parent":null,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}`,
-		fixtureRepo, fixtureRepoID, p.generation, commit, strings.Repeat("b", 40), publicationEngineJSON)
+		fixtureRepo, fixtureRepoID, p.generation, commit, p.tree, publicationEngineJSON)
 	if err := os.WriteFile(filepath.Join(p.scratch, "engine-manifest.json"), []byte(manifest+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

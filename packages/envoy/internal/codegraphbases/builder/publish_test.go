@@ -127,10 +127,10 @@ func TestPublicationInterruptedPodsAndLateRun(t *testing.T) {
 	}
 }
 
-// replacementEngine stands in for the companion engine in
-// TestExecuteReplacementPodPublishesItsOwnGeneration. It reports hash as its engine identity and
-// seals manifest, with @GENERATION@ replaced by the generation ID that the builder passes to
-// `codegraph base build`, so the manifest always names the build that the builder asked for.
+// replacementEngine stands in for the companion engine in executeBuildFixture. It reports hash as
+// its engine identity and seals manifest, with @GENERATION@ replaced by the generation ID that the
+// builder passes to `codegraph base build`, so the manifest always names the build that the
+// builder asked for.
 func replacementEngine(hash, manifest string) string {
 	return `#!/bin/sh
 set -eu
@@ -152,20 +152,20 @@ cat "$dir/manifest.json"
 `
 }
 
-// Verification case c-r4-publish through the builder's real path: Kubernetes replaces a stopped
-// pod of a build Job with a new pod of the same Job, which runs the same request. The stopped pod
-// uploaded its generation objects in both buckets and stopped before either index append (here
-// the fake store refuses both appends). Generation objects are immutable, so the replacement must
-// publish under a generation ID of its own: reusing the stopped pod's ID would collide with the
-// stopped pod's objects. The index then lists only the replacement's generation, and the stopped
-// pod's objects stay in place, unlisted, for bucket gc.
-//
-// Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
-func TestExecuteReplacementPodPublishesItsOwnGeneration(t *testing.T) {
-	const job = "example-replaced-build"
-	const stoppedPod, replacementPod = "3f1d2c4b-8a6e-4f0d-9b7c-2e5a1d3c4b6f", "c7e2a9d1-5b3f-4e8a-a6d4-9f1b2c3e4d5a"
-	ctx := t.Context()
-	origin, _, commit, _ := sourceFixture(t)
+// executeBuildFixture is a full build request in test mode for commit of the source fixture
+// origin, staged as a bundle. Its engine is replacementEngine, and the manifest that the engine
+// seals names tree. Both test buckets hold an initialized index. Fake Cloud Storage and metadata
+// serve the Job through the process environment, so a test that uses the fixture cannot run in
+// parallel, and it sets POD_UID itself.
+type executeBuildFixture struct {
+	fake   *publicationStorage
+	store  *codegraphbases.Store
+	engine codegraphbases.Engine
+	req    Request
+}
+
+func newExecuteBuildFixture(t *testing.T, job, origin, commit, tree string) executeBuildFixture {
+	t.Helper()
 	bundlePath := filepath.Join(t.TempDir(), "source.bundle")
 	sourceFixtureGit(t, origin, "bundle", "create", bundlePath, "refs/heads/requested")
 	bundle, err := os.ReadFile(bundlePath)
@@ -174,7 +174,7 @@ func TestExecuteReplacementPodPublishesItsOwnGeneration(t *testing.T) {
 	}
 	engine := publicationEngine()
 	manifest := fmt.Sprintf(`{"repo":%q,"repositoryId":%d,"generation":"@GENERATION@","parent":null,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}`,
-		publicationRepo, publicationRepositoryID, commit, strings.Repeat("b", 40), publicationEngineJSON)
+		publicationRepo, publicationRepositoryID, commit, tree, publicationEngineJSON)
 	archive := writeReleaseFixtureWithRuntime(t, "", replacementEngine(engine.Hash, manifest))
 	release := engineFixtureInputs(t, archive, fmt.Sprintf("%x", sha256.Sum256(archive)))
 	engine.Release = release.Release
@@ -182,7 +182,7 @@ func TestExecuteReplacementPodPublishesItsOwnGeneration(t *testing.T) {
 	fake, store := newPublicationStore(t)
 	for _, bucket := range buckets {
 		fake.put(bucket, "v1/bucket-role.json", []byte(`{"role":"test"}`), fake.now())
-		if err := store.InitializeIndex(ctx, bucket, publicationRepo, publicationRepositoryID, engine); err != nil {
+		if err := store.InitializeIndex(t.Context(), bucket, publicationRepo, publicationRepositoryID, engine); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -215,6 +215,100 @@ func TestExecuteReplacementPodPublishesItsOwnGeneration(t *testing.T) {
 	t.Setenv("POD_NAMESPACE", "builds")
 	t.Setenv("POD_SERVICE_ACCOUNT", "example-builder")
 	t.Setenv("CODEGRAPH_BASES_FAULT", "")
+	return executeBuildFixture{fake: fake, store: store, engine: engine, req: req}
+}
+
+// A consumer matches its checkout against the tree of an index entry, and the store checks only
+// that the engine's sealed manifest names a tree. So the builder publishes a generation only when
+// that tree is the tree of the requested commit in the builder's own checkout. An engine that names
+// another tree (a real tree of another commit, or any other string) fails the run before any
+// generation object or index write. The refusal holds none of the engine's bytes (ruling 145): two
+// planted values give one fixed reason, and neither reaches the Job's error, which main prints to
+// the pod's stderr, the pod's stderr itself, or any object in either bucket.
+//
+// Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
+func TestExecutePublishesOnlyTheTreeOfTheCheckedOutCommit(t *testing.T) {
+	const job = "example-tree-build"
+	origin, first, commit, _ := sourceFixture(t)
+	tree := sourceFixtureGit(t, origin, "rev-parse", commit+"^{tree}")
+	otherTree := sourceFixtureGit(t, origin, "rev-parse", first+"^{tree}")
+	if otherTree == tree {
+		t.Fatalf("source fixture commits %s and %s share tree %s; the test needs two trees", first, commit, tree)
+	}
+	var reasons [2]string
+	for i, planted := range [2]string{otherTree, "planted-private-path/src/secret-file.ts"} {
+		t.Run("planted tree "+planted, func(t *testing.T) {
+			f := newExecuteBuildFixture(t, job, origin, commit, planted)
+			t.Setenv("POD_UID", fixturePodUID)
+			indexName := publicationIndex(f.engine)
+			indexes := make(map[string]publicationStoredObject, len(f.req.Buckets))
+			for _, bucket := range f.req.Buckets {
+				indexes[bucket], _ = f.fake.object(bucket, indexName)
+			}
+			var pod bytes.Buffer
+			err := Execute(t.Context(), jobspec.Full, f.req, &pod)
+			if err == nil {
+				t.Fatalf("the Job published although the sealed manifest names tree %s and commit %s has tree %s", planted, commit, tree)
+			}
+			outputs := map[string]string{"the Job's error": err.Error(), "the pod's stderr": pod.String()}
+			for _, bucket := range f.req.Buckets {
+				if ids := f.fake.generationIDs(bucket, f.engine); len(ids) != 0 {
+					t.Errorf("%s holds objects of generations %v after the refused build", bucket, ids)
+				}
+				if index, _ := f.fake.object(bucket, indexName); index.generation != indexes[bucket].generation || !bytes.Equal(index.body, indexes[bucket].body) {
+					t.Errorf("the refused build wrote the index in %s", bucket)
+				}
+				for name, object := range f.fake.bucketObjects(bucket) {
+					outputs[bucket+"/"+name] = string(object.body)
+				}
+			}
+			for name, text := range outputs {
+				if strings.Contains(text, planted) {
+					t.Errorf("%s holds the engine's tree %q:\n%s", name, planted, text)
+				}
+			}
+			result, err := f.store.ReadRunResult(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, f.engine.Hash, job, fixturePodUID)
+			if err != nil {
+				t.Fatalf("read the refused build's run result: %v", err)
+			}
+			reasons[i] = result.Reason
+		})
+	}
+	if reasons[0] == "" || reasons[0] != reasons[1] {
+		t.Errorf("reasons %q and %q for two planted trees, want one fixed reason", reasons[0], reasons[1])
+	}
+	// Control: the same Job with the commit's own tree publishes a generation that names it in both indexes.
+	t.Run("tree of the commit", func(t *testing.T) {
+		f := newExecuteBuildFixture(t, job, origin, commit, tree)
+		t.Setenv("POD_UID", fixturePodUID)
+		if err := Execute(t.Context(), jobspec.Full, f.req, io.Discard); err != nil {
+			t.Fatalf("the Job with the commit's tree did not publish: %v", err)
+		}
+		for _, bucket := range f.req.Buckets {
+			entries := readPublicationIndex(t, f.store, bucket, f.engine).Entries
+			if len(entries) != 1 || entries[0].Commit != commit || entries[0].Tree != tree {
+				t.Errorf("index in %s lists %+v, want one generation of commit %s with tree %s", bucket, entries, commit, tree)
+			}
+		}
+	})
+}
+
+// Verification case c-r4-publish through the builder's real path: Kubernetes replaces a stopped
+// pod of a build Job with a new pod of the same Job, which runs the same request. The stopped pod
+// uploaded its generation objects in both buckets and stopped before either index append (here
+// the fake store refuses both appends). Generation objects are immutable, so the replacement must
+// publish under a generation ID of its own: reusing the stopped pod's ID would collide with the
+// stopped pod's objects. The index then lists only the replacement's generation, and the stopped
+// pod's objects stay in place, unlisted, for bucket gc.
+//
+// Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
+func TestExecuteReplacementPodPublishesItsOwnGeneration(t *testing.T) {
+	const job = "example-replaced-build"
+	const stoppedPod, replacementPod = "3f1d2c4b-8a6e-4f0d-9b7c-2e5a1d3c4b6f", "c7e2a9d1-5b3f-4e8a-a6d4-9f1b2c3e4d5a"
+	ctx := t.Context()
+	origin, _, commit, _ := sourceFixture(t)
+	f := newExecuteBuildFixture(t, job, origin, commit, sourceFixtureGit(t, origin, "rev-parse", commit+"^{tree}"))
+	fake, store, engine, req, buckets := f.fake, f.store, f.engine, f.req, f.req.Buckets
 
 	indexName := publicationIndex(engine)
 	initialIndex := make(map[string]publicationStoredObject, len(buckets))
