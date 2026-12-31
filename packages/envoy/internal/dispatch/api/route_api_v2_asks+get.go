@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -34,6 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"issues and project documents; under another state, every ask of state open it keeps, one on a closed issue " +
 			"among them), and as_of the database time the read was made at.",
 		Handler:  s.listAsksV2,
+		Going:    goingapi.Declared{Label: "question"},
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
 		TimeFields:   []string{"created_at"},
 		CrossProject: true,

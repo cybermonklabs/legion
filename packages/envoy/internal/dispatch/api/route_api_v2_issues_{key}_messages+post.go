@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -19,6 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Idempotency-Key answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 " +
 			"ISSUE_NOT_FOUND. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  s.createIssueMessageV2,
+		Going:    goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /issues/{key}/messages"}},
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createMessageInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: writeAdvice{}},

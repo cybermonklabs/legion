@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	postComment = "POST /api/v2/issues/{key}/comments"
-	reviewIssue = "POST /api/v2/issues/{key}/reviews"
-	listIssues  = "GET /api/v2/issues"
-	commentSaid = "It shipped on Monday."
-	commentRow  = `POST DEMO-1/comments {"body":"` + commentSaid + `"}`
+	postComment  = "POST /api/v2/issues/{key}/comments"
+	reviewIssue  = "POST /api/v2/issues/{key}/reviews"
+	listIssues   = "GET /api/v2/issues"
+	listComments = "GET /api/v2/issues/{key}/comments"
+	commentSaid  = "It shipped on Monday."
+	commentRow   = `POST DEMO-1/comments {"body":"` + commentSaid + `"}`
 )
 
 func chosenCatalogue(t *testing.T) goingapi.Catalogue {
@@ -27,13 +28,17 @@ func chosenCatalogue(t *testing.T) goingapi.Catalogue {
 		{Name: changeIssue, Method: "PATCH", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Change an issue.", Kept: goingapi.KeptFields},
 		{Name: listIssues, Method: "GET", Pattern: "/api/v2/issues", Group: "issues", Description: "List issues.", Query: []goingapi.Parameter{{Name: "limit"}}},
 		{Name: readIssue, Method: "GET", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Read an issue."},
-		{Name: postComment, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues",
+		{Name: listComments, Method: "GET", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Description: "List an issue's comments.",
+			Answer: json.RawMessage(`{"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/Comment"}}}}`)},
+		{Name: postComment, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Records: map[string]string{"reply_to": listComments},
 			Description: "Comment on an issue, a quote of one of its documents, or an ask.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
-		{Name: reviewIssue, Method: "POST", Pattern: "/api/v2/issues/{key}/reviews", Group: "issues", Description: "Review an issue's change.",
-			Body: json.RawMessage(`{"type":"object","required":["verdict"],"properties":{"verdict":{"enum":["approve","reject"],"type":"string"},"urgent":{"type":"boolean"}}}`)},
+		{Name: reviewIssue, Method: "POST", Pattern: "/api/v2/issues/{key}/reviews", Group: "issues", Description: "Review an issue's change.", People: []string{"second"},
+			Body: json.RawMessage(`{"type":"object","required":["verdict"],"properties":{"verdict":{"enum":["approve","reject"],"type":"string"},"urgent":{"type":"boolean"},
+			"reviewer":{"type":"string","format":"email"},"second":{"type":"string"},"code":{"type":"string","pattern":"^[A-Z]+$"},"note":{"type":"string"}}}`)},
 	}, nil, map[string]json.RawMessage{
 		"CommentInput": json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"reply_to":{"type":["null","string"]},
 			"visibility":{"anyOf":[{"$ref":"#/components/schemas/Visibility"},{"type":"null"}]}}}`),
+		"Comment":    json.RawMessage(`{"type":"object","required":["id","kind","body"],"properties":{"id":{"type":"string"},"kind":{"type":"string","enum":["comment"]},"body":{"type":"string"}}}`),
 		"Visibility": json.RawMessage(`{"enum":["project","author"],"type":"string"}`),
 	})
 	if err != nil {
@@ -251,5 +256,43 @@ func TestWordsThatChooseNoWriteOrOnlyIssueChangesArePlannedAsBefore(t *testing.T
 				t.Fatalf("plan = %s with notes %q, want %s with %q, as the issue planner plans it alone", got, *source.notes, before, noted)
 			}
 		})
+	}
+}
+
+func TestAMembersKindComesFromItsRouteAndSchemaAndNotItsName(t *testing.T) {
+	t.Parallel()
+	source := hearing(commenting("touch:reply_to"), `{"body":"`+commentSaid+`","reply_to":"c-9"}`)
+	source.reads = map[string]string{"/api/v2/issues/DEMO-1/comments": `{"items":[{"id":"c-1","kind":"comment","body":"Is the login done?"},{"id":"c-2","kind":"comment","body":"Ship it"}]}`}
+	source.choices["value:reply_to"] = "c-1"
+	_, got := plannedChosen(t, source, Request{Words: "answer the question about the login: it shipped on Monday", Issue: "DEMO-1", Project: "DEMO"})
+	if want := []string{`POST DEMO-1/comments {"body":"` + commentSaid + `","reply_to":"c-1"}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+	reply := (*source.asked)[3]["value:reply_to"]
+	var shown map[string]string
+	if err := json.Unmarshal(reply.Criteria, &shown); err != nil {
+		t.Fatal(err)
+	}
+	if got := offered(t, reply); !same(got, "c-1", "c-2", none) || !strings.Contains(shown["c-1"], "Is the login done?") || !strings.Contains(reply.Instructions, "comment") {
+		t.Errorf("the reply choice offers %v (%q) and says %q; want the issue's comments by id, each shown by its body", got, shown["c-1"], reply.Instructions)
+	}
+
+	people := []Person{{Name: "Ana", Email: "ana@example.com"}, {Name: "Bo", Email: "bo@example.com"}}
+	review := hearing(commenting("touch:reviewer", "touch:second", "touch:code", "touch:note"), `{"note":"Looks right.","code":"ABC","reviewer":"bo@example.com"}`)
+	review.choices["route"], review.choices["value:verdict"] = reviewIssue, "approve"
+	review.choices["value:reviewer"], review.choices["value:second"] = "ana@example.com", "bo@example.com"
+	review.people = people
+	_, got = plannedChosen(t, review, Request{Words: "approve this, Ana reviewing with Bo, and note that it looks right", Issue: "DEMO-1", Project: "DEMO"})
+	if want := []string{`POST DEMO-1/reviews {"note":"Looks right.","reviewer":"ana@example.com","second":"bo@example.com","verdict":"approve"}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+	var input struct {
+		Members map[string]string `json:"members"`
+	}
+	if err := json.Unmarshal([]byte((*review.wrote)[0]), &input); err != nil {
+		t.Fatal(err)
+	}
+	if members := slices.Sorted(maps.Keys(input.Members)); !slices.Equal(members, []string{"note"}) {
+		t.Errorf("the writer was asked for %v; want the free string alone, not the people or the patterned code", members)
 	}
 }

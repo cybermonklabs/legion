@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -23,6 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"message it refuses, the second for an in_reply_to outside this session's conversation among others. " +
 			replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  s.createAgentMessageV2,
+		Going:    goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /agents/{session_id}/messages"}},
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createAgentMessageInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}},

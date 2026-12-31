@@ -36,10 +36,10 @@ const (
 
 var _ changeplan.Source = (*changeWork)(nil)
 
-func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+func (w *changeWork) answer(ctx context.Context, path string, query url.Values) (agentwire.CallAnswer, error) {
 	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
 	if refusal != nil {
-		return false, refusal
+		return agentwire.CallAnswer{}, refusal
 	}
 	caller.actor = goingVisibilityActor(caller.actor)
 	asked := path
@@ -47,9 +47,14 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 		asked += "?" + query.Encode()
 	}
 	answer := w.a.serveRead(ctx, caller, asked)
+	return answer, ctx.Err()
+}
+
+func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+	answer, err := w.answer(ctx, path, query)
 	switch {
-	case ctx.Err() != nil:
-		return false, ctx.Err()
+	case err != nil:
+		return false, err
 	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone || answer.Status == http.StatusForbidden:
 		return false, nil
 	case answer.Status != http.StatusOK || answer.Cut:
@@ -294,9 +299,16 @@ func (w *changeWork) seenProjects(ctx context.Context) ([]struct{ Key, Name stri
 }
 
 func (w *changeWork) Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error) {
-	var raw json.RawMessage
-	found, err := w.read(ctx, path, query, &raw)
-	return raw, found, err
+	answer, err := w.answer(ctx, path, query)
+	switch {
+	case err != nil:
+		return nil, false, err
+	case answer.Status >= http.StatusBadRequest && answer.Status < http.StatusInternalServerError:
+		return nil, false, nil
+	case answer.Status != http.StatusOK || answer.Cut:
+		return nil, false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
+	}
+	return answer.Body, true, nil
 }
 
 func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {

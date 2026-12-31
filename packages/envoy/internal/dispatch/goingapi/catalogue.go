@@ -6,6 +6,7 @@ package goingapi
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,7 +14,11 @@ import (
 
 // Declared is what one route file says about itself to the command bar. Its zero value offers the
 // route, makes every write of it wait for the person, and gives it no Undo. Own names the person's
-// own act the route makes, which waits for them whatever Auto says.
+// own act the route makes, which waits for them whatever Auto says. Records names the body members
+// that name a record, each with the read that lists the records it may name, as its method and
+// pattern ("GET /issues/{key}/comments"); People names the body members that name a person, where
+// the schema's format does not say so. Label, on a read that lists records, names the member of each
+// record that the bar shows a person choosing among them.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -23,6 +28,9 @@ type Declared struct {
 	Since         Since
 	QueryDefaults map[string]string
 	Arms          []Arm
+	Records       map[string]string
+	People        []string
+	Label         string
 }
 
 // Arm is one operation of a route whose body member On picks what the route does. Value is the
@@ -109,9 +117,11 @@ type Parameter struct {
 // Operation is one thing the command bar may do: a whole route, or one arm of a route whose body
 // member picks what it does. Picks are the body members the arm fixes, which the person never
 // chooses. Body is the JSON Schema of the request body, which may name a definition of the
-// catalogue. Keyed says the route keeps its answer under an Idempotency-Key, so a request repeated
-// under the key it was first sent with replays that answer rather than writing again; a route
-// that chooses per request whether it keys counts as unkeyed.
+// catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
+// Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
+// rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
+// Records, People and Label are as the route declares them, Records naming each read by the name
+// of its operation in the catalogue.
 type Operation struct {
 	Name          string
 	Method        string
@@ -122,6 +132,7 @@ type Operation struct {
 	QueryDefaults map[string]string
 	Body          json.RawMessage
 	BodyRequired  bool
+	Answer        json.RawMessage
 	Keyed         bool
 	Picks         map[string]any
 	Needs         []string
@@ -130,6 +141,9 @@ type Operation struct {
 	Kept          Kept
 	Undo          Undo
 	Since         Since
+	Records       map[string]string
+	People        []string
+	Label         string
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
@@ -167,7 +181,8 @@ type Catalogue struct {
 }
 
 // New orders the operations by name and holds them in one catalogue. It refuses two operations of
-// one name, and an operation whose method or pattern is empty.
+// one name, an operation whose method or pattern is empty, and a member of Records that names no
+// read of the catalogue.
 func New(operations []Operation, left []LeftOut, definitions map[string]json.RawMessage) (Catalogue, error) {
 	held := make([]Operation, len(operations))
 	copy(held, operations)
@@ -199,6 +214,15 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 				held[taken].Method, held[taken].Pattern, operation.Method, operation.Pattern)
 		}
 		index[operation.Name] = at
+	}
+	for _, operation := range held {
+		for _, member := range slices.Sorted(maps.Keys(operation.Records)) {
+			read := operation.Records[member]
+			if at, named := index[read]; !named || held[at].Method != http.MethodGet {
+				return Catalogue{}, fmt.Errorf("%s says its %s names a record that %s lists, and the catalogue holds no such read",
+					operation.Name, member, read)
+			}
+		}
 	}
 	kept := make([]LeftOut, len(left))
 	copy(kept, left)

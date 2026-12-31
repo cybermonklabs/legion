@@ -20,10 +20,9 @@ import (
 )
 
 const (
-	recordsRead  = 50
-	recordRunes  = 160
-	spansOffered = 40
-	numbersRead  = 20
+	recordsRead = 50
+	recordRunes = 160
+	numbersRead = 20
 )
 
 type fillKind int
@@ -36,23 +35,12 @@ const (
 	fillProse
 	fillRecord
 	fillPerson
-	fillWords
 )
-
-type record struct{ noun, collection string }
 
 var (
 	recordID    = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 	numberToken = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
-	proseNames  = []string{"answer", "body", "comment", "content", "description", "details", "explanation", "markdown",
-		"message", "note", "notes", "question", "reason", "replace_with", "report", "summary", "text", "title"}
-	personNames = []string{"assignee", "email", "owner", "person"}
-	recordNames = map[string]record{
-		"issue": {"issue", "issues"}, "parent": {"issue", "issues"}, "project": {"project", "projects"},
-		"session": {"agent session", "agents"}, "agent": {"agent session", "agents"}, "block": {"block", ""},
-		"reply_to": {"comment", "comments"}, "in_reply_to": {"comment", "comments"},
-	}
-	recordLabels = []string{"title", "name", "question", "summary", "subject", "body", "text"}
+	pageNouns   = map[string]string{"issues": "issue", "projects": "project", "agents": "agent session", "blocks": "block"}
 )
 
 const fillRules = `You write the words of one write that a person asked for in the command bar of Dispatch, an issue tracker. The input is JSON: "request", what the person asked; "page", the page they asked it on; "write", what the write does, in the words of its route; "values", what the write holds already; and "members", the members for you to write, each with what its route says of it.
@@ -212,22 +200,27 @@ func (f *filler) fields() []field {
 	return fields
 }
 
-func (f *filler) kindOf(name string, schema map[string]any) (fillKind, map[string]any, []any) {
+func (f *filler) resolved(schema map[string]any) map[string]any {
 	schema = f.catalogue.Schema(schema)
 	for _, key := range []string{"anyOf", "oneOf"} {
-		options, held := schema[key].([]any)
-		if !held {
-			continue
-		}
+		options, _ := schema[key].([]any)
 		for _, option := range options {
 			if sub, isSchema := option.(map[string]any); isSchema && !onlyNull(f.catalogue.Schema(sub)) {
-				return f.kindOf(name, sub)
+				return f.resolved(sub)
 			}
 		}
 	}
+	return schema
+}
+
+func (f *filler) kindOf(name string, schema map[string]any) (fillKind, map[string]any, []any) {
+	schema = f.resolved(schema)
 	var allowed []any
 	if listed, held := schema["enum"].([]any); held {
 		allowed = slices.DeleteFunc(slices.Clone(listed), func(value any) bool { return value == nil })
+	}
+	if value, held := schema["const"]; held && value != nil {
+		allowed = []any{value}
 	}
 	if len(allowed) != 0 {
 		return fillChoice, schema, allowed
@@ -244,17 +237,17 @@ func (f *filler) kindOf(name string, schema map[string]any) (fillKind, map[strin
 		return fillOther, schema, nil
 	}
 	format, _ := schema["format"].(string)
+	_, patterned := schema["pattern"]
+	_, listed := f.operation.Records[name]
 	switch {
-	case slices.Contains(personNames, name):
+	case format == "email" || slices.Contains(f.operation.People, name):
 		return fillPerson, schema, nil
-	case recordOf(name).noun != "" || format == "uuid":
+	case listed || format == "uuid":
 		return fillRecord, schema, nil
-	case format != "":
+	case format != "" || patterned:
 		return fillOther, schema, nil
-	case slices.Contains(proseNames, name):
-		return fillProse, schema, nil
 	}
-	return fillWords, schema, nil
+	return fillProse, schema, nil
 }
 
 func onlyNull(schema map[string]any) bool {
@@ -276,26 +269,6 @@ func typesOf(value any) []string {
 		return kinds
 	}
 	return nil
-}
-
-func recordOf(name string) record {
-	if known, held := recordNames[name]; held {
-		return known
-	}
-	if stem, cut := strings.CutSuffix(name, "_block"); cut && stem != "" {
-		return recordNames["block"]
-	}
-	for _, suffix := range []string{"_id", "_key"} {
-		stem, cut := strings.CutSuffix(name, suffix)
-		if !cut || stem == "" {
-			continue
-		}
-		if known, held := recordNames[stem]; held {
-			return known
-		}
-		return record{strings.ReplaceAll(stem, "_", " "), stem + "s"}
-	}
-	return record{}
 }
 
 func singular(collection string) string {
@@ -342,26 +315,46 @@ func (f *filler) pathSlots() []slot {
 			continue
 		}
 		name = strings.TrimSuffix(name, "}")
-		known := recordOf(name)
-		if collection := segments[at-1]; !strings.HasPrefix(collection, "{") && known.noun == "" {
-			known = recordNames[singular(collection)]
-			if known.noun == "" {
-				known.noun = memberWords(singular(collection))
-			}
+		noun := pageNouns[segments[at-1]]
+		if noun == "" {
+			noun = f.followed(segments[at])
+		}
+		if collection := segments[at-1]; noun == "" && !strings.HasPrefix(collection, "{") {
+			noun = memberWords(singular(collection))
 		}
 		list := strings.Join(segments[:at], "/")
-		slots = append(slots, slot{id: "path:" + name, name: name, noun: cmp.Or(known.noun, memberWords(name)), list: list, item: name, required: true, wanted: true})
+		slots = append(slots, slot{id: "path:" + name, name: name, noun: cmp.Or(noun, memberWords(name)), list: list, item: name, required: true, wanted: true})
 	}
 	return slots
 }
 
-func (f *filler) memberSlot(field field) slot {
-	known := recordOf(field.name)
-	s := slot{id: "value:" + field.name, name: field.name, noun: cmp.Or(known.noun, "record"), member: true, required: field.required}
-	if known.collection != "" {
-		s.list = f.version() + "/" + known.collection
-		s.item = f.itemOf(s.list)
+func (f *filler) followed(placeholder string) string {
+	var nouns []string
+	for _, operation := range f.catalogue.Operations() {
+		segments := strings.Split(operation.Pattern, "/")
+		for at := 1; at < len(segments); at++ {
+			if noun := pageNouns[segments[at-1]]; segments[at] == placeholder && noun != "" && !slices.Contains(nouns, noun) {
+				nouns = append(nouns, noun)
+			}
+		}
 	}
+	if len(nouns) != 1 {
+		return ""
+	}
+	return nouns[0]
+}
+
+func (f *filler) memberSlot(field field) slot {
+	s := slot{id: "value:" + field.name, name: field.name, noun: "record", member: true, required: field.required}
+	read, held := f.catalogue.Named(f.operation.Records[field.name])
+	if !held {
+		return s
+	}
+	s.list = read.Pattern
+	segments := strings.Split(read.Pattern, "/")
+	collection := segments[len(segments)-1]
+	s.noun = cmp.Or(pageNouns[collection], memberWords(singular(collection)))
+	s.item = f.itemOf(s.list)
 	return s
 }
 
@@ -511,13 +504,6 @@ func (f *filler) offerValues(field *field) error {
 			field.options[number] = "The number " + number + "."
 			field.values[number] = json.Number(number)
 		}
-	case fillWords:
-		field.options, field.values = map[string]string{}, map[string]any{}
-		for index, span := range spansSaid(f.said) {
-			key := strconv.Itoa(index)
-			field.options[key] = "The words: " + span
-			field.values[key] = span
-		}
 	case fillPerson:
 		if f.people == nil {
 			people, err := f.source.People(f.ctx)
@@ -560,16 +546,6 @@ func numbersSaid(said string, schema map[string]any) []string {
 	return found[:min(len(found), numbersRead)]
 }
 
-func spansSaid(said string) []string {
-	var spans []string
-	for _, span := range slices.Concat(quoted(said), newTitles(said), labelWords(said)) {
-		if !slices.Contains(spans, span) && len(spans) < spansOffered {
-			spans = append(spans, span)
-		}
-	}
-	return spans
-}
-
 func (f *filler) slotQuestion(s slot) agentloop.Question {
 	options := with(maps.Clone(s.options), none, "None of these: `request` means another "+s.noun+", or names none.")
 	return choice(options, "%sThe assistant is to make this write: %s Which %s does `request` mean for its %s?",
@@ -594,7 +570,7 @@ func (f *filler) fieldQuestions(field field) map[string]agentloop.Question {
 			askedOn, write, field.name, detail)
 	case fillFlag:
 		questions[id] = noul("%sThe assistant is to make this write: %s Does `request` ask for its member `%s`%s to be true?", askedOn, write, field.name, detail)
-	case fillNumber, fillWords, fillPerson:
+	case fillNumber, fillPerson:
 		if len(field.options) == 0 {
 			break
 		}
@@ -636,10 +612,32 @@ func (f *filler) settled(s slot) bool {
 }
 
 func (f *filler) readRecords(slots []slot) error {
+	for _, members := range []bool{false, true} {
+		if err := f.listRecords(slots, members); err != nil {
+			return err
+		}
+	}
+	for _, s := range slots {
+		switch {
+		case !s.wanted || f.settled(s):
+		case !s.required:
+			if err := f.source.Note(f.ctx, "Left out: the "+memberWords(s.name)+" of “"+f.operation.Says()+"”, as I could not tell which "+s.noun); err != nil {
+				return err
+			}
+		case len(s.unfound) != 0:
+			return askError{Unfound(s.unfound[0])}
+		default:
+			return ask("Which %s is it for? I need its %s to %s.", s.noun, memberWords(s.name), f.says())
+		}
+	}
+	return nil
+}
+
+func (f *filler) listRecords(slots []slot, members bool) error {
 	questions := map[string]agentloop.Question{}
 	listed := map[string]slot{}
 	for _, s := range slots {
-		if !s.wanted || f.settled(s) || s.list == "" || len(s.unfound) != 0 {
+		if s.member != members || !s.wanted || f.settled(s) || s.list == "" || len(s.unfound) != 0 {
 			continue
 		}
 		options, err := f.records(s)
@@ -660,19 +658,6 @@ func (f *filler) readRecords(slots []slot) error {
 	for _, s := range listed {
 		f.settle(s, found)
 	}
-	for _, s := range slots {
-		switch {
-		case !s.wanted || f.settled(s):
-		case !s.required:
-			if err := f.source.Note(f.ctx, "Left out: the "+memberWords(s.name)+" of “"+f.operation.Says()+"”, as I could not tell which "+s.noun); err != nil {
-				return err
-			}
-		case len(s.unfound) != 0:
-			return askError{Unfound(s.unfound[0])}
-		default:
-			return ask("Which %s is it for? I need its %s to %s.", s.noun, memberWords(s.name), f.says())
-		}
-	}
 	return nil
 }
 
@@ -681,28 +666,37 @@ func (f *filler) records(s slot) (map[string]string, error) {
 	if err != nil {
 		return nil, nil
 	}
-	list := slices.IndexFunc(f.catalogue.Operations(), func(operation goingapi.Operation) bool {
+	at := slices.IndexFunc(f.catalogue.Operations(), func(operation goingapi.Operation) bool {
 		return !operation.Writes() && operation.Pattern == s.list
 	})
-	if list < 0 {
+	if at < 0 {
 		return nil, nil
 	}
+	list := f.catalogue.Operations()[at]
 	var query url.Values
-	if slices.ContainsFunc(f.catalogue.Operations()[list].Query, func(parameter goingapi.Parameter) bool { return parameter.Name == "limit" }) {
+	if slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == "limit" }) {
 		query = url.Values{"limit": {strconv.Itoa(recordsRead)}}
 	}
 	raw, found, err := f.source.Read(f.ctx, path, query)
 	if err != nil || !found {
 		return nil, err
 	}
-	keys := []string{s.item, s.name, "id", "key"}
+	record := f.itemSchema(list.Answer)
+	keys := []string{s.item, f.requiredText(record, func(name string, _ map[string]any) bool { return idMember(name) })}
+	labels := []string{cmp.Or(list.Label, f.requiredText(record, func(name string, member map[string]any) bool {
+		_, enumerated := member["enum"]
+		_, constant := member["const"]
+		_, patterned := member["pattern"]
+		_, formatted := member["format"]
+		return !idMember(name) && !enumerated && !constant && !patterned && !formatted
+	}))}
 	options := map[string]string{}
 	for _, item := range recordsOf(raw) {
 		value := firstText(item, keys)
 		if value == "" {
 			continue
 		}
-		label := firstText(item, recordLabels)
+		label := firstText(item, labels)
 		if runes := []rune(label); len(runes) > recordRunes {
 			label = string(runes[:recordRunes]) + "…"
 		}
@@ -736,9 +730,47 @@ func recordsOf(raw json.RawMessage) []map[string]any {
 	return nil
 }
 
+func (f *filler) itemSchema(answer json.RawMessage) map[string]any {
+	var schema map[string]any
+	if json.Unmarshal(answer, &schema) != nil {
+		return nil
+	}
+	schema = f.resolved(schema)
+	if properties, held := schema["properties"].(map[string]any); held {
+		if items, held := properties["items"].(map[string]any); held {
+			schema = f.resolved(items)
+		}
+	}
+	if items, held := schema["items"].(map[string]any); held {
+		return f.resolved(items)
+	}
+	return nil
+}
+
+func (f *filler) requiredText(record map[string]any, wanted func(name string, member map[string]any) bool) string {
+	properties, _ := record["properties"].(map[string]any)
+	required, _ := record["required"].([]any)
+	for _, listed := range required {
+		name, isText := listed.(string)
+		member, isSchema := properties[name].(map[string]any)
+		if !isText || !isSchema {
+			continue
+		}
+		member = f.resolved(member)
+		if slices.Contains(typesOf(member["type"]), "string") && wanted(name, member) {
+			return name
+		}
+	}
+	return ""
+}
+
+func idMember(name string) bool {
+	return name == "id" || name == "key" || strings.HasSuffix(name, "_id") || strings.HasSuffix(name, "_key")
+}
+
 func firstText(item map[string]any, keys []string) string {
 	for _, key := range keys {
-		if text, isText := item[key].(string); isText && strings.TrimSpace(text) != "" {
+		if text, isText := item[key].(string); key != "" && isText && strings.TrimSpace(text) != "" {
 			return strings.TrimSpace(text)
 		}
 	}

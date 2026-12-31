@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -34,6 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential scoped to one project is refused. 404 PRIORITY_NOT_FOUND for an id no priority carries, or "+
 			"one whose priority is gone.", contracts.IssueTitleMax, priorityChangedQuoteMax),
 		Handler:  s.patchPriorityV2,
+		Going:    goingapi.Declared{People: []string{"owner"}},
 		Resource: "priorities", Kind: kindItem, Key: "{id}",
 		Body:     requestBody{Kind: bodyJSON, Type: patchPriorityInput{}},
 		Shape:    routeShape{Status: http.StatusOK, Response: displaymodel.Priority{}},

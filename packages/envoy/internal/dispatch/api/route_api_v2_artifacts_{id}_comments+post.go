@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -17,6 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, " +
 			"404 ARTIFACT_NOT_FOUND. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
 		Handler:  s.createArtifactCommentV2,
+		Going:    goingapi.Declared{Records: map[string]string{"reply_to": "GET /artifacts/{id}/comments", "ask_id": "GET /artifacts/{id}/asks"}},
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: commentInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}, Refusals: anchorRefusalAnswers()},

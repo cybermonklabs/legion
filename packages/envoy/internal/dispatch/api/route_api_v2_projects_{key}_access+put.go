@@ -26,6 +26,6 @@ var _ = declareRow(func(s *server) routeRow {
 		ProjectOf: projectPathProject,
 		Resource:  "access", Kind: kindSingleton,
 		Refusals: projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal),
-		Going:    goingapi.Declared{Own: goingapi.OwnAccess},
+		Going:    goingapi.Declared{Own: goingapi.OwnAccess, People: []string{"owner"}},
 	}
 })

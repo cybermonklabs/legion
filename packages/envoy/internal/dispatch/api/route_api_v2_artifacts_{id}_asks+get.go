@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -14,6 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			" an issue's document is 400 ARTIFACT_LINKED, its asks being GET " +
 			"/api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.listArtifactAsksV2,
+		Going:    goingapi.Declared{Label: "question"},
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
 		Query:       artifactAsksV2Query{},
 		List:        v2AskList,

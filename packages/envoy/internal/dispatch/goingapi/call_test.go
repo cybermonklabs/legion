@@ -3,6 +3,7 @@ package goingapi
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -207,5 +208,28 @@ func TestAWriteTakesIfMatchOnlyFromTheReadItsSinceNames(t *testing.T) {
 	write.Since = Since{Match: true}
 	if _, err := New([]Operation{read, write}, nil, nil); err == nil {
 		t.Error("a catalogue took a write that takes If-Match and names no read to take the ETag from")
+	}
+}
+
+func TestAMemberThatNamesARecordNamesAReadThatListsThem(t *testing.T) {
+	t.Parallel()
+	list := Operation{Name: "GET /api/v2/issues/{key}/comments", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/comments", Label: "body"}
+	post := Operation{Name: "POST /api/v2/issues/{key}/comments", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
+		Records: map[string]string{"reply_to": list.Name}, People: []string{"owner"}}
+	catalogue, err := New([]Operation{list, post}, nil, nil)
+	if err != nil {
+		t.Fatalf("a catalogue refused a member that names the comments its read lists: %v", err)
+	}
+	if held, _ := catalogue.Named(post.Name); held.Records["reply_to"] != list.Name || !slices.Equal(held.People, []string{"owner"}) {
+		t.Errorf("the catalogue holds %v and %v; want the records and the people the route declares", held.Records, held.People)
+	}
+	if held, _ := catalogue.Named(list.Name); held.Label != "body" {
+		t.Errorf("the read's label is %q; want the member it declares", held.Label)
+	}
+	for name, read := range map[string]string{"no operation": "GET /api/v2/comments", "a write": post.Name} {
+		post.Records = map[string]string{"reply_to": read}
+		if _, err := New([]Operation{list, post}, nil, nil); err == nil || !strings.Contains(err.Error(), "holds no such read") {
+			t.Errorf("a catalogue took a member whose records %s lists: %v", name, err)
+		}
 	}
 }

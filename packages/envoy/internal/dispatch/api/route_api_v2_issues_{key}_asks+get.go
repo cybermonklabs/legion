@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -13,6 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"open, answered or resolved. " + askRowText + " " + includedPageLimitText(v2AskList, issueAsksV2Query{}) +
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.listIssueAsksV2,
+		Going:    goingapi.Declared{Label: "question"},
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
 		Query:       issueAsksV2Query{},
 		List:        v2AskList,

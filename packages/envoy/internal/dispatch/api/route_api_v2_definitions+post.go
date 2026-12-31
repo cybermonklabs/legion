@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -49,6 +50,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test " +
 			"hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.createDefinition,
+		Going:    goingapi.Declared{Records: map[string]string{"ask_id": "GET /asks"}},
 		Resource: "definitions", Kind: kindCollection, Key: "{id}",
 		Body:   requestBody{Kind: bodyJSON, Type: defineInput{}},
 		Shape:  routeShape{Status: http.StatusCreated, Response: definitionRead{}},

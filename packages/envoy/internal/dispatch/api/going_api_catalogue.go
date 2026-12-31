@@ -129,6 +129,10 @@ func goingAPIOperations(
 	if err != nil {
 		return nil, nil, err
 	}
+	answer, err := goingAPIAnswer(route, emitted)
+	if err != nil {
+		return nil, nil, err
+	}
 	shared := goingapi.Operation{
 		Name:          name,
 		Method:        route.Method,
@@ -144,6 +148,10 @@ func goingAPIOperations(
 		Kept:          route.Going.Kept,
 		Undo:          goingAPIUndo(route.Going.Undo),
 		Since:         goingAPISince(route.Going.Since),
+		Answer:        answer,
+		Records:       goingAPIRecords(route.Going.Records),
+		People:        route.Going.People,
+		Label:         route.Going.Label,
 	}
 	if len(route.Body.Arms) == 0 {
 		if len(route.Going.Arms) != 0 {
@@ -237,6 +245,33 @@ func goingAPISince(since goingapi.Since) goingapi.Since {
 		since.Read = method + " " + goingAPIServed(pattern)
 	}
 	return since
+}
+
+func goingAPIRecords(records map[string]string) map[string]string {
+	if len(records) == 0 {
+		return nil
+	}
+	served := make(map[string]string, len(records))
+	for member, read := range records {
+		method, pattern, _ := strings.Cut(read, " ")
+		served[member] = method + " " + goingAPIServed(pattern)
+	}
+	return served
+}
+
+func goingAPIAnswer(route apiRoute, emitted *openapi31.Operation) (json.RawMessage, error) {
+	if route.Method != http.MethodGet || emitted.Responses == nil {
+		return nil, nil
+	}
+	answer, held := emitted.Responses.MapOfResponseOrReferenceValues["200"]
+	if !held || answer.Response == nil {
+		return nil, nil
+	}
+	content, held := answer.Response.Content["application/json"]
+	if !held || content.Schema == nil {
+		return nil, nil
+	}
+	return json.Marshal(content.Schema)
 }
 
 func goingAPIBody(emitted *openapi31.Operation) (json.RawMessage, error) {
