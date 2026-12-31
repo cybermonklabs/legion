@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -475,6 +476,47 @@ func TestAnEditKeepsAPagesWriteBetweenItsLoadAndItsLock(t *testing.T) {
 				t.Errorf("the edit loaded the stored document %d times under the lock, want none: it can catch up or fork the page's room", underLock)
 			}
 			requireEditStored(t, database, artifactID, outcome, "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n\nPage paragraph.\n")
+		})
+	}
+}
+
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the edit's document to going in them.
+func TestARefusedEditLetsGoOfTheDocumentItLoaded(t *testing.T) {
+	for _, refused := range []struct {
+		name string
+		ops  []model.EditOp
+	}{
+		{name: "before it takes the lock"},
+		{name: "under the lock", ops: replaceOp("Absent", "Baker")},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			service, _, _, artifactID := newPreloadService(t, preloadedText)
+			loaded, release, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
+			if err != nil {
+				t.Fatalf("the load before the lock: %v", err)
+			}
+			defer release()
+			document := weak.Make(loaded.Value(preloadedEditKey{}).(*preloadedEdit).loaded.Doc)
+			if document.Value() == nil {
+				t.Fatal("the edit loaded no document, so this test guards nothing")
+			}
+			if refused.ops != nil {
+				if _, _, err := applyLoadedEdit(service, loaded, artifactID, refused.ops, nil, func() {}); err == nil {
+					t.Fatal("the edit of absent words was not refused")
+				}
+			}
+			release()
+
+			for range 5 {
+				runtime.GC()
+				if document.Value() == nil {
+					break
+				}
+			}
+			if document.Value() != nil {
+				t.Error("the loaded document is still reachable once its edit ended, and a database connection keeps the context of its last query")
+			}
+			runtime.KeepAlive(loaded)
 		})
 	}
 }

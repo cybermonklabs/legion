@@ -16,17 +16,17 @@ type preloadedEdit struct {
 	artifactID string
 	loaded     LoadedDocument
 	foldFirst  bool
+	// cited is the issues that the document cited before the edit took the lock.
+	cited []string
+}
+
+// letGo drops what the edit read. The context that carries it outlives the edit: an idle database connection keeps the
+// context of its last query until the next one.
+func (e *preloadedEdit) letGo() {
+	e.loaded, e.cited = LoadedDocument{}, nil
 }
 
 type preloadedEditKey struct{}
-
-type citedIssuesKey struct{}
-
-// citedIssues is the issues that a document cited before the edit took the lock.
-type citedIssues struct {
-	artifactID string
-	keys       []string
-}
 
 // LoadBeforeLock takes artifactID's edit turn and loads the stored document before the request
 // opens its transaction. Conditional edits count toward the shared queue; unconditional edits
@@ -34,12 +34,18 @@ type citedIssues struct {
 // document an edit can own, the locked load folds that history without trying the edit's load again.
 // On success the caller owns the turn: it calls the returned release immediately
 // after CommitReading succeeds, which has already published the edit and judged its loss, and on
-// each path that ends without that commit. Release is idempotent. A load that fails or panics
-// releases the turn before its error returns or its panic goes on.
+// each path that ends without that commit. Release also lets go of the loaded document, and is
+// idempotent. A load that fails or panics releases the turn before its error returns or its panic
+// goes on.
 func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
-	release, err := s.acquireEditTurn(ctx, artifactID, conditional)
+	endTurn, err := s.acquireEditTurn(ctx, artifactID, conditional)
 	if err != nil {
 		return nil, nil, err
+	}
+	edit := &preloadedEdit{artifactID: artifactID}
+	release := func() {
+		edit.letGo()
+		endTurn()
 	}
 	callerOwns := false
 	defer func() {
@@ -57,13 +63,12 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 			}
 			return nil, nil, editLoadError(err)
 		}
-		ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded, foldFirst: loaded.Doc == nil})
+		edit.loaded, edit.foldFirst = loaded, loaded.Doc == nil
 	}
-	cited, err := refs.CitedIssues(ctx, s.store.Pool, "artifact", artifactID)
-	if err != nil {
+	ctx = context.WithValue(ctx, preloadedEditKey{}, edit)
+	if edit.cited, err = refs.CitedIssues(ctx, s.store.Pool, "artifact", artifactID); err != nil {
 		return nil, nil, editLoadError(clientEndedLoad(ctx, err))
 	}
-	ctx = context.WithValue(ctx, citedIssuesKey{}, citedIssues{artifactID: artifactID, keys: cited})
 	callerOwns = true
 	return ctx, release, nil
 }
@@ -71,8 +76,8 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 // mentionReader reads the mentions of a version of the document that tx writes.
 func (s *Service) mentionReader(ctx context.Context, tx pgx.Tx, writer model.Actor, artifactID string) *refs.Reader {
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	if cited, ok := ctx.Value(citedIssuesKey{}).(citedIssues); ok && cited.artifactID == artifactID {
-		reader.Exist(cited.keys)
+	if edit, ok := ctx.Value(preloadedEditKey{}).(*preloadedEdit); ok && edit.artifactID == artifactID {
+		reader.Exist(edit.cited)
 	}
 	return reader
 }
