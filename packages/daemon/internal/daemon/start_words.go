@@ -251,7 +251,7 @@ func wordsKey(row record.OutboxRow, stored, now supervise.Delivery) (string, err
 		var news record.DeliveryNews
 		err := json.Unmarshal(now.News, &news)
 		if err == nil {
-			says, err = json.Marshal(news)
+			_, err = json.Marshal(news)
 		}
 		if err != nil {
 			return "", fmt.Errorf("outbox row %d: read the news that its words carry: %w", row.ID, err)
