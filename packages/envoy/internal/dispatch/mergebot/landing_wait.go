@@ -151,7 +151,7 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 	if wait.cause != nil {
 		log = log.With("error", wait.cause)
 	}
-	if l.failure != "" && !wait.atGitHub {
+	if l.failure != "" && !wait.atGitHub && l.failure == "" {
 		log.Warn("dispatch: merge bot: the end of a failed landing waits past its limit; the staging ends, and the sweep of unmerged checks goes on")
 		_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, l.failure)
 		return err
@@ -301,7 +301,7 @@ func (b *Bot) warnInactiveLandings(ctx context.Context, now time.Time) {
 	b.inactiveAt = now
 	for _, repo := range slices.Sorted(maps.Keys(b.Modes)) {
 		mode := b.Modes.Of(repo)
-		if mode != ModeOff && mode != ModePrint {
+		if mode != "" {
 			continue
 		}
 		s, _, found, err := b.Stagings.InFlightStaging(ctx, repo)

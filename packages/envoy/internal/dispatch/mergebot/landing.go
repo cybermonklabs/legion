@@ -1456,7 +1456,7 @@ func (l *landing) withLayersAbove(left []StagingLeft, run int64) []StagingLeft {
 }
 
 func (l *landing) leaveNotReady(ctx context.Context, member Member, head, reason string, named []int) error {
-	return memberLeft(l.leave(ctx, member, head, LeftNotReady, reason, named))
+	return l.failFor(ctx, member, head, reason, named)
 }
 
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string, named []int) error {
