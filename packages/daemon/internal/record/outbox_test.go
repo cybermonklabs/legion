@@ -225,7 +225,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Look 2 of the production check of LEGION-208.",
 			Holds: &StartHolds{WaitID: "wait-9", Phase: phase.Step, Generation: 3, Entry: 4, PlanTask: "default",
 				OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}, CheckLook: 2, CheckOpenedAt: now,
-				LookID: "LOOKIDOFLOOKTWOOFTHECHECK", RetroRun: 3, RetroWake: true}},
+				LookID: "LOOKIDOFLOOKTWOOFTHECHECK", RetroRun: 3, RetroWake: true, News: json.RawMessage(`{"task":"Review."}`), NewsOnly: true,
+				RoundNamed: true, PhaseAssignment: true}},
 		StateChange{Project: "LEGION", Run: stateRun, Issue: "LEGION-208", Changes: []StateFieldChange{
 			{Field: StateFieldPhase, Old: json.RawMessage(`null`), New: json.RawMessage(`"planning"`)},
 			{Field: StateFieldSlot, Old: json.RawMessage(`null`), New: json.RawMessage(`3`)},

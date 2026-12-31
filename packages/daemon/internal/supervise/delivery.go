@@ -829,20 +829,35 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 }
 
 // DeliveryHolds says why the task d no longer holds, by the rules that drop the claim's pending task before its
-// send, or "" when it holds. d names the role it was written for, as a RequestDeliver does. A failed check is an
-// error, not an answer.
-func (m *Machine) DeliveryHolds(ctx context.Context, d Delivery) (string, error) {
+// send, or "" when it holds. A task that holds comes back with the news it carries read again from the record, as
+// the pending task's news is right before its send. d names the role it was written for, as a RequestDeliver does.
+// A failed check or read is an error, not an answer.
+func (m *Machine) DeliveryHolds(ctx context.Context, d Delivery) (Delivery, string, error) {
 	if !m.mu.TryLock() {
-		return "", ErrMachineBusy
+		return Delivery{}, "", ErrMachineBusy
 	}
 	defer m.mu.Unlock()
 	d.Role = m.claim.otherRole(d.Role)
 	drop, err := m.pendingDrop(ctx, d)
-	if err != nil || drop == keepsTask {
-		return "", err
+	switch {
+	case err != nil:
+		return Delivery{}, "", err
+	case drop != keepsTask:
+		return Delivery{}, dropWhy[drop], nil
 	}
-	return dropWhy[drop], nil
+	task, news, read, err := m.newsNow(ctx, d)
+	switch {
+	case err != nil:
+		return Delivery{}, "", err
+	case read && task == "":
+		return Delivery{}, newsGone, nil
+	case read:
+		d.Task, d.News = task, news
+	}
+	return d, "", nil
 }
+
+const newsGone = "none of the news of the approved design it carries stands now"
 
 var dropWhy = map[taskDrop]string{
 	dropUpdateAsk:      "it asks for an update round",
@@ -966,17 +981,15 @@ func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
 
 func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 	p := m.claim.Pending
-	if m.deps.DesignNews == nil || len(d.News) == 0 || len(d.Resume) > 0 {
+	task, news, read, err := m.newsNow(ctx, d)
+	switch {
+	case err != nil:
+		return false, err
+	case !read:
 		return true, nil
-	}
-	task, news, err := m.deps.DesignNews(ctx, m.claim, d)
-	if err != nil {
-		return false, fmt.Errorf("read what the news task held for %s says now: %w", m.claim.Token, err)
-	}
-	if task == "" {
+	case task == "":
 		return false, nil
-	}
-	if task == p.Task && bytes.Equal(news, p.News) {
+	case task == p.Task && bytes.Equal(news, p.News):
 		return true, nil
 	}
 	if err := m.rewritePending(ctx, task, p.Kept, news); err != nil {
@@ -985,6 +998,17 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 	m.log.Info("supervise: the news this task carries was read again from the record; the task is sent as it reads now",
 		"delivery", p.ID, "issue", m.claim.Issue)
 	return true, nil
+}
+
+func (m *Machine) newsNow(ctx context.Context, d Delivery) (string, []byte, bool, error) {
+	if m.deps.DesignNews == nil || len(d.News) == 0 || len(d.Resume) > 0 {
+		return "", nil, false, nil
+	}
+	task, news, err := m.deps.DesignNews(ctx, m.claim, d)
+	if err != nil {
+		return "", nil, true, fmt.Errorf("read what the news task held for %s says now: %w", m.claim.Token, err)
+	}
+	return task, news, true, nil
 }
 
 func (m *Machine) answerAskFirstAfterDrop(ctx context.Context) error {

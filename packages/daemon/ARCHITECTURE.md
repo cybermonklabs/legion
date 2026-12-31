@@ -78,9 +78,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
   What a start says to such a process that its task and its catch-up do not say goes as one stored message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it waits there until that session answered.
   The message keeps what the checks of a typed task read, and before its send the claim's machine checks the same wait, step, look, retro and retro's wake.
+  Right before the send the machine reads the news of the approved design that the message carries again, as it reads a typed task's news at its send: news that no longer stands drops out of the text, and a message of news alone ends unsent when none of its news stands.
+  The finish of the sent message keeps what it told of the design, so a start that comes later says only what the agent was not yet told.
   Words that no longer hold end unsent with one line that says why; a check that fails keeps the message for its next try.
-  Words of a claim that a project release stopped wait while the next boot starts that claim again, and end when the boot leaves it stopped.
-  The words of a retro carry the step guidance of a typed retro.
+  Words of a claim that is over, or that a project release stopped, wait while work can start that claim again, by the rule that decides whether the next boot starts a claim that a release stopped, and words of a claim that is over end when no such work is left.
+  The words of a retro carry the step guidance of a typed retro, added at the send.
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 

@@ -66,26 +66,16 @@ func (r *outbox) treeStartWithoutKept(ctx context.Context, tx pgx.Tx, payload re
 }
 
 func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) error {
-	text := words.task
-	if task.RetroRun > 0 || task.Phase == phase.Retro {
-		text += supervise.Delivery{RetroRun: task.RetroRun, Phase: task.Phase, PhaseAssignment: task.PhaseAssignment}.StepGuidance()
-	}
-	message, err := record.NewOutboxRow(row.Issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true, Text: text,
+	message, err := record.NewOutboxRow(row.Issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true, Text: words.task,
 		Holds: &record.StartHolds{WaitID: payload.WaitID, Phase: payload.Phase, Generation: task.Generation, Entry: task.Entry,
 			PlanTask: payload.PlanTask, OwnerStep: payload.OwnerStep, CheckLook: payload.CheckLook, CheckOpenedAt: payload.CheckOpenedAt,
-			LookID: payload.LookID, RetroRun: payload.RetroRun, RetroWake: payload.RetroWake}}, r.now().UTC())
+			LookID: payload.LookID, RetroRun: payload.RetroRun, RetroWake: payload.RetroWake, News: words.news, NewsOnly: payload.News,
+			RoundNamed: words.roundNamed, PhaseAssignment: task.PhaseAssignment}}, r.now().UTC())
 	if err != nil {
 		return fmt.Errorf("outbox row %d: queue what its start says: %w", row.ID, err)
 	}
 	message.CreatedAt = row.CreatedAt
-	finished := &finishedWith{successor: message}
-	if len(words.news) == 0 {
-		return finished
-	}
-	finished.told = func(ctx context.Context, tx pgx.Tx) error {
-		return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), words.news, r.now().UTC())
-	}
-	return finished
+	return &finishedWith{successor: message}
 }
 
 func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message record.AgentMessage) error {
@@ -109,7 +99,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	}
 	defer release()
 	held, sent := machine.Claim(), false
-	why, err := machine.DeliveryHolds(ctx, startDelivery(row.ID, message.Role, message.Holds))
+	d, why, err := machine.DeliveryHolds(ctx, startDelivery(row.ID, message))
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
 		return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
@@ -120,40 +110,52 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		return nil
 	}
 	if supervise.SaidReady(held.State) {
+		text := d.Task
+		if d.RetroRun > 0 || d.Phase == phase.Retro {
+			text += d.StepGuidance()
+		}
 		err := machine.SendReportReturn(ctx, row.Issue, held.Generation, held.Session, func() error {
 			sent = true
 			return r.reportSender(ctx, notify.Message{Target: held.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-				Text: message.Text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true})
+				Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true})
 		})
 		switch {
 		case errors.Is(err, supervise.ErrMachineBusy):
 			return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
-		case err != nil || sent:
+		case err != nil:
 			return err
-		}
-	}
-	if held.ProjectReleased() && !held.StopHolds() {
-		leaves, err := r.bootLeaves(ctx, []store.ProjectReleaseClaim{{Token: token, Issue: row.Issue, Role: held.Role}})
-		if err != nil {
-			return err
-		}
-		if !leaves[token] {
-			return wait.Routine(wait.Errorf("the words of a start wait for the next boot to start claim %s, which a project release stopped", token))
+		case sent && len(d.News) > 0:
+			return &finishedWith{told: func(ctx context.Context, tx pgx.Tx) error {
+				return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), d.News, r.now().UTC())
+			}}
+		case sent:
+			return nil
 		}
 	}
 	over, err := r.overClaimsOf(ctx, row.Issue)
 	if err != nil {
 		return err
 	}
-	if over[token] || supervise.ClaimOver(&held) {
-		r.log.Info("the words of a start end unsent, because its claim is over", "row", row.ID, "claim", token)
-		return nil
+	ended := over[token] || supervise.ClaimOver(&held)
+	if ended || held.ProjectReleased() && !held.StopHolds() {
+		leaves, err := r.bootLeaves(ctx, []store.ProjectReleaseClaim{{Token: token, Issue: row.Issue, Role: held.Role}})
+		if err != nil {
+			return err
+		}
+		if !leaves[token] {
+			return wait.Routine(wait.Errorf("the words of a start wait while claim %s, which is %s, still has work that can start it again", token, held.State))
+		}
+		if ended {
+			r.log.Info("the words of a start end unsent, because its claim is over", "row", row.ID, "claim", token)
+			return nil
+		}
 	}
 	return wait.Routine(wait.Errorf("the words of a start wait for the session of claim %s, which is %s", token, held.State))
 }
 
-func startDelivery(row int64, role claim.Role, holds *record.StartHolds) supervise.Delivery {
-	d := supervise.Delivery{ID: fmt.Sprintf("%s%d", outboxDeliveryPrefix, row), Role: role}
+func startDelivery(row int64, message record.AgentMessage) supervise.Delivery {
+	d := supervise.Delivery{ID: fmt.Sprintf("%s%d", outboxDeliveryPrefix, row), Role: message.Role, Task: message.Text}
+	holds := message.Holds
 	if holds == nil {
 		return d
 	}
@@ -167,5 +169,6 @@ func startDelivery(row int64, role claim.Role, holds *record.StartHolds) supervi
 		step := supervise.OwnerStepRun(*holds.OwnerStep)
 		d.OwnerStep = &step
 	}
+	d.News, d.NewsOnly, d.RoundNamed, d.PhaseAssignment = holds.News, holds.NewsOnly, holds.RoundNamed, holds.PhaseAssignment
 	return d
 }

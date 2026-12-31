@@ -1,6 +1,7 @@
 package record
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -17,20 +18,25 @@ type AgentMessage struct {
 	Holds    *StartHolds           `json:"holds,omitempty"`
 }
 
-// StartHolds is what the checks before the send of a start's words read: the wait, step, look and retro that the
-// start was written for. Words without it pass each check.
+// StartHolds is what the send of a start's words reads again: the wait, step, look and retro that the start was
+// written for, the news of the approved design that the words carry, and what the step guidance of a retro reads.
+// Words without it pass each check and are sent as they are stored.
 type StartHolds struct {
-	WaitID        string      `json:"waitId,omitempty"`
-	Phase         phase.Phase `json:"phase,omitempty"`
-	Generation    uint64      `json:"generation,omitempty"`
-	Entry         int64       `json:"entry,omitempty"`
-	PlanTask      string      `json:"planTask,omitempty"`
-	OwnerStep     *NoticeStep `json:"ownerStep,omitempty"`
-	CheckLook     int         `json:"checkLook,omitempty"`
-	CheckOpenedAt time.Time   `json:"checkOpenedAt,omitzero"`
-	LookID        string      `json:"lookId,omitempty"`
-	RetroRun      uint64      `json:"retroRun,omitempty"`
-	RetroWake     bool        `json:"retroWake,omitempty"`
+	WaitID          string          `json:"waitId,omitempty"`
+	Phase           phase.Phase     `json:"phase,omitempty"`
+	Generation      uint64          `json:"generation,omitempty"`
+	Entry           int64           `json:"entry,omitempty"`
+	PlanTask        string          `json:"planTask,omitempty"`
+	OwnerStep       *NoticeStep     `json:"ownerStep,omitempty"`
+	CheckLook       int             `json:"checkLook,omitempty"`
+	CheckOpenedAt   time.Time       `json:"checkOpenedAt,omitzero"`
+	LookID          string          `json:"lookId,omitempty"`
+	RetroRun        uint64          `json:"retroRun,omitempty"`
+	RetroWake       bool            `json:"retroWake,omitempty"`
+	News            json.RawMessage `json:"news,omitempty"`
+	NewsOnly        bool            `json:"newsOnly,omitempty"`
+	RoundNamed      bool            `json:"roundNamed,omitempty"`
+	PhaseAssignment bool            `json:"phaseAssignment,omitempty"`
 }
 
 type AgentMessageDecision struct {

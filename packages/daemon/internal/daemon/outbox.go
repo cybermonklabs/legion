@@ -517,14 +517,14 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		if finished != nil {
+		if finished != nil && finished.successor.Kind != "" {
 			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
 				return err
 			}
-			if finished.told != nil {
-				if err := finished.told(ctx, tx); err != nil {
-					return err
-				}
+		}
+		if finished != nil && finished.told != nil {
+			if err := finished.told(ctx, tx); err != nil {
+				return err
 			}
 		}
 		return r.expediteNextRoleMessage(ctx, tx, row)
@@ -1315,6 +1315,9 @@ type finishedWith struct {
 }
 
 func (f *finishedWith) Error() string {
+	if f.successor.Kind == "" {
+		return "the row's run is done, and its finish keeps what it told of the design"
+	}
 	return fmt.Sprintf("the row's run is done, and its finish queues a %s row under its id", f.successor.Kind)
 }
 
