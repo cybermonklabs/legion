@@ -119,7 +119,7 @@ func (n *taskwayNotices) lookAtWaits(ctx context.Context, token claim.Token, ope
 func (n *taskwayNotices) restsWith(ctx context.Context, token claim.Token, rest agentRest, ownJob bool, seen time.Time) error {
 	work := claim.BackgroundWork{Running: ownJob}
 	if ownJob {
-		work.Kinds = []string{"async-job"}
+		work.Kinds = []string{claim.DeclaredJob}
 	}
 	known, err := n.idle.ends.PutClaimActivity(ctx, token, rest.state.Generation, claim.SessionActivity{At: seen, BackgroundWork: work})
 	if err == nil && !known {

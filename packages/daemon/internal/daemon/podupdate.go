@@ -379,10 +379,24 @@ func (s *supervision) completePodUpdate(ctx context.Context, issue string, snaps
 	case waitsForProcessInItsPod:
 		return s.roundWithNoProcessInItsPod(ctx, issue, snapshot, live, round, pod, reasons, clock)
 	case waitsForTurn:
+		if clock.pastBound(live, round) {
+			s.log.Info("supervise: this update round is past its bound; the replacement waits for the turns of agents that take their tasks by command",
+				"issue", issue, "round", round, "pod", pod, "working", reading.working)
+			return nil, true
+		}
 		s.log.Info("supervise: every worker of this update round has answered; the replacement waits for the turns still running, or for the round's bound",
 			"issue", issue, "round", round, "working", reading.working)
 		return nil, true
 	case waitsForBackground:
+		if clock.pastBound(live, round) {
+			s.log.Info("supervise: this update round is past its bound; the replacement waits for the jobs that agents declared a wait for",
+				append([]any{"issue", issue, "round", round, "pod", pod}, reading.background.attributes()...)...)
+			if named := slices.Sorted(maps.Keys(reading.background.running)); len(named) > 0 {
+				s.tellLateRound(ctx, issue, live, round, pod, reasons, fixedReason(boundPastReason+"The pod waits for a job in it: "+
+					strings.Join(named, ", ")+" declared a wait for its own job. This wait has no time limit."), clock)
+			}
+			return nil, true
+		}
 		s.log.Info("supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound",
 			append([]any{"issue", issue, "round", round}, reading.background.attributes()...)...)
 		return nil, true
@@ -426,12 +440,18 @@ type roundEnd struct {
 	unanswered  []supervise.Claim
 	working     []string
 	background  backgroundHold
+	byCommand   commandHold
 	lineWritten bool
+}
+
+type commandHold struct {
+	working  []string
+	declared backgroundHold
 }
 
 func (e roundEnd) holding() (unanswered []supervise.Claim, working []string, background backgroundHold) {
 	if e.past {
-		return nil, nil, backgroundHold{}
+		return nil, e.byCommand.working, e.byCommand.declared
 	}
 	return e.unanswered, e.working, e.background
 }
@@ -447,13 +467,45 @@ func readRoundEnd(group []supervise.Claim, round string, clock roundClock) round
 		unanswered: waitingClaims(group, round, clock),
 		working:    workingClaims(group),
 		background: backgroundClaims(group, round),
+		byCommand:  heldByCommand(group, round, clock),
 	}
+}
+
+func heldByCommand(group []supervise.Claim, round string, clock roundClock) commandHold {
+	if clock.byCommand == nil {
+		return commandHold{}
+	}
+	var held commandHold
+	for i := range group {
+		served, connected := clock.byCommand(group[i])
+		if !served {
+			continue
+		}
+		one := group[i : i+1]
+		held.working = append(held.working, workingClaims(one)...)
+		hold := backgroundClaims(one, round)
+		for name, kinds := range hold.running {
+			if slices.Contains(kinds, claim.DeclaredJob) {
+				if held.declared.running == nil {
+					held.declared.running = map[string][]string{}
+				}
+				held.declared.running[name] = kinds
+			}
+		}
+		if connected {
+			held.declared.unreported = append(held.declared.unreported, hold.unreported...)
+		}
+	}
+	return held
 }
 
 type roundClock struct {
 	now    time.Time
 	grace  time.Duration
 	paused bool
+	// byCommand says whether a claim's agent takes its tasks by command, and whether its launcher is
+	// connected, so that the daemon hears at once what the agent does after its turn.
+	byCommand func(supervise.Claim) (served, connected bool)
 }
 
 func (s *supervision) roundClockAt(now time.Time) roundClock {
@@ -461,7 +513,16 @@ func (s *supervision) roundClockAt(now time.Time) roundClock {
 	if s.supervisor.deps.Paused != nil {
 		_, paused = s.supervisor.deps.Paused()
 	}
-	return roundClock{now: now, grace: s.cfg.PodUpdateGrace, paused: paused}
+	return roundClock{now: now, grace: s.cfg.PodUpdateGrace, paused: paused, byCommand: s.servedByCommand}
+}
+
+func (s *supervision) servedByCommand(c supervise.Claim) (served, connected bool) {
+	deps := s.supervisor.deps
+	if deps.TaskByCommand == nil || !deps.TaskByCommand(c) {
+		return false, false
+	}
+	_, connected = deps.Conns.Conn(c.Token)
+	return true, connected
 }
 
 func (c roundClock) held() bool {

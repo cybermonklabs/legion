@@ -281,7 +281,7 @@ func (r *taskNoticeRig) wantRests(t *testing.T, when string, want ...bool) {
 	var got []bool
 	for _, rest := range r.ends.rests {
 		got = append(got, rest.activity.BackgroundWork.Running)
-		if kinds := rest.activity.BackgroundWork.Kinds; rest.activity.BackgroundWork.Running != slices.Equal(kinds, []string{"async-job"}) {
+		if kinds := rest.activity.BackgroundWork.Kinds; rest.activity.BackgroundWork.Running != slices.Equal(kinds, []string{claim.DeclaredJob}) {
 			t.Errorf("%s: the claim says that a job runs: %t, of the kinds %q", when, rest.activity.BackgroundWork.Running, kinds)
 		}
 	}
@@ -441,9 +441,7 @@ func TestPodUpdateWaitsForTheOwnJobOfAnAgentThatTheLauncherRuns(t *testing.T) {
 				t.Fatalf("the pod was replaced %d times while its agent waited for a job in it", len(calls))
 			}
 			lines := heldLines(t, rig)
-			wantHold(t, lines[len(lines)-1], map[claim.Role][]string{claim.RoleImplementer: {"async-job"}})
-			rig.clockAt(podUpdateBound)
-			rig.awaitReplacement(1, "at the bound, and the job still runs")
+			wantHold(t, lines[len(lines)-1], map[claim.Role][]string{claim.RoleImplementer: {claim.DeclaredJob}})
 		})
 	}
 }

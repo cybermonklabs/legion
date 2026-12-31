@@ -192,11 +192,14 @@ type BackgroundWork struct {
 	Kinds   []string `json:"kinds"`
 }
 
+// DeclaredJob is a job of the agent itself that it declared a wait for with the dispatch command.
+const DeclaredJob = "declared-job"
+
 func (w BackgroundWork) KnownKinds() []string {
 	var known []string
 	for _, kind := range w.Kinds {
 		switch kind {
-		case "async-job", "subagent", "claude-background-task":
+		case "async-job", "subagent", "claude-background-task", DeclaredJob:
 			known = append(known, kind)
 		}
 	}
