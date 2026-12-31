@@ -524,13 +524,6 @@ func (r *approvalCommitRig) prove(t *testing.T, head string) {
 	}
 }
 
-// retryMarks counts the issue's check-states marks that are due later and count a failure: the
-// marks a retry leaves.
-func (r *approvalCommitRig) retryMarks(t *testing.T) int64 {
-	t.Helper()
-	return apitest.CountRows(t, r.f.Database, `select count(*) from check_states_owed where issue_key = $1 and due_at > now() and failures > 0`, r.f.Issue.Key)
-}
-
 func (r *approvalCommitRig) reportRow(t *testing.T, receipt string) (state, decision string) {
 	t.Helper()
 	if err := r.f.Database.Pool.QueryRow(t.Context(), `select state, coalesce(task_decision, '') from workflow_run_reports where id = $1::uuid`,
