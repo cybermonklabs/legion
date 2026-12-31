@@ -166,7 +166,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("a topic followed again after its unfollow failed stays followed after a restart, though the registration of that follow was cut off", async () => {
+  test("a topic followed again after its unfollow failed stays followed after a restart, though the registration of that follow was cut off", async () => {
     const sessionID = "ses_rows_followed_again";
     const topic = "notifications.team.rows-followed-again";
     const listener = createListenerModel();
@@ -248,7 +248,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("a topic that the user unfollows while its wildcard stays followed stays gone, here and at the listener, before and after a restart", async () => {
+  test("a topic that the user unfollows while its wildcard stays followed stays gone, here and at the listener, before and after a restart", async () => {
     const sessionID = "ses_rows_wildcard_only";
     const listener = createListenerModel();
     const processes = useSimProcesses(listener, entry, { seed: 50 });
@@ -292,7 +292,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("an unfollow of a Dispatch topic in one spelling ends a follow in the other one, here and at the listener", async () => {
+  test("an unfollow of a Dispatch topic in one spelling ends a follow in the other one, here and at the listener", async () => {
     const sessionID = "ses_rows_two_spellings";
     const qualified = "notifications.dispatch.issue.INFRA.INFRA-41";
     const listener = createListenerModel();
@@ -323,7 +323,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("a follow that the listener applies after the user unfollowed the topic does not put the topic back on the listener's row", async () => {
+  test("a follow that the listener applies after the user unfollowed the topic does not put the topic back on the listener's row", async () => {
     const sessionID = "ses_rows_late_follow";
     const topic = "notifications.team.rows-late-follow";
     const listener = createListenerModel();
@@ -360,7 +360,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("a topic followed again while two unfollows of it are open stays followed, here and at the listener", async () => {
+  test("a topic followed again while two unfollows of it are open stays followed, here and at the listener", async () => {
     const sessionID = "ses_rows_two_unfollows";
     const topic = "notifications.team.rows-two-unfollows";
     const listener = createListenerModel();
@@ -397,7 +397,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("an unfollow made while the session opens is saved before its call, so a crash does not forget it", async () => {
+  test("an unfollow made while the session opens is saved before its call, so a crash does not forget it", async () => {
     const sessionID = "ses_rows_opening";
     const topic = "notifications.team.rows-opening";
     const listener = createListenerModel();

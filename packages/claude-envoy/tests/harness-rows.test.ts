@@ -110,7 +110,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a heartbeat that releases a wildcard the session does not follow leaves the base topic it follows on the listener's row", async () => {
+  test("a heartbeat that releases a wildcard the session does not follow leaves the base topic it follows on the listener's row", async () => {
     const sessionID = "ses_rows_heartbeat_wildcard"
     const base = "notifications.dispatch.issue.INFRA-31"
     const wildcard = "notifications.dispatch.issue.INFRA.INFRA-31.>"
@@ -140,7 +140,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a Dispatch removal of a topic and its wildcard, stored before the topic was followed again, removes only the wildcard, here and at the listener", async () => {
+  test("a Dispatch removal of a topic and its wildcard, stored before the topic was followed again, removes only the wildcard, here and at the listener", async () => {
     const sessionID = "ses_rows_stale_wildcard"
     const base = "notifications.dispatch.issue.INFRA-32"
     const wildcard = `${base}.>`
@@ -173,7 +173,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a topic followed again while its removal waits at the listener stays followed, though an older Dispatch removal of it arrives in between", async () => {
+  test("a topic followed again while its removal waits at the listener stays followed, though an older Dispatch removal of it arrives in between", async () => {
     const sessionID = "ses_rows_held_refollow"
     const topic = "notifications.dispatch.issue.INFRA-33"
     const listener = createListenerModel()
@@ -327,7 +327,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a topic that the user unfollows while its wildcard stays followed stays gone, here and at the listener, before and after a restart", async () => {
+  test("a topic that the user unfollows while its wildcard stays followed stays gone, here and at the listener, before and after a restart", async () => {
     const sessionID = "ses_rows_wildcard_only"
     const base = "notifications.dispatch.issue.INFRA-34"
     const wildcard = `${base}.>`
@@ -364,7 +364,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("an unfollow of a Dispatch topic in one spelling ends a follow in the other one, here and at the listener", async () => {
+  test("an unfollow of a Dispatch topic in one spelling ends a follow in the other one, here and at the listener", async () => {
     const sessionID = "ses_rows_two_spellings"
     const legacy = "notifications.dispatch.issue.INFRA-35"
     const qualified = "notifications.dispatch.issue.INFRA.INFRA-35"
@@ -389,7 +389,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a topic unfollowed in one spelling and followed again in the other one stays on the listener's row through a heartbeat, while its wildcard is followed", async () => {
+  test("a topic unfollowed in one spelling and followed again in the other one stays on the listener's row through a heartbeat, while its wildcard is followed", async () => {
     const sessionID = "ses_rows_followed_in_twin"
     const legacy = "notifications.dispatch.issue.INFRA-36"
     const qualified = "notifications.dispatch.issue.INFRA.INFRA-36"
