@@ -1,0 +1,167 @@
+//go:build testhooks
+
+package routes_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http/httptest"
+	"regexp"
+	"slices"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+var requestWords = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9_-]*`)
+
+const namedRows = `with documents as (
+		select a.id, coalesce(a.project_key, i.project_key) as project from artifacts a left join issues i on i.key = a.issue_key
+	), named(name, project) as (
+		select p.key, p.key from projects p
+		union all select i.key, i.project_key from issues i
+		union all select i.title, i.project_key from issues i
+		union all select d.id::text, d.project from documents d
+		union all select k.id::text, coalesce(i.project_key, d.project) from asks k
+			left join issues i on i.key = k.issue_key left join documents d on d.id = k.artifact_id
+		union all select c.id::text, coalesce(i.project_key, d.project) from comments c
+			left join issues i on i.key = c.issue_key left join documents d on d.id = c.artifact_id
+		union all select c.body, coalesce(i.project_key, d.project) from comments c
+			left join issues i on i.key = c.issue_key left join documents d on d.id = c.artifact_id
+		union all select m.id::text, i.project_key from messages m join issues i on i.key = m.issue_key
+		union all select r.id::text, i.project_key from check_results r join issues i on i.key = r.issue_key
+	)`
+
+func projectsNamedIn(t *testing.T, database *store.Store, sent string) (projects []string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), namedRows+`
+		select coalesce(array_agg(distinct project order by project), '{}') from named
+		where project is not null and name = any($1::text[])`, requestWords.FindAllString(sent, -1)).Scan(&projects); err != nil {
+		t.Fatalf("read the projects that the request names: %v", err)
+	}
+	return projects
+}
+
+func namesOnlyOutside(t *testing.T, database *store.Store, keep []string) (names []string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), namedRows+`
+		select coalesce(array_agg(name), '{}') from (
+			select name from named where length(name) > 3 group by name
+			having bool_and(project is not null and project <> all($1::text[]))
+		) outside`, keep).Scan(&names); err != nil {
+		t.Fatalf("read the names of the rows of the other projects: %v", err)
+	}
+	return names
+}
+
+func holdsName(body []byte, name string) bool {
+	return bytes.Contains(body, []byte(name)) &&
+		regexp.MustCompile(`(^|[^A-Za-z0-9])`+regexp.QuoteMeta(name)+`($|[^A-Za-z0-9])`).Match(body)
+}
+
+func membersNaming(body []byte, name string) (members []string) {
+	var object map[string]json.RawMessage
+	if json.Unmarshal(body, &object) != nil {
+		if holdsName(body, name) {
+			return []string{""}
+		}
+		return nil
+	}
+	for member, value := range object {
+		if holdsName(value, name) {
+			members = append(members, member)
+		}
+	}
+	slices.Sort(members)
+	return members
+}
+
+func repeatSeeingOnly(t *testing.T, database *store.Store, keep []string, sent string,
+	repeat func() *httptest.ResponseRecorder, fresh func() []byte,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	names, written := namesOnlyOutside(t, database, keep), countWritten(t, database)
+	var before []byte
+	if err := database.Pool.QueryRow(t.Context(),
+		`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	apitest.SeedExec(t, database, "every other project a stranger's", `update projects
+		set owner = 'stranger@example.com', visibility = 'private' where key <> all($1::text[])`, keep)
+	defer apitest.SeedExec(t, database, "every project as it was", `update projects p
+		set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
+	again := repeat()
+	if after := countWritten(t, database); after != written {
+		t.Errorf("the repeat wrote: %s, before it %s", after, written)
+	}
+	var shown []byte
+	if fresh != nil {
+		shown = fresh()
+	}
+	for _, name := range names {
+		for _, member := range membersNaming(again.Body.Bytes(), name) {
+			if fresh == nil && holdsName([]byte(sent), name) || fresh != nil && slices.Contains(membersNaming(shown, name), member) {
+				continue
+			}
+			t.Errorf("the repeat names %q of a project that its caller no longer sees in %q: %d %s\nwhile a fresh read answers %s",
+				name, member, again.Code, again.Body.String(), shown)
+		}
+	}
+	return again
+}
+
+func requestText(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, key string) string {
+	t.Helper()
+	sending := tour.Request(t, route, request, key)
+	sent := sending.URL.String()
+	if sending.Body != nil {
+		var body bytes.Buffer
+		if _, err := body.ReadFrom(sending.Body); err != nil {
+			t.Fatal(err)
+		}
+		sent += body.String()
+	}
+	return sent
+}
+
+// TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees walks the keyed writes of the tour as
+// TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden does, but hides only the projects that a request does not name.
+// Its own project stays in its caller's sight, so the repeat passes every check of that project, and it must still
+// name no row of the others that the request does not send.
+func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees(t *testing.T) {
+	t.Parallel()
+	tour := witnessedTour(t)
+	var walked []string
+	for _, step := range testserver.TourSteps() {
+		route := tour.StepRoute(t, step)
+		if !core.KeyedMethodForTest(route) {
+			continue
+		}
+		t.Run(step.NameMethod(), func(t *testing.T) {
+			tour, request := step.SetupMethod(t, tour)
+			if request.As.Login == "" {
+				return
+			}
+			key := uuid.NewString()
+			requireWritten(t, "the first send", tour.Send(t, route, request, key), step.Status)
+			settleWrites(t, tour.Served)
+			sent := requestText(t, tour, route, request, key)
+			own := projectsNamedIn(t, tour.Database, sent)
+			if len(own) == 0 {
+				return
+			}
+			walked = append(walked, route.Method+" "+route.Pattern)
+			repeatSeeingOnly(t, tour.Database, own, sent, func() *httptest.ResponseRecorder { return tour.Send(t, route, request, key) }, nil)
+		})
+	}
+	for _, write := range []string{"POST /api/v2/issues", "POST /api/v2/issues/{key}/comments"} {
+		if !slices.Contains(walked, write) {
+			t.Errorf("the walk kept no project of %s in sight: the tour doesn't hold it", write)
+		}
+	}
+}
