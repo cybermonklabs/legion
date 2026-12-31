@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
@@ -347,23 +348,43 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 // row nor the comment.
 func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
+	phaseStart := time.Now()
+	phaseDone := func(name string) {
+		now := time.Now()
+		t.Logf("ownerless-phase %s %d", name, now.Sub(phaseStart).Nanoseconds())
+		phaseStart = now
+	}
 	thread := newOwnerlessThread(t)
+	phaseDone("thread_fixture")
 	walk := newOwnerlessWalk(t, thread)
+	phaseDone("walk_fixture")
 	walk.readEach(t)
+	phaseDone("control_reads")
 	requireBodyPolicy(t, thread, walk)
+	phaseDone("body_policy")
 	walk.refuseRepeat(t)
+	phaseDone("key_repeat")
 
 	ownerlessBefore, walkFrom := thread.walkStart(t)
+	phaseDone("before_snapshot")
 	walk.refuseEach(t, false)
+	phaseDone("public_refusals")
 	walk.requireDocumented(t)
+	phaseDone("openapi")
 	marksFrom := apitest.LastEventID(t, walk.tour.Database)
 	walk.markThreads(t)
 	marksTo := apitest.LastEventID(t, walk.tour.Database)
+	phaseDone("read_marks")
 	walk.listAnswers(t)
+	phaseDone("list_answers")
 	walk.sendOtherRoutes(t)
+	phaseDone("other_routes")
 	testserver.MadePrivateUntilHeld(t, walk.tour, walk.tour.Project(t))
+	phaseDone("make_private")
 	walk.refuseEach(t, true)
+	phaseDone("private_refusals")
 	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, marksFrom, marksTo)
+	phaseDone("after_snapshot")
 }
 
 // On the fixture and the walk of TestEveryCommentRouteRefusesAnOwnerlessComment, every route of a
