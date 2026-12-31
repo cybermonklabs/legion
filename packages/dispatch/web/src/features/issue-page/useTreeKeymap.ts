@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useRef } from "react";
 
+import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { type ActionBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
@@ -172,7 +173,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const chips = [...row.querySelectorAll<HTMLElement>("[data-node-chip] a[href]")];
     const rest = [...row.querySelectorAll<HTMLElement>("a[href]")];
     const controls = [...row.querySelectorAll<HTMLElement>("button, summary")].filter(
-      (control) => control.tabIndex < 0 && !control.matches(":disabled") && !pressedByAKey(control)
+      (control) =>
+        control.tabIndex < 0 &&
+        (control === document.activeElement || !control.matches(HELD)) &&
+        !pressedByAKey(control)
     );
     return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
   };
