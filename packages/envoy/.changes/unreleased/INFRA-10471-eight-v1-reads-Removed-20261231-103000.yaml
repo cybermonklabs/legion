@@ -1,6 +1,6 @@
 kind: Removed
 body: |-
-  Dispatch no longer serves eight reads of `/api/v1`. Read each at `/api/v2`:
+  Dispatch no longer serves eight reads of `/api/v1`. Each answers `410 API_V1_ENDED`. Read each at `/api/v2`:
   - `GET /api/v1/covered-repositories`: `GET /api/v2/covered-repositories`.
   - `GET /api/v1/going/catalogue`: `GET /api/v2/going-actions`.
   - `GET /api/v1/near-copy-checks`: `GET /api/v2/projects/{key}/near-copy-checks`.
