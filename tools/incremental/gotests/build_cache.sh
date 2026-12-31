@@ -4,7 +4,8 @@
 set -euo pipefail
 go=$(readlink -f "$1") gotests=$PWD/$2 rewrite=$PWD/$3 out=$PWD/$4
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# The plug-in leaves its changed runtime without the right to write.
+trap 'chmod -R u+w "$work" && rm -rf "$work"' EXIT
 mkdir "$work/project" "$work/tmp"
 export GOROOT=${go%/bin/go} PATH=${go%/*}:$PATH HOME=$work TMPDIR=$work/tmp XDG_CACHE_HOME=$work/cache
 export GOCACHE=$out GOPATH=$work/path GOENV=off GOFLAGS='' GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOWORK=off

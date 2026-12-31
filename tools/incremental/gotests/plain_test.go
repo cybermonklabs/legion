@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // In one process a test meets what another one left there, so a run that nobody records can ask more than any recorded one of the same
@@ -109,7 +108,7 @@ func TestABuildThatBeganBeforeAnEditIsNotTaken(t *testing.T) {
 	t.Cleanup(builds.close)
 	of := listed{Name: path, Path: path, Dir: h.root}
 	// As long as a file is new, nobody can tell whether it changed before the build began.
-	settle := func() { passes(t, 5*tick) }
+	settle := func() { elapses(t, 5*tick) }
 	for _, one := range []struct {
 		what   string
 		edit   func()

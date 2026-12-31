@@ -361,12 +361,12 @@ func aged(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	passes(t, 2*tick)
+	elapses(t, 2*tick)
 }
 
-// passes waits until a file that is written now is so much younger than one that was written at the call. The times of files are
+// elapses waits until a file that is written now is so much younger than one that was written at the call. The times of files are
 // what the analysis goes by, and their clock can stand still for longer than a step of it.
-func passes(t *testing.T, much time.Duration) {
+func elapses(t *testing.T, much time.Duration) {
 	t.Helper()
 	at := filepath.Join(t.TempDir(), "now")
 	write := func() time.Time {
