@@ -1184,6 +1184,11 @@ pub fn main() {
             let at = format!("/proc/{}/{}", std::process::id(), s(1));
             println!("{}", Command::new("/bin/cat").arg(at).output().unwrap().stdout.len());
         }
+        "own-reads" => {
+            let id = std::process::id();
+            let of = if s(1) == "task" { format!("{id}/task/{id}/{}", s(2)) } else { format!("{id}/{}", s(1)) };
+            println!("{}", std::fs::read(format!("/proc/{of}")).unwrap().len());
+        }
         // Its own memory is closed to other processes of the same user.
         "closed" => unsafe {
             prctl(PR_SET_DUMPABLE, 0);
