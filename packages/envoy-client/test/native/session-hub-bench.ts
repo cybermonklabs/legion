@@ -8,6 +8,7 @@ import { until } from "@legion/test-fixtures/wait";
 import { JetStreamApiError, jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
+import grants from "../../../contracts/fixtures/native-session-grant.json";
 import type {
   HostWord,
   SessionMailNotice,
@@ -23,7 +24,7 @@ import { userOf } from "./nats-users";
 import { rightsTo } from "./rights";
 import services from "./service-grants.json";
 import { SessionHubService } from "./session-hub-service";
-import { MAILBOX_STREAM, SERVICE_GRANTS, SESSION_GRANT } from "./session-hub-sources";
+import { MAILBOX_STREAM, SERVICE_GRANTS } from "./session-hub-sources";
 import type { Call, Verb } from "./session-mail/types";
 
 export const FIRST = rightsTo("ACME");
@@ -45,7 +46,7 @@ ${userOf("roles", services.role_service)}
 ${userOf("role-storage", services.role_storage)}
 ${[FIRST, LATER]
   .map(contextOf)
-  .map((context) => userOf(context, SESSION_GRANT, { session: SESSION, context }))
+  .map((context) => userOf(context, grants, { session: SESSION, context }))
   .join("\n")}
 ] }`;
 

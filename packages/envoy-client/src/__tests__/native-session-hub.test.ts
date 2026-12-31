@@ -13,7 +13,7 @@ import {
   LATER,
   SessionHub,
 } from "../../test/native/session-hub-bench";
-import { COMMITS } from "../../test/native/session-hub-sources";
+import { STREAM_COMMIT } from "../../test/native/session-hub-sources";
 import type { Call } from "../../test/native/session-mail/types";
 import { withoutPublish } from "../../test/native/silent-connection";
 import { useNatsServerDirectory } from "../../test/nats-server";
@@ -29,7 +29,7 @@ const isPresenceEnd = ({ verb, request }: Call): boolean =>
   verb === "heartbeat" && "end" in JSON.parse(new TextDecoder().decode(request.body));
 
 describe.skipIf(process.env.LEGION_E2E !== "1")(
-  `session mail over three NATS servers, with the rights of ${COMMITS.rights} and the stream of ${COMMITS.stream}`,
+  `session mail over three NATS servers, with the stream of ${STREAM_COMMIT}`,
   () => {
     const directory = useNatsServerDirectory();
     let cluster: NatsCluster;
