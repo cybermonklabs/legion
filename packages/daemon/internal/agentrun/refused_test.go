@@ -87,6 +87,7 @@ func TestTheAgentHearsOfARefusalOnlyAfterTheTurnThatRuns(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
+				r.wrap = answersAtOnce
 				finish := make(chan struct{})
 				r.savesIn("Do it.", finish)
 				r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
