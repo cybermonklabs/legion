@@ -670,15 +670,19 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 			continue
 		}
 		slot := slots[action.Task]
-		if slot.Ready {
-			architect, why := readyTaskWorkerIsArchitect(snapshot, slot)
+		_, pending, err := st.PendingTaskTake(ctx, issue.Key, slot.Key)
+		if err != nil {
+			return false, "", err
+		}
+		if taskSlotTakes(slot, pending) {
+			architect, why := takenTaskWorkerIsArchitect(snapshot, slot)
 			if architect {
 				return starts()
 			}
 			unknown = cmp.Or(unknown, why)
 			continue
 		}
-		if !taskSlotLaunchReady(slot) {
+		if !taskSlotRunsOn(slot, team) {
 			continue
 		}
 		attempt, selected := selectedTaskAttempt(snapshot, slot, team)
@@ -700,34 +704,22 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 	return false, unknown, nil
 }
 
-// readyTaskWorkerIsArchitect says whether a ready task's worker is the root architect. Dispatch opens the task's
-// attempt linked to an earlier attempt of its slot and with the results it attests, and taskAgentKey resolves the
-// worker from those. The forecast does not guess Dispatch's choice: where some attempt it could choose would give the
-// task another worker, only Dispatch can tell, so it reports why instead.
-func readyTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, string) {
-	if snapshot.Plan == nil {
-		return false, ""
-	}
-	at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == slot.ID })
-	if at == -1 {
-		return false, ""
-	}
-	task := snapshot.Plan.Tasks[at]
+// takenTaskWorkerIsArchitect says whether the attempt Dispatch opens when the roster takes slot runs on the root
+// architect, as taskAgentKey resolves its worker. Where only Dispatch can tell, it reports why instead: which of
+// several newest attempts it links, or which results it picks for a task that attests one the architect reported.
+func takenTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, string) {
+	opened, planned, linked := taskAttemptDispatchOpens(snapshot, slot)
 	architect := string(claim.RoleArchitect)
-	if task.Role == architect {
-		return true, ""
-	}
-	if taskAgentIdentity(task.Agent) != architect {
+	switch {
+	case !planned:
+		return false, ""
+	case !linked:
+		return false, fmt.Sprintf("the next boot's start of this claim is not known: ready task %s has more than one newest attempt, and the one Dispatch links when it opens the task decides its worker",
+			slot.Key)
+	case taskAgentKey(snapshot, opened) != architect:
 		return false, ""
 	}
-	// An earlier attempt of the slot whose last launch ran on another worker hands the task to that worker.
-	if slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
-		return a.TaskKey == slot.Key && a.PlanID == snapshot.Plan.ID && a.Definition.Agent == task.Agent && len(a.Launches) != 0 &&
-			a.Launches[len(a.Launches)-1].Agent != "" && taskAgentIdentity(a.Launches[len(a.Launches)-1].Agent) != architect
-	}) {
-		return false, fmt.Sprintf("the next boot's start of this claim is not known: an earlier attempt of ready task %s ran on another worker, and the attempt Dispatch links when it opens the task decides its worker",
-			slot.Key)
-	}
+	task := opened.Definition
 	// An attested result the architect reported hands the task to a fresh worker.
 	attested := make([]string, 0, len(task.Attests))
 	for _, s := range snapshot.Tasks {
