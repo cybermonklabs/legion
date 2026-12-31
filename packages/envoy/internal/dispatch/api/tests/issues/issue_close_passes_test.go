@@ -788,24 +788,39 @@ func TestAClosesStatementsDoNotGrowWithTheIssuesDocumentsThroughTheStateRoute(t 
 	closeStatements(t, stateRoute)
 }
 
-func TestACloseOpensNoQuestionOfADocumentUploadedAfterItBegan(t *testing.T) {
+func TestACloseShowsHowTheQuestionsOfARebuiltDocumentEnded(t *testing.T) {
 	t.Parallel()
-	hook := &apitest.StatementHook{Request: "the close", SQL: "from artifacts a where a.issue_key = $1 and a.kind = 'doc'"}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Tracer: hook})
-	documents := deps.Docs.(*docs.Service)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An upload during a close", "Context\n")
-	apitest.SettleNow(t, documents, database, issue.PrimaryArtifactID)
-	rig := &closeRig{database: database, issue: issue.Key}
-	before := rig.lastEvent(t)
-	var uploaded string
-	hook.After = sync.OnceFunc(func() {
-		uploaded = testserver.UploadIssueDocument(t, handler, issue.Key, "late.md", apitest.CloseDecision).ID
-	})
-	apitest.RequireTaken(t, "close the issue", patchRoute.send(t, hook.On(handler), issue.Key, "done"), http.StatusOK)
-	if uploaded == "" {
-		t.Fatal("no document was uploaded during the close")
-	}
-	if got, want := rig.eventsAfter(t, before), []string{"artifact.created", "issue.closed"}; !slices.Equal(got, want) {
-		t.Errorf("the events from the upload to the close are %q, want %q", got, want)
+	for name, route := range map[string]closeRoute{"PATCH": patchRoute, "the state route": stateRoute} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRepairFixtureSettlingAfter(t, apitest.PastTheRun)
+			rig := &closeRig{database: f.Database, other: f.Handler, closing: f.Documents, second: f.Documents, cases: map[string]string{}}
+			rig.createDocuments(t, []string{questionBlock, copyBlock})
+			rig.write(t, question(mainQuestion, "Ship it?"), questionBlock)
+			apitest.SettleIssue(t, f.Documents, rig.issue)
+			rig.write(t, question(mainQuestion, "Ship it?"), copyBlock)
+			apitest.SettleIssue(t, f.Documents, rig.issue)
+			ask := apitest.RequireBlockAsk(t, f.Handler, rig.issue, rig.cases[questionBlock], mainQuestion)
+			apitest.RequireTaken(t, "resolve the question", apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve",
+				map[string]any{"kind": "resolved", "actor": apitest.SessionActor(), "reason": "Settled elsewhere."}), http.StatusOK)
+			apitest.SettleIssue(t, f.Documents, rig.issue)
+			for _, document := range []string{questionBlock, copyBlock} {
+				testserver.MakeDocumentUnloadable(t, f, rig.cases[document])
+				rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+rig.cases[document]+"/rebuild", map[string]any{}, "alice")
+				apitest.RequireTaken(t, "rebuild "+document, rebuilt, http.StatusOK)
+				if source := apitest.DecodeBody[docs.RebuildReport](t, rebuilt).Source; source != docs.FromSavedVersion {
+					t.Fatalf("%s was rebuilt from %q, want %q", document, source, docs.FromSavedVersion)
+				}
+				if state := rig.storedState(t, document, mainQuestion); state != "" {
+					t.Fatalf("%s: the rebuilt document shows %q, want the state of an open question", document, state)
+				}
+			}
+			apitest.RequireTaken(t, "close the issue", route.send(t, f.Handler, rig.issue, "done"), http.StatusOK)
+			for _, document := range []string{questionBlock, copyBlock} {
+				if state := rig.storedState(t, document, mainQuestion); state != asks.StateResolved {
+					t.Errorf("%s: the store shows %q after the close, want %s", document, state, asks.StateResolved)
+				}
+			}
+		})
 	}
 }

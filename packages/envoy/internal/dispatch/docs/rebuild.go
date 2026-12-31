@@ -236,19 +236,15 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err := storeRetiredClients(ctx, tx, artifactID, rebuilt.text.clients); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	if rebuilt.from == FromStoredUpdates || rebuilt.wroteClosedStates {
-		owed, err := updateOwedStatement(artifactID, owedUpdates{})
-		if err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := owed.exec(ctx, tx); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
+	owed, err := updateOwedStatement(artifactID, owedUpdates{})
+	if err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	if err := owed.exec(ctx, tx); err != nil {
+		return RebuildReport{}, VersionResult{}, err
 	}
 	ledger := ledgerFrom(ctx)
-	if rebuilt.from == FromStoredUpdates {
-		ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
-	}
+	ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
 	clients, refused, waiting := len(rebuilt.text.clients), rebuilt.text.refused, rebuilt.text.waiting
 	ledger.onceCommitted(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
 	if markdown == nil || latest.holds(canonical) {
