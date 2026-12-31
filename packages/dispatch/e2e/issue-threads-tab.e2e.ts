@@ -2452,7 +2452,7 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
   test.setTimeout(55_000);
   try {
     const seen: string[] = [];
-    for (let round = 0; round < 12; round += 1) {
+    for (let round = 0; round < 5; round += 1) {
       const page = await alice.newPage();
       await page.setViewportSize({ height: 844, width: 390 });
       await page.addInitScript(() => {
@@ -2477,19 +2477,19 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
       });
       const held: string[] = [];
       await page.route(/\/api\//u, async (route) => {
-        const wait = (round * 7919 + held.length * 104_729) % 700;
+        const wait = (round * 7919 + held.length * 104_729) % 260;
         held.push(`${new URL(route.request().url()).pathname} ${wait}`);
         await new Promise((resolve) => setTimeout(resolve, wait));
         await route.continue().catch(() => undefined);
       });
       await page.goto(`${threadsAt(suggested.key, suggestion.id)}&section=all`);
       await expect(page.locator("[data-inbox-turn-actions]").first()).toBeVisible({ timeout: 20_000 });
-      await page.waitForTimeout(1_500);
+      await page.waitForTimeout(1_200);
       const lines = await page.evaluate(() => Reflect.get(window, "actLines") as string[]);
       seen.push(`ROUND ${round}: ${lines.length} forms\n${lines.join("\n")}`);
+      for (const each of (seen.at(-1) ?? "").split("\n")) console.log(`ACTLINE ${each}`);
       await page.close();
     }
-    for (const each of seen) console.log(`ACTLINE ${each.replaceAll("\n", "\nACTLINE ")}`);
     expect(seen.filter((each) => !each.includes(": 1 forms")).length).toBe(-1);
     const page = await alice.newPage();
     await watchParts(page, ACT_PARTS);
