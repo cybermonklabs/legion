@@ -19,6 +19,11 @@ body: |-
   that no frame carries is sent as `INTERNAL`, and the server logs the line that wrote it. The log
   line of a refusal whose Envoy listener call Dispatch's own window ended names that window in
   `call_window`.
+
+  Three path documents name a code that their route answered before: `POST` of a comment on an
+  issue and on a document, `INVALID_ATTRIBUTE_VALUE` for a `visibility` other than `project` and
+  `author`; and `DELETE /api/v2/comments/{id}`, `ARTIFACT_DELETED` for a pending insert suggestion
+  in a deleted document.
 time: 2026-12-30T18:00:00Z
 custom:
     Issue: every-v2-refusal-a-problem
