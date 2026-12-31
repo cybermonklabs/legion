@@ -301,7 +301,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 	}
 	_, task := workflow.MatchTask(attempt.TaskKey)
 	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
-		!strings.EqualFold(core.TaskSourceRepository(workflow, *task), capability.Repository) ||
+		!strings.EqualFold(workflow.TaskSourceRepository(*task), capability.Repository) ||
 		requested != "" && !strings.EqualFold(requested, capability.Repository) {
 		return "", core.ErrReportStale
 	}
@@ -483,7 +483,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if err != nil {
 		return nil, err
 	}
-	if opening != nil && !strings.EqualFold(core.TaskSourceRepository(workflow, workflowstore.PlanTask(a.Definition)), opening.Repository) {
+	if opening != nil && !strings.EqualFold(workflow.TaskSourceRepository(workflowstore.PlanTask(a.Definition)), opening.Repository) {
 		return nil, core.ErrReportStale
 	}
 	assigned := opening
@@ -496,7 +496,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			requested != "" && !strings.EqualFold(requested, delivery.Repository) {
 			return nil, core.ErrReportStale
 		}
-		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number}
+		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number,
+			RepositoryID: delivery.RepositoryID, PullID: delivery.PullID}
 		requested = delivery.Repository
 	}
 	if a.PreparedPlacement != nil && number == 1 {
@@ -512,7 +513,10 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	input.Repository = requested
 	var currentHead string
 	if assigned != nil {
-		pull := workflow.Pull(assigned.Repository, assigned.Number)
+		pull := delivery
+		if !production {
+			pull = workflow.Pull(assigned.Repository, assigned.Number)
+		}
 		if assigned.RepositoryID != 0 || assigned.PullID != 0 {
 			current, err := readLockedTaskPullHead(ctx, tx, assigned.Repository, assigned.Number)
 			if err != nil {
@@ -546,8 +550,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			return nil, core.ErrReportStale
 		}
 		active := !latest.Retired && latest.Number == number && latest.Session != "" && latest.Session == input.Session
+		legacyProduction := production && p.RepositoryID == 0 && p.PullID == 0
 		if assigned != nil && (p.PullRequest != assigned.Number || !strings.EqualFold(p.Repository, assigned.Repository) ||
-			!assigned.MatchesIdentity(p.RepositoryID, p.PullID) ||
+			!legacyProduction && !assigned.MatchesIdentity(p.RepositoryID, p.PullID) ||
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
 			return nil, core.ErrReportStale
 		}
@@ -560,6 +565,11 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 					return nil, core.ErrReportStale
 				}
 			}
+		}
+		if legacyProduction && number > latest.Number {
+			placement := *p
+			placement.RepositoryID, placement.PullID = assigned.RepositoryID, assigned.PullID
+			return &placement, nil
 		}
 		return p, nil
 	}
