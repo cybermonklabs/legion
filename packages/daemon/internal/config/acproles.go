@@ -53,6 +53,9 @@ func checkACPRoles(cfg Config) error {
 		case cfg.Runtime.Kubernetes == nil:
 			return fmt.Errorf("%s needs runtime.kubernetes: the launcher speaks to the agent's program in a pod, and this deployment runs %s",
 				acpRolesKey, cfg.Runtime.Name)
+		case cfg.Runtime.Kubernetes.Sandbox.selectsVirtual():
+			return fmt.Errorf("%s names %s, and %s selects issues or repositories: the launcher runs no agent program in a virtual workspace so far. Empty %s or the selection",
+				acpRolesKey, role, virtualKey, acpRolesKey)
 		}
 	}
 	return nil
