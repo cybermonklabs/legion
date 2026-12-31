@@ -576,6 +576,10 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		if err != nil || pending {
 			return intake.Result{}, err
 		}
+		landed, err := record.OwnWriteLanded(ctx, e.store, tx, fact.Key, "todo", fact.Issue.LastSeq)
+		if err != nil || landed {
+			return intake.Result{}, err
+		}
 		write := record.PersonHandoverStatusWrite("todo", fact.Issue.Status)
 		if handover.root != nil && handover.root.StoppedBy != "" {
 			write.ApprovalSeq = fact.Mark.Seq
