@@ -146,8 +146,8 @@ func formsEnvelope(t *testing.T, data []byte) contracts.Envelope {
 
 func dispatchFormCopy(t *testing.T, project, session string) formsCopy {
 	t.Helper()
-	item := formsEnvelope(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")),
-		contracts.AgentSubject(project, session), "dispatch-form-"+project))
+	item := formsEnvelope(t, deliberateFrame(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")),
+		contracts.AgentSubject(project, session), "dispatch-form-"+project)))
 	return newFormsCopy(t, formSubject(t, project, session), byDispatch, fixedIDs(item, "forms-dispatch-"+project), nil)
 }
 
@@ -164,9 +164,9 @@ func mergeStateFormCopy(t *testing.T, session string) formsCopy {
 
 func ownFormCopies(t *testing.T, session string) []formsCopy {
 	t.Helper()
-	direct := formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, session,
+	direct := formsEnvelope(t, deliberateFrame(t, withTopic(t, edgeDispatchPayloadTo(t, session,
 		apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
-		map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, session)))
+		map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, session))))
 	direct.SourceEventID = "forms-direct-message"
 	secret := `{"type":"secret-request","request_id":"req-forms-1","state":"approved"}`
 	wake := contracts.AgentSendEnvelope(session, "secret-request-req-forms-1", contracts.Message{Source: "envoy", Text: "secret request approved", Payload: &secret})
@@ -199,6 +199,7 @@ func agentSubjectCopy(t *testing.T, session string) formsCopy {
 	item := contracts.AgentSendEnvelope(session, "forms-agent", contracts.Message{Source: "dispatch", Text: "approved, go ahead"})
 	item.SourceEventID = "forms-agent"
 	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	item = item.ForBroker()
 	return newFormsCopy(t, contracts.LegacyAgentSubject(session), byListener, fixedIDs(item, "forms-agent"), nil)
 }
 
