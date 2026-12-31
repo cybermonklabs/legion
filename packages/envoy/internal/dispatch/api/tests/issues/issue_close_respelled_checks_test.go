@@ -3,18 +3,28 @@
 package issues_test
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -58,20 +68,50 @@ func closeWordsCited() string {
 type closeWordsRig struct {
 	*testserver.AfterMergeRig
 	documents *docs.Service
+	prof      *closeCountsProfiler
 }
 
 func newCloseWordsRig(t *testing.T) *closeWordsRig {
 	t.Helper()
-	options, github := testserver.AfterMergeGitHubOptions(t, nil)
+	return newProfiledCloseWordsRig(t, nil)
+}
+
+func newProfiledCloseWordsRig(t *testing.T, prof *closeCountsProfiler) *closeWordsRig {
+	t.Helper()
+	rig := &closeWordsRig{prof: prof}
+	var (
+		options testserver.TestServerOptions
+		github  *apitest.AfterMergeGitHub
+	)
+	rig.step("rig.options", func() { options, github = testserver.AfterMergeGitHubOptions(t, nil) })
 	options.Settle, options.BrowserPeers, options.DeferBlockIndexBlocks = time.Hour, true, 20
 	options.CiRecord = apitest.NewCIRecordRig(t)
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
-	apitest.DeliverCIRuns(t, options.CiRecord, apitest.CloseRepo, apitest.HeadCommit,
-		[]map[string]any{apitest.CompletedRun(14, apitest.CiCheckRun, "success")})
-	return &closeWordsRig{
-		AfterMergeRig: &testserver.AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served},
-		documents:     deps.Docs.(*docs.Service),
+	if prof != nil {
+		options.Logger = slog.New(closeCountsLog{Handler: apitest.TestServerLogger(t).Handler(), p: prof})
 	}
+	var deps core.Deps
+	rig.step("rig.server", func() {
+		handler, database, built, served := testserver.NewRegisteredTestServer(t, options)
+		deps = built
+		rig.AfterMergeRig = &testserver.AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served}
+	})
+	if prof != nil {
+		rig.Handler = closeCountsHandler{next: rig.Handler, p: prof}
+	}
+	rig.step("rig.ci_runs", func() {
+		apitest.DeliverCIRuns(t, options.CiRecord, apitest.CloseRepo, apitest.HeadCommit,
+			[]map[string]any{apitest.CompletedRun(14, apitest.CiCheckRun, "success")})
+	})
+	rig.documents = deps.Docs.(*docs.Service)
+	return rig
+}
+
+func (rig *closeWordsRig) step(name string, f func()) {
+	if rig.prof == nil {
+		f()
+		return
+	}
+	rig.prof.runStep(name, f)
 }
 
 func (rig *closeWordsRig) passedIssue(t *testing.T, number int, verification, written, respelled string, later ...string) (issue, document string) {
@@ -81,25 +121,29 @@ func (rig *closeWordsRig) passedIssue(t *testing.T, number int, verification, wr
 
 func (rig *closeWordsRig) issueWithResult(t *testing.T, number int, verdict, verification, written, respelled string, later ...string) (issue, document string) {
 	t.Helper()
-	issue = rig.Issue(t, "Close with passed checks", verification)
-	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, number, apitest.HeadCommit, issue, "main", apitest.AfterMergeM)
-	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, number)
-	apitest.SettleIssue(t, rig.documents, issue)
-	document = apitest.ReadResults(t, rig.Handler, issue).VerificationArtifactID
+	rig.step("setup.issue", func() { issue = rig.Issue(t, "Close with passed checks", verification) })
+	rig.step("setup.known_merge", func() {
+		apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, number, apitest.HeadCommit, issue, "main", apitest.AfterMergeM)
+	})
+	rig.step("setup.verify_pull", func() { apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, number) })
+	rig.step("setup.settle", func() { apitest.SettleIssue(t, rig.documents, issue) })
+	rig.step("setup.read_results", func() { document = apitest.ReadResults(t, rig.Handler, issue).VerificationArtifactID })
 	for _, markdown := range later {
-		number := rig.upload(t, issue, markdown)
-		another := pmdoc.RendererVersion - 1
-		apitest.StoreVersionAs(t, rig.Database, document, number,
-			strings.ReplaceAll(apitest.VersionText(t, rig.Database, document, number), written, respelled), &another)
+		rig.step("setup.later_version", func() {
+			number := rig.upload(t, issue, markdown)
+			another := pmdoc.RendererVersion - 1
+			apitest.StoreVersionAs(t, rig.Database, document, number,
+				strings.ReplaceAll(apitest.VersionText(t, rig.Database, document, number), written, respelled), &another)
+		})
 	}
 	if written != "" {
-		apitest.RespellText(t, rig.Database, document, 1, written, respelled)
+		rig.step("setup.respell", func() { apitest.RespellText(t, rig.Database, document, 1, written, respelled) })
 	}
 	if verdict != "" {
-		rig.Record(t, issue, "k1", "tester", verdict, apitest.HeadCommit)
+		rig.step("setup.record_k1", func() { rig.Record(t, issue, "k1", "tester", verdict, apitest.HeadCommit) })
 	}
-	rig.Record(t, issue, "k2", "tester", "pass", apitest.HeadCommit)
-	rig.evict(t, document)
+	rig.step("setup.record_k2", func() { rig.Record(t, issue, "k2", "tester", "pass", apitest.HeadCommit) })
+	rig.step("setup.evict", func() { rig.evict(t, document) })
 	return issue, document
 }
 
@@ -170,14 +214,16 @@ func requireCloseWaitsForK1(t *testing.T, route string, response *httptest.Respo
 
 func (rig *closeWordsRig) typeOver(t *testing.T, peer *apitest.SyncedPeer, document, find, with string) {
 	t.Helper()
-	peer.Edit(t, func(tree *pmdoc.Node) error {
-		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			node.Text = strings.ReplaceAll(node.Text, find, with)
-			return true
+	rig.step("room.edit", func() {
+		peer.Edit(t, func(tree *pmdoc.Node) error {
+			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+				node.Text = strings.ReplaceAll(node.Text, find, with)
+				return true
+			})
+			return nil
 		})
-		return nil
 	})
-	apitest.WaitForLiveText(t, rig.documents, document, with)
+	rig.step("room.edit_wait", func() { apitest.WaitForLiveText(t, rig.documents, document, with) })
 }
 
 func (rig *closeWordsRig) typeEach(t *testing.T, peer *apitest.SyncedPeer, document string, edits [][2]string) {
@@ -203,11 +249,16 @@ func (rig *closeWordsRig) setAttribute(t *testing.T, peer *apitest.SyncedPeer, d
 
 func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	t.Parallel()
-	rig := newCloseWordsRig(t)
-	if !pmdoc.FragmentReadsAs(strings.Replace(closeWordsSentence, "each call.", closeWordsAnotherSpelling, 1), closeWordsSentence) ||
-		pmdoc.FragmentReadsAs(strings.Replace(closeWordsSentence, "__init__", closeWordsAnotherReading, 1), closeWordsSentence) {
-		t.Fatal("want one stored sentence that reads as this build's and one that does not")
-	}
+	startCloseCountsCPUProfile(t, "close-counts-phases-cpu.pprof")
+	prof := newCloseCountsProfiler(t)
+	defer prof.report()
+	rig := newProfiledCloseWordsRig(t, prof)
+	rig.step("check.fragment_reads", func() {
+		if !pmdoc.FragmentReadsAs(strings.Replace(closeWordsSentence, "each call.", closeWordsAnotherSpelling, 1), closeWordsSentence) ||
+			pmdoc.FragmentReadsAs(strings.Replace(closeWordsSentence, "__init__", closeWordsAnotherReading, 1), closeWordsSentence) {
+			t.Fatal("want one stored sentence that reads as this build's and one that does not")
+		}
+	})
 	const spelling, reading = closeWordsAnotherSpelling, closeWordsAnotherReading
 	recorded := closeWordsVerification(apitest.CiCheckOrdinary, closeWordsSentence)
 	reworded := closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded)
@@ -222,7 +273,7 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 		respelledUpload(recorded)(t, issue, document)
 	}
 	number := 30
-	for _, test := range []struct {
+	for row, test := range []struct {
 		name, verification string
 		written, respelled string
 		later              []string
@@ -259,44 +310,52 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 		for _, route := range closeWordsRoutes {
 			number++
 			t.Run(test.name+"/"+route.name, func(t *testing.T) {
+				defer prof.subtest(t, test.name+"/"+route.name, fmt.Sprintf("r%02d", row+1), route.name)()
 				issue, document := rig.passedIssue(t, number, test.verification, test.written, test.respelled, test.later...)
 				if test.change != nil {
-					test.change(t, issue, document)
+					rig.step("setup.change", func() { test.change(t, issue, document) })
 				}
 				if test.open {
-					peer := apitest.ConnectBrowserPeer(t, rig.documents, document)
-					defer peer.CloseAndWait(t)
+					var peer *apitest.SyncedPeer
+					rig.step("room.connect", func() { peer = apitest.ConnectBrowserPeer(t, rig.documents, document) })
+					defer rig.step("room.peer_close", func() { peer.CloseAndWait(t) })
 					rig.typeEach(t, peer, document, test.edits)
 					if test.settled {
-						apitest.SettleIssue(t, rig.documents, issue)
-						peer.CloseAndWait(t)
-						rig.evict(t, document)
-						if versions := apitest.DocumentVersions(t, rig.Handler, document); len(versions) != 1 {
-							t.Fatalf("the document has %d versions after its settlement, want the one from before the edit", len(versions))
-						}
+						rig.step("room.settle", func() { apitest.SettleIssue(t, rig.documents, issue) })
+						rig.step("room.settled_peer_close", func() { peer.CloseAndWait(t) })
+						rig.step("room.evict", func() { rig.evict(t, document) })
+						rig.step("check.versions", func() {
+							if versions := apitest.DocumentVersions(t, rig.Handler, document); len(versions) != 1 {
+								t.Fatalf("the document has %d versions after its settlement, want the one from before the edit", len(versions))
+							}
+						})
 					}
 				}
-				rig.requireClose(t, route, issue, !slices.Contains(test.refuses, route.name))
+				rig.step("check.close", func() { rig.requireClose(t, route, issue, !slices.Contains(test.refuses, route.name)) })
 			})
 		}
 	}
 	for _, route := range closeWordsRoutes {
-		for _, edit := range []string{"no edit", "an edit of another block"} {
+		for row, edit := range []string{"no edit", "an edit of another block"} {
 			number++
 			t.Run("another spelling, a failed result, "+edit+"/"+route.name, func(t *testing.T) {
+				defer prof.subtest(t, "another spelling, a failed result, "+edit+"/"+route.name, fmt.Sprintf("f%d", row+1), route.name)()
 				issue, document := rig.issueWithResult(t, number, "fail", recorded, "each call.", spelling)
 				if edit != "no edit" {
-					peer := apitest.ConnectBrowserPeer(t, rig.documents, document)
-					defer peer.CloseAndWait(t)
+					var peer *apitest.SyncedPeer
+					rig.step("room.connect", func() { peer = apitest.ConnectBrowserPeer(t, rig.documents, document) })
+					defer rig.step("room.peer_close", func() { peer.CloseAndWait(t) })
 					rig.typeEach(t, peer, document, closeWordsAnotherBlock)
 				}
 				want := "k1 (no, fail)"
 				if route.name == "POST close" {
 					want = `"CLOSE_CHECK_FAILED"`
 				}
-				if response := rig.close(t, route, issue); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), want) {
-					t.Fatalf("%s = %d %s, want a refusal with %s", route.name, response.Code, response.Body, want)
-				}
+				rig.step("check.close", func() {
+					if response := rig.close(t, route, issue); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), want) {
+						t.Fatalf("%s = %d %s, want a refusal with %s", route.name, response.Code, response.Body, want)
+					}
+				})
 			})
 		}
 	}
@@ -617,4 +676,428 @@ func closeWordsStamps(checks []displaymodel.CheckBlock) []string {
 		stamps[i] = fmt.Sprintf("%s@%d %s", check.BlockID, check.Version, check.SHA256)
 	}
 	return stamps
+}
+
+const closeCountsPhasePrefix = "phase-profile "
+
+func closeCountsMS(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+func logCloseCountsPhase(t testing.TB, sub, phase string, fields map[string]any) {
+	line := map[string]any{"case": "C", "sub": sub, "phase": phase}
+	maps.Copy(line, fields)
+	encoded, err := json.Marshal(line)
+	if err != nil {
+		t.Logf("%s{\"case\":\"C\",\"sub\":%q,\"phase\":%q,\"encode_error\":%q}", closeCountsPhasePrefix, sub, phase, err.Error())
+		return
+	}
+	t.Logf("%s%s", closeCountsPhasePrefix, encoded)
+}
+
+func startCloseCountsCPUProfile(t *testing.T, name string) {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		logCloseCountsPhase(t, "", "cpu_profile", map[string]any{"error": "TEST_UNDECLARED_OUTPUTS_DIR is not set"})
+		return
+	}
+	path := filepath.Join(dir, name)
+	file, err := os.Create(path)
+	if err != nil {
+		logCloseCountsPhase(t, "", "cpu_profile", map[string]any{"error": err.Error()})
+		return
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		_ = file.Close()
+		logCloseCountsPhase(t, "", "cpu_profile", map[string]any{"error": err.Error()})
+		return
+	}
+	began := time.Now()
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		fields := map[string]any{"path": path, "ms": closeCountsMS(time.Since(began))}
+		if err := file.Close(); err != nil {
+			fields["close_error"] = err.Error()
+		}
+		logCloseCountsPhase(t, "", "cpu_profile", fields)
+	})
+}
+
+type closeCountsTotal struct {
+	Count    int                          `json:"count"`
+	MS       float64                      `json:"ms"`
+	MaxMS    float64                      `json:"max_ms"`
+	Statuses map[int]int                  `json:"statuses,omitempty"`
+	Lines    int                          `json:"lines,omitempty"`
+	Line     map[string]int64             `json:"line,omitempty"`
+	Kinds    map[string]*closeCountsTotal `json:"kinds,omitempty"`
+}
+
+func (c *closeCountsTotal) add(spent time.Duration) {
+	c.Count++
+	c.MS += closeCountsMS(spent)
+	c.MaxMS = max(c.MaxMS, closeCountsMS(spent))
+}
+
+func (c *closeCountsTotal) kind(name string) *closeCountsTotal {
+	if c.Kinds == nil {
+		c.Kinds = map[string]*closeCountsTotal{}
+	}
+	kind := c.Kinds[name]
+	if kind == nil {
+		kind = &closeCountsTotal{}
+		c.Kinds[name] = kind
+	}
+	return kind
+}
+
+func (c *closeCountsTotal) addRequest(name string, spent time.Duration, status int, line map[string]int64) {
+	kind := c.kind(name)
+	kind.add(spent)
+	if status != 0 {
+		if kind.Statuses == nil {
+			kind.Statuses = map[int]int{}
+		}
+		kind.Statuses[status]++
+	}
+	if line != nil {
+		kind.Lines++
+		if kind.Line == nil {
+			kind.Line = map[string]int64{}
+		}
+		for field, value := range line {
+			kind.Line[field] += value
+		}
+	}
+}
+
+func (c *closeCountsTotal) merge(other *closeCountsTotal) {
+	c.Count += other.Count
+	c.MS += other.MS
+	c.MaxMS = max(c.MaxMS, other.MaxMS)
+	for status, n := range other.Statuses {
+		if c.Statuses == nil {
+			c.Statuses = map[int]int{}
+		}
+		c.Statuses[status] += n
+	}
+	c.Lines += other.Lines
+	for field, value := range other.Line {
+		if c.Line == nil {
+			c.Line = map[string]int64{}
+		}
+		c.Line[field] += value
+	}
+	for name, kind := range other.Kinds {
+		c.kind(name).merge(kind)
+	}
+}
+
+type closeCountsSub struct {
+	name, row, route string
+	began            time.Time
+	spent            time.Duration
+	failed           bool
+	order            []string
+	steps            map[string]*closeCountsTotal
+}
+
+func (s *closeCountsSub) id() string {
+	if s.row == "" {
+		return ""
+	}
+	return s.row + "/" + s.route
+}
+
+func (s *closeCountsSub) stepTotal(name string) *closeCountsTotal {
+	total := s.steps[name]
+	if total == nil {
+		total = &closeCountsTotal{}
+		s.steps[name] = total
+		s.order = append(s.order, name)
+	}
+	return total
+}
+
+type closeCountsRequest struct {
+	kind  string
+	lined bool
+	line  map[string]int64
+}
+
+type closeCountsProfiler struct {
+	t     *testing.T
+	began time.Time
+	base  context.Context
+
+	mu              sync.Mutex
+	ctx             context.Context
+	outside, sub    *closeCountsSub
+	step            string
+	ended           time.Time
+	subs            []*closeCountsSub
+	inflight        map[string][]*closeCountsRequest
+	lines           int
+	unmatched       int
+	unmatchedRoutes map[string]int
+}
+
+func newCloseCountsProfiler(t *testing.T) *closeCountsProfiler {
+	base := pprof.WithLabels(context.Background(), pprof.Labels("case", "C"))
+	outside := &closeCountsSub{began: time.Now(), steps: map[string]*closeCountsTotal{}}
+	p := &closeCountsProfiler{t: t, began: outside.began, base: base, ctx: base, outside: outside, sub: outside,
+		inflight: map[string][]*closeCountsRequest{}, unmatchedRoutes: map[string]int{}}
+	pprof.SetGoroutineLabels(base)
+	t.Cleanup(func() {
+		p.mu.Lock()
+		ended := p.ended
+		p.mu.Unlock()
+		fields := map[string]any{"case_ms": closeCountsMS(time.Since(p.began))}
+		if !ended.IsZero() {
+			fields["ms"] = closeCountsMS(time.Since(ended))
+		}
+		logCloseCountsPhase(t, "", "teardown", fields)
+	})
+	return p
+}
+
+func (p *closeCountsProfiler) runStep(name string, f func()) {
+	p.mu.Lock()
+	sub, parent, outer := p.sub, p.ctx, p.step
+	total := sub.stepTotal(name)
+	p.step = name
+	p.mu.Unlock()
+	began := time.Now()
+	defer func() {
+		spent := time.Since(began)
+		p.mu.Lock()
+		total.add(spent)
+		p.ctx, p.step = parent, outer
+		p.mu.Unlock()
+	}()
+	pprof.Do(parent, pprof.Labels("phase", "C."+name), func(ctx context.Context) {
+		p.mu.Lock()
+		p.ctx = ctx
+		p.mu.Unlock()
+		f()
+	})
+}
+
+func closeCountsRouteID(route string) string {
+	return strings.NewReplacer(", a ", "-", " ", "-").Replace(strings.ToLower(route))
+}
+
+func (p *closeCountsProfiler) subtest(t *testing.T, name, row, route string) func() {
+	sub := &closeCountsSub{name: name, row: row, route: closeCountsRouteID(route), began: time.Now(), steps: map[string]*closeCountsTotal{}}
+	ctx := pprof.WithLabels(p.base, pprof.Labels("row", sub.row, "route", sub.route))
+	pprof.SetGoroutineLabels(ctx)
+	p.mu.Lock()
+	p.sub, p.ctx, p.step = sub, ctx, ""
+	p.mu.Unlock()
+	return func() {
+		spent := time.Since(sub.began)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		sub.spent, sub.failed = spent, t.Failed()
+		p.subs = append(p.subs, sub)
+		p.sub, p.ctx, p.step = p.outside, p.base, ""
+		stepped, requests := 0.0, 0
+		line := map[string]int64{}
+		for _, total := range sub.steps {
+			stepped += total.MS
+			for _, kind := range total.Kinds {
+				requests += kind.Count
+				for field, value := range kind.Line {
+					line[field] += value
+				}
+			}
+		}
+		logCloseCountsPhase(t, sub.id(), "subtest", map[string]any{
+			"name": sub.name, "row": sub.row, "route": sub.route, "ms": closeCountsMS(spent), "stepped_ms": stepped,
+			"unstepped_ms": closeCountsMS(spent) - stepped, "failed": sub.failed, "requests": requests, "line": line,
+			"order": sub.order, "steps": sub.steps,
+		})
+		check := sub.steps["check.close"]
+		if check == nil {
+			check = &closeCountsTotal{}
+		}
+		checkRequests := 0
+		for _, kind := range check.Kinds {
+			checkRequests += kind.Count
+		}
+		logCloseCountsPhase(t, sub.id(), "check", map[string]any{
+			"name": sub.name, "row": sub.row, "route": sub.route, "ms": check.MS, "runs": check.Count,
+			"requests": checkRequests, "kinds": check.Kinds,
+		})
+		pprof.SetGoroutineLabels(p.base)
+	}
+}
+
+func closeCountsRequestKind(r *http.Request) string {
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	for i, part := range parts {
+		if i >= 3 && strings.ContainsAny(part, "0123456789") {
+			parts[i] = "{id}"
+		}
+	}
+	return r.Method + " /" + strings.Join(parts, "/")
+}
+
+type closeCountsHandler struct {
+	next http.Handler
+	p    *closeCountsProfiler
+}
+
+func (h closeCountsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p := h.p
+	key := r.Method + " " + r.URL.EscapedPath()
+	request := &closeCountsRequest{kind: closeCountsRequestKind(r)}
+	p.mu.Lock()
+	p.inflight[key] = append(p.inflight[key], request)
+	ctx, sub, step := p.ctx, p.sub, cmp.Or(p.step, "-")
+	p.mu.Unlock()
+	began := time.Now()
+	defer func() {
+		spent := time.Since(began)
+		status := 0
+		if recorder, ok := w.(*httptest.ResponseRecorder); ok {
+			status = recorder.Code
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.inflight[key] = slices.DeleteFunc(p.inflight[key], func(other *closeCountsRequest) bool { return other == request })
+		if len(p.inflight[key]) == 0 {
+			delete(p.inflight, key)
+		}
+		sub.stepTotal(step).addRequest(request.kind, spent, status, request.line)
+	}()
+	pprof.Do(ctx, pprof.Labels("kind", request.kind), func(context.Context) { h.next.ServeHTTP(w, r) })
+}
+
+type closeCountsLog struct {
+	slog.Handler
+	p *closeCountsProfiler
+}
+
+func (h closeCountsLog) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= slog.LevelInfo || h.Handler.Enabled(ctx, level)
+}
+
+func (h closeCountsLog) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == accesslog.Message {
+		h.p.line(record)
+	}
+	if !h.Handler.Enabled(ctx, record.Level) {
+		return nil
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func (h closeCountsLog) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return closeCountsLog{Handler: h.Handler.WithAttrs(attrs), p: h.p}
+}
+
+func (h closeCountsLog) WithGroup(name string) slog.Handler {
+	return closeCountsLog{Handler: h.Handler.WithGroup(name), p: h.p}
+}
+
+func (p *closeCountsProfiler) line(record slog.Record) {
+	var method, path, route string
+	fields := map[string]int64{}
+	record.Attrs(func(attr slog.Attr) bool {
+		value := attr.Value.Resolve()
+		switch {
+		case attr.Key == "method":
+			method = value.String()
+		case attr.Key == "path":
+			path = value.String()
+		case attr.Key == "route":
+			route = value.String()
+		case (strings.HasSuffix(attr.Key, "_ms") || strings.HasSuffix(attr.Key, "_calls")) && value.Kind() == slog.KindInt64:
+			fields[attr.Key] = value.Int64()
+		}
+		return true
+	})
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lines++
+	for _, request := range p.inflight[method+" "+path] {
+		if !request.lined {
+			request.lined, request.line = true, fields
+			return
+		}
+	}
+	p.unmatched++
+	p.unmatchedRoutes[method+" "+route]++
+}
+
+func (p *closeCountsProfiler) log(phase string, fields map[string]any) {
+	logCloseCountsPhase(p.t, "", phase, fields)
+}
+
+func (p *closeCountsProfiler) report() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ended = time.Now()
+	outsideMS := 0.0
+	for _, total := range p.outside.steps {
+		outsideMS += total.MS
+	}
+	p.log("rig", map[string]any{"ms": outsideMS, "order": p.outside.order, "steps": p.outside.steps})
+	steps, groups := map[string]*closeCountsTotal{}, map[string]*closeCountsTotal{}
+	var stepOrder, groupOrder []string
+	ranIn := map[string]int{}
+	kinds := &closeCountsTotal{}
+	for _, sub := range append([]*closeCountsSub{p.outside}, p.subs...) {
+		for _, name := range sub.order {
+			total := sub.steps[name]
+			if steps[name] == nil {
+				steps[name] = &closeCountsTotal{}
+				stepOrder = append(stepOrder, name)
+			}
+			steps[name].merge(total)
+			ranIn[name]++
+			group, _, _ := strings.Cut(name, ".")
+			if groups[group] == nil {
+				groups[group] = &closeCountsTotal{}
+				groupOrder = append(groupOrder, group)
+			}
+			groups[group].merge(total)
+			kinds.merge(&closeCountsTotal{Kinds: total.Kinds})
+		}
+	}
+	for _, name := range stepOrder {
+		total := steps[name]
+		p.log("step", map[string]any{"step": name, "subtests": ranIn[name], "count": total.Count, "ms": total.MS,
+			"max_ms": total.MaxMS, "kinds": total.Kinds})
+	}
+	for _, name := range groupOrder {
+		total := groups[name]
+		p.log("group", map[string]any{"group": name, "count": total.Count, "ms": total.MS, "max_ms": total.MaxMS, "kinds": total.Kinds})
+	}
+	p.log("kinds", map[string]any{"kinds": kinds.Kinds})
+	subtestsMS := 0.0
+	if len(p.subs) > 0 {
+		times := make([]float64, len(p.subs))
+		byRow, byRoute := map[string]float64{}, map[string]float64{}
+		for i, sub := range p.subs {
+			times[i] = closeCountsMS(sub.spent)
+			subtestsMS += times[i]
+			byRow[sub.row] += times[i]
+			byRoute[sub.route] += times[i]
+		}
+		sorted := slices.Sorted(slices.Values(times))
+		quantile := func(q float64) float64 { return sorted[min(len(sorted)-1, int(float64(len(sorted))*q))] }
+		slowest := slices.Clone(p.subs)
+		slices.SortFunc(slowest, func(a, b *closeCountsSub) int { return cmp.Compare(b.spent, a.spent) })
+		top := make([]map[string]any, 0, 10)
+		for _, sub := range slowest[:min(10, len(slowest))] {
+			top = append(top, map[string]any{"sub": sub.id(), "name": sub.name, "ms": closeCountsMS(sub.spent)})
+		}
+		p.log("subtests", map[string]any{"count": len(p.subs), "sum_ms": subtestsMS, "p50_ms": quantile(0.5),
+			"p90_ms": quantile(0.9), "max_ms": sorted[len(sorted)-1], "by_row_ms": byRow, "by_route_ms": byRoute, "slowest": top})
+	}
+	p.log("total", map[string]any{
+		"ms": closeCountsMS(p.ended.Sub(p.began)), "rig_ms": outsideMS, "subtests_ms": subtestsMS,
+		"access_lines": p.lines, "unmatched_lines": p.unmatched, "unmatched_routes": p.unmatchedRoutes,
+		"inflight": len(p.inflight), "gomaxprocs": runtime.GOMAXPROCS(0), "numcpu": runtime.NumCPU(),
+	})
 }
