@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -467,13 +467,13 @@ func TestAHostedJobsWriteWhoseBodyEndsLateIsJudgedAgainByAdmission(t *testing.T)
 		return response
 	}
 	const registered = `select count(*) from hosted_ci_census_requests`
-	live := register(func() { fake.Advance(2 * api.DefaultCredentialCheckForTest) })
+	live := register(func() { fake.Advance(2 * access.DefaultCredentialCheckForTest) })
 	if live.Code != http.StatusCreated || apitest.CountRows(t, rig.database, registered) != 1 {
 		t.Fatalf("the registration as late, its token valid, answered %d %s, want 201 and its row", live.Code, live.Body.String())
 	}
 	late := register(func() {
 		verifier.lapsed.Store(&expired)
-		fake.Advance(2 * api.DefaultCredentialCheckForTest)
+		fake.Advance(2 * access.DefaultCredentialCheckForTest)
 	})
 	requireHostedCIRefusal(t, "the registration whose token expired before its body ended", late, http.StatusUnauthorized, "OIDC_TOKEN_INVALID", "")
 	if n := apitest.CountRows(t, rig.database, registered); n != 1 {
