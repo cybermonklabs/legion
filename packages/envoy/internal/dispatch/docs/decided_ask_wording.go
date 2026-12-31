@@ -94,14 +94,13 @@ func (r *versionsRead) lastDecided(ctx context.Context, tx pgx.Tx, searched int,
 }
 
 type decidedContent struct {
-	source       *pmdoc.Node
-	lineHeldAs   map[string]int
-	standing     []standingOption
-	plannedOn    []plannedBlock
-	written      *pmdoc.Node
-	behind       []*pmdoc.Node
-	version      int
-	droppedLinks int
+	source     *pmdoc.Node
+	lineHeldAs map[string]int
+	standing   []standingOption
+	plannedOn  []plannedBlock
+	written    *pmdoc.Node
+	behind     []*pmdoc.Node
+	version    int
 }
 
 func (c *decidedContent) blocks() []*pmdoc.Node {
@@ -115,10 +114,9 @@ func (c *decidedContent) copied() *decidedContent {
 }
 
 type wordingRepair struct {
-	blockID      string
-	ask          asks.Ask
-	droppedLinks int
-	write        func(tree, ask *pmdoc.Node) (behind []*pmdoc.Node, err error)
+	blockID string
+	ask     asks.Ask
+	write   func(tree, ask *pmdoc.Node) (behind []*pmdoc.Node, err error)
 }
 
 func (r wordingRepair) writeUnder(tree, parent *pmdoc.Node) (found bool, err error) {
@@ -213,7 +211,7 @@ func (s *Service) putDecidedWordingBack(ctx context.Context, tx pgx.Tx, tree *pm
 		return nil, nil, nil
 	}
 	planned := whole.copied()
-	return &wordingRepair{blockID: block.id, ask: ask, droppedLinks: whole.droppedLinks, write: func(tree, node *pmdoc.Node) ([]*pmdoc.Node, error) {
+	return &wordingRepair{blockID: block.id, ask: ask, write: func(tree, node *pmdoc.Node) ([]*pmdoc.Node, error) {
 		live := planned.copied()
 		if !pmdoc.TypeWaitsOnPerson(node.Type) || !live.stillFits(tree, node) {
 			return nil, errPlanOvertaken
@@ -247,7 +245,6 @@ func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, read *versionsRead, searche
 	if err := whole.planFor(tree, block.node); err != nil {
 		return nil, err
 	}
-	whole.droppedLinks = pmdoc.DropNewImageLinks(whole.written, tree)
 	if pmdoc.RefuseUncreatable(whole.written, tree) != nil {
 		return nil, nil
 	}
