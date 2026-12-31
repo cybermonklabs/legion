@@ -320,7 +320,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		failure, err := note(ctx, tx, failing, int(delivered), lastError, now)
-		if err != nil || failure.ID == 0 {
+		if err != nil || !failure.OnRecord() {
 			return err
 		}
 		var reason record.IntakeGiveUpReason

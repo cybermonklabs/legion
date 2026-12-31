@@ -83,6 +83,8 @@ type IntakeFailure struct {
 
 func (f IntakeFailure) GivenUp() bool { return !f.GivenUpAt.IsZero() }
 
+func (f IntakeFailure) OnRecord() bool { return f.ID != 0 }
+
 type OpenFailure struct {
 	ID        int64
 	StreamSeq uint64

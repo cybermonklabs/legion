@@ -246,7 +246,10 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 					t.Fatalf("the send went out %d times and the row waits: %t; want one send and the row finished", len(sends), r.waits(t))
 				}
 				for _, event := range seen.events {
-					if event.Session != "" || reply.Name != serviceStored().Name {
+					if reply.Name != serviceStored().Name {
+						t.Errorf("the worker lane tells of a send that the service ended: %+v", event)
+					}
+					if event.Session != "" {
 						t.Errorf("the worker lane says that %s has the message: %+v", event.Session, event)
 					}
 				}
@@ -1282,36 +1285,29 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			}
 		})
 	}
-	for name, lease := range map[string]*native.RoleLeaseRead{"unavailable": leaseUnavailable, "no lease": nil} {
-		said, unsaid := saidNoHolder, saidHolder
-		if lease == nil {
-			said, unsaid = saidHolder, saidNoHolder
-		}
-		t.Run("a start on "+name, func(t *testing.T) {
-			t.Parallel()
-			service := rolestandin.New(t, "legion", serviceStored())
-			service.AnswersEachQuestion(lease)
-			ended, logs := startOn(t, service, normal)
-			if err := testwait.Receive(t, "the start to go on", ended); err != nil || service.Asked() != 1 {
-				t.Fatalf("the start = %v after %d questions, want it to go on after one", err, service.Asked())
-			}
-			if lines := logs.String(); strings.Count(lines, said) != 1 || strings.Contains(lines, unsaid) {
-				t.Fatalf("the start said %s, want %q once and not %q", lines, said, unsaid)
-			}
-		})
+	broken := func(reply rolestandin.Reply) func(*rolestandin.Service) {
+		return func(s *rolestandin.Service) { s.BreaksEachQuestion(reply) }
 	}
-
-	for name, broken := range map[string]rolestandin.Reply{"the error 400": {Code: http.StatusBadRequest}, "the error 500": {Code: http.StatusInternalServerError}, "an answer that cannot be read": {Unheard: true}} {
+	for name, start := range map[string]struct {
+		answers      func(*rolestandin.Service)
+		said, unsaid string
+	}{
+		"no lease":                      {func(s *rolestandin.Service) { s.AnswersEachQuestion(nil) }, saidHolder, saidNoHolder},
+		"unavailable":                   {func(s *rolestandin.Service) { s.AnswersEachQuestion(leaseUnavailable) }, saidNoHolder, saidHolder},
+		"the error 400":                 {broken(rolestandin.Reply{Code: http.StatusBadRequest}), saidNoHolder, saidHolder},
+		"the error 500":                 {broken(rolestandin.Reply{Code: http.StatusInternalServerError}), saidNoHolder, saidHolder},
+		"an answer that cannot be read": {broken(rolestandin.Reply{Unheard: true}), saidNoHolder, saidHolder},
+	} {
 		t.Run("a start on "+name, func(t *testing.T) {
 			t.Parallel()
 			service := rolestandin.New(t, "legion", serviceStored())
-			service.BreaksEachQuestion(broken)
+			start.answers(service)
 			ended, logs := startOn(t, service, normal)
 			if err := testwait.Receive(t, "the start to go on", ended); err != nil || service.Asked() != 1 {
 				t.Fatalf("the start = %v after %d questions, want it to go on after one", err, service.Asked())
 			}
-			if said := logs.String(); strings.Contains(said, saidHolder) || !strings.Contains(said, saidNoHolder) {
-				t.Fatalf("the start said %s, want that the service does not say who holds the role", said)
+			if lines := logs.String(); strings.Count(lines, start.said) != 1 || strings.Contains(lines, start.unsaid) {
+				t.Fatalf("the start said %s, want %q once and not %q", lines, start.said, start.unsaid)
 			}
 		})
 	}

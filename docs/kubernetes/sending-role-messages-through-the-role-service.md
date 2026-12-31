@@ -80,7 +80,8 @@ Such a message ends undelivered, as one above the listener's own limit does.
 
    The query is one look: it makes this rare, and does not rule it out.
    A message that a daemon begins to send after it can come twice in the same way, until every replica of the role service has read that the group moves, which takes up to 10 seconds from the start of the move.
-   From then on the role service passes no message of the group on and answers `unavailable`, until the group has its new side.
+   From then on the role service starts no new send to the group and answers `unavailable`, until the group has its new side.
+   A send that it started before that can still finish.
    So start the move as soon as the query finds nothing in the last database.
 
 | Right of the daemon | Subject |

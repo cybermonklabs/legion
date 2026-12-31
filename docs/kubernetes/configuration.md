@@ -714,14 +714,17 @@ A `legion-go-<KEY>-github` that an earlier release left does not keep the start 
 The broker builds the scoped grant from the consumers that its own release lists (`natsgrant.DaemonConsumers`).
 So while the entry is `-`, upgrade the broker before a daemon release that opens a new consumer, as the release that opens `legion-go-<project>-kept` does: a daemon that is refused the create of one of its consumers does not start.
 Where the daemon must go first, restore the entry to `*` until the broker runs an Envoy release that lists the new consumer.
-Before the entry becomes `-`, the broker must run `legion-envoy-v74.0.0` or later, and the daemon `legion-v41.0.0` or later.
+Before the entry becomes `-`, the broker must run `legion-envoy-v74.0.0` or later, and the daemon `legion-v42.0.12` or later.
 An earlier broker still lets a daemon at `-` read `legion-go-<KEY>-github`.
-An earlier daemon opens that consumer at its start, which such a broker refuses, so the daemon does not start: upgrade the daemon before the broker.
+An earlier daemon can open that consumer at its start, or read the info of `ENVOY_NOTIFICATIONS`.
+At `-`, a broker of `legion-envoy-v74.0.0` or later refuses it the consumer, and one whose scoped grant does not hold `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` refuses it the info too.
+A daemon that is refused either does not start, so upgrade the daemon before the broker.
+Before a daemon goes back to an earlier release, restore its entry to `*`.
 
 A project whose daemon does not run on the hub needs none of the steps under an entry that is still `*`.
 Give the broker the entry `daemon/-/-` first, with the broker and the daemon at the releases above, and the broker on an Envoy release that lists each consumer of the daemon's release.
 Then start the daemon with its own service token and `scoped_nats_intake: true`, and check as above that the start is finished.
-Where an older daemon of the project ran on that hub before, this start takes over its consumers, and begins the new Dispatch consumers at the place of the old one, as below.
+Where an older daemon of the project ran on that hub before, this start takes over its consumers, and opens the new Dispatch consumers as below.
 The start also deletes `legion-go-<KEY>-dispatch-server`, so do not start the daemon where messages wait in that consumer which `legion-go-<KEY>-dispatch` will not deliver.
 That is so where they are older than the place of `legion-go-<KEY>-dispatch`, and where neither the hub nor the daemon's database has a place for it, since it then begins at the next message.
 
@@ -736,7 +739,8 @@ If the publishers cannot stop or a consumer has work left, keep scoped intake on
 Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <first-scoped-release-commit>`.
 It checks the image pin and the image that each pod of the daemon's Deployment runs.
 Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a running daemon is older than the commit, and `UNKNOWN` (exit 3) means one of them could not be read.
-A project whose daemon runs no pod gives `UNKNOWN` as well: before its first start, read from the commit of the pinned image that it holds the first scoped release's commit.
+A project whose daemon runs no pod gives `GATE SHUT` where its pin is too old, and `UNKNOWN` where its pin passes.
+On that `UNKNOWN`, before the first start, read from the commit of the pinned image that it holds the first scoped release's commit.
 Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names the project manifest and the renderer that it needs.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
 The proof exits 0 when every check passed, 1 when a check failed or neither try of a refusal check completed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, when another client of the daemon's account is connected, or when the hub refused a check at the second try alone.
@@ -765,7 +769,8 @@ The scoped grant names two readers of a project's own wakes, one for each subjec
 It lets the daemon make each with its own subject alone, and delete, pause or reset neither.
 Each daemon opens both at each start, whatever its project's privacy and its grant, beside `legion-go-<KEY>-wake` for the shared subject.
 A new or lost reader of a project's own wakes starts at the beginning of its subject, and a wake that the daemon applied or somebody discarded does nothing when it is read again.
-Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
+Boot creates each new Dispatch consumer at the place that the daemon's database holds for it.
+Where the database holds none, the consumer begins at the old Dispatch consumer's acknowledgement floor plus one, or at the first message of its own subject where the old consumer already has its scoped filter.
 A daemon that has no old consumer starts them at the next message.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
 The grant still allows it to read the info of `ENVOY_NOTIFICATIONS`, which can disclose subject names and which the daemon never asks for, and to publish GitHub rate telemetry.
@@ -775,6 +780,7 @@ Before the first private project of a stack turns private intake on, all of thes
 
 - No daemon of the stack still has an entry with `*`, or the person who answers for the private projects has accepted that.
   Such a daemon can read every message of `ENVOY_NOTIFICATIONS`, and other clients' replies through `_INBOX.>`.
+  It can also take messages from the consumers of another project's daemon and acknowledge them, so that the other daemon never gets them.
   The listeners keep that right to `_INBOX.>` until their account is separate.
 
 - You have looked at each consumer of `ENVOY_NOTIFICATIONS` that has a delivery subject, as above, and at each `legion-go-<KEY>-github` that an earlier release left.

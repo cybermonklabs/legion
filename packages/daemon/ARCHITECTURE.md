@@ -124,7 +124,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
 - Each reader of a durable consumer opens one pull at a time, for one message, so the time a message has to be acknowledged starts at its delivery.
-  It opens the next pull once it has handled the message, but the Dispatch reader hands its messages to two workers and opens it at once, so it can have several in hand.
+  It opens the next pull once it has handled the message or handed it on, so it can have several in hand.
+  The Dispatch reader hands its messages to two workers, and a reader that gets a kept role wake hands it to the queue of its issue.
   The NATS client forgets an open pull, without ending it, when its connection breaks or it misses the hub's heartbeats.
   So `consumeOwn` (`internal/intake/own_reading.go`) ends the reading there, once the message in hand is handled, and begins a new one on an inbox of its own.
   The hub drops a pull whose inbox nobody hears, but after a silent death of the network it can hold the old pull for up to 30 seconds beside the new one; a pull that it refuses with 400 was never open.

@@ -2418,7 +2418,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   listed under [A message the intake gave up](#a-message-the-intake-gave-up)), `error` says what
   fails, `delivered` how many times JetStream has delivered the message and `retry_in` how long
   the daemon waits for its next delivery.
-  The issue worker is the exception: its warning has no `retry_in`, and its event comes again after the same short delay each time.
+  The issue worker is the exception: its warning has no `retry_in` and comes at most once a minute for each issue.
+  Its event comes again after 1 second, then 2, then 4 and so on, up to 30 seconds.
   A handler that does not
   finish writes none of those lines while it holds
   ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
@@ -2485,7 +2486,8 @@ them, because the warning's message is the step that failed.
 
 An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
 `intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
-`error`. It carries no `retry_in`: the event comes again after the same short delay each time.
+`error`. It carries no `retry_in`, and it comes at most once a minute for each issue. The event
+comes again after 1 second, then 2, then 4 and so on, up to 30 seconds.
 
 A Dispatch event that the issue worker does not take, such as one of a project, takes these four
 steps before every other step, for its read-back
