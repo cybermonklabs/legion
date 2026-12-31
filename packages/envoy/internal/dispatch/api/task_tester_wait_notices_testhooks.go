@@ -10,7 +10,7 @@ import (
 )
 
 // NoticeTesterWaitsForTest runs one pass of noticeTesterWaits at now on a server of its own over
-// deps, as a pass of another process or of a restarted one runs.
-func NoticeTesterWaitsForTest(ctx context.Context, deps core.Deps, now time.Time) (int, error) {
-	return (&server{Server: &core.Server{Deps: deps}}).noticeTesterWaits(ctx, now)
+// deps, as a pass of another process or of a restarted one runs, giving each issue issueBound.
+func NoticeTesterWaitsForTest(ctx context.Context, deps core.Deps, now time.Time, issueBound time.Duration) (int, error) {
+	return (&server{Server: &core.Server{Deps: deps}}).noticeTesterWaits(ctx, now, issueBound)
 }

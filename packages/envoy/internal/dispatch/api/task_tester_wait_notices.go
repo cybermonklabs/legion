@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -20,44 +21,50 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// TesterWaitNoticeAfter is how long after its receipt a tester report may wait for its decision
+// testerWaitNoticeAfter is how long after its receipt a tester report may wait for its decision
 // before Dispatch tells the issue's architect what is missing.
-const TesterWaitNoticeAfter = 10 * time.Minute
+const testerWaitNoticeAfter = 10 * time.Minute
 
-// TesterWaitNoticeInterval is the time between two passes of RunTesterWaitNotices.
-const TesterWaitNoticeInterval = time.Minute
-
-const testerWaitNoticePassTimeout = time.Minute
+const (
+	testerWaitNoticeInterval    = time.Minute
+	testerWaitNoticePassTimeout = time.Minute
+	// testerWaitNoticeIssueBound ends one issue's part of a pass, its wait for the issue's owner
+	// lock included, so an issue whose lock another writer holds delays the others by no more.
+	testerWaitNoticeIssueBound = 5 * time.Second
+)
 
 // testerWaitNoticeKeyPrefix begins the dedupe id of a report's notice, which is also the record
 // that the notice was sent.
 const testerWaitNoticeKeyPrefix = "task-tester-wait:"
 
-// testerWaitsOwed holds the reports owed a notice at the cutoff $1: a stored waiting decision of
-// the attempt that its open slot holds, from the attempt's latest launch, not retired, received
-// (its acceptance event) at or before the cutoff, and no notice under its key yet. A
-// reviewer's report also waits for checks; the role test here keeps a pass from locking its issue
-// each minute, and noticeTesterWaitsOf applies the whole rule (PlanTask.Testing).
+// testerWaitsOwed holds the reports owed a notice at the cutoff $1: a stored waiting decision
+// received at or before the cutoff, of the attempt that its open slot holds on an open issue, not
+// fenced by a fold, from the attempt's latest launch, not retired, and no notice under its key
+// yet. A reviewer's report also waits for checks, and an issue can lack a proven architect: the
+// role and architect tests here keep a pass from locking such an issue each minute, and
+// noticeTesterWaitsOf applies the whole rules (PlanTask.Testing, core.CurrentTaskArchitect).
 const testerWaitsOwed = `
 	from workflow_run_reports r
+	join issues i on i.key = r.issue_key
 	join workflow_task_slots s on s.issue_key = r.issue_key and s.attempt = r.run_id
 	join workflow_task_attempts a on a.issue_key = r.issue_key and a.id = r.run_id
 	join workflow_run_launches l on l.issue_key = r.issue_key and l.run_id = r.run_id and l.launch = r.launch
-	where r.task_decision = 'waiting' and r.state in ('accepted', 'applied')
+	where r.task_decision = 'waiting' and r.state in ('accepted', 'applied') and r.received_at <= $1
+		and i.closed_at is null
 		and s.closed_at is null and not s.cancelled
+		and a.task->'revoked_by_fold' is distinct from 'true'::jsonb
 		and (a.task->>'role' = 'tester' or a.task->>'type' = 'testing')
 		and not l.retired
 		and not exists (
 			select 1 from workflow_run_launches n
 			where n.issue_key = r.issue_key and n.run_id = r.run_id and n.launch > r.launch)
 		and exists (
-			select 1 from events e
-			where e.issue_key = r.issue_key and e.type = '` + report.Event + `'
-				and e.payload->>'receipt' = r.id::text and e.created_at <= $1)
+			select 1 from issue_role_session_holders h
+			where h.issue_key = r.issue_key and h.role = 'architect' and h.daemon_proven)
 		and not exists (
-			select 1 from delivery_intents i where i.dedupe_id = '` + testerWaitNoticeKeyPrefix + `' || r.id::text)`
+			select 1 from delivery_intents d where d.dedupe_id = '` + testerWaitNoticeKeyPrefix + `' || r.id::text)`
 
-var testerWaitsOwedIssues = `select array(select distinct r.issue_key ` + testerWaitsOwed + ` order by 1)`
+var testerWaitsOwedIssues = `select array(select distinct r.issue_key ` + testerWaitsOwed + `)`
 
 var testerWaitsOwedOf = `select coalesce(array_agg(r.id::text order by r.seq), '{}') ` + testerWaitsOwed + ` and r.issue_key = $2`
 
@@ -66,11 +73,11 @@ var testerWaitsOwedOf = `select coalesce(array_agg(r.id::text order by r.seq), '
 // which notices are still owed, so the passes of two processes, a pass after a restart and a pass
 // tried again send each notice once.
 func RunTesterWaitNotices(ctx context.Context, deps core.Deps, interval time.Duration) {
-	interval = cmp.Or(interval, TesterWaitNoticeInterval)
+	interval = cmp.Or(interval, testerWaitNoticeInterval)
 	s := &server{Server: &core.Server{Deps: deps}}
 	for ctx.Err() == nil {
 		passCtx, cancel := s.Clock().WithTimeout(ctx, testerWaitNoticePassTimeout)
-		sent, err := s.noticeTesterWaits(passCtx, s.Clock().Now())
+		sent, err := s.noticeTesterWaits(passCtx, s.Clock().Now(), testerWaitNoticeIssueBound)
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			s.Log().Error("dispatch: tell architects of tester reports that still wait for a decision", "sent", sent, "error", docs.LoggedFault(err))
@@ -84,19 +91,21 @@ func RunTesterWaitNotices(ctx context.Context, deps core.Deps, interval time.Dur
 }
 
 // noticeTesterWaits tells each issue's current architect once about each tester report of a
-// current launch that still waits for a decision TesterWaitNoticeAfter after its receipt, at now.
-// The notice names the checks the decision waits for and decides nothing: the task stays in
-// testing until the check states settle the report.
-func (s *server) noticeTesterWaits(ctx context.Context, now time.Time) (int, error) {
+// current launch that still waits for a decision testerWaitNoticeAfter after its receipt, at now.
+// The notice names what the decision waits for and decides nothing: the task stays in testing
+// until the check states settle the report. Each issue has issueBound for its part; the issues go
+// in a new order each pass, so no issue stands behind the same busy one each time.
+func (s *server) noticeTesterWaits(ctx context.Context, now time.Time, issueBound time.Duration) (int, error) {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return 0, errors.New("tell architects of waiting tester reports: database unavailable")
 	}
 	ctx = poolguard.WithTransactionTracking(ctx)
-	cutoff := now.Add(-TesterWaitNoticeAfter)
+	cutoff := now.Add(-testerWaitNoticeAfter)
 	var issues []string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, testerWaitsOwedIssues, cutoff).Scan(&issues); err != nil {
 		return 0, fmt.Errorf("list the issues whose tester reports are owed a wait notice: %w", err)
 	}
+	rand.Shuffle(len(issues), func(i, j int) { issues[i], issues[j] = issues[j], issues[i] })
 	sent := 0
 	var failures []error
 	for _, issue := range issues {
@@ -104,7 +113,9 @@ func (s *server) noticeTesterWaits(ctx context.Context, now time.Time) (int, err
 			failures = append(failures, ctx.Err())
 			break
 		}
-		told, err := s.noticeTesterWaitsOf(ctx, issue, cutoff)
+		issueCtx, cancel := s.Clock().WithTimeout(ctx, issueBound)
+		told, err := s.noticeTesterWaitsOf(issueCtx, issue, cutoff)
+		cancel()
 		sent += told
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", issue, err))
@@ -142,7 +153,7 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
 		a := &workflow.Attempts[index]
 		latest := a.LatestLaunch()
 		if a.Report == nil || !slices.Contains(receipts, a.Report.ID) || !workflowstore.PlanTask(a.Definition).Testing() ||
-			latest == nil || latest.Placement == nil || uint64(latest.Number) != a.Report.Launch {
+			latest == nil || latest.Placement == nil {
 			continue
 		}
 		notices = append(notices, taskNoticeMessage{
@@ -162,18 +173,27 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
 }
 
 func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement) string {
-	head, undecided, known := workflow.TestingUndecided(a, placement, a.Report.Commit)
-	var missing string
+	wait := workflow.TestingWaitOf(a, placement, a.Report.Commit)
+	var missing []string
 	switch {
-	case head == "":
-		missing = "the report and its launch name no tested revision"
-	case !known:
-		missing = fmt.Sprintf("no current check set at revision `%s` names the applicable checks yet", head)
-	case len(undecided) == 0:
-		missing = fmt.Sprintf("each applicable check at revision `%s` has a decisive state, and Dispatch has not yet settled the report against them", head)
-	default:
-		missing = fmt.Sprintf("the applicable checks at revision `%s` with no decisive state are `%s`", head, strings.Join(undecided, "`, `"))
+	case wait.Head == "":
+		missing = append(missing, "the report and its launch name no tested revision")
+	case !wait.Bound:
+		missing = append(missing, fmt.Sprintf("Dispatch cannot yet tell which pull requests the tested revision `%s` belongs to", wait.Head))
+	}
+	if len(wait.Undecided) > 0 {
+		missing = append(missing, fmt.Sprintf("the applicable checks at revision `%s` with no decisive state are %s", wait.Head, testerWaitCodes(wait.Undecided)))
+	}
+	if len(wait.Unscoped) > 0 {
+		missing = append(missing, fmt.Sprintf("no current check set at revision `%s` names the applicable checks of %s", wait.Head, testerWaitCodes(wait.Unscoped)))
+	}
+	if len(missing) == 0 {
+		missing = append(missing, fmt.Sprintf("each applicable check at revision `%s` has a decisive state, and Dispatch has not yet settled the report against them", wait.Head))
 	}
 	return fmt.Sprintf("Tester report `%s` for task `%s` (attempt `%s`) still has no decision ten minutes after Dispatch received it: %s. "+
-		"The task stays in testing until the checks give a decision.", a.Report.ID, a.Task, a.ID, missing)
+		"The task stays in testing until the checks give a decision.", a.Report.ID, a.Task, a.ID, strings.Join(missing, "; "))
+}
+
+func testerWaitCodes(items []string) string {
+	return "`" + strings.Join(items, "`, `") + "`"
 }

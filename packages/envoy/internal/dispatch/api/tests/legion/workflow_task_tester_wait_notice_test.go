@@ -14,8 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// The spec's own figure, kept apart from the product's constant so a change of that constant
+// fails these tests.
+const testerWaitTenMinutes = 10 * time.Minute
 
 // testerWait is a tester report whose decision waits: of the two applicable checks at the tested
 // head, functional-proof has no result and unit-suite passed.
@@ -51,19 +57,26 @@ func newTesterWait(t *testing.T, publish bool) testerWait {
 	w.facts = report.Facts{Summary: "Test recorded", Commit: apitest.TaskWorkflowHead, Body: "{}"}
 	w.receipt = f.ReportFor(t, w.attempt, w.binding, w.tester, w.facts)
 	var decision string
-	if err := f.Database.Pool.QueryRow(t.Context(), `
-		select r.task_decision, e.created_at from workflow_run_reports r
-		join events e on e.issue_key = r.issue_key and e.type = $2 and e.payload->>'receipt' = r.id::text
-		where r.issue_key = $1 and r.id = $3`, f.Issue.Key, report.Event, w.receipt.ID).Scan(&decision, &w.received); err != nil || decision != "waiting" {
+	if err := f.Database.Pool.QueryRow(t.Context(), `select task_decision, received_at from workflow_run_reports where issue_key = $1 and id = $2`,
+		f.Issue.Key, w.receipt.ID).Scan(&decision, &w.received); err != nil || decision != "waiting" {
 		t.Fatalf("report %s: stored decision %q (%v), want waiting with the time Dispatch received it", w.receipt.ID, decision, err)
 	}
 	return w
 }
 
-// pass runs one pass of the notice job at now, on a server of its own over the fixture's database.
+// process answers the server dependencies of another process over the fixture's database: a pool
+// of its own, so its writers queue apart from the fixture's.
+func (w testerWait) process(t *testing.T) core.Deps {
+	t.Helper()
+	deps := *api.ServerDepsForTest(w.f.Served)
+	deps.Store = storetest.SecondProcess(t, w.f.Database)
+	return deps
+}
+
+// pass runs one pass of the notice job at now, on a server of its own over the fixture's pool.
 func (w testerWait) pass(t *testing.T, now time.Time) int {
 	t.Helper()
-	sent, err := api.NoticeTesterWaitsForTest(testwait.Context(t), *api.ServerDepsForTest(w.f.Served), now)
+	sent, err := api.NoticeTesterWaitsForTest(testwait.Context(t), *api.ServerDepsForTest(w.f.Served), now, time.Minute)
 	if err != nil {
 		t.Fatalf("the notice pass at %s: %v", now.Format(time.RFC3339Nano), err)
 	}
@@ -93,30 +106,39 @@ func (w testerWait) resolve(t *testing.T) {
 
 // v-testing-completion-serial: a tester report whose decision still waits ten minutes after its
 // receipt gives the issue's architect one notice naming the task, the receipt and the applicable
-// check with no decisive state, and the task stays in testing. Passes of two servers at once over
-// the same database, a pass after them, the tester's retried report and a decision after the
-// notice send no second notice. Each pass reads its time from its caller, so no test waits ten
-// minutes.
+// check with no decisive state, and the task stays in testing. Two processes whose passes both
+// wait for the issue's owner lock, a restarted process, the tester's retried report and a decision
+// after the notice send no second notice. Each pass reads its time from its caller, so no test
+// waits ten minutes.
 func TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	w := newTesterWait(t, true)
-	if sent := w.pass(t, w.received.Add(api.TesterWaitNoticeAfter-time.Second)); sent != 0 || len(w.notices(t)) != 0 {
+	if sent := w.pass(t, w.received.Add(testerWaitTenMinutes-time.Second)); sent != 0 || len(w.notices(t)) != 0 {
 		t.Fatalf("a second before ten minutes the pass sent %d and the architect holds %q, want nothing", sent, w.notices(t))
 	}
 
-	deadline := w.received.Add(api.TesterWaitNoticeAfter)
+	deadline := w.received.Add(testerWaitTenMinutes)
+	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.f.Database), w.f.Issue.Key)
 	sent := make(chan int, 2)
-	for range 2 {
+	for _, deps := range []core.Deps{w.process(t), w.process(t)} {
 		go func() {
-			told, err := api.NoticeTesterWaitsForTest(testwait.Context(t), *api.ServerDepsForTest(w.f.Served), deadline)
+			told, err := api.NoticeTesterWaitsForTest(testwait.Context(t), deps, deadline, time.Minute)
 			if err != nil {
 				t.Errorf("a notice pass at ten minutes: %v", err)
 			}
 			sent <- told
 		}()
 	}
-	if total := testwait.Receive(t, "the first of two passes at once", sent) + testwait.Receive(t, "the second of two passes at once", sent); total != 1 {
-		t.Fatalf("two passes at once at ten minutes sent %d notices, want one", total)
+	apitest.AwaitWaitersBehind(t, hold.Tx, 2, "both processes' passes wait for the issue's owner lock", "the held owner lock", func() {
+		select {
+		case told := <-sent:
+			t.Fatalf("a pass returned with %d notices while another process held the issue's owner lock", told)
+		default:
+		}
+	})
+	hold.Release()
+	if total := testwait.Receive(t, "the first of two processes' passes", sent) + testwait.Receive(t, "the second of two processes' passes", sent); total != 1 {
+		t.Fatalf("two processes' passes at ten minutes sent %d notices, want one", total)
 	}
 	notices := w.notices(t)
 	if len(notices) != 1 {
@@ -138,8 +160,8 @@ func TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce(t *testing.T
 		t.Fatalf("after the notice the test attempt is %+v and the workflow %+v, want the task still in testing", a, after)
 	}
 
-	if sent := w.pass(t, deadline.Add(time.Hour)); sent != 0 {
-		t.Errorf("a pass after a restart sent %d notices, want none", sent)
+	if told, err := api.NoticeTesterWaitsForTest(testwait.Context(t), w.process(t), deadline.Add(time.Hour), time.Minute); err != nil || told != 0 {
+		t.Errorf("a restarted process's pass sent %d notices (%v), want none", told, err)
 	}
 	if retried := w.f.ReportFor(t, w.attempt, w.binding, w.tester, w.facts); retried.ID != w.receipt.ID {
 		t.Fatalf("the retried report has receipt %s, want %s", retried.ID, w.receipt.ID)
@@ -161,18 +183,51 @@ func TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce(t *testing.T
 func TestATesterReportWithNoCheckSetToldTheArchitectNoneNamesItsChecks(t *testing.T) {
 	t.Parallel()
 	w := newTesterWait(t, false)
-	if sent := w.pass(t, w.received.Add(api.TesterWaitNoticeAfter)); sent != 1 {
+	if sent := w.pass(t, w.received.Add(testerWaitTenMinutes)); sent != 1 {
 		t.Fatalf("the pass at ten minutes sent %d notices, want one", sent)
 	}
-	want := "no current check set at revision `" + apitest.TaskWorkflowHead + "` names the applicable checks"
+	want := "no current check set at revision `" + apitest.TaskWorkflowHead + "` names the applicable checks of `"
 	if notices := w.notices(t); len(notices) != 1 || !strings.Contains(notices[0], want) || !strings.Contains(notices[0], w.receipt.ID) {
 		t.Fatalf("the architect holds %q, want one notice for receipt %s that says %q", notices, w.receipt.ID, want)
 	}
 }
 
+// v-testing-completion-serial: an issue whose owner lock another process holds takes no more than
+// its own bound of a pass, which returns without its notice; the next pass sends it.
+func TestATesterWaitPassLeavesABusyIssueAfterItsBound(t *testing.T) {
+	t.Parallel()
+	w := newTesterWait(t, true)
+	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.f.Database), w.f.Issue.Key)
+	deps := w.process(t)
+	deps.Clock = nil
+	type outcome struct {
+		sent int
+		err  error
+	}
+	ended := make(chan outcome, 1)
+	go func() {
+		told, err := api.NoticeTesterWaitsForTest(testwait.Context(t), deps, w.received.Add(testerWaitTenMinutes), 200*time.Millisecond)
+		ended <- outcome{told, err}
+	}()
+	select {
+	case got := <-ended:
+		if got.sent != 0 || got.err == nil || !strings.Contains(got.err.Error(), w.f.Issue.Key) {
+			t.Errorf("the pass beside the held issue sent %d with error %v, want none and an error naming %s", got.sent, got.err, w.f.Issue.Key)
+		}
+	case <-time.After(20 * time.Second):
+		hold.Release()
+		testwait.Receive(t, "the pass's end once the issue's lock was released", ended)
+		t.Fatal("the pass waited 20 s for the held issue, past its bound of 200 ms")
+	}
+	hold.Release()
+	if sent := w.pass(t, w.received.Add(testerWaitTenMinutes)); sent != 1 {
+		t.Fatalf("the pass after the release sent %d notices, want one", sent)
+	}
+}
+
 // v-testing-completion-serial: a decision before ten minutes suppresses the notice, and a report
-// whose launch is retired gets none.
-func TestATesterReportDecidedEarlyOrRetiredGetsNoWaitNotice(t *testing.T) {
+// whose launch is retired, whose issue is closed or whose attempt a fold fenced gets none.
+func TestATesterReportDecidedEarlyOrNoLongerLiveGetsNoWaitNotice(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -183,12 +238,20 @@ func TestATesterReportDecidedEarlyOrRetiredGetsNoWaitNotice(t *testing.T) {
 			apitest.SeedExec(t, w.f.Database, "retire the tester's launch", `
 				update workflow_run_launches set retired = true where issue_key = $1 and run_id = $2 and launch = 1`, w.f.Issue.Key, w.attempt)
 		}},
+		{"of a closed issue", func(t *testing.T, w testerWait) {
+			apitest.SeedExec(t, w.f.Database, "close the issue", `update issues set closed_at = now() where key = $1`, w.f.Issue.Key)
+		}},
+		{"of an attempt a fold fenced", func(t *testing.T, w testerWait) {
+			apitest.SeedExec(t, w.f.Database, "fence the tester's attempt as a fold does", `
+				update workflow_task_attempts set task = jsonb_set(task, '{revoked_by_fold}', 'true'::jsonb)
+				where issue_key = $1 and id = $2`, w.f.Issue.Key, w.attempt)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newTesterWait(t, true)
 			tc.before(t, w)
-			for _, after := range []time.Duration{api.TesterWaitNoticeAfter, time.Hour} {
+			for _, after := range []time.Duration{testerWaitTenMinutes, time.Hour} {
 				if sent := w.pass(t, w.received.Add(after)); sent != 0 {
 					t.Errorf("the pass %s after the receipt sent %d notices, want none", after, sent)
 				}

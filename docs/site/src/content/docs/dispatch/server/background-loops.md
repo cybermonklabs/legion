@@ -36,7 +36,8 @@ The check states settler takes a lease for each issue instead of one for the loo
 A `test` handoff does not wait for that settler, because Dispatch stores a `503 CHECK_STATES_UNSETTLED` under the request's `Idempotency-Key`: every retry with the key would get the refusal until the key expires.
 The handoff stores no serial of the check states either, because results that the tester just recorded can still change those states.
 The tester wait notices take no lease either: a pass writes an issue's notices under the issue's owner lock, after it reads there which reports have no notice yet, and a notice's delivery intent carries the report's own dedupe id, so two processes, a restart or a pass tried again send each notice once.
-Passes run about a minute apart, so a notice comes at most about a minute after the report's ten minutes have passed.
+Passes run about a minute apart, so a notice comes at most about a minute after the report's ten minutes have passed; a report's age comes from its own `received_at`, which each write of a report sets, an import's and an earlier build's included.
+Each issue has five seconds of a pass, its wait for the owner lock included, and the issues go in a new order each pass, so an issue whose lock another writer holds delays the others by no more and gets its notice on a later pass.
 The deploy fan-out also scans on a timer, because a pass that failed, or a deploy whose notification reached no process, would otherwise wait for the next deploy, restart or listener reconnect.
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
