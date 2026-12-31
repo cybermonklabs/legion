@@ -140,10 +140,9 @@ type pushCopyFields struct {
 // another repository, which a reader of the delivery's repository may not see.
 
 type issuesFields struct {
-	Action       string   `githubbody:"required"`
-	Issue        ctxIssue `githubbody:"required"`
-	Repository   ctxRepository
-	Installation struct{ ID int64 }
+	Action     string   `githubbody:"required"`
+	Issue      ctxIssue `githubbody:"required"`
+	Repository ctxRepository
 }
 
 type issueCommentFields struct {
@@ -151,9 +150,8 @@ type issueCommentFields struct {
 	Issue  struct {
 		Number int64 `githubbody:"required"`
 	} `githubbody:"required"`
-	Comment      ctxComment `githubbody:"required"`
-	Repository   ctxRepository
-	Installation struct{ ID int64 }
+	Comment    ctxComment `githubbody:"required"`
+	Repository ctxRepository
 }
 
 type reviewCommentFields struct {
@@ -161,25 +159,22 @@ type reviewCommentFields struct {
 	PullRequest struct {
 		Number int64 `githubbody:"required"`
 	} `json:"pull_request" githubbody:"required"`
-	Comment      ctxComment `githubbody:"required"`
-	Repository   ctxRepository
-	Installation struct{ ID int64 }
+	Comment    ctxComment `githubbody:"required"`
+	Repository ctxRepository
 }
 
 // subIssueFields is a sub_issues delivery to the parent's repository.
 type subIssueFields struct {
-	Action       string   `githubbody:"required"`
-	ParentIssue  ctxIssue `json:"parent_issue" githubbody:"required"`
-	Repository   ctxRepository
-	Installation struct{ ID int64 }
+	Action      string   `githubbody:"required"`
+	ParentIssue ctxIssue `json:"parent_issue" githubbody:"required"`
+	Repository  ctxRepository
 }
 
 // parentIssueFields is a sub_issues delivery to the sub-issue's repository.
 type parentIssueFields struct {
-	Action       string   `githubbody:"required"`
-	SubIssue     ctxIssue `json:"sub_issue" githubbody:"required"`
-	Repository   ctxRepository
-	Installation struct{ ID int64 }
+	Action     string   `githubbody:"required"`
+	SubIssue   ctxIssue `json:"sub_issue" githubbody:"required"`
+	Repository ctxRepository
 }
 
 // ctxRepository is the repository as Event::parse reads it. Its full_name is also all Of reads of
