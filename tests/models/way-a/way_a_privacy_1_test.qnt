@@ -17,28 +17,10 @@ module way_a_privacy_1_test {
       .then(if (FAULT == "old-answer-new-conn") sendAny.then(deliverAny) else noStep)
       .expect(LiveSecrecy)
 
-  // W7 on fan-out's path: P closes at c = 105; 15 s later r1 reads the list from a leader without a quorum, which still
-  // shows P public. r1's connection ends at 120 (c + 75 s), and r1 signs in on a hub server whose clock stepped back.
-  // Keeping the old list on the new connection, r1 judges u3 for s2 at the list's 60th second and pauses. It sends the
-  // copy in the closing connection's last 25 s, and the hub server holds it 395 s: it is stored at c + 1150 s. Its live
-  // push is held 395 s at the leader, 395 s at s2's server and QUEUE in s2's queue: it reaches s2 50 s after the empty
-  // write.
-  run newConnKeepsListTest =
-    initProfile("lateCopy").then(publish("A")).then(tick(105)).then(close).then(tick(3)).then(readList("r1", true))
-      .then(tick(MIN)).then(reconnectAt("r1", CLOCK)).then(readIds("r1"))
-      .then(if (FAULT == "new-conn-keeps-list") handle("r1", "s2", false).then(handle("r1", "s2", false))
-        .then(handle("r1", "s2", false)).then(pause("r1")).then(tick(LIFE)).then(tick(MIN)).then(tick(4))
-          .then(resume("r1")).then(pushAny).then(tick(1)).then(r1Again).then(tick(STALL)).then(tick(MIN))
-            .then(tick(MIN)).then(tick(6)).then(storeAny).then(tick(HOLD)).then(forwardAny).then(tick(HOLD))
-              .then(forwardAny).then(r1Again).then(tick(QUEUE - 10)).then(barrier("r1")).then(tick(10))
-                .then(deliverAny) else noStep)
-      .expect(LiveSecrecy)
-
-  // The wait leaves nothing spare: the latest late copy is stored at c + 1095 s, and its live push, held to the end
-  // of each hop, reaches s2 5 s before the empty write. The 5 s are the step's rounding of "less than 20 s" for the
-  // stale leader's read.
-  run latestCopyCaseTest =
-    latestCopy.then(storeAny).then(pushHeldToTheEnd).then(deliverAny).then(tick(1)).then(barrier("r1"))
-      .expect(allHold and priv.counted and env.now == priv.closedAt + FULL_WAIT
-        and mbox.copies.exists(c => c.st == priv.closedAt + STORE_WAIT - 1))
+  // W6: r1 judged u3 for s2 before the closing; its connection ends before the client sent the copy, and the client
+  // sends it on the next connection after P counts as private.
+  run clientResendTest =
+    initProfile("lateCopy").then(s2GetsU3).then(close).then(waitOut).then(barrier("r1"))
+      .then(if (FAULT == "client-resend") pushAny.then(storeAny) else noStep)
+      .expect(LateCopySecrecy)
 }

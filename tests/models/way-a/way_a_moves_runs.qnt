@@ -60,7 +60,7 @@ module wayAMovesRuns {
       .then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vsliceStep)
       .then(vcatchUp).then(vsliceStep).then(vread).then(vread)
 
-  // T1: the session is suspended on the new path (its mark at 2) while 3 and 4 come; it moves back with them owed.
+  // T1: the session falls behind on the new path (its mark at 2) while 3 and 4 come; it moves back with them owed.
   // The old side begins at the mark.
   action backOwed: bool =
     vinit.then(vtoNew).then(vsliceStep).then(vcatchUp).then(vpublish).then(vsliceStep).then(vread).then(vsuspend)
@@ -76,7 +76,7 @@ module wayAMovesRuns {
       .then(vpublish).then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vreadOr).then(vreadOr)
       .then(vnewEnd).then(vserves).then(vdrainOld)
 
-  // M4: the session is suspended (mark at 2) and moves back; its mark ends only when the slice passes the end at 5.
+  // M4: the session falls behind (mark at 2) and moves back; its mark ends only when the slice passes the end at 5.
   action markAtBack: bool =
     vinit.then(vtoNew).then(vsliceStep).then(vcatchUp).then(vpublish).then(vsliceStep).then(vread).then(vsuspend)
       .then(vpublish).then(vpublish).then(vback)
@@ -89,8 +89,8 @@ module wayAMovesRuns {
       .then(vsliceStep).then(vcatchUp).then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vsliceStep).then(vread)
       .then(vback).then(vdeliverOld)
       .then(vtoNew).then(vsliceStep).then(vsliceStep).then(vcatchUp).then(vreadOr).then(vreadOr)
-  // With a session that is behind when it goes back: the first stay copies 2 to 4, the session finishes 2 and is
-  // suspended with its mark at 4 while 5 and 6 come. Back: the old side begins at 3 and delivers it. The second move
+  // With a session that is behind when it goes back: the first stay copies 2 to 4, the session finishes 2 and falls
+  // behind with its mark at 4 while 5 and 6 come. Back: the old side begins at 3 and delivers it. The second move
   // starts at 3 (list at 8) while the first stay's mark (4) still stands.
   action behindBack: bool =
     vinit.then(vtoNew).then(vpublish).then(vpublish).then(vpublish)
@@ -111,6 +111,17 @@ module wayAMovesRuns {
     vinitWith(Set("A", "B")).then(vtoNew).then(vsave).then(vsliceStep).then(vcatchUp)
       .then(vpublishOn("B")).then(vsliceStep).then(vstate(Set("A"))).then(vrsDecide).then(vrsList)
       .then(vsliceStep).then(vstop).then(vtakeover).then(vpublishOn("B")).then(vsliceStep)
+
+  // A list that the gap of a bucket loss covers: the move's list at 1 follows A, and fan-out takes it. The library
+  // states A and B; the agent leaves, 80 hours pass, and fan-out's bucket comes back empty. B's message 2 comes, and
+  // the list at 3 (A and B, from 0) replaces the one at 1, which has ended by age. The new owner takes the start place
+  // 0 of the list at 3, tells a gap up to 2, and copies 2, which the list at 1, in force at 2, does not follow. The gap
+  // covers the copy.
+  action bucketPreFollow: bool =
+    vinit.then(vtoNew).then(vstate(Set("A", "B"))).then(vrsDecide).then(vsliceStep).then(vfollowStep)
+      .then(vfollowStep).then(vbackStep).then(vleave).then(vhours(40)).then(vhours(40)).then(vbucketLost)
+      .then(vpublishOn("B")).then(vrsList).then(vtakeover).then(vfollowStep).then(vfollowStep).then(vsliceStep)
+      .then(vsliceStep)
 
   // ---- The start place at a move ----
   // Messages 1 to 4 come on the old path, which delivers none of them; the move starts at 0, and its first list

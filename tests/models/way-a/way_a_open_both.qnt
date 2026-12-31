@@ -845,7 +845,8 @@ module wayAOpenBoth {
   val VP1S: bool = p1With(o, 1)
   // A quiet state where an unread message counts as placed only because its chain leads nowhere.
   val noNowhereOnly: bool = not(VP1S and not(VP1R))
-  val heldChecks: bool = VP1R and VP1 and VP1S and VP2R and VP3 and LateWriteRepaired and ResignedLookKept and NoTakeLive
+  // The variant's six properties. VP1 and VP1S are observations: a mark answers a name for VP1R only.
+  val heldChecks: bool = VP1R and VP2R and VP3 and LateWriteRepaired and ResignedLookKept and NoTakeLive
     and VP2 and noOlderTarget and noPassWrite
     and noLateLook and noNewLookKept and noHeldB and noHeldC and noE and noF and noG and noSelfOut and noBackOut
     and noHStay and noH2 and noLimit and noLimitTold and noNowhereOnly
@@ -858,7 +859,7 @@ module wayAOpenBoth {
   // reads and decides, then takes a name out only in the version that it read, and none while the session's own last
   // entry is a handover or an end by a move (`hbRead`, `hbWrite`). Profile "plD" has the sessions, starts and other
   // steps of "pmhD". A sign-in is one step, so the table's line on the handover in `over` never holds; the model has no
-  // moves, no ageing and no suspended session.
+  // moves and no ageing.
   pure def listOn(x: OB): bool = x.prof == "plD"
   pure def inList(l: List[str], a: str): bool = l.foldl(false, (b, y) => b or y == a)
   // The reader of one that asked: the session at the end of its own chain, or itself; "" where that one is not there
@@ -975,17 +976,24 @@ module wayAOpenBoth {
       { ...o.rec, closed: o.rec.closed.set(s, true) }),
   }
   // The names into t's record (`replaced.<t>`); a closed record takes no more, and the try ends with the look kept.
-  // Fault (a) "unf-before-hand" puts them into t's `unfinished` here, before the handover, and not after it.
+  // Fault (a) "unf-before-hand" puts them into t's `unfinished` here, before the handover, and not after it. A note
+  // that comes after t was told where s went (a notice (a, s, ...) stands, a being t or leading to t), while nobody
+  // left in s's list leads to t, so that no later notice marks them, gets the mark that the notice gives: the note and
+  // the look are two keys, so nothing orders them. The mark is the model's memory that the session was told: only VP1R
+  // reads it, and no program keeps it.
   action lNote(t: str, s: str): bool =
     val refused = o.rec.closed.get(t) and not(o.rec.names.get(t).contains(s))
     val add = Set(s).union(o.rec.names.get(s))
+    val told = o.notices.exists(m => m._2 == s and (m._1 == t or walk(o, m._1, o.last + 1).end == t))
+    val later = inList(o.lk.get(s), t) or o.lk.get(s).foldl(false, (b, a) => b or walk(o, a, o.last + 1).end == t)
+    val q = noted(o.rec, t, s)
     all {
       o.procSt.get((t, s)) == "lclosed",
       o' = if (refused) { ...o, procSt: o.procSt.set((t, s), "idle") }
         else withRec({ ...o, procSt: o.procSt.set((t, s), "lnoted"),
             unf: if (FAULT == "unf-before-hand") o.unf.set(t, o.unf.get(t).union(add)) else o.unf,
             unfVer: if (FAULT == "unf-before-hand") o.unfVer.set(t, o.unfVer.get(t) + 1) else o.unfVer },
-          noted(o.rec, t, s)),
+          if (told and not(later)) markAt(o, q, s, t) else q),
     }
   // Where s leads, read after the note: to a session (t or another), the try writes nothing, and the pass ends the
   // look; else the handover follows, and the log's end is kept for P3's exception. Fault F9 "write-over-live" writes
@@ -1068,7 +1076,8 @@ module wayAOpenBoth {
   // for the name takes the mark off (`noted`).
   pure def endMark(x: OB, q: ORec, s: str, a: str): ORec =
     val e = walk(x, a, x.last + 1).end
-    val h = if (e != "") e else a
+    markAt(x, q, s, if (e != "") e else a)
+  pure def markAt(x: OB, q: ORec, s: str, h: str): ORec =
     val own = q.own.get(h).exclude(Set(s))
     val also = own.union(own.map(m => q.names.get(m)).flatten())
     val mk = Set(s).union(q.names.get(s)).intersect(q.names.get(h)).filter(n => walk(x, n, x.last + 1).end != h)

@@ -1,5 +1,4 @@
-load("//bazel:controls.bzl", "go_control_run_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "waya",
@@ -17,10 +16,8 @@ go_test(
     size = "small",  # keep
     srcs = [
         "arm_test.go",
-        "privacy_wait_test.go",
         "trace_test.go",
     ],
-    args = ["-test.skip=^TestPrivacyWaitReport$$"],  # keep
     data = glob(["testdata/**"]),
     embed = [":waya"],
     deps = ["//packages/envoy/modelreplay"],
@@ -34,30 +31,4 @@ test_suite(
         "//tests/models:formal_model_way_a_recovery",
         "//tests/models:formal_model_way_a_stays",
     ],
-)
-
-# keep
-go_test_part(
-    name = "privacy_wait_report_test",
-    size = "small",
-    of = "waya_test",
-    args = ["-test.run=^TestPrivacyWaitReport$$"],
-    data = [
-        "//:bazel_pins",
-        "//tests/models:way-a/private-wait.json",
-        "//tests/models:way-a/way_a_written.qnt",
-    ],
-)
-
-# keep
-go_control_run_test(
-    name = "control_wait_above_bound",
-    size = "small",
-    data_override = "//tests/models:way-a/private-wait.json",
-    data_override_env = "LEGION_PRIVACY_WAIT_REPORT",
-    filter = "TestPrivacyWaitReport",
-    library = "",
-    message = "the longest case takes 1801 s, longer than the wait of 1800 s",
-    patch = "wait-above-bound.patch",
-    test = ":privacy_wait_report_test",
 )

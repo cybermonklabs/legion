@@ -8,10 +8,6 @@ module way_a_row_loss_5_test {
   // this one stands for them.
   action noStep: bool = all { env' = env, log' = log, mbox' = mbox, bkt' = bkt, backup' = backup, nodes' = nodes,
     rd' = rd, wire' = wire, ses' = ses, priv' = priv, ghost' = ghost }
-  run runningZeroCaseRowTest = runningZero.then(writeRow("r1", "s1"))
-    .expect(NoRepeat and RowTakenNamesOwnList and CleanRowStands and nodes.get("r1").owe == Set()
-      and mbox.copies.forall(c => c.gapTo == 0)
-      and bkt.keys.get("s1") == nodes.get("r1").key.get("s1") and bkt.keys.get("s1").e == 1)
   // Fault older-row-no-age-check: no gap; r2's copy of 4 is refused, r2 reads its own copy 1, which has ended, and
   // writes again naming 1: s1's program, at 1, reads past copy 2 with no notice.
   run olderRowNoAgeCheckFaultRowTest =
@@ -19,21 +15,21 @@ module way_a_row_loss_5_test {
       .then(if (FAULT == "older-row-no-age-check") handle("r2", "s1", false).then(pushAny).then(storeAny)
         .then(check("r2", "s1")).then(resend("r2", "s1")).then(pushAny).then(storeAny).then(sessRead("s1")) else noStep)
       .expect(LossTold)
-  run agedGoneRowCaseRowTest = initRowLoss("rowAgedZero").then(takeover("r2")).then(missingRowGap("r2", "s1"))
-    .then(handle("r2", "s1", false)).then(pushAny).then(storeAny).then(sessRead("s1")).then(sessRead("s1"))
-    .expect(LossTold and ses.get("s1").place == 4 and copyAt(3).gapTo > 0 and copyAt(4).prev == 3)
-  // "rowRestored": s1's list carries first_write, so it is not new; no list of s1 lies at or below the place, and
-  // `began` names the log's earlier identity: the missing row was lost. r2 writes the gap (2) before the row and the
-  // copy of 2 (3), and s1's program reads the gap.
-  run restoredCaseRowTest = initBegan("rowRestored").then(takeover("r2")).then(handle("r2", "s1", false))
-    .then(missingRowGap("r2", "s1")).then(writeRow("r2", "s1")).then(publish("A")).then(handle("r2", "s1", false))
-    .then(pushAny).then(storeAny).then(sessRead("s1")).then(sessRead("s1"))
-    .expect(LossTold and copyAt(2).gapTo > 0 and copyAt(3).prev == 2)
-  // Fault first-list-starts-at-zero: at list 1, r2 starts s1's row at 0 and reads no mailbox, and writes the row on 0.
-  // Its copy of C goes on 0 at once and names 0: s1's program, at 0, reads past copies 1 and 2 with no notice.
-  run firstListAtZeroFaultRowTest =
-    firstLostEnded.then(if (FAULT == "first-list-starts-at-zero") sessRead("s1") else noStep).expect(LossTold)
-  run rowLostGoneCaseRowTest = goneWhileSent
-    .expect(NoRepeat and mbox.copies.size() == 2 and copyAt(2).gapTo > 0 and copyAt(2).prev == 1
-      and nodes.get("r2").pend.get("s1").st == "idle" and nodes.get("r2").sc.get("s1") == 3)
+  // A list written again after the takeover (6), and r2's first write only after the copies have ended: list 1 no
+  // longer stands, so r2 writes the missing-row gap first, and s1's program reads it.
+  run lateReadRowCaseRowTest = initRowLoss("rowRenew").then(sessRead("s1")).then(rowBack("s1", K1)).then(takeover("r2"))
+    .then(rewrite("s1")).then(tick(MAXAGE)).then(reconnect("r2")).then(readIds("r2"))
+    .then(ageLog).then(ageLog).then(ageLog).then(ageLog).then(expireCopy).then(expireCopy).then(expireCopy)
+    .then(missingRowGap("r2", "s1")).then(sessRead("s1"))
+    .expect(LossTold and copyAt(4).gapTo > 0 and ses.get("s1").place == 4)
+  run firstListCaseRowTest = firstLostTakeover.then(handle("r2", "s1", false)).then(handle("r2", "s1", false))
+    .then(publish("B")).then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+    .expect(ChainIntact and NoRepeat and mbox.copies.size() == 3 and copyAt(3).prev == 2)
+  // Fault row-lost-keeps-mark: the gap leaves r2's mark below A, and r2 copies A again.
+  run rowLostKeepsMarkGoneFaultRowTest =
+    goneWhileSent.then(if (FAULT == "row-lost-keeps-mark") pushAny.then(storeAny) else noStep).expect(NoRepeat)
+  run rowLostKeepsMarkAgedFaultRowTest =
+    agedWhileSent.then(if (FAULT == "row-lost-keeps-mark") pushAny.then(storeAny) else noStep).expect(NoRepeat)
+  run gapKeepsCopyFloorCaseRowTest = refusedOnGap
+    .expect(NoRepeat and mbox.copies.size() == 2 and nodes.get("r1").pend.get("s1").st == "idle")
 }

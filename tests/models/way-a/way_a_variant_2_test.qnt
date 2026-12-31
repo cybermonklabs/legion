@@ -12,4 +12,6 @@ module way_a_variant_2_test {
   run chainBeforeWriteTest = vA.expect(VP1)
   // F4 "delete-before-write": the replica stops between its two steps; no look is left.
   run deleteBeforeWriteTest = vA.then(pMove1(1, "B", "A")).then(mStop(1)).expect(VP1)
+  run doneAnybodyLookCaseTest =
+    doneAnybodyOrder.expect(o.rec.looks.contains(("B", "A")) and walk(o, "A", o.last + 1).end == "C")
 }

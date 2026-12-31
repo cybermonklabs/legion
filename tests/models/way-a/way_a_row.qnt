@@ -2,9 +2,9 @@
 // Module wayARow: a session's row in envoy_fanout holds the number of its newest copy and, as a value of its own, that
 // copy's stored time. At each entry that fan-out meets on the session's list subject it writes the row again,
 // unchanged, also when the list was only written again for its age; the row lives 144 hours from its last write. The
-// list is written again every 6 hours while the agent is present or marked, and at its sign-in. If fan-out meets a list
-// and finds no row, it writes the session the gap entry, which brings the row back. Fan-out's next copy is written on
-// the condition of the row's number; when that copy has ended, NATS refuses with 0, and the row's copy time decides: 71
+// list is written again every 6 hours while the agent is present, and at its sign-in. If fan-out meets a list and finds
+// no row, it writes the session the gap entry, which brings the row back. Fan-out's next copy is written on the
+// condition of the row's number; when that copy has ended, NATS refuses with 0, and the row's copy time decides: 71
 // hours old or older, the copy has ended by age; younger is the sign. When the agent asks, the read service answers by
 // its place: the next copy or gap entry that the mailbox still has; else the row decides: at the row's number
 // everything was handled ("nothing"), below it copies have ended unread (the gap); with no row, "unknown". One session
@@ -49,7 +49,7 @@ module wayARow {
       ...s, items: s.items.append({ t: s.now, gap: true }),
       row: { on: true, num: s.items.length() + 1, ct: s.now, at: s.now },
     }
-  // S's list is written again (while the agent is present or marked), or at its sign-in; fan-out meets it unless it
+  // S's list is written again (while the agent is present), or at its sign-in; fan-out meets it unless it
   // stands still.
   def listed(s: RState): RState = if (s.still) { ...s, listAt: s.now } else met({ ...s, listAt: s.now })
   action rrenew: bool = all { rs.present, rs' = listed(rs) }

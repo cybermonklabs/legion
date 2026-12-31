@@ -7,8 +7,6 @@ module way_a_list_1_test {
   // Where the form refuses a step of a fault, only the fault's copy takes that step and those after it; on the form
   // this one stands for them.
   action noStep: bool = all { o' = o }
-  run unfAfterHandCaseTest = lRace.then(lHeld("B", "A")).then(lWrite("B", "A")).then(lEnd("A")).then(oread("B", 5))
-    .expect(lProps and reached(o, 5) and o.unf.get("B") == Set("A"))
   // Fault (a) "unf-before-hand": the note puts A into B's `unfinished` before the handover; B's heartbeat reads that A
   // leads to A itself and decides to take A out; the handover lands; the heartbeat's write finds its version; the look
   // ends with no later write: 5 waits in A's mailbox, which B no longer reads.
@@ -17,15 +15,23 @@ module way_a_list_1_test {
       .then(if (FAULT == "unf-before-hand") hbRead("B").then(lHeld("B", "A")).then(lWrite("B", "A"))
         .then(hbWrite("B")).then(lEnd("A")) else noStep)
       .expect(NoStrandedL)
-  // The first one was replaced: D takes B over (B→D 5); the pass hands A to D, B's reader (6), and C gets its gap.
-  run firstReplacedCaseTest = lFirstGone.then(lAsk("D", "B")).then(lTry("D", "B")).then(lEnd("B")).then(lPass("D", "A"))
-    .then(lTry("D", "A")).then(lEnd("A"))
-    .expect(lProps and walk(o, "A", o.last + 1).end == "D" and o.notices.contains(("C", "A", "D", true)))
-  // Planted fault "look-done-with-write": C's look for A is done with the write at 11; A stays nowhere.
-  run lookDoneWithWriteFaultTest = lLate.expect(LateLookOpen)
-  run fivePassCaseTest = lWait.then(ofive("B"))
-    .expect(lProps and not(wait5(o)) and passable(o, "B") and passTo(o, "B") == "C")
-  run gone2StateCaseTest = lGone2.expect(lProps and quiet(o) and walk(o, "A", o.last + 1).dead
-    and walk(o, "B", o.last + 1).dead and o.lk.get("A") == [] and o.lk.get("B") == ["D", "C"]
-    and OS.forall(s => not(o.live.get(s))) and o.nwMax == 1)
+  run signinOverHandCaseTest = lOver.then(osignin("B")).then(oread("B", 5)).expect(lProps and reached(o, 5))
+  // To its end: A's message 12 comes while A leads nowhere and waits in A's mailbox; the look for A, for C, stays, and
+  // C's reader is D, so D's pass writes A→D (13); the looks end; D reads 12 once and gets its notice. Two places more
+  // than the search allows (`roomOne`).
+  run lateWriteToEndCaseTest = lLate.then(roomOne).then(omsg("A")).then(ofan).then(ofan).then(ofan).then(ofan)
+    .then(ofan).then(ofan).then(lPass("D", "A")).then(lNote("D", "A")).then(lHeld("D", "A")).then(roomOne)
+    .then(lWrite("D", "A")).then(lEnd("A")).then(lEnd("B")).then(lEnd("C")).then(oread("D", 12)).then(obeat("D", "A"))
+    .expect(lProps and quiet(o) and o.dlv == Set((12, "D", "turn"))
+      and o.notices.exists(m => m._1 == "D" and m._2 == "A") and o.lateMax == 1 and o.took == Set())
+  run listExceptionSigninOnlyFaultTest = lLate.expect(NoTakeLive)
+  // B comes back: the pass hands A to B, and B reads 5. C comes back: A→C (9) leads to C again, which needs no pass;
+  // the look ends, and C reads 5. D comes back: D is not in the list but at the end of C's chain (C→D 8), so the look
+  // moves to D, and D reads 5.
+  run gone1BackBCaseTest = lGone1.then(roomOne).then(scriptReturn("B")).then(lPass("B", "A")).then(lNote("B", "A"))
+    .then(lHeld("B", "A")).then(roomOne).then(lWrite("B", "A")).then(lEnd("A")).then(oread("B", 5))
+    .expect(lProps and reached(o, 5) and walk(o, "A", o.last + 1).end == "B" and o.lk.get("A") == []
+      and o.nwRun.get("A") == 0)
+  run noteAfterNoticeCaseTest = lNoteLate.expect(lProps and quiet(o) and o.rec.marks.get("D") == Set("A", "B")
+    and o.notices.contains(("D", "B", "C", false)))
 }

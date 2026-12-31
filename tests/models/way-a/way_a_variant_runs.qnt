@@ -18,4 +18,11 @@ module wayAVariantRuns {
   action vD: bool = oinitWay("pmD").then(oend("B")).then(tStart("C", "B")).then(tStart("B", "A")).then(tNote("B", "A"))
     .then(tNote("C", "B")).then(tWrite("C", "B")).then(tCheck("C", "B")).then(pMove1(1, "B", "A"))
     .then(pMove1(2, "B", "A")).then(pMove2(1)).then(osignin("B")).then(tStart("B", "A"))
+  // Fault F1 "done-anybody" (J1) breaks no property in this order: B writes A→B (4), C takes the ended B (B→C, 5), and
+  // B's look for A is then checked: A's chain ends at C. The form keeps the look open. The fault ends it, but C's
+  // takeover of B copied B's closed record with A in it, so C holds A and reads A's message 6, and VP1, VP2 and VP3
+  // hold.
+  action doneAnybodyOrder: bool = oinitWay("pm").then(tStart("B", "A")).then(tNote("B", "A")).then(tWrite("B", "A"))
+    .then(oend("B")).then(tStart("C", "B")).then(tNote("C", "B")).then(tWrite("C", "B")).then(tCheck("C", "B"))
+    .then(tCheck("B", "A"))
 }

@@ -33,4 +33,12 @@ module way_a_recovery_test {
   // it, and U gets 2. Fault RC4 counts the renewal from 3: no list of U applies at 2, and U gets no copy of 2.
   run agedRenewalCaseRecTest = initAged.then(sliceStep).expect(recChecks and x.mbox.get("U") == Set((1, 2)))
   run renewalByOwnNumberFaultRecTest = initAged.then(sliceStep).expect(RecOwedCopied)
+  // Fault RC5: at 4 U's list 3 applies, but the topics of list 5, which counts from 5, come along: U gets 4.
+  run unionOfCandidateListsFaultRecTest =
+    initMain.then(recover).then(placeWrite).then(resolve).then(sliceStep).expect(RecNoUnaskedCopy)
+  // The pass for M starts at the mark's effective owed position, R (3), and copies 4 again by list 2.
+  run markOwedCaseRecTest = initMain.then(recover).then(placeWrite).then(passStep)
+    .expect(recChecks and x.pp == 4 and x.mbox.get("M") == Set((1, 4)))
+  // Fault RC6: the pass starts at the stored owed position 8 under identity 1, and passes 4 with no copy.
+  run literalOldMarkPositionFaultRecTest = initMain.then(recover).then(placeWrite).expect(RecOwedCopied)
 }

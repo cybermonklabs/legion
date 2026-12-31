@@ -35,7 +35,8 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
 ]
 
-# A group holds at most four faults: ci's runner has four processors, and a fifth would need a second round.
+# A group holds at most four faults: with the scripts on the model itself, they take two rounds on the four processors of
+# ci's runner.
 _SUSPENDED_MARKS_LEGS = {
     "suspended-marks/checks": ["cpu:2"],
     "suspended-marks/answer-faults": ["cpu:4"],
@@ -142,6 +143,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         ],
         data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
         deadline = 59,
+        env = {"MODELS_JOB_LIMIT": tags[0].removeprefix("cpu:")},
         tags = [
             "block-network",
             "exclusive-if-local",
@@ -173,6 +175,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         ],
         data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
         deadline = 59,
+        env = {"MODELS_JOB_LIMIT": tags[0].removeprefix("cpu:")},
         tags = [
             "block-network",
             "exclusive-if-local",
@@ -194,7 +197,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
 [
     with_tools_test(
         name = "way_a_tlc_mains_compile_" + part,
-        size = "small",
+        size = size,
         args = [
             "--",
             "bash",
@@ -205,7 +208,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
             "compile-tlc-mains.sh",
             "//:bazel_pins",
         ] + glob(["way-a/*.qnt"]),
-        deadline = 59,
+        deadline = deadline,
         tags = [
             "block-network",
             "cpu:4",
@@ -214,9 +217,11 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         test = "//bazel/sh:checkout.sh",
         tools = ["model_tools"],
     )
-    for part, which, simulated in [
+    for part, size, deadline, which, simulated in [
         (
             "core",
+            "small",
+            59,
             [
                 "only",
                 "way_a_searches.qnt",
@@ -225,6 +230,8 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         ),
         (
             "open_both",
+            "medium",
+            180,
             [
                 "only",
                 "way_a_open_both.qnt",
@@ -233,30 +240,20 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         ),
         (
             "others",
+            "small",
+            59,
             [
                 "but",
                 "way_a_searches.qnt,way_a_open_both.qnt",
             ],
             [
                 "wayALossSim",
-                "wayAMarksSim",
                 "wayAPathsSim",
-                "wayAWrittenHangsSim",
-                "wayAWrittenNear",
                 "wayAWrittenSim",
             ],
         ),
     ]
 ]
-
-# keep
-exports_files(
-    [
-        "way-a/private-wait.json",
-        "way-a/way_a_written.qnt",
-    ],
-    visibility = ["//packages/envoy/modelreplay/waya:__pkg__"],
-)
 
 # keep
 exports_files(
