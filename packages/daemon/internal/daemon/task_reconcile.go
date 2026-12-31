@@ -2114,8 +2114,8 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	for _, replay := range replays {
 		q.work.offerListedEvents(ctx, replay.events, replay.listed, func(rest []intake.IssueHint) { q.deferReplay(rest, replay.listed) })
 	}
-	for issue, catchUp := range admissions {
-		q.work.wakeIssueRead(issue, catchUp)
+	for issue := range admissions {
+		q.work.wakeIssueReconcile(issue)
 	}
 }
 
