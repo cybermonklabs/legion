@@ -343,7 +343,7 @@ func TestASearchStampReadsWhatCommittedWhileItWaited(t *testing.T) {
 		t.Run("a record, "+stamp.name, func(t *testing.T) {
 			database := open(t)
 			writeWhileItsSourceMoves(t, database, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, recordSessionUse, searchingSession, "carol", "BETA", []string{"BETA"}, true, false)
+				_, err := tx.Exec(ctx, recordSessionUse, searchingSession, "carol", "BETA", []string{"BETA"}, true, []string{})
 				return err
 			}, insertSessionSearch)
 			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from search_records t`), stamp.maker)

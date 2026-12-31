@@ -240,7 +240,7 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
 			Projects:      append([]string(nil), caller.Projects...),
-			LostProjects:  lostEveryProject(caller),
+			LostProjects:  caller.RefusedProjects(),
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			DeploysOnly:   caller.DeploysOnly,
