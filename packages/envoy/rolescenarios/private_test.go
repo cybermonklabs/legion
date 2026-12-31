@@ -69,6 +69,10 @@ func TestALimitedMemberSeesTheProjectsOfItsTokenAlone(t *testing.T) {
 	if len(copies) != 1 || !strings.Contains(copies[0].Body, "of its own") || !strings.Contains(copies[0].Body, "ACME-3") || strings.Contains(copies[0].Body, "CORE") {
 		t.Errorf("a limited holder reads %+v, want the event of its own project without the issue of the other", copies)
 	}
+	for _, c := range copies {
+		a.receipt(c)
+	}
+	a.takes(pushed)
 	r.pass()
 	if n := a.takes(pushed); n != 0 {
 		t.Errorf("%d more pushes tell the holder of a message that it does not see", n)

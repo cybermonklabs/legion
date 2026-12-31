@@ -92,6 +92,7 @@ func (s *service) speaker(t *testing.T, kind, identity, contextID string, author
 
 func (s *service) session(t *testing.T, id string, scope native.CanonicalScope) speaker {
 	t.Helper()
+	scope.Member = native.TokenMemberFull
 	return s.speaker(t, native.RoleCallerSession, id, sessionContext(t, id, scope), native.RoleRequestAuthority{Scope: &scope},
 		func(inbox nats.Option) *nats.Conn { return s.connect(t, inbox) })
 }
@@ -488,7 +489,8 @@ func TestAHolderEndsItsRoleOfAPrivateProjectWithoutNamingTheProject(t *testing.T
 	epoch := hub.forSession("ses_priv", named("PRIV")).takes(t, role)
 	for what, scope := range map[string]native.CanonicalScope{"of the scope public": public(person), "that nobody verified": public(native.RoleUnverified)} {
 		itself := hub.forSession("ses_priv", scope)
-		require.Equal(t, native.LeaseResultNotAllowed, itself.read(t, role).Result, what)
+		require.Equal(t, native.LeaseResultLease, itself.read(t, role).Result, what)
+		require.Equal(t, native.LeaseResultNotAllowed, hub.forSession("ses_other", scope).read(t, role).Result, "another session "+what)
 		require.Equal(t, native.RoleEndResultSuperseded, hub.forSession("ses_other", scope).release(t, role, epoch, native.RoleReleaseModeRelease).Result, "another session "+what)
 		require.Equal(t, native.RoleEndResultDone, itself.release(t, role, epoch, native.RoleReleaseModeHandBack).Result, what)
 	}

@@ -22,7 +22,7 @@ const saysUnderTheRule = "ROLE_SERVICE_TEST_SAYS_UNDER_THE_RULE"
 func TestTheServiceAsksTheHubsRuleOverBothItsConnections(t *testing.T) {
 	t.Parallel()
 	if says := os.Getenv(saysUnderTheRule); says != "" {
-		hub := startCallout(t, "service", "role-service/-/*", "role-storage/-/*")
+		hub := startCallout(t, map[string]string{"role-service/-/*": "service", "role-storage/-/*": "service"})
 		token := filepath.Join(t.TempDir(), "token")
 		require.NoError(t, os.WriteFile(token, []byte("service"), 0o600))
 		base, _ := startServerAs(t, hub.URL(), token)

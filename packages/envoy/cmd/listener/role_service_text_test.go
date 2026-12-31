@@ -47,7 +47,7 @@ var (
 // are private, it may let a message wait that the listener judges.
 //
 // A limited member sees no public project beside those of its token. So whatever is private, it reads what the
-// listener shows a session while each other project is private.
+// listener shows a session while each other project is private, one that nobody named among them.
 func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 	t.Parallel()
 	events := comparedEvents(t)
@@ -101,7 +101,7 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 				if listener != service && !mayBeHeardOtherwise(event.name, s.unreadable, listener, service) {
 					t.Errorf("%s:\nthe listener %s %s\nthe service  %s %s", event.name, listener.what, listener.text, service.what, service.text)
 				}
-				elsewhere := []string{"SECRET"}
+				elsewhere := []string{"UNNAMED"}
 				for _, word := range projectText.FindAllString(string(event.data), -1) {
 					if !slices.Contains(named, word) {
 						elsewhere = append(elsewhere, word)
@@ -109,6 +109,14 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 				}
 				listener = heardFromTheListener(&sessionRelays{sessions: rig.deps.sessions, private: listedCopy(elsewhere...)}, event.data)
 				service = heardFromTheRoleService(t, event.data, rolelease.Caller{Projects: named, Limited: true}, answers)
+				edge := lastFrameStep(edgeFrameVerdict(nil, named, storedScope(payloadSession, comparedTopic, event.data)), event.data, true, payloadSession, logging.NewWithWriter("test", io.Discard))
+				atEdge := heardOfEvent{what: "keeps back"}
+				if edge.action == framePass {
+					atEdge = heardOfEvent{"gives", string(edge.data(event.data))}
+				}
+				if atEdge != service {
+					t.Logf("EDGE %s | edge %s | service %s\n   edge    %s\n   service %s", event.name, atEdge.what, service.what, atEdge.text, service.text)
+				}
 				if listener != service && !mayBeHeardOtherwise(event.name, false, listener, service) {
 					t.Errorf("%s, for a limited member:\nthe listener %s %s\nthe service  %s %s", event.name, listener.what, listener.text, service.what, service.text)
 				}

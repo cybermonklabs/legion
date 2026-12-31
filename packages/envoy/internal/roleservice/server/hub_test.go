@@ -101,7 +101,10 @@ func (r *hubRig) awaitNotReady(why string) {
 func (r *hubRig) claims() string {
 	r.Helper()
 	acme := named("ACME")
-	return (&service{url: *r.calls.url.Load(), logs: &logtest.Buffer{}}).claim(r.T, "ses_holder", acme, &acme).Result
+	connect := func(t testing.TB, options ...nats.Option) *nats.Conn {
+		return testnats.Connect(t, *r.calls.url.Load(), options...)
+	}
+	return (&service{connect: connect, logs: &logtest.Buffer{}}).claim(r.T, "ses_holder", acme, &acme).Result
 }
 
 func (r *hubRig) sends(id string) string {
