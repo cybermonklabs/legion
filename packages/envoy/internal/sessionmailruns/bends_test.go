@@ -200,6 +200,10 @@ var bentFlaws = []flaw{
 		news.TakenOff = slices.Concat(news.TakenOff, news.TakenOff)
 		return true
 	}}},
+	{name: "tells a topic as taken off beside taking it on", statement: "told", says: "as taken off, want map[]", script: "a topic that was ended and followed again is added back", call: "list 3", fault: "answer_lost", bend: bend{save: func(_ *sample, news *runs.News) bool {
+		news.TakenOff = slices.Concat(news.TakenOff, news.TakenOn)
+		return true
+	}}},
 	{name: "never saves the mark", statement: "the mark", says: "does not save that the service has no list", script: "no list is left", bend: bend{save: func(_ *sample, news *runs.News) bool { return !news.ListWasAsked }}},
 	{name: "never saves that the follows are gone", statement: "whole list", says: "does not save that its follows are gone", script: "nobody has a list", bend: bend{save: func(_ *sample, news *runs.News) bool { return !news.FollowsGone }}},
 	{name: "leaves the mark to the end", statement: "the mark", says: "the mark still stands in the end", script: "no list is left", bend: bend{save: func(_ *sample, news *runs.News) bool { return !news.ListAskIsOver }}},

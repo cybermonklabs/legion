@@ -122,7 +122,7 @@ type world struct {
 	lateUntil                                                                                             time.Time
 	unknownWait                                                                                           time.Duration
 	awayUntil, unknownUntil, changesFindNone, noListUntil, mailWaitsUntil, listWaitsUntil, listEndedUntil time.Time
-	longWait                                                                                              bool
+	longWait                                                                                              time.Duration
 
 	running
 	judge

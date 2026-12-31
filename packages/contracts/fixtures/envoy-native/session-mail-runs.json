@@ -132,7 +132,7 @@
     "removals_stay": "for some seconds each list names every removal again, also one that `saved` has confirmed",
     "place_stays": "the place of the session stays where it is, whatever a receipt names, for some seconds",
     "ask": "the host asks how the mail stands, and the library answers what `says` holds; `open_for` is how long the oldest call is open. Only the plain run asks",
-    "long_wait": "the next `mail` is answered with a wait of 30 days",
+    "long_wait": "the next `mail` is answered with a wait of `within` seconds, 30 days where it is left out",
     "slow_saves": "the host needs `within` seconds for each save that starts, for some seconds",
     "slow": "the service needs `within` seconds for each answer, for some seconds",
     "note_gap": "the service notes a gap whose kind is `name`"
@@ -331,7 +331,7 @@
     },
     "read": {
       "must_not": "A read goes without a reason: no number above the library's own, no `gaps` in a heartbeat sent after the last answered receipt, no `more`, no wait that ended, no new connection, no reset.",
-      "has_to": "With such a reason, and with nothing that rule 3 lets it wait for, it goes at once and not with the next heartbeat. The first read of a connection may wait for a copy that was put off. It stays owed until its page has come. After a recovery's sign-in is stored one read goes, also with nothing unread. After a page that cannot be read, that one may wait for its pause. A read may also wait for what a late answer to an older try has named, and, once an older try has brought the page, for a newer try that still has its time. A word on a message that only a dropped page or a dropped live copy has shown asks for a read that goes out after it, until a page has gone over its number. Where the word came from another mailbox than the present one, it asks for one such read. While the session ends, a page that says `more` is followed by the next one, if a refusal without an answer still waits for its message, can go before the bound, and the host has each copy of that page."
+      "has_to": "With such a reason, and with nothing that rule 3 lets it wait for, it goes at once and not with the next heartbeat. The first read of a connection may wait for a copy that was put off. It stays owed until its page has come. After a recovery's sign-in is stored one read goes, also with nothing unread. After a page that cannot be read, that one may wait for its pause. A read may also wait for what a late answer to an older try has named, until another read has gone out since, and, once an older try has brought the page, for a newer try that still has its time. After a late answer to an older try that names another mailbox, one read may go. A word on a message that only a dropped page or a dropped live copy has shown asks for a read that goes out after it, until a page has gone over its number. Where the word came from another mailbox than the present one, it asks for one such read. While the session ends, a page that says `more` is followed by the next one, if a refusal without an answer still waits for its message and can go before the bound, the host has each copy of that page, and fewer than 16 messages are open. On a new connection a read may wait for each `list` that is due: also for one with a change after rights that came back, and for the sign-in that replaces a `list` cut off with the connection before."
     },
     "reach": {
       "must_not": "`reach` is above every number heard of under this `mailbox_id`.",
@@ -375,7 +375,7 @@
     },
     "whole list": {
       "must_not": "A whole list goes without a `no_list`, or before the host has saved `listWasAsked`. An empty one goes before the host has saved that its follows are gone.",
-      "has_to": "After `no_list` the whole list goes once those saves succeed: the remembered one where a base was known, the host's own where none was. It is a sign-in. The write that the follows are gone empties the saved list too. From then until the next list is taken in, the program compares with an empty list, also where the host had none, so each topic of that list is new. That counts for answers of the stay that the `no_list` before it named."
+      "has_to": "After `no_list` the whole list goes once those saves succeed: the remembered one where a base was known, the host's own where none was. It is a sign-in. Its `stored` settles the waiting follow of each topic that it named, as that follow stood when the list went out, unless the answer has that topic in `later` or `refused`. It settles no end. The write that the follows are gone empties the saved list too. From then until the next list is taken in, the program compares with an empty list, also where the host had none, so each topic of that list is new. That counts for answers of the stay that the `no_list` before it named."
     },
     "save": {
       "must_not": "A list is saved without its own number, or a change is struck without its answer. A notice stands in a save that no answer explains.",
@@ -399,7 +399,7 @@
     },
     "waits": {
       "must_not": "A call goes again before the wait that the service named, or without a step forward sooner than 5, 10, 20 and then 30 seconds.",
-      "has_to": "It goes again at the latest a quarter after that. After a new connection it goes once at once. After an answer the pauses begin at 5 seconds again. A named wait stands over a new connection, and one of 30 days is over after exactly one day. One that only the mail part of a heartbeat names holds back no regular heartbeat. After `bad_request` a call may go once at once on a new connection or wait for the regular heartbeat, and the pauses of a place that stays lower may begin anew or go on. Where a list goes for the rights alone and hears `changed`, a try without an answer may count for its pauses or not. The last receipt before the end may go before its own pause is over, once no more than 5 seconds are left."
+      "has_to": "It goes again at the latest a quarter after that. After a new connection it goes once at once. After an answer the pauses begin at 5 seconds again. A named wait stands over a new connection, and one of 30 days is over after exactly one day. One that a `list` hears holds each repeat of it, and not the sign-in that takes its place. One that a page names is over once another mailbox has been the present one. One that only the mail part of a heartbeat names holds back no regular heartbeat, and not the first one of a new connection. After `bad_request` a call may go once at once on a new connection or wait for the regular heartbeat, and the pauses of a place that stays lower may begin anew or go on. Where a list goes for the rights alone and hears `changed`, a try without an answer may count for its pauses or not. One receipt may go before its own pause is over, once no more than 5 seconds are left before the end."
     },
     "one at a time": {
       "must_not": "Two calls of `list`, `mail` or `receipt` are open together, or one goes in the wait of its own kind.",
@@ -407,7 +407,7 @@
     },
     "heartbeat": {
       "must_not": "`at_host` names a copy that was never given to the host. A repeated answer or one that cannot be read starts a call.",
-      "has_to": "On a new connection it goes before the first read. After that a heartbeat goes in its period, which counts from that one or goes on from before the connection, whatever its answer was, with the highest number under which this mailbox has shown a message that the host has. A copy whose give failed may count, and need not. Its mail part counts by itself, and a bad one leaves the presence as it is."
+      "has_to": "On a new connection it goes before the first read. After that a heartbeat goes in its period, which counts from that one or goes on from before the connection, whatever its answer was. An extra one just before it may count as the regular one or not. Each goes with the highest number under which this mailbox has shown a message that the host has. A copy whose give failed may count, and need not. Its mail part counts by itself, and a bad one leaves the presence as it is."
     },
     "standstill": {
       "must_not": "The host is told that the mail stands still while it moves, before two minutes are over, or a second time for the same standstill.",
@@ -419,7 +419,7 @@
     },
     "end for good": {
       "must_not": "Another try of a `list` goes out after the host's word, or anything but the repeated end after the end, before the host opens the session again.",
-      "has_to": "The end names the list's own id. The end of the presence goes out beside it. Each of the two goes again until one of its tries is answered: 250 milliseconds after its last try at the earliest, and after a second at the latest, or after a quarter of the time that is left if that is shorter. `unavailable` is no answer to it, and the wait that it names holds neither. The end of the presence may go once more where a heartbeat before it never had an answer that can be read. While no connection stands under new rights, both may state the old ones. The end of the list waits only for a sign-in that is out already, at `try again` for an older try too, and names the newest list that an answer has named in this program. With none named, only the presence ends. An open question to the host holds nothing."
+      "has_to": "The end names the list's own id. The end of the presence goes out beside it. Each of the two goes again until one of its tries is answered: 250 milliseconds after its last try at the earliest, and after a second at the latest, or after a quarter of the time that is left if that is shorter. `unavailable` is no answer to it, and the wait that it names holds neither. The end of the presence may go once more where a heartbeat before it never had an answer that can be read. While no connection stands under new rights, both may state the old ones. The end of the list may wait for a receipt without an answer as long as that one can still go. Of the lists it waits only for a sign-in that is out already, at `try again` for an older try too, and it names the newest list that an answer has named in this program. With none named, only the presence ends. An open question to the host holds nothing."
     }
   },
   "scripts": [
@@ -4117,6 +4117,262 @@
         { "at": 20, "do": "unknown", "for": 500, "within": 600 },
         { "at": 100, "do": "store", "kinds": ["plain"] },
         { "at": 900, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the session ends with a full row before a page with a refused message",
+      "why": "rules 5 and 14: a full row holds the read that the refusal waits for",
+      "page_limit": 15,
+      "steps": [
+        { "at": 0, "do": "start" },
+        {
+          "at": 2,
+          "do": "store",
+          "kinds": [
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "slow",
+            "never"
+          ],
+          "every": 0.01,
+          "host_takes": 12
+        },
+        { "at": 2.3, "do": "away", "for": 0.6 },
+        { "at": 2.5, "do": "store", "kinds": ["slow"], "host_takes": 12 },
+        { "at": 2.95, "do": "break" },
+        { "at": 3.2, "do": "end", "within": 20 }
+      ]
+    },
+    {
+      "name": "the program stops while a newer message is put off",
+      "why": "rules 5 and 14: a page has named a newer one, so no receipt is owed for the older one",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["slow", "plain"], "every": 0.05, "host_takes": 3 },
+        { "at": 3, "do": "crash" },
+        { "at": 9.4, "do": "stop" }
+      ]
+    },
+    {
+      "name": "the connection breaks while the mail has to wait for ten minutes",
+      "why": "rules 6 and 11: a wait that only the mail part names holds back no presence of a new connection",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 20, "do": "unknown", "for": 500, "within": 600 },
+        { "at": 200, "do": "break" },
+        { "at": 900, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "a long wait comes late, and an own try goes after it",
+      "why": "rule 13: a read that went out since does not wait again",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 3, "do": "live", "works": false },
+        { "at": 4, "do": "store", "kinds": ["plain"] },
+        { "at": 89, "do": "long_wait", "within": 900 },
+        { "at": 90.05, "do": "slow", "within": 7, "for": 6.5 },
+        { "at": 400, "do": "store", "kinds": ["plain"] },
+        { "at": 1300, "do": "live", "works": true },
+        { "at": 1301, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "a topic is lost again behind a slow save",
+      "why": "FO12: the own end explains the first list, and nothing explains the third",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T3" },
+        { "at": 3, "do": "slow_saves", "within": 40, "for": 1 },
+        { "at": 3.1, "do": "follow", "topic": "T1" },
+        { "at": 3.5, "do": "unfollow", "topic": "T3" },
+        { "at": 4, "do": "follow", "topic": "T3" },
+        { "at": 25, "do": "other_program", "unfollow": ["T3"] },
+        { "at": 26, "do": "follow", "topic": "T4" },
+        { "at": 100, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "a topic is followed, ended and followed again behind a slow save",
+      "why": "FO12: the last list has the topic, so the host hears of no loss",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "slow_saves", "within": 40, "for": 1 },
+        { "at": 2.1, "do": "follow", "topic": "T1" },
+        { "at": 3, "do": "follow", "topic": "T3" },
+        { "at": 3.5, "do": "unfollow", "topic": "T3" },
+        { "at": 4, "do": "follow", "topic": "T3" },
+        { "at": 100, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "a topic that was ended and followed again is added back",
+      "why": "rule 7: one word for one topic",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 1, "do": "moment", "name": "a" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 10, "do": "unfollow", "topic": "T1" },
+        { "at": 10.5, "do": "follow", "topic": "T1" },
+        { "at": 11, "do": "restore", "store": "lists", "to": "a", "identity": "unnoticed" },
+        { "at": 100, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "a heartbeat hears of a newer message while the read for another mailbox is out",
+      "why": "rule 2: only what was heard before that word may count or not",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["plain"] },
+        { "at": 10, "do": "moment", "name": "a" },
+        { "at": 10, "do": "restore", "store": "mailboxes", "to": "a", "identity": "new" },
+        { "at": 12, "do": "store", "kinds": ["plain"] },
+        { "at": 88.7, "do": "store", "kinds": ["plain"] },
+        { "at": 88.8, "do": "servers_differ", "for": 0.22 },
+        { "at": 89.02, "do": "answers_late", "within": 2, "for": 0.2 },
+        { "at": 89.3, "do": "live", "works": false },
+        { "at": 89.5, "do": "store", "kinds": ["plain"] },
+        { "at": 89.7, "do": "live", "works": true }
+      ]
+    },
+    {
+      "name": "a follow waits when the rights come back within a second",
+      "why": "rule 6: a list that is due goes before the read, also where the rights alone need none",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 10, "do": "rights", "rights": "narrow" },
+        { "at": 10.2, "do": "follow", "topic": "T3" },
+        { "at": 10.5, "do": "rights", "rights": "full" },
+        { "at": 30, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "a page names two gaps",
+      "why": "rule 9: each gap in the order of its page",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "note_gap", "name": "lost" },
+        { "at": 2.5, "do": "note_gap", "name": "lost" },
+        { "at": 3, "do": "break" },
+        { "at": 100, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the program stops while the place stays lower",
+      "why": "rule 14: one receipt may go before its pause is over",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "place_stays", "for": 60 },
+        { "at": 3, "do": "store", "kinds": ["plain"] },
+        { "at": 10, "do": "stop", "within": 10 }
+      ]
+    },
+    {
+      "name": "the service is slow at the start",
+      "why": "rule 2: any heartbeat's answer names the first mailbox",
+      "steps": [
+        { "at": -0.1, "do": "slow", "within": 12, "for": 12 },
+        { "at": 0, "do": "start" },
+        { "at": 60, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the mailbox is another one while a heartbeat is out",
+      "why": "rule 2: a late answer that names the mailbox of before lets one read go",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["plain"] },
+        { "at": 10, "do": "moment", "name": "a" },
+        { "at": 89.98, "do": "slow", "within": 12, "for": 0.1 },
+        { "at": 90.09, "do": "restore", "store": "mailboxes", "to": "a", "identity": "new" },
+        { "at": 200, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the mail has to wait again and again over a new connection",
+      "why": "rule 11: the regular heartbeats go on from the first one of the connection",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 100, "do": "break" },
+        { "at": 101.02, "do": "unknown", "for": 100, "within": 77 },
+        { "at": 500, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "a page stays with the mailbox that a word has put in doubt",
+      "why": "rule 2: the numbers from before that word may count or not",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["plain"] },
+        { "at": 10, "do": "moment", "name": "a" },
+        { "at": 10, "do": "restore", "store": "mailboxes", "to": "a", "identity": "new" },
+        { "at": 12, "do": "store", "kinds": ["plain"] },
+        { "at": 88.7, "do": "store", "kinds": ["slow"], "host_takes": 1.5 },
+        { "at": 89.3, "do": "live", "works": false },
+        { "at": 89.5, "do": "store", "kinds": ["plain"] },
+        { "at": 89.6, "do": "wait_before", "message": "m4", "for": 5 },
+        { "at": 89.7, "do": "live", "works": true },
+        { "at": 90.29, "do": "servers_differ", "for": 0.03 },
+        { "at": 200, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the session ends while the receipt for an older message has no answer",
+      "why": "rules 5 and 14: a page has named a newer one, so the end may wait for that receipt or not",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["off_late"], "host_takes": 3.3 },
+        { "at": 2.05, "do": "store", "kinds": ["slow", "plain"], "every": 0.05, "host_takes": 3 },
+        { "at": 3, "do": "crash" },
+        { "at": 9.1, "do": "away", "for": 12 },
+        { "at": 9.6, "do": "end", "within": 40 }
+      ]
+    },
+    {
+      "name": "the session ends while a receipt waits that names nothing new",
+      "why": "rule 14: the end may wait for a receipt without an answer as long as it can still go",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["off_late", "plain"], "every": 0.05, "host_takes": 1 },
+        { "at": 3, "do": "crash" },
+        { "at": 7.3, "do": "end", "within": 40 }
+      ]
+    },
+    {
+      "name": "two tries of a list hear of a wait, and a sign-in replaces them",
+      "why": "rule 13: neither wait holds the sign-in that takes the place of their call",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 54.9, "do": "away", "for": 1 },
+        { "at": 55, "do": "follow", "topic": "T1" },
+        { "at": 60, "do": "answers_late", "within": 25, "for": 29 },
+        { "at": 60, "do": "list_waits", "for": 29 },
+        { "at": 89, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 300, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "an older try of the sign-in hears of a wait",
+      "why": "rules 11 and 13: the wait holds the next try of the same call",
+      "steps": [
+        { "at": -0.1, "do": "slow", "within": 12, "for": 12.5 },
+        { "at": -0.1, "do": "list_waits", "for": 12.5 },
+        { "at": 0, "do": "start" },
+        { "at": 10.3, "do": "away", "for": 1 },
+        { "at": 60, "do": "store", "kinds": ["plain"] }
       ]
     }
   ],
