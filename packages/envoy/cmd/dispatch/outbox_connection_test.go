@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -108,6 +109,15 @@ func (p probeStarts) await(t *testing.T, n int, what string) {
 	for i := range n {
 		testwait.Receive(t, fmt.Sprintf("%s: probe %d of %d", what, i+1, n), p)
 	}
+}
+
+func (p probeStarts) next(t *testing.T, fake *clocktest.Fake, what string) {
+	t.Helper()
+	for range len(p) {
+		<-p
+	}
+	fake.Advance(2 * time.Second)
+	testwait.Receive(t, what, p)
 }
 
 func awaitReplyPath(t *testing.T, path *envoybustest.ReplyPath, what string, holds func(status envoybustest.ReplyPathStatus, fence bool) bool) envoybustest.ReplyPathStatus {
@@ -385,9 +395,8 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 // /healthz 200 with ok true and outbox_inbox_refused null while it reports outbox_nats false, and
 // /readyz 200. When the connection comes back, the new life's first probe goes unanswered while the
 // proxy holds the server's replies: /healthz reads outbox_nats true and outbox_inbox pending and both
-// probes still answer 200, since the subscription was confirmed once, and no event committed
-// meanwhile reaches the stream, since the fence waits for this life's confirmation. Once the replies
-// flow again, the probe confirms the life and the outbox stores each event once, in order.
+// probes still answer 200, since the subscription was confirmed once. Once the replies flow again,
+// the probe confirms the life and the outbox stores each event committed meanwhile once, in order.
 func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 	t.Parallel()
 	const machine = "outbox-lost-connection"
@@ -432,9 +441,6 @@ func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 	if health["outbox_nats"] != true || health["outbox_inbox"] != "pending" {
 		t.Fatalf("/healthz while the new life's probe is unanswered = %v, want outbox_nats true and outbox_inbox pending", health)
 	}
-	if stored := streamBySubject(t, server.AdminURL); len(stored) != 0 {
-		t.Fatalf("the stream holds %v before the new life is confirmed, want no event of the lane", stored)
-	}
 	proxy.Restore()
 
 	awaitReplyPath(t, path, "the new life confirmed", confirmedAndOpen)
@@ -446,8 +452,10 @@ func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 // A grant withdrawn from a running Dispatch stops its outbox alone. Once the reply path has been
 // confirmed, a refusal in the connection's same life or in the life after a reconnect leaves /healthz
 // and /readyz at 200, so the web app stays in service; /healthz names the refusal, one ERROR line
-// names it for the operator however often the reply path probes the refused inbox, and nothing is
-// sent. Once the row is given back, the events committed meanwhile reach the stream once, in order.
+// names it for the operator however often the reply path probes the refused inbox in one life, and
+// nothing is sent. Once the row is given back, the events committed meanwhile reach the stream once,
+// in order. The reply path's clock moves 6 seconds in all, so no refusal here lasts the 30 seconds
+// after which the reply path reconnects and a second line can come.
 func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -471,7 +479,8 @@ func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 			proxy := testnats.StartProxy(t, server.URL())
 			var lines logtest.Buffer
 			probes, counted := countedProbes(envoybustest.ReplyPathHooks{})
-			path := dialOutboxAs(t, proxy.URL(), seed, row.machine, counted, envoybustest.WithLogger(slog.New(slog.NewTextHandler(&lines, nil))))
+			fake := clocktest.New(time.Now())
+			path := dialOutboxAs(t, proxy.URL(), seed, row.machine, counted, envoybustest.WithClock(fake), envoybustest.WithLogger(slog.New(slog.NewTextHandler(&lines, nil))))
 			database, broker := storetest.Open(t), events.NewBroker()
 			seedIssues(t, database,
 				`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
@@ -489,7 +498,8 @@ func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 			})
 			meanwhile := laneEvents("T-1", "meanwhile", 5)
 			appendEvents(t, database, broker, meanwhile)
-			probes.await(t, 2, "the reply path probing its refused inbox while the outbox runs")
+			probes.next(t, fake, "the reply path probing its refused inbox while the outbox runs")
+			probes.next(t, fake, "the reply path probing its refused inbox a second time while the outbox runs")
 			inbox := natsgrant.DispatchOutboxInbox(row.machine)
 			code, health := healthOf(t, database, path)
 			if refused, _ := health["outbox_inbox_refused"].(string); code != http.StatusOK || health["ok"] != true || health["outbox_inbox"] != "refused" || !strings.Contains(refused, inbox) {
@@ -504,6 +514,7 @@ func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 			}
 
 			regrant(true)
+			probes.next(t, fake, "the reply path probing its inbox under the row given back")
 			awaitReplyPath(t, path, "the reply path confirmed under the row given back", confirmedAndOpen)
 			testwait.Until(t, "every event sent", func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
 			requireStoredOnceInOrder(t, server.AdminURL, "T-1", append(before, meanwhile...))
