@@ -16,7 +16,7 @@ const (
 	walkAlikeOrders  = 4000
 )
 
-var walkFloors = map[walkMode]int{walkFixed: 100_000, walkFresh: 180_000}
+var walkFloors = map[walkMode][]int{walkFixed: {100_000}, walkFresh: {90_000, 90_000}}
 
 type walk struct {
 	*walkWorld

@@ -217,6 +217,7 @@ type walkOrder struct {
 	before *walkOrder
 	event  walkEvent
 	length int
+	state  walkStateKey
 }
 
 func (o *walkOrder) then(event walkEvent) *walkOrder {
@@ -305,7 +306,8 @@ func (s *walkSearch) goesOn(order *walkOrder, choices bool) (next []*walkOrder) 
 			continue
 		}
 		longer := order.then(event)
-		if !s.isNew(w.key(), longer) {
+		longer.state = w.key()
+		if !s.isNew(longer.state, longer) {
 			continue
 		}
 		next = append(next, longer)
@@ -344,7 +346,7 @@ func (s *walkSearch) all(orders []*walkOrder, choices bool) []*walkOrder {
 	return slices.Concat(next...)
 }
 
-func searchWalk(mode walkMode, choices int) *walkSearch {
+func searchWalk(mode walkMode, choices, place, parts int) *walkSearch {
 	first, wrong := newWalk(mode)
 	s := &walkSearch{mode: mode, states: map[walkStateKey]*walkOrder{first.key(): {}}, faults: map[string]*walkFault{}, traces: map[string]struct{}{}}
 	if len(wrong) > 0 {
@@ -357,6 +359,9 @@ func searchWalk(mode walkMode, choices int) *walkSearch {
 		}
 		if spent == choices {
 			return s
+		}
+		if spent == choices-1 {
+			level = slices.DeleteFunc(level, func(order *walkOrder) bool { return int(order.state[0])%parts != place })
 		}
 		level = s.all(level, true)
 	}
@@ -390,7 +395,7 @@ func (s *walkSearch) reports(t *testing.T) {
 }
 
 func walksAlike(t *testing.T, mode walkMode) {
-	s := searchWalk(mode, walkAlikeChoices)
+	s := searchWalk(mode, walkAlikeChoices, 0, 1)
 	s.reports(t)
 	t.Logf("%d states, met again by %d orders", len(s.states), len(s.again))
 	if len(s.again) < walkAlikeOrders {
@@ -412,7 +417,7 @@ func TestTheWalksStatesWithFixedNamesGoOnAlike(t *testing.T) { walksAlike(t, wal
 
 func TestTheWalksStatesWithFreshNamesGoOnAlike(t *testing.T) { walksAlike(t, walkFresh) }
 
-func walkRestarts(t *testing.T, mode walkMode) {
+func walkRestarts(t *testing.T, mode walkMode, place int) {
 	choices := walkChoices
 	if text := os.Getenv("WALK_DEPTH"); text != "" {
 		var err error
@@ -420,8 +425,9 @@ func walkRestarts(t *testing.T, mode walkMode) {
 			t.Fatalf("WALK_DEPTH is %q, want a number of choices", text)
 		}
 	}
-	s := searchWalk(mode, choices)
-	switch floor := walkFloors[mode]; {
+	floors := walkFloors[mode]
+	s := searchWalk(mode, choices, place, len(floors))
+	switch floor := floors[place]; {
 	case choices < walkChoices:
 		t.Logf("%d choices are fewer than the test's %d, so no floor holds the number of states", choices, walkChoices)
 	case len(s.states) < floor:
@@ -431,6 +437,14 @@ func walkRestarts(t *testing.T, mode walkMode) {
 	s.reports(t)
 }
 
-func TestTheRestartCountInEveryShortOrderWithFixedNames(t *testing.T) { walkRestarts(t, walkFixed) }
+func TestTheRestartCountInEveryShortOrderWithFixedNames(t *testing.T) {
+	walkRestarts(t, walkFixed, 0)
+}
 
-func TestTheRestartCountInEveryShortOrderWithFreshNames(t *testing.T) { walkRestarts(t, walkFresh) }
+func TestTheRestartCountInEveryShortOrderWithFreshNames(t *testing.T) { walkRestarts(t, walkFresh, 0) }
+
+// Each half plays the last choice from the states whose key falls to it: two processes list the same
+// states in different orders, so a place in the list would leave some to neither.
+func TestTheRestartCountInEveryShortOrderWithFreshNamesPartTwo(t *testing.T) {
+	walkRestarts(t, walkFresh, 1)
+}

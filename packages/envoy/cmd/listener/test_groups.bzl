@@ -98,6 +98,7 @@ RESTART_WALKS = [
     "TestTheRestartCountInEveryShortOrderWithFreshNames",
     "TestTheWalksStatesWithFixedNamesGoOnAlike",
     "TestTheWalksStatesWithFreshNamesGoOnAlike",
+    "TestTheRestartCountInEveryShortOrderWithFreshNamesPartTwo",
 ]
 
 ORDER_NORACE_TESTS = [

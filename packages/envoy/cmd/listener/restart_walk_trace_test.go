@@ -64,7 +64,7 @@ func tracesOf(mode walkMode) walkPlayed {
 	if _, wrong := newWalk(mode); len(wrong) > 0 {
 		return walkPlayed{wrong: wrong}
 	}
-	traces := searchWalk(mode, 2).traces
+	traces := searchWalk(mode, 2, 0, 1).traces
 	for _, row := range walkRows {
 		if slices.Contains(row.modes, mode) {
 			w, _ := newWalk(mode)
