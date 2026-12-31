@@ -5,6 +5,7 @@ package routes_test
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,11 +17,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -422,6 +425,8 @@ func TestAKeptReviewWhoseTargetIsHiddenProjectsToItsRefusal(t *testing.T) {
 			Actor: model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: &model.Credential{Scopes: []string{model.ScopePerson}}},
 			Human: true,
 		})
+		request.SetPathValue("id", plan.Run)
+		request = request.WithContext(context.WithValue(request.Context(), core.RunGrantKey{}, core.GoingGrant{}))
 		return (&going.Server{Server: w.Server.Server}).ProjectKeptReview(request, stored)
 	}
 	if answer, err := project(); err != nil || !bytes.Equal(answer, stored) {
@@ -433,6 +438,74 @@ func TestAKeptReviewWhoseTargetIsHiddenProjectsToItsRefusal(t *testing.T) {
 	var refused *apicode.Refused
 	if !errors.As(err, &refused) || refused.Code != apicode.GoingPlanNotFound || answer != nil {
 		t.Errorf("once its target is hidden, the kept review projects to %s, %v; want no bytes and the refusal %s", answer, err, apicode.GoingPlanNotFound.Name())
+	}
+}
+
+// TestARepeatedReviewOfARunItsPersonNoLongerSeesAnswersAsAFreshRead reviews the plan of a run asked on an issue's page,
+// whose row changes that issue. Once the issue's project is a stranger's, a fresh read of the plan answers that there
+// is no such run, and so must the repeat, not that the run has no plan to review.
+func TestARepeatedReviewOfARunItsPersonNoLongerSeesAnswersAsAFreshRead(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
+	path, _ := w.ProposeAsked(t, going.GoingRunInputForTest{Words: "Rename the chart", Context: &going.GoingContextInputForTest{Issue: issue}},
+		apitest.E4Rename(t, issue, "Renamed chart"))
+	plan := w.ReadPlan(t, path)
+	review, key := map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version}, uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/plan-review", review, "", key)
+	}
+	first := send()
+	requireWritten(t, "reject the plan", first, http.StatusOK)
+	if again := send(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), first.Body.String()) {
+		t.Fatalf("while the run's issue is in sight, the repeat answers %d %s, want the kept review %s", again.Code, again.Body.String(), first.Body.String())
+	}
+	apitest.SeedExec(t, w.Db, "the run's project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
+		where key = split_part($1, '-', 1)`, issue)
+	fresh := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
+	read, _ := testserver.RefusalOf(t, fresh)
+	if fresh.Code != http.StatusNotFound || read != apicode.GoingRunNotFound.Name() {
+		t.Fatalf("once the run's issue is hidden, a fresh read of the plan answers %d %s, want 404 %s", fresh.Code, fresh.Body.String(), apicode.GoingRunNotFound.Name())
+	}
+	again := send()
+	if repeated, _ := testserver.RefusalOf(t, again); again.Code != fresh.Code || repeated != read {
+		t.Errorf("the repeat answers %d %s, want what a fresh read of the plan answers: %d %s", again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
+	}
+}
+
+// TestARepeatByALimitedMemberNamesTheRecipientsThatTheFirstAnswerNamed reports an unsubscribe request with the session
+// of a member whose sight is limited, on a route that reads no sight of its caller, and asks whom the report's event
+// reaches. The repeat names them as the first answer did.
+func TestARepeatByALimitedMemberNamesTheRecipientsThatTheFirstAnswerNamed(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
+		return nil, nil
+	}
+	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "A limited member's session")
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "restricted", "")
+	caller := testserver.NewBrokerCaller(t)
+	const token = "a-limited-members-session-token"
+	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+	asker := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+	asked := testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(fixture.Issue), "subscription.removed", asker,
+		model.SubscriptionRemovedEventPayload{SessionID: apitest.BrokerTestSession, By: asker, Topics: []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")}},
+		time.Time{})
+	path, key := fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests/dispatch-%d/report", apitest.BrokerTestSession, asked.ID), uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
+		report := caller.Presenting(t, http.MethodPut, path, token, nil)
+		report.Header.Set(contracts.IdempotencyKeyHeader, key)
+		report.Header.Set("Prefer", core.RecipientPreference)
+		return rig.Serve(report)
+	}
+	first := send()
+	requireWritten(t, "report the unsubscribe request", first, http.StatusOK)
+	if recipients := audienceOf(t, first); !recipients.Known || len(recipients.EventIDs) == 0 {
+		t.Fatalf("the report names its recipients as %+v, want the known recipients of its event: %s", recipients, first.Body.String())
+	}
+	again := send()
+	if differing := membersThatDiffer(t, first.Body.Bytes(), again.Body.Bytes()); !isKeptAnswer(again, http.StatusOK) || len(differing) != 0 {
+		t.Errorf("the repeat answers %d %s, which differs from the first answer in %q: %s", again.Code, again.Body.String(), differing, first.Body.String())
 	}
 }
 

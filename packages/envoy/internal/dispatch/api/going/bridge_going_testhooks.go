@@ -17,8 +17,6 @@ type GoingCancellationForTest = goingCancellation
 
 type GoingCatalogueBodyForTest = goingCatalogueBody
 
-type GoingContextInputForTest = goingContextInput
-
 const GoingEventsAfterForTest = goingEventsAfter
 
 var GoingHitOfForTest = goingHitOf
