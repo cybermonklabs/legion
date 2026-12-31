@@ -1097,6 +1097,10 @@ func QueueCommentRow(
 	}
 	nodeKind, nodeAddress := stored.RowNode()
 	quote, occurrence := ReplyQuote(comment.ReplyBlock)
+	if occurrence == nil {
+		planted := 0
+		occurrence = &planted
+	}
 	if err := QueueExec(queue, `
 		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
 		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
