@@ -5,11 +5,14 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Part, Question, Unit, Use, Verdict, Why};
+use incremental::message::{
+    Answer, Asked, Complete, Ended, Full, Given, Output, Part, Question, Ran, Unit, Use, Verdict, Why,
+};
 use incremental::reason::{Excluded, NotUsed};
-use incremental::store::{Store, Withdrawal};
+use incremental::store::{LOOKED_AT, Store, Withdrawal};
 use incremental::world::digest;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -426,6 +429,32 @@ fn an_edit_that_was_undone_finds_its_older_record() {
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
 }
 
+/// The same after more runs of which none may be used than the engine looks at: tests that fail for a day, or that nobody records.
+#[test]
+fn an_edit_that_was_undone_after_many_runs_that_may_not_be_used() {
+    let ends: [fn(Ran) -> Ran; 2] = [
+        |ran| Ran { ended: Ended::Failed, ..ran },
+        |ran| Ran { complete: Complete::No("nobody recorded it".into()), ..ran },
+    ];
+    for end in ends {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        let run = |name: &str| {
+            let ran = done(name, vec![Asked::Alone(file("in"))]);
+            if scratch.read("in") == "2" { end(ran) } else { ran }
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        runs_then_keeps(&scratch, &mut plugin);
+        scratch.write("in", "2");
+        for _ in 0..LOOKED_AT + 8 {
+            let ends = scratch.drive(&mut plugin);
+            assert!(!matches!(ends["u"], End::Kept(_)), "{ends:?}");
+        }
+        scratch.write("in", "1");
+        runs_nothing(&scratch, &mut plugin);
+    }
+}
+
 #[test]
 fn an_answer_from_the_decision_before() {
     let scratch = Scratch::new();
@@ -454,6 +483,180 @@ fn a_unit_that_failed_and_for_which_nothing_changed() {
     let why = Why::Excluded(Excluded::new(NotUsed::Failed, "it failed"));
     assert_eq!(ends["u"], End::Failed(why, "skipped".to_owned()));
     assert!(matches!(ends["v"], End::CannotRun(_)));
+}
+
+/// How often each unit of a plug-in started since the last call.
+fn starts(plugin: &Closures) -> Vec<String> {
+    let mut names: Vec<String> = plugin.started.borrow_mut().drain(..).flatten().map(|one| one.unit).collect();
+    names.sort();
+    names
+}
+
+/// Runs these units again though they hold, as `run --force` does.
+fn drive_forced(scratch: &Scratch, plugin: &mut Closures, units: &[&str]) -> BTreeMap<String, End> {
+    let mut engine = scratch.engine(plugin);
+    engine.force(units.iter().map(|unit| (*unit).to_owned()));
+    drive(&mut engine, &[], 4).unwrap()
+}
+
+/// A test that passes and fails with the same content is not kept as passed until a new run says so.
+#[test]
+fn a_result_after_a_run_with_the_same_content_that_failed() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let fails = Cell::new(false);
+    let run = |name: &str| {
+        let ended = if fails.get() { Ended::Failed } else { Ended::Done };
+        Ran { ended, ..done(name, vec![Asked::Alone(file("in"))]) }
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    fails.set(true);
+    let ends = drive_forced(&scratch, &mut plugin, &["u"]);
+    assert!(matches!(&ends["u"], End::Failed(Why::Excluded(why), _) if why.kind == NotUsed::Asked), "{ends:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Failed(..)), "it was kept: {ends:?}");
+    fails.set(false);
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Ran(..)), "{ends:?}");
+    runs_nothing(&scratch, &mut plugin);
+}
+
+/// The same where nothing of the run that failed may be kept or compared, as where nobody recorded it.
+#[test]
+fn a_result_after_a_run_that_nobody_recorded_with_the_same_content_that_failed() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let fails = Cell::new(false);
+    let run = |name: &str| {
+        if fails.get() {
+            let complete = Complete::No("nobody recorded it".into());
+            Ran { ended: Ended::Failed, complete, ..done(name, Vec::new()) }
+        } else {
+            done(name, vec![Asked::Alone(file("in"))])
+        }
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    fails.set(true);
+    drive_forced(&scratch, &mut plugin, &["u"]);
+    fails.set(false);
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Ran(..)), "it was kept: {ends:?}");
+    runs_nothing(&scratch, &mut plugin);
+}
+
+/// A result that was withdrawn does not come back by a run that passes and that nobody recorded: only by one that is recorded.
+#[test]
+fn a_withdrawn_result_waits_for_a_run_that_is_recorded() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let (fails, is_recorded) = (Cell::new(false), Cell::new(true));
+    let run = |name: &str| {
+        let ended = if fails.get() { Ended::Failed } else { Ended::Done };
+        let complete = if is_recorded.get() { Complete::Yes } else { Complete::No("nobody recorded it".into()) };
+        Ran { ended, complete, ..done(name, vec![Asked::Alone(file("in"))]) }
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    fails.set(true);
+    is_recorded.set(false);
+    drive_forced(&scratch, &mut plugin, &["u"]);
+    fails.set(false);
+    for _ in 0..3 {
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!(ends["u"], End::Ran(..)), "it was kept: {ends:?}");
+    }
+    is_recorded.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Ran(..)), "it was kept: {ends:?}");
+    runs_nothing(&scratch, &mut plugin);
+}
+
+/// Two runs with the same answers gave different outputs. Where a third one fails, neither of the two is used again.
+#[test]
+fn each_result_with_the_same_answers_as_a_run_that_failed() {
+    let scratch = Scratch::new();
+    let gives = Cell::new(Some("one"));
+    let run = |name: &str| {
+        let ran = done(name, Vec::new());
+        match gives.get() {
+            Some(text) => Ran { outputs: [("text".to_owned(), Output::Text(text.to_owned()))].into(), ..ran },
+            None => Ran { ended: Ended::Failed, ..ran },
+        }
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    gives.set(Some("two"));
+    drive_forced(&scratch, &mut plugin, &["u"]);
+    runs_nothing(&scratch, &mut plugin);
+    gives.set(None);
+    drive_forced(&scratch, &mut plugin, &["u"]);
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Failed(..)), "it was kept: {ends:?}");
+}
+
+/// The unit failed with another content than the one that its record has, so that record says what it said before.
+#[test]
+fn a_result_stays_where_its_file_changed_while_the_unit_ran_and_failed() {
+    let scratch = Scratch::new();
+    scratch.write("in", "good");
+    let edits = Cell::new(false);
+    let run = |name: &str| {
+        if edits.get() {
+            scratch.write("in", "bad");
+        }
+        let ended = if scratch.read("in") == "bad" { Ended::Failed } else { Ended::Done };
+        Ran { ended, ..done(name, vec![Asked::Alone(file("in"))]) }
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    edits.set(true);
+    let ends = drive_forced(&scratch, &mut plugin, &["u"]);
+    assert!(matches!(ends["u"], End::Failed(..)), "{ends:?}");
+    edits.set(false);
+    scratch.write("in", "good");
+    runs_nothing(&scratch, &mut plugin);
+}
+
+/// A failure with one content says nothing of the result with another one.
+#[test]
+fn a_result_stays_where_the_unit_failed_after_an_edit() {
+    let scratch = Scratch::new();
+    scratch.write("in", "good");
+    let run = |name: &str| {
+        let ended = if scratch.read("in") == "bad" { Ended::Failed } else { Ended::Done };
+        Ran { ended, ..done(name, vec![Asked::Alone(file("in"))]) }
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("in", "bad");
+    let ends = drive_forced(&scratch, &mut plugin, &["u"]);
+    assert!(matches!(ends["u"], End::Failed(..)), "{ends:?}");
+    scratch.write("in", "good");
+    runs_nothing(&scratch, &mut plugin);
+}
+
+/// Only the unit that failed loses its results: not the one that needs it and so never started, and not the one beside it.
+#[test]
+fn only_the_unit_that_failed_loses_its_result() {
+    let scratch = Scratch::new();
+    let fails = Cell::new(false);
+    let run = |name: &str| {
+        let ended = if fails.get() && name == "p" { Ended::Failed } else { Ended::Done };
+        Ran { ended, ..done(name, Vec::new()) }
+    };
+    let units = vec![unit("p"), needs("behind", &["p"]), unit("beside")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    fails.set(true);
+    let ends = drive_forced(&scratch, &mut plugin, &["p", "behind", "beside"]);
+    assert!(matches!(ends["behind"], End::CannotRun(_)) && matches!(ends["beside"], End::Ran(..)), "{ends:?}");
+    fails.set(false);
+    starts(&plugin);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(End::is_good), "{ends:?}");
+    assert_eq!(starts(&plugin), ["p"], "{ends:?}");
 }
 
 #[test]

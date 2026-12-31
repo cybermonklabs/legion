@@ -122,6 +122,12 @@ impl Places {
         Some(place.to_string_lossy().into_owned())
     }
 
+    /// The location of each place beside the root, by the name of the place.
+    pub fn locations(&self) -> Vec<(String, String)> {
+        let others = self.0.keys().filter(|name| *name != ROOT);
+        others.filter_map(|name| Some((name.clone(), self.location(name)?))).collect()
+    }
+
     /// The places whose location these questions name. A question about a path below the root says where the root is only
     /// if it has the whole path. A whole path names a place also where it reaches it by a link, as its real parent shows.
     pub fn named_by<'q>(&self, questions: impl IntoIterator<Item = &'q Question>) -> BTreeSet<String> {

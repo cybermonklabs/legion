@@ -7,7 +7,9 @@
 //! `asks:` asks it for that line, and it says that only the ends of units change it: another such fault. `memory` is a
 //! directory of its own that every unit reads and writes, and it answers for that. It answers for `gone` too, which a unit
 //! can make and remove. Before it says that a unit with a file ended, it waits until the clock moved after that file was
-//! written, as every plug-in has to.
+//! written, as every plug-in has to. It starts each process with the variable of a word `set:<name>:<value>`, where `{root}` is
+//! the root. A word `hears:<name>` goes into its first line, and `place:<name>:<path>` names a place there. A unit `sets:<file>`
+//! starts a program with `WHERE`, whose value is a slash and what the file says.
 //!
 //! A unit `start:` runs `prog`, a copy of this program in the project, and names that file in a part of the start. `prog` looks
 //! at `$INCREMENTAL_MARK/ready/<unit>` and then does what follows: `nothing`, `read:<path>`, `child` (it starts itself again,
@@ -21,7 +23,18 @@
 //!
 //! A unit `needs:<file>:<line>` gives the line to a shell, and the plug-in says before it runs that it needs that file.
 //!
+//! With `HAND_OUT` a unit can lose its end: the line of `cut:<line>` ends the process that marks the unit, the plug-in ends that of
+//! `limited:<line>` once the file `started` is there, and `unbuilt:` never gets a process. Each of them failed.
+//!
 //! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
+//!
+//! The program of a unit `start:` can also say, in capitals so that no output holds a path as it stands: `variable:<NAME>`, the
+//! value of that variable as it got it; `environ:<NAME>`, the same as `/proc/self/environ` has it; or `maps`, the path of its
+//! own file as `/proc/self/maps` names it.
+//!
+//! With the word `hands-where` among the units it hands the program of each unit `start:` the variable `WHERE`, the root and
+//! `/x`, and says nothing of it. It learns the root from the link in `/proc/self/fd` of a file of the project that it opened by
+//! its relative path. With `hands-where-cwd` it learns the root by `getcwd`, and with `hands-nowhere` the value is `nowhere`.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -31,6 +44,14 @@ fn mark(word: &str, unit: &str) {
     if let Some(at) = std::env::var_os("INCREMENTAL_MARK") {
         let _ = PathBuf::from(at).join(word).join(unit).exists();
     }
+}
+
+/// The root, as the link in `/proc/self/fd` of a file of the project that this process opened by its relative path names it.
+fn root_by_a_link() -> String {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open("data/plain.txt").expect("a file of the project");
+    let at = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).expect("its link");
+    at.parent().and_then(std::path::Path::parent).expect("the root").display().to_string()
 }
 
 fn names(dir: &str) -> std::io::Result<String> {
@@ -56,6 +77,12 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             text(std::fs::read_to_string(format!("/{}/data/target.txt", part.trim())))
         }
         "list" => text(names(what)),
+        "sets" => {
+            let at = format!("/{}/data", text(std::fs::read_to_string(what)).trim());
+            let ended = std::process::Command::new("/bin/true").env("WHERE", at).status().expect("a program");
+            assert!(ended.success());
+            "started".to_owned()
+        }
         "told" | "asks" => what.to_owned(),
         "link" => text(std::fs::read_link(what).map(|to| to.display().to_string())),
         "variable" => std::env::var(what).unwrap_or_else(|_| "not set".to_owned()),
@@ -66,9 +93,9 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "shell" | "by" | "unless" | "needs" => {
-            let line =
-                if how != "shell" { what.split_once(':').expect("programs or a file, and a line").1 } else { what };
+        "shell" | "by" | "unless" | "needs" | "cut" | "limited" => {
+            let is_whole = ["shell", "cut", "limited"].contains(&how);
+            let line = if is_whole { what } else { what.split_once(':').expect("programs or a file, and a line").1 };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
@@ -160,6 +187,20 @@ fn started(unit: &str, what: &str) {
         mark("ready", unit);
     }
     match what.split_once(':') {
+        // In capitals, so that no output holds a path as it stands.
+        Some(("variable", name)) => return print!("{}", std::env::var(name).unwrap_or_default().to_uppercase()),
+        Some(("environ", name)) => {
+            let all = std::fs::read("/proc/self/environ").expect("its variables");
+            let named = format!("{name}=");
+            let value = all.split(|byte| *byte == 0).find_map(|one| one.strip_prefix(named.as_bytes()));
+            return print!("{}", String::from_utf8_lossy(value.unwrap_or_default()).to_uppercase());
+        }
+        _ if what == "maps" => {
+            let maps = std::fs::read_to_string("/proc/self/maps").expect("its maps");
+            let own =
+                maps.lines().filter_map(|line| line.split_whitespace().nth(5)).find(|path| path.ends_with("/prog"));
+            return print!("{}", own.unwrap_or_default().to_uppercase());
+        }
         Some(("read", path)) => drop(std::fs::read(path).expect("the file")),
         // As `follow` of a unit, but in the program that the unit started: the whole path stands in the file `path`.
         Some(("follow", path)) => {
@@ -212,13 +253,35 @@ fn main() {
     if units.iter().any(|unit| unit == "stops") && plan != "it compiles" {
         std::process::exit(1);
     }
+    let root = if hands_out { std::env::current_dir().expect("the root").display().to_string() } else { String::new() };
+    let words = units.iter().filter(|unit| !unit.contains('='));
+    let words: Vec<Vec<String>> =
+        words.map(|word| word.splitn(3, ':').map(|part| part.replace("{root}", &root)).collect()).collect();
+    let of = |kind: &'static str| words.iter().filter(move |word| word[0] == kind);
+    let (sets, hears): (Vec<_>, Vec<_>) = (of("set").collect(), of("hears").map(|word| &word[1]).collect());
+    let places: std::collections::BTreeMap<_, _> = of("place").map(|word| (&word[1], &word[2])).collect();
     let loads = units.iter().any(|unit| unit == "loads");
+    // The variable that it hands the program of each unit `start:`, and says nothing of.
+    let handed = units.iter().find_map(|unit| match unit.as_str() {
+        "hands-where" => Some(format!("{}/x", root_by_a_link())),
+        "hands-where-cwd" => Some(format!("{}/x", std::env::current_dir().expect("a directory").display())),
+        "hands-nowhere" => Some("nowhere".to_owned()),
+        _ => None,
+    });
+    if let Some(value) = handed {
+        // SAFETY: this process has no other thread yet.
+        unsafe { std::env::set_var("WHERE", value) };
+    }
     units.retain(|unit| unit.contains('='));
     let how_of = |name: &str| units.iter().find_map(|unit| unit.strip_prefix(name)?.strip_prefix('=')).expect("a unit");
     // With a unit that only looks, two requests can be open, and the one with that unit ends after the next one: another
     // unit then works while the first has not ended.
     let takes = if units.iter().any(|unit| unit.contains("=peek:")) { 2 } else { 1 };
-    let mut hello = json!({"speaks": 3, "name": "marked", "version": "1", "takes": takes});
+    let mut hello = json!({"speaks": 3, "name": "marked", "version": "1", "takes": takes, "places": places});
+    // Else as a plug-in that knows nothing of it.
+    if !hears.is_empty() {
+        hello["hears"] = json!(hears);
+    }
     if loads {
         hello["load"] = json!({"command": ["/bin/sh", "load.sh"]});
     }
@@ -254,8 +317,27 @@ fn main() {
                     _ => what.to_owned(),
                 };
                 let whole = format!("{name}={how}:{what}");
-                let done =
-                    std::process::Command::new(std::env::current_exe().expect("this")).args(["work", &whole]).output();
+                let mut worker = std::process::Command::new(std::env::current_exe().expect("this"));
+                worker.args(["work", &whole]).envs(sets.iter().map(|word| (&word[1], &word[2])));
+                if ["cut", "limited", "unbuilt"].contains(&how) {
+                    let none = std::process::Stdio::null;
+                    worker.stdin(none()).stdout(none());
+                    let mut worker = (how != "unbuilt").then(|| worker.spawn().expect("a worker"));
+                    let is_there = |file: &str| std::path::Path::new(file).exists();
+                    let mut ended = || worker.as_mut().is_none_or(|one| one.try_wait().expect("its state").is_some());
+                    while how == "limited" && !is_there("started") && !ended() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if let Some(worker) = &mut worker {
+                        let _ = if how == "limited" { worker.kill() } else { Ok(()) };
+                        assert!(!worker.wait().expect("its end").success(), "{name} came to its end");
+                        // What it started goes on until then.
+                        let _ = std::fs::remove_file("started");
+                    }
+                    say(&json!({"ran": {"unit": name, "ended": "failed", "outputs": {}}}));
+                    continue;
+                }
+                let done = worker.output();
                 let outputs: Value = serde_json::from_slice(&done.expect("a worker").stdout).expect("what it made");
                 let files = match how {
                     "cache" | "peek" | "wait" | "waitcache" => json!(["memory", what]),

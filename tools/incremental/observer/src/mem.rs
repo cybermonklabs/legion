@@ -942,6 +942,72 @@ fn whose_again(pid: i32, me: i32) -> Whose {
     }
 }
 
+/// The path of each file that a process has mapped. `None` where nobody says it.
+pub fn mapped(pid: i32) -> Option<Vec<Vec<u8>>> {
+    let map = std::fs::read(format!("/proc/{pid}/maps")).ok()?;
+    // `start-end rights offset device inode`, and the path after more than one space.
+    let paths = map.split(|byte| *byte == b'\n').filter_map(|line| line.splitn(6, |byte| *byte == b' ').nth(5));
+    Some(paths.map(|path| path.trim_ascii_start().to_vec()).collect())
+}
+
+/// The path of the C library where a text at this address of a process stands in its file, and the process cannot have written
+/// it. So the library itself made the call that has it. One that is part of the program's own file is not told from the program.
+pub fn libc_at(tid: i32, at: u64) -> Option<Vec<u8>> {
+    let map = std::fs::read(format!("/proc/{tid}/maps")).ok()?;
+    let number = |word: &[u8]| u64::from_str_radix(std::str::from_utf8(word).ok()?, 16).ok();
+    let line = map.split(|byte| *byte == b'\n').find(|line| {
+        let mut ends = line.split(|byte| b"- ".contains(byte)).map(number);
+        matches!((ends.next(), ends.next()), (Some(Some(from)), Some(Some(to))) if (from..to).contains(&at))
+    })?;
+    // `start-end rights offset device inode`, and the path after more than one space.
+    let words: Vec<&[u8]> = line.splitn(6, |byte| *byte == b' ').collect();
+    let [_, rights, _, _, _, path] = words[..] else { return None };
+    let (path, name) = (path.trim_ascii_start(), path.rsplit(|byte| *byte == b'/').next()?);
+    let is_libc = !rights.contains(&b'w') && (name.starts_with(b"libc.so") || name.starts_with(b"libc-"));
+    is_libc.then(|| path.to_vec())
+}
+
+/// The variables with which a program is started, each as `NAME=value`.
+pub fn variables(tid: i32, at: u64) -> Result<Vec<Vec<u8>>, i32> {
+    let (mut all, mut at) = (Vec::new(), at);
+    // The kernel takes none at all for an empty list.
+    while at != 0 {
+        let mut list = [0u8; 512];
+        let got = read(tid, at, &mut list)? / 8 * 8;
+        if got == 0 {
+            return Err(EFAULT);
+        }
+        for one in list[..got].as_chunks::<8>().0 {
+            match u64::from_ne_bytes(*one) {
+                0 => return Ok(all),
+                one => all.push(text(tid, one)?),
+            }
+        }
+        at += got as u64;
+    }
+    Ok(all)
+}
+
+/// A text with a zero at its end. The kernel starts no program with a longer one than 32 pages.
+fn text(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
+    let (mut all, mut piece) = (Vec::new(), [0u8; PAGE]);
+    // Most are short.
+    let mut len = 256;
+    while all.len() <= 32 * PAGE {
+        let got = read(tid, at + all.len() as u64, &mut piece[..len])?;
+        if let Some(end) = piece[..got].iter().position(|byte| *byte == 0) {
+            all.extend_from_slice(&piece[..end]);
+            return Ok(all);
+        }
+        if got == 0 {
+            return Err(EFAULT);
+        }
+        all.extend_from_slice(&piece[..got]);
+        len = PAGE;
+    }
+    Err(E2BIG)
+}
+
 /// The file of the program that this thread is, by its real path. The kernel says so when the file is gone.
 pub fn runs(tid: i32) -> Option<Vec<u8>> {
     link(&format!("/proc/{tid}/exe")).ok()

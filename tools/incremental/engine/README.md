@@ -137,6 +137,11 @@ An answer that rests on another of your questions is kept only if that one says 
 To share a long list, make it a question of its own.
 If 9,700 declarations rest on 63 packages, let "declaration F of package P" rest on "package P", and only "package P" on its files.
 
+Keep a chain of answers short, where each rests on the next one, if many askers get answers that rest on it.
+The `asker` of a unit is a name that you choose for whoever asks, such as the program that the unit is a part of.
+Once the units have run, the engine goes down the whole chain again for each asker: 400 askers over a chain of 400 answers took 0.8 s, 800 over 800 took 3.3 s, and 1,600 over 1,600 took 14 s.
+An answer that names all its files itself has no such chain.
+
 If most answers depend on the asker, give each unit a `standpoint`: one question that covers all that makes the view of its asker another one, such as the ordered list of the modules that it can see.
 Beside `"by_asker": true` give the answer for all: what every module of the project says of this question, in order.
 While the standpoint and the answer for all are the same, the engine asks nothing for this asker.
@@ -436,10 +441,17 @@ So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the r
 
 - one of its questions names a path in the place, or for the root an absolute path in it, also by a symbolic link that leads there;
 - a call of the unit named a file of the place by its whole path, where the engine watched (see below): a path that it read from a file, one that it put together out of pieces, one through `/proc/self/cwd`, one that is not there, and `getcwd`, by which a program asks where it is. What the recorder does to start your program, before it runs, does not count: the path of your program is one of its arguments (below);
+- a process of the unit read `cmdline`, `environ`, `maps`, `smaps` or `numa_maps` of itself or of another process of the work in `/proc`, where the engine watched, and the location of the place is in it: in an argument or a variable that this process was started with, or as the path of a file that it has mapped, such as its own program. What the C library reads in `maps` to find the stack, as each program in Rust does at its start, does not count, unless that library is part of the program's own file;
+- the unit was given a variable that holds the location of the place, where the engine watched: your program started it with one, or a process of the unit started another program with one.
+  The engine sees what each program is started with, and not who reads it, and it doesn't see a variable that a process sets for itself.
+  The variables that the engine gave your program do not count here, with the values that they had, since the next line is about them;
 - the value of a variable that it used, or an argument of your program, holds the location of the place: whoever has that can make a whole path of its own;
 - one of its outputs holds the path in its bytes.
 
 Such a unit runs again when the place is another directory.
+A shell gives each program that it starts the variable `PWD`, so a unit whose program a shell starts counts as one that knows where the root is.
+If you hear yourself which unit reads such a variable, by whichever way, name the variable in your first line: `"hears": ["PWD"]`.
+Then the engine doesn't count what holds it, and you name `{"place": ""}` in `asked` for each unit that read it.
 A file that you name in `parts` does not count: you say there which questions stand for it.
 An answer that the engine keeps rests on a place in the same way: where its text, each text in its value or its file holds the location, or where a question that it rests on names a path in the place.
 It is asked again when the place is another directory.
@@ -567,6 +579,8 @@ It works on Linux with an x86-64 processor.
   Measure with nothing changed: run twice, and take the second run.
   `paths_looked_at_again` counts the looks at a path that the run had looked at before: with nothing changed it is 0.
 
+- Where nothing has run for ten seconds after a unit ended and the engine still computes, it says so once in the run: how many units have ended, and what it is doing.
+
 ## An edit while a run goes on
 
 `incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until a unit starts.
@@ -588,6 +602,10 @@ A file whose times changed and whose bytes, kind, permissions and target did not
 ## Running all again
 
 `incremental-engine run --force` runs each unit that it settles, whatever holds, and `status --force` says so of each.
+Where such a unit fails and an earlier result of it still holds, the same content gave a result once and none now.
+Nobody knows which of the two is right, so the engine withdraws the earlier results, says so on standard error, and the next run starts the unit.
+A result of that next run is kept as any other: where nobody saw what the run used, the unit runs each time until a recorded run gives a result.
+Where something that the unit uses changed meanwhile, or the unit did not run because of another one, the earlier results stay.
 Do not answer `may_keep` with null for this: null means that the unit can never be kept, so it goes into the record of that run, and the next run cannot use that record.
 
 ## If something else holds the order

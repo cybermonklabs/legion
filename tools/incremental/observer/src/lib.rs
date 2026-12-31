@@ -98,6 +98,10 @@ pub enum Ask {
     /// Where a place is, with the empty name for the root: the work named a path below it by a whole path, so a result of
     /// it holds in that checkout alone. The engine gives the answer.
     Place(String),
+    /// Where the second is, as [`Ask::Place`]: the work started a program with the variable that has the first as its name,
+    /// and its value says where that place is. Nobody sees who reads a variable. A client that hears it from the work leaves
+    /// this out. It never has the value.
+    Told(String, String),
 }
 
 /// What was found.
@@ -354,6 +358,12 @@ impl Watched {
         self.world.is_marked(unit)
     }
 
+    /// Takes the places beside the root, each by its name and a text that says where it is. [`Ask::Told`] is about these too
+    /// from now on, also for what was started before.
+    pub fn places(&self, named: Vec<(String, Vec<u8>)>) {
+        self.world.places(named);
+    }
+
     /// The files that it had to read since the last time that this was asked.
     pub fn read_now(&self) -> Vec<Digest> {
         self.world.read_now()
@@ -403,7 +413,11 @@ impl Watched {
                 (ended, lives_on)
             }
             // Only the thread that traces may wait for it.
-            (None, Some(thread)) => thread.join().unwrap_or((125, false)),
+            (None, Some(thread)) => thread.join().unwrap_or_else(|_| {
+                // The kernel ends the work with the thread that traces it.
+                self.world.blind("the recorder failed while it traced the work".to_owned());
+                (child::wait(self.process.pid), false)
+            }),
             (None, None) => (child::wait(self.process.pid), false),
         };
         // Each of these waited for the first process. What it started went to this process then, and `kill` finds that

@@ -237,7 +237,7 @@ FAULTS = {
     ),
     "answered": (
         "a module that ran in a build does not start again in it for what the plug-in answers, whatever that rests on",
-        [("engine/engine.rs", "                    && below(unit, number).into_iter().any(&mut others_make)\n", '                    && !crate::fault("answered")\n                    && below(unit, number).into_iter().any(&mut others_make)\n')],
+        [("engine/engine.rs", "Question::Own(..) => grounds.have(number, &mut others_make),", 'Question::Own(..) => !crate::fault("answered") && grounds.have(number, &mut others_make),')],
     ),
     "leftover": (
         "what a second compile in one build made counts as what a build from nothing makes, whatever the first one left",
@@ -270,6 +270,18 @@ FAULTS = {
     "gone": (
         "the files of a module that left the project stay where Lean finds them",
         [("main.rs", "    engine.clear_gone(&gone)?;\n", '    if !leanplug::fault("gone") {\n        engine.clear_gone(&gone)?;\n    }\n')],
+    ),
+    "lakefile-unsaid": (
+        "a lakefile that changed while the run had it loaded is not said",
+        [("main.rs", "    if !changed.is_empty() {\n", '    if !changed.is_empty() && !leanplug::fault("lakefile-unsaid") {\n')],
+    ),
+    "lakefile-said": (
+        "each file that Lake loaded the project from is said to have changed",
+        [("project.rs", "digest_of(path).1 != *then)", 'digest_of(path).1 != *then || crate::fault("lakefile-said"))')],
+    ),
+    "lakefile-made": (
+        "a file of the root that was not there before the load, and that the load wrote, is said to have changed",
+        [("project.rs", "at == path && then.is_some()", 'at == path && (then.is_some() || crate::fault("lakefile-made"))')],
     ),
 }
 

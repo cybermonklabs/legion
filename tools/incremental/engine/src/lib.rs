@@ -7,6 +7,7 @@
 pub const COMMIT: &str = env!("INCREMENTAL_BUILT_COMMIT");
 
 pub mod accept;
+mod alone;
 pub mod apart;
 pub mod aside;
 pub mod back;

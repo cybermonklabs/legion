@@ -75,8 +75,8 @@ pub struct Leftover {
 pub struct Leftovers {
     /// The files that go, for each unit.
     pub goes: BTreeMap<String, Vec<Leftover>>,
-    /// The same files, by their names.
-    gone: HashMap<OsString, HashSet<PathBuf>>,
+    /// Where the same files are: the directories for each name. Thousands can have one name.
+    gone: HashMap<OsString, HashMap<Number, PathBuf>>,
     /// Each unit that has to do with one of these files.
     concerned: HashSet<String>,
     /// The files that may be somebody's, for each unit, with the reason. They stay.
@@ -89,14 +89,20 @@ pub struct Leftovers {
 impl Leftovers {
     /// Whether this path is free, or below one that is, once these files are gone.
     pub fn takes(&self, at: &Path) -> bool {
-        let named = |above: &Path| above.file_name().and_then(|name| self.gone.get(name)).into_iter().flatten();
-        let is_free = |above: &Path| named(above).any(|gone| gone == above || is_one(gone, above));
+        let is_free = |above: &Path| {
+            let Some(dirs) = above.file_name().and_then(|name| self.gone.get(name)) else { return false };
+            // Another directory can have the number of one that is gone.
+            let is_there = |dir: Number| dirs.get(&dir).is_some_and(|at| number(at) == Some(dir));
+            above.parent().and_then(number).is_some_and(is_there)
+        };
         !self.gone.is_empty() && at.ancestors().any(is_free)
     }
 
     fn takes_away(&mut self, at: &Path) {
-        let name = at.file_name().unwrap_or_default().to_owned();
-        self.gone.entry(name).or_default().insert(at.to_owned());
+        let (Some(name), Some(dir)) = (at.file_name(), at.parent()) else { return };
+        if let Some(is) = number(dir) {
+            self.gone.entry(name.to_owned()).or_default().insert(is, dir.to_owned());
+        }
     }
 
     /// Whether this unit left one of these files, or has one in a directory of its own.
@@ -130,6 +136,10 @@ pub struct Left<'l> {
     /// The files by their places ([`alike`]).
     by_place: HashMap<(Number, String), Vec<usize>>,
     contents: HashSet<String>,
+    /// Which contents these can be, by a few letters of each ([`letters`]).
+    letters: Letters,
+    /// Their names ([`alike`]).
+    names: HashSet<String>,
     /// Each directory above one of them, with the files that are somewhere below it.
     above: HashMap<Number, Vec<usize>>,
     /// The number of each directory that was asked for, where it is there.
@@ -138,6 +148,27 @@ pub struct Left<'l> {
     /// Whether a link goes though a result had it of a unit of which nobody knows which one is wanted: it has no text of its own
     /// to lose, and that unit gets it back.
     pub links_go: bool,
+}
+
+/// A number for some letters of a content. That of a file is a digest, so few of them have the same.
+fn letters(content: &str) -> u16 {
+    let some = content.as_bytes().get(4..8).unwrap_or_default();
+    some.iter().fold(0, |all, letter| (all << 4) ^ (all >> 12) ^ u16::from(letter & 0xf) ^ (u16::from(letter >> 6) * 9))
+}
+
+/// Which of these numbers there are.
+#[derive(Default)]
+struct Letters(Vec<u64>);
+
+impl Letters {
+    fn insert(&mut self, number: u16) {
+        self.0.resize(1024, 0);
+        self.0[usize::from(number >> 6)] |= 1 << (number & 63);
+    }
+
+    fn contains(&self, number: u16) -> bool {
+        self.0.get(usize::from(number >> 6)).is_some_and(|some| some >> (number & 63) & 1 == 1)
+    }
 }
 
 /// The same for each two names that a file system can take for one: it may not tell upper from lower case, and there are several
@@ -192,6 +223,8 @@ impl<'l> Left<'l> {
             by_path: HashMap::new(),
             by_place: HashMap::new(),
             contents: HashSet::new(),
+            letters: Letters::default(),
+            names: HashSet::new(),
             above: HashMap::new(),
             numbers: HashMap::new(),
             there: Vec::new(),
@@ -217,6 +250,8 @@ impl<'l> Left<'l> {
         self.by_place.entry((dir, alike(name))).or_default().push(no);
         self.by_path.insert(at.clone(), no);
         self.contents.insert(content.to_owned());
+        self.letters.insert(letters(content));
+        self.names.insert(alike(name));
         let (place, path, content) = (place.to_owned(), path.clone(), content.to_owned());
         let (of, within, is) = (vec![of], Vec::new(), Whose::Nobodys);
         self.files.push(Old { at, place, path, content, dir, of, within, is, gives_way: false });
@@ -240,8 +275,13 @@ impl<'l> Left<'l> {
     pub fn has<'k>(&mut self, unit: &str, outputs: impl IntoIterator<Item = &'k Kept>, is_now: bool) {
         for kept in outputs {
             let Kept::Path(path, content) = kept else { continue };
+            // Nearly all outputs end here, and a store has millions of them.
+            let is_plain = content.as_bytes().first().is_some_and(u8::is_ascii_hexdigit);
+            if is_plain && !self.letters.contains(letters(content)) && !(is_now && self.can_be_at(path)) {
+                continue;
+            }
             let is_dir = world::kind_of(content).0 == Kind::Tree;
-            if !is_now && !is_dir && !self.can_be(content) {
+            if !is_dir && !self.can_be(content) && !(is_now && self.can_be_at(path)) {
                 continue;
             }
             let Some(at) = self.places.at(path) else { continue };
@@ -269,6 +309,17 @@ impl<'l> Left<'l> {
                 self.is_unsure(no, at, &has);
             }
         }
+    }
+
+    /// Whether one of the files can be at this path, by its name.
+    fn can_be_at(&self, path: &Below) -> bool {
+        let name = Path::new(&path.path).file_name().map(alike).unwrap_or_default();
+        name.is_empty() || self.names.contains(&name) || self.names.contains("")
+    }
+
+    /// The path that a result had for each of the files.
+    pub fn paths(&self) -> impl Iterator<Item = &Below> {
+        self.files.iter().map(|file| &file.path)
     }
 
     /// Whether an output with this content can be one of the files, or lead to one.

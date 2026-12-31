@@ -99,17 +99,26 @@ def _counts(profile: pathlib.Path) -> dict[str, int]:
     return json.loads(lines[-1])["profile"]["counts"] if lines else {}
 
 
+def _now() -> float:
+    """The moment by the clock that every process reads alike, so that moments of two processes compare."""
+    return time.clock_gettime(time.CLOCK_MONOTONIC)
+
+
 _HOLD = """
 import fcntl, sys, time
 with open(sys.argv[1], "a+b") as file:
     fcntl.flock(file, fcntl.LOCK_EX)
     print("held", flush=True)
     time.sleep(float(sys.argv[2]))
+    let_go = time.clock_gettime(time.CLOCK_MONOTONIC)
+    fcntl.flock(file, fcntl.LOCK_UN)
+    print(let_go, flush=True)
 """
 
 
 def _hold(path: pathlib.Path, seconds: float) -> subprocess.Popen[str]:
-    """Another process that holds the lock of `path` for `seconds`, once it has it, as a writer of records holds it."""
+    """Another process that holds the lock of `path` for `seconds`, once it has it, as a writer of records holds it. Then it
+    says the moment right before it let go ([`_now`])."""
     holder = subprocess.Popen(
         [sys.executable, "-c", _HOLD, str(path), str(seconds)],
         stdout=subprocess.PIPE,
@@ -127,24 +136,26 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
     `cd DIR` goes into `where/DIR`; `store PATH` names the store by PATH from then on, from the directory of the process;
     `link NAME TARGET` makes `where/NAME` a link to `where/TARGET`, or turns it there. For
     each `settle`: the units that ran, how many files of records were read since the run before, how often the store that
-    the run before left was taken since, and the seconds it took. For each `asked`: what it gave for `u0`."""
+    the run before left was taken since, the seconds it took, and the moment it ended ([`_now`]), which comes after it
+    wrote its records. For each `asked`: what it gave for `u0`. For each `hold`: the moment right before the other process
+    let go of the lock."""
     root, store, profile = (
         where / "root",
         where / "store",
         pathlib.Path(os.environ["INCREMENTAL_PROFILE"]),
     )
     root.mkdir(parents=True, exist_ok=True)
-    said = []
-    holders: list[subprocess.Popen[str]] = []
+    said: list[dict[str, Any]] = []
+    holders: list[tuple[subprocess.Popen[str], dict[str, Any]]] = []
     for step in steps:
         kind, _, rest = step.partition(" ")
         if kind == "in":
             (root / "in").write_text(rest)
             time.sleep(0.05)
         elif kind == "settle":
-            before, began = _counts(profile), time.monotonic()
+            before, began = _counts(profile), _now()
             ran = settle(root, store)
-            took, after = time.monotonic() - began, _counts(profile)
+            ended, after = _now(), _counts(profile)
             read = after.get("record_files_read", 0) - before.get(
                 "record_files_read", 0
             )
@@ -155,7 +166,8 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
                     "read": read,
                     "kept": kept,
                     "files": len(os.listdir(store / "records")),
-                    "took": took,
+                    "took": ended - began,
+                    "ended": ended,
                 }
             )
         elif kind == "other":
@@ -189,10 +201,14 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
             (where / name).unlink(missing_ok=True)
             (where / name).symlink_to(where / target)
         elif kind == "hold":
-            holders.append(_hold(store / "last-time", float(rest)))
+            held: dict[str, Any] = {}
+            said.append(held)
+            holders.append((_hold(store / "last-time", float(rest)), held))
         else:
             raise ValueError(step)
-    for holder in holders:
+    for holder, held in holders:
+        assert holder.stdout is not None
+        held["let_go"] = float(holder.stdout.readline())
         holder.wait()
     return said
 
@@ -332,16 +348,19 @@ def test_a_run_waits_for_another_writer_of_records_also_after_a_run_that_did_not
 ) -> None:
     """Another process holds the lock of the writers of records longer than a writer waits, as one that hangs: the second
     run writes without it after a second. Then another process holds it for a short while, as one that writes: the third
-    run waits for it, as a run of a process that opens the store waits, so that their records get two times."""
-    steps = ["in 1", "settle", "hold 3", "in 2", "settle", "hold 0.9", "in 3", "settle"]
-    first, second, third = _session(tmp_path, steps)
+    run waits for it, as a run of a process that opens the store waits, so that their records get two times. A wait for the
+    other writer is told by moments: the run ended after the other process let go. Load makes that later and never earlier,
+    unless it keeps the other process more than half a second past its time, so that the run stops waiting first. The
+    second run's wait is a length that the engine counts itself, which load only makes longer."""
+    steps = ["in 1", "settle", "hold 3", "in 2", "settle", "hold 0.5", "in 3", "settle"]
+    first, _, second, held, third = _session(tmp_path, steps)
 
     assert [one["ran"] for one in (first, second, third)] == [["u0"]] * 3
     assert second["took"] >= 1, "the second run waited a second, and wrote then"
     assert third["kept"] == 1, third
-    assert third["took"] >= 0.8, "the third run waited for the other writer"
-    [anew] = _session(tmp_path, ["hold 0.9", "in 4", "settle"])
-    assert anew["kept"] == 0 and anew["took"] >= 0.8, (
+    assert third["ended"] > held["let_go"], "the third run waited for the other writer"
+    [held, anew] = _session(tmp_path, ["hold 0.5", "in 4", "settle"])
+    assert anew["kept"] == 0 and anew["ended"] > held["let_go"], (
         "a process that opens the store waits too"
     )
 

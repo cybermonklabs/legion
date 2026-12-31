@@ -137,7 +137,7 @@ A fact of the machine that changed after the work asked for it and before the re
 
 Of a stopped call the recorder sees what it asks for, and not what it gets. Only where the work asks for an address
 (`bind`, `listen`) it counts what the kernel gave, so that thread is traced until the call has ended, also under
-notification. Where the work itself traces the thread, that is a named gap.
+notification. Where the work itself traces the thread, or the system has no more thread for the recorder, that is a named gap.
 
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
@@ -167,7 +167,7 @@ How a signal ends no such call (`src/guard.rs`):
 - Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
   Python and Node do.
 - A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
-  (`signal`), as it is where the kernel does not let the recorder trace.
+  (`signal`), as it is where the kernel does not let the recorder trace or gives it no thread for that.
 - A handler for a signal of a fault (`SIGSEGV`, `SIGBUS` and their like) does not count, since a thread that waits makes no
   fault, and each program in Rust has such a handler. Where one process sends another such a signal, that is the gap.
 - Before Linux 6.17 a signal can also end a call that the recorder has taken, if the answer comes at the same moment. Below

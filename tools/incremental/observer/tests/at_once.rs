@@ -2,11 +2,13 @@
 //! table of descriptors with this process. It is a program of its own, since it counts what is open here and moves its limits.
 
 mod common;
+#[path = "common/refused_threads.rs"]
+#[allow(dead_code)]
+mod refused_threads;
 
 use common::Scratch;
 use observer::{Settings, Way};
-use std::cell::Cell;
-use std::ffi::{OsString, c_int, c_void};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::os::fd::{AsRawFd, IntoRawFd};
@@ -14,36 +16,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-
-thread_local! {
-    /// How many threads this one makes before it is refused one. Below zero none is refused.
-    static BEFORE_NONE: Cell<i32> = const { Cell::new(-1) };
-}
-
-/// Each thread of this program is made by this call, since the linker takes it before the one of the C library.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn pthread_create(
-    thread: *mut libc::pthread_t,
-    how: *const libc::pthread_attr_t,
-    runs: extern "C" fn(*mut c_void) -> *mut c_void,
-    with: *mut c_void,
-) -> c_int {
-    type Create = unsafe extern "C" fn(
-        *mut libc::pthread_t,
-        *const libc::pthread_attr_t,
-        extern "C" fn(*mut c_void) -> *mut c_void,
-        *mut c_void,
-    ) -> c_int;
-    let left = BEFORE_NONE.get();
-    BEFORE_NONE.set(left - 1);
-    if left == 0 {
-        return libc::EAGAIN;
-    }
-    let next = unsafe { libc::dlsym(libc::RTLD_NEXT, c"pthread_create".as_ptr()) };
-    assert!(!next.is_null());
-    // SAFETY: it is the same function of the C library.
-    unsafe { std::mem::transmute::<*mut c_void, Create>(next)(thread, how, runs, with) }
-}
 
 fn alone() -> MutexGuard<'static, ()> {
     static ALONE: Mutex<()> = Mutex::new(());
@@ -241,18 +213,17 @@ fn a_start_that_gets_no_thread_says_so_and_leaves_none() {
         let before = open();
         let mut refused = 0;
         loop {
-            BEFORE_NONE.set(refused);
-            let started = observer::start(&["/bin/true".into()], &scratch.at, &[], &settings, true);
-            let was_refused = BEFORE_NONE.replace(-1) < 0;
+            let starts = || observer::start(&["/bin/true".into()], &scratch.at, &[], &settings, true);
+            let (started, was_refused) = refused_threads::refused(refused, 1, starts);
             let ended = started.and_then(|mut watched| watched.wait());
             assert_eq!((open(), left_over()), (before.clone(), 0), "{way:?}, where thread {refused} is refused");
-            if !was_refused {
+            if was_refused == 0 {
                 assert_eq!(ended.unwrap(), 0);
                 break;
             }
             assert_eq!(ended.unwrap_err().kind(), ErrorKind::WouldBlock);
             refused += 1;
         }
-        assert!(refused > i32::from(way == Way::Notify), "{way:?}: {refused}");
+        assert!(refused > usize::from(way == Way::Notify), "{way:?}: {refused}");
     }
 }

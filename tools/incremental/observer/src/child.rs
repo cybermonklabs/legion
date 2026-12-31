@@ -367,8 +367,8 @@ unsafe fn has_own_table() -> bool {
 
 /// Waits for the next number that the child says: an error, if it is below zero. At the end of the pipe nothing comes any more. It
 /// does not always end with the child, since another process that this one started at the same moment has the other end too until its
-/// program starts. So a child that is dead is asked for as well, which takes a free descriptor: without one this goes on until the
-/// other process lets go too.
+/// program starts, and before the first number this process has it itself. So a child that is dead is asked for as well, which takes a
+/// free descriptor: without one this goes on until there is one, or until everybody else has let go of the other end.
 fn hear(said: &mut File, pid: i32) -> Result<i32> {
     loop {
         let mut poll = pollfd { fd: said.as_raw_fd(), events: POLLIN, revents: 0 };

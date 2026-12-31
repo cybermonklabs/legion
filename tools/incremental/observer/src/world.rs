@@ -159,6 +159,10 @@ pub struct World {
     settings: Settings,
     /// The value of each variable as the work was given it.
     given: BTreeMap<String, Got>,
+    /// All variables of the work's first program, each as `NAME=value`.
+    born: HashSet<Vec<u8>>,
+    /// What says where a place is, by the name of the place: the root by its whole path, and what the client told of others.
+    places: Mutex<Vec<(String, Vec<u8>)>>,
     st: Mutex<State>,
     cache: Mutex<Cache>,
     /// The files that were read, until the client takes them.
@@ -208,6 +212,10 @@ impl World {
             Some((_, value)) => value.clone().into_string().map_or(Got::Unknown, Got::Found),
         };
         let given = settings.variables.iter().map(|name| (name.clone(), value(name))).collect();
+        let born = env.iter().map(|(name, value)| [name.as_bytes(), b"=", value.as_encoded_bytes()].concat()).collect();
+        let root = settings.root.as_os_str().as_encoded_bytes();
+        let roots = [Some(root.to_vec()), mem::realpath(root)].into_iter().flatten().filter(|root| !root.is_empty());
+        let places = roots.map(|root| (String::new(), root)).collect();
         let state = State {
             spans: Spans::new(settings.mark.as_deref(), by_family, name),
             answers: Vec::new(),
@@ -231,6 +239,8 @@ impl World {
             read: Mutex::default(),
             settings,
             given,
+            born,
+            places: Mutex::new(places),
             calls: AtomicU64::new(0),
             first: AtomicU64::new(0),
             guard: OnceLock::new(),
@@ -329,7 +339,7 @@ impl World {
 
     /// The work named this path by a whole path, or asked for the directory that it is in. Where it leads below the root,
     /// the work can know where the root is: a result of it holds in that checkout alone ([`Ask::Place`]). The client decides
-    /// what follows from that, and is told which program it was ([`Item::Whole`]): a tool that makes whole paths of its own
+    /// what follows from that, and is told which program it was ([`Item::Root`]): a tool that makes whole paths of its own
     /// tells it nothing. What the first process does before its program starts is the recorder's start, not the work's:
     /// the path of the program that the client gave, and the directories of `PATH` where it is looked for. The client's
     /// identity of the work holds those. Where the kernel does not say whether the program started, it counts.
@@ -345,7 +355,68 @@ impl World {
         // a whole path says where the work is whichever program named it.
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.spans.note(target, Item::Whole(program), UNKNOWN);
+        state.spans.note(target, Item::Root(program), UNKNOWN);
+    }
+
+    /// Takes what says where the places beside the root are.
+    pub fn places(&self, named: Vec<(String, Vec<u8>)>) {
+        self.places.lock().unwrap_or_else(|held| held.into_inner()).extend(named);
+    }
+
+    /// The places of which this text says where they are.
+    fn told_by(&self, text: &[u8]) -> BTreeSet<String> {
+        let places = self.places.lock().unwrap_or_else(|held| held.into_inner());
+        let is_in = |(_, at): &&(String, Vec<u8>)| !at.is_empty() && text.windows(at.len()).any(|part| part == at);
+        places.iter().filter(is_in).map(|(name, _)| name.clone()).collect()
+    }
+
+    /// The program at this path is started with these variables. Whoever starts it knows them, and so does the program. The
+    /// client's own are no news: it has a question for each already. What the others say of a place is asked once the places
+    /// are known. Where one of them says where the root is, both programs know it.
+    fn hands(&self, tid: i32, path: &[u8], at: u64) {
+        let both = std::cell::LazyCell::new(|| {
+            let gives = String::from_utf8_lossy(&mem::exe(tid)).into_owned();
+            [Some(gives), self.runs_as(tid, path)].into_iter().flatten().collect::<Vec<String>>()
+        });
+        let mut handed = Vec::new();
+        match mem::variables(tid, at) {
+            Ok(all) => {
+                for text in all.into_iter().filter(|one| !self.born.contains(one)) {
+                    if self.told_by(&text).contains("") {
+                        let name = name_in(&text);
+                        handed.extend(both.iter().map(|program| Item::RootIn(name.clone(), program.clone())));
+                    }
+                    handed.push(Item::Handed(text));
+                }
+            }
+            // Nobody can tell what it hands on.
+            Err(_) => handed.extend(both.iter().cloned().map(Item::Root)),
+        }
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        for one in handed {
+            state.spans.note(target, one, UNKNOWN);
+        }
+    }
+
+    /// The real path of the program that runs where the file at this path is started, for a script that of its interpreter. It is
+    /// empty where nobody can tell, and there is none where no file is there to start.
+    fn runs_as(&self, tid: i32, path: &[u8]) -> Option<String> {
+        let mut at = path.to_vec();
+        for step in 0..6 {
+            let Some(head) = mem::head(&at) else { return (step > 0).then(String::new) };
+            let words = head.strip_prefix(b"#!").and_then(|line| line.split(|byte| *byte == b'\n').next());
+            let Some(word) =
+                words.and_then(|line| line.split(|byte| b" \t".contains(byte)).find(|word| !word.is_empty()))
+            else {
+                return Some(
+                    mem::realpath(&at).map_or_else(String::new, |real| String::from_utf8_lossy(&real).into_owned()),
+                );
+            };
+            let Some(next) = self.named_by(tid, word) else { break };
+            at = next;
+        }
+        Some(String::new())
     }
 }
 
@@ -1110,8 +1181,9 @@ impl World {
 
     /// A program starts: its file, and the files that the kernel opens for it with no call of the process to see, which are
     /// the interpreter of a script and the loader of a dynamic program.
-    fn exec(&self, tid: i32, path: &[u8]) {
+    fn exec(&self, tid: i32, path: &[u8], variables: u64) {
         self.program(tid, path, 0);
+        self.hands(tid, path, variables);
         if !answer::stat(path, true).is_ok_and(|there| answer::runs(there.st_mode)) {
             return;
         }
@@ -1120,6 +1192,7 @@ impl World {
         if new.is_some() {
             self.state().spans.starts(tid, new);
             self.program(tid, path, 0);
+            self.hands(tid, path, variables);
             self.state().spans.starts(tid, None);
         }
     }
@@ -1293,6 +1366,26 @@ impl World {
         }
     }
 
+    /// What is in one of these files of a process of the work can say where a place is: a variable that it was started with can
+    /// hold it, and each file that it has mapped stands there by its whole path. A program can read them of who started it.
+    fn text_of(&self, tid: i32, who: i32, name: &[u8]) {
+        let text = match name {
+            b"cmdline" => std::fs::read(format!("/proc/{who}/cmdline")).ok(),
+            b"environ" => std::fs::read(format!("/proc/{who}/environ")).ok(),
+            // All three name the same files.
+            b"maps" | b"smaps" | b"numa_maps" => mem::mapped(who).map(|files| files.join(&0)),
+            _ => return,
+        };
+        let told = text.map_or_else(|| BTreeSet::from([String::new()]), |text| self.told_by(&text));
+        let program = String::from_utf8_lossy(&mem::exe(tid)).into_owned();
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        for name in told {
+            let one = if name.is_empty() { Item::Root(program.clone()) } else { Item::Place(name) };
+            state.spans.note(target, one, UNKNOWN);
+        }
+    }
+
     /// The path as the recorder must name it. `/proc/self` means another process here, and what it links to is a path like
     /// any other. `None` where the path tells the work only about itself.
     fn own_view(&self, tid: i32, path: &[u8]) -> Option<Vec<u8>> {
@@ -1339,6 +1432,7 @@ impl World {
             b"root" | b"cwd" | b"exe" => 1,
             b"fd" | b"map_files" => 2,
             name if OF_ITSELF.contains(&name) => {
+                self.text_of(tid, who, name);
                 if name == b"status" {
                     self.host(tid, "cpus");
                 }
@@ -1381,12 +1475,15 @@ impl World {
     /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
     /// read.
     pub fn take(&self, call: &Call) {
-        self.has_moved(call.tid);
         self.calls.fetch_add(1, Relaxed);
-        self.surely(call, || self.read(call));
+        self.surely(call, || {
+            self.has_moved(call.tid);
+            self.read(call);
+        });
     }
 
-    fn surely(&self, call: &Call, what: impl FnOnce()) {
+    /// Does this for a call. Where it fails, the record says so.
+    pub fn surely(&self, call: &Call, what: impl FnOnce()) {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(what))
             .unwrap_or_else(|_| self.blind(format!("the recorder failed at call {}", call.nr)));
     }
@@ -1420,7 +1517,7 @@ impl World {
         let cwd = AT_FDCWD as u64;
         let tid = call.tid;
         let ends_in_slash = Cell::new(false);
-        let at = |dir: u64, path: u64| match mem::path(tid, dir as i32, path) {
+        let at = |dir: u64, named_at: u64| match mem::path(tid, dir as i32, named_at) {
             Ok((path, ..)) if path.is_empty() => Some(path),
             Ok((path, ends, is_whole)) => {
                 ends_in_slash.set(ends);
@@ -1440,6 +1537,12 @@ impl World {
                 if std::str::from_utf8(&path).is_err() {
                     // A question is a text, so the engine could not ask for this path again.
                     self.gap(tid, "name", format!("{}: a path that is not UTF-8", answer::text(&path)));
+                    return None;
+                }
+                // The C library looks there for the stack of the first thread: for the runtime of Rust as each program starts,
+                // and for whoever else asks for that stack. The paths that it reads on the way reach nobody.
+                let is_outside = |library: Vec<u8>| self.told_by(&library).is_empty();
+                if path == b"/proc/self/maps" && mem::libc_at(tid, named_at).is_some_and(is_outside) {
                     return None;
                 }
                 let path = self.own_view(tid, &path)?;
@@ -1583,18 +1686,18 @@ impl World {
                 Ok([flags]) => self.fork(tid, flags),
                 Err(error) => self.unread(call, error),
             },
-            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path)),
+            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path, args[2])),
             SYS_execveat => {
                 if args[4] & EMPTY != 0 && mem::is_empty(tid, args[1]) {
                     match mem::fd_path(tid, args[0] as i32) {
                         Ok(path) if path.starts_with(b"/memfd:") => {
                             self.gap(tid, "program", "a program that was run from memory".to_owned());
                         }
-                        Ok(path) => self.exec(tid, &path),
+                        Ok(path) => self.exec(tid, &path, args[3]),
                         Err(error) => self.unread(call, error),
                     }
                 } else {
-                    with(args[0], args[1], &|path| self.exec(tid, path));
+                    with(args[0], args[1], &|path| self.exec(tid, path, args[3]));
                 }
             }
             SYS_mkdir | SYS_mknod => with(cwd, args[0], &|path| self.make(tid, path, false)),
@@ -2165,6 +2268,7 @@ impl World {
             })
             .collect();
         let own_names = state.own_names(&listed.iter().map(Vec::as_slice).collect(), target);
+        let (mut asks_root, mut root_in) = (false, HashSet::new());
         for item in items {
             let (place, kind) = match item {
                 Item::Host(what) => {
@@ -2182,9 +2286,28 @@ impl World {
                     facts.push((Ask::Variable(name.clone()), self.given.get(name).cloned().unwrap_or(Got::Unknown)));
                     continue;
                 }
-                Item::Whole(_) => {
-                    if !facts.iter().any(|(ask, _)| matches!(ask, Ask::Place(name) if name.is_empty())) {
+                Item::Place(name) => {
+                    debug_assert!(!name.is_empty(), "who learned where the root is has to be named");
+                    facts.push((Ask::Place(name.clone()), Got::Unknown));
+                    continue;
+                }
+                // The root has its own items, which name the programs.
+                Item::Handed(text) => {
+                    let (name, told) = (name_in(text), self.told_by(text));
+                    let beside = told.into_iter().filter(|place| !place.is_empty());
+                    facts.extend(beside.map(|place| (Ask::Told(name.clone(), place), Got::Unknown)));
+                    continue;
+                }
+                // Each once, however many programs know it.
+                Item::Root(_) => {
+                    if !std::mem::replace(&mut asks_root, true) {
                         facts.push((Ask::Place(String::new()), Got::Unknown));
+                    }
+                    continue;
+                }
+                Item::RootIn(name, _) => {
+                    if root_in.insert(name) {
+                        facts.push((Ask::Told(name.clone(), String::new()), Got::Unknown));
                     }
                     continue;
                 }
@@ -2443,9 +2566,13 @@ impl World {
             seen.gaps.push(what.to_owned());
         }
         let span = unit.map_or(Ok(SHARED), |unit| state.spans.of(unit));
-        let target = *span.as_ref().unwrap_or(&SHARED);
+        // Without both marks nobody knows all that a unit used, and no record of it is ever used. So it gets what is surely its own,
+        // and not all that the other units and the programs around them used, which can be a million files.
+        let of_unit = unit.and_then(|unit| state.spans.span_of(unit)).unwrap_or(SHARED);
+        let target = *span.as_ref().unwrap_or(&of_unit);
+        let is_nobodys = span.is_err() && target == SHARED;
         seen.gaps.extend(span.err());
-        let (shared, is_more) = state.spans.shared_with(target);
+        let (shared, is_more) = if is_nobodys { (vec![SHARED], false) } else { state.spans.shared_with(target) };
         if is_more {
             seen.accepted
                 .insert(format!("{}: what other processes than its own used outside the units", crate::PLUG_IN));
@@ -2509,10 +2636,15 @@ impl World {
     }
 }
 
-/// The programs that learned where the root is, in these uses ([`Item::Whole`]).
+/// The name of a variable, of which this is `NAME=value`.
+fn name_in(variable: &[u8]) -> String {
+    answer::text(variable.split(|byte| *byte == b'=').next().unwrap_or(variable))
+}
+
+/// The programs that learned where the root is, in these uses ([`Item::Root`], [`Item::RootIn`]).
 fn programs(items: &[Item]) -> impl Iterator<Item = String> + '_ {
     items.iter().filter_map(|item| match item {
-        Item::Whole(program) => Some(program.clone()),
+        Item::Root(program) | Item::RootIn(_, program) => Some(program.clone()),
         _ => None,
     })
 }
@@ -2578,10 +2710,17 @@ fn look_again(answers: &[Answers], items: &[Item]) -> HashMap<usize, (There, The
     if threads < 2 {
         return places.iter().map(look).collect();
     }
+    let look_at = |part: &[usize]| part.iter().map(look).collect::<Vec<_>>();
     std::thread::scope(|scope| {
         let parts = places.chunks(places.len().div_ceil(threads));
-        let parts: Vec<_> = parts.map(|part| scope.spawn(move || part.iter().map(look).collect::<Vec<_>>())).collect();
-        parts.into_iter().flat_map(|part| part.join().expect("a look that fails is an answer and no panic")).collect()
+        let begin = |part| (part, std::thread::Builder::new().spawn_scoped(scope, move || look_at(part)));
+        let parts: Vec<_> = parts.map(begin).collect();
+        // Where the system gives no more threads, this one looks itself.
+        let found = |(part, thread): (_, std::io::Result<std::thread::ScopedJoinHandle<_>>)| {
+            thread
+                .map_or_else(|_| look_at(part), |one| one.join().expect("a look that fails is an answer and no panic"))
+        };
+        parts.into_iter().flat_map(found).collect()
     })
 }
 
