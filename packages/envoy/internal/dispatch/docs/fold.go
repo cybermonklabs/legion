@@ -237,7 +237,7 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 			return nil, nil, nil, err
 		}
 		if state, err = crdt.MergeUpdatesV1(parts...); err != nil {
-			return nil, nil, nil, fmt.Errorf("keep parked document updates: %w", err)
+			return nil, nil, fmt.Errorf("keep parked document updates: %w", err), nil
 		}
 	}
 	doc = nil
@@ -311,7 +311,7 @@ type LoadedDocument struct {
 
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stored, err := p.loadStored(ctx, room, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		doc, err = documentThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil || doc == nil {
 			return err
@@ -330,7 +330,7 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 // bound must be judged on the folded history with its operation updates replayed.
 func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stored, err := p.loadStored(ctx, room, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, refuseUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		if cuts != nil {
 			return nil
 		}

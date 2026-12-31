@@ -212,9 +212,14 @@ and that the exact effect shows only against the live document. An entry whose e
 shows that text as **Position unknown**, with **Copy text**. Where the entry's edits fit the
 document and add to it, the entry also offers **Apply to this document**: your browser saves the
 edits again as edits of the document as it is now, and sends them. **Discard** removes
-that entry alone. **Discard** and **Apply to this document** are the only ways an entry goes;
+that entry alone. **Discard** and **Apply to this document** are the only ways a saved entry goes;
 signing in or out removes none. A document whose page you have open shows the same line beside its
 connection.
+
+An entry can hold a copy of the whole document as it was before a rebuild. It says so, and it offers
+no **Apply to this document**, since that would add the old text beside the new: copy only what is
+missing. Where your browser could not save an edit, its entry says that only this tab holds it, and
+closing or reloading the tab loses it.
 
 Edits saved while you were signed in show only to you, also when Dispatch does not let you read
 their document. Edits saved by an older version of Dispatch name no person, so they show to whoever

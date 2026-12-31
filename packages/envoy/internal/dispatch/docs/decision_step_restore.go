@@ -129,6 +129,9 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 				"asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
 		for _, rebuilt := range result.Rebuilt {
+			if !dryRun {
+				continue
+			}
 			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",
 				"issue", issue, "room", rebuilt.Artifact, "removed_updates", rebuilt.RemovedUpdates,
 				"removed_snapshots", rebuilt.RemovedSnapshots, "head", rebuilt.Head,

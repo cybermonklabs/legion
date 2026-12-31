@@ -11,9 +11,9 @@ import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
+import { liveTextQueryOptions, useTextAgainOnFocus } from "../doc/live-text";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
-  liveTextQueryOptions,
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
@@ -144,7 +144,6 @@ export function PaneFrame({
               style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
             />
           )}
-          {}
           <div
             className={sectionBar === undefined ? "xl:pl-3" : "pl-3"}
             data-inbox-pane-content=""
@@ -164,7 +163,6 @@ interface DocumentAtBlock {
   readonly content: RefObject<HTMLDivElement | null>;
   readonly failed: boolean;
   readonly isClosed: boolean;
-  readonly onUnavailable: () => void;
   readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly sectionBar: SectionBar | undefined;
@@ -204,9 +202,15 @@ function useDocumentAtBlock({
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
 
   const artifact = artifactQuery.data;
-  const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
-  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
+  const failed = artifactQuery.isError || textQuery.isError;
   const showsDocument = !failed && artifact !== undefined;
+  const [drawnArtifact, setDrawnArtifact] = useState<string | undefined>(undefined);
+  useTextAgainOnFocus({
+    artifact,
+    artifactId,
+    failed: textQuery.isError,
+    watches: drawnArtifact === artifactId,
+  });
 
   useEffect(() => {
     setSectionBar(undefined);
@@ -229,10 +233,12 @@ function useDocumentAtBlock({
           return;
         }
         hold?.drawing();
+        setDrawnArtifact(artifactId);
         setBlockFound(false);
         return;
       }
       hold?.drawing();
+      setDrawnArtifact(artifactId);
       setBlockFound(true);
       const headingId = sectionHeadingId(drawn, blockId);
       const heading = headingId === undefined ? null : blockElement(drawn, headingId);
@@ -264,7 +270,7 @@ function useDocumentAtBlock({
       drawing.disconnect();
       resizing.disconnect();
     };
-  }, [blockId, item, markId, showsDocument]);
+  }, [artifactId, blockId, item, markId, showsDocument]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
@@ -289,7 +295,6 @@ function useDocumentAtBlock({
     content,
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
-    onUnavailable: () => setUnavailable(artifactId),
     ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
     scroller,
     sectionBar,
@@ -321,7 +326,6 @@ function PaneDocument({
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
-      onUnavailable={document.onUnavailable}
       onVersionChange={noVersionChange}
       owner={
         artifact.issue_key === null
