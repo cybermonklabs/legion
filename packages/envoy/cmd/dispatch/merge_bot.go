@@ -90,7 +90,11 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 	return evaluator
 }
 
-func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter, _ mergewindow.BranchRulesReader) *mergebot.Bot {
+// newMergeBot builds the merge bot. rules reads the rules GitHub applies to a repository's default
+// branch now, the reader the window judges with: the bot compares them with the rules of the
+// judgment it acts on before it starts a staging and at each guard of a landing. A bot built with
+// no reader takes those rules as never current, so it starts and lands nothing.
+func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter, rules mergewindow.BranchRulesReader) *mergebot.Bot {
 	gate := api.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool).WithEvents(deps.Events)
 	reads := mergebotgithub.New(gitHub)
@@ -114,6 +118,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Tokens:        mergeBotTokens{writer: writer},
 		Teller:        teller,
 		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
+		Rules:         rules,
 	}
 	if boot.MergeBotFast {
 		bot.Intervals = mergebot.FastIntervals()
