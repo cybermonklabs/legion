@@ -208,16 +208,25 @@ start_command() {
 	fi
 }
 
+recovery_profile() {
+	if [ -n "${LEGION_TESTPG_RECOVERY_PROFILE:-}" ]; then
+		printf 'pg recovery shell pid=%s mark=%s unix_ns=%s\n' "$$" "$1" "$(date +%s%N)" >> "$LEGION_TESTPG_RECOVERY_PROFILE" || :
+	fi
+}
+
 start_cluster() {
+	recovery_profile cluster-start
 	mkdir -p "$data" "$sockets" || die "making $data and $sockets failed"
 	chmod 700 "$data" || die "making $data mode 700 failed"
 	if [ ! -f "$data/PG_VERSION" ]; then
 		has_collation || no_collation
 		rm -rf -- "$init" || die "removing $init, which an earlier start left, failed"
+		recovery_profile initdb-start
 		"$bin/initdb" --pgdata "$init" --username "$superuser" --auth-local=trust \
 			--auth-host=trust --encoding=UTF8 --locale-provider=libc --locale="$collation" \
 			--no-sync > "$log" 2>&1 ||
 			die "initdb failed; $log holds its output"
+		recovery_profile initdb-done
 		rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"
 		mv -- "$init" "$data" || die "moving the new cluster in $init to $data failed"
 	fi
@@ -241,10 +250,14 @@ start_cluster() {
 				die "removing $data/postmaster.pid and $sockets/.s.PGSQL.$port.lock, which a server that is gone left, failed"
 		fi
 	fi
+	recovery_profile pg-ctl-start
 	# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
 	start_command "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
 		--options "-p $port -k $sockets -c listen_addresses=$listen -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
 		start >> "$log" 2>&1
+	status=$?
+	recovery_profile "pg-ctl-done-$status"
+	return "$status"
 }
 
 recovery_failed() {
@@ -261,10 +274,12 @@ start() {
 	if ! listening; then
 		logged=$(wc -c < "$log")
 		if ! start_cluster; then
+			recovery_profile recovery-failure-check
 			recovery_failed "$logged" || die "pg_ctl start failed; $log holds its output"
 			reason=$(tail -c "+$((logged + 1))" "$log" | grep -E 'FATAL|PANIC' | grep -v 'the database system is' | tail -n 1)
 			rm -rf -- "$broken" || die "removing $broken, which an earlier start left, failed"
 			mv -- "$data" "$broken" || die "moving $data, whose crash recovery failed, aside to $broken failed"
+			recovery_profile damaged-cluster-set-aside
 			start_cluster || die "pg_ctl start of the new cluster failed; $log holds its output"
 		fi
 	fi
@@ -277,6 +292,7 @@ start() {
 			echo "$name: deleting $broken, the cluster it replaced, failed; a later start deletes it" >&2
 		printf '%s\n' "$replaced"
 	fi
+	recovery_profile setup-sql-start
 	super -d template1 -c 'create extension if not exists vector' >> "$log" 2>&1 ||
 		die "create extension vector in template1 failed; $log holds its output"
 	super -d template1 -c 'create extension if not exists pg_textsearch' >> "$log" 2>&1 ||
@@ -301,6 +317,7 @@ start() {
 			super -d postgres -c "create database $database owner $user" >> "$log" 2>&1 ||
 			die "create database $database failed; $log holds its output"
 	fi
+	recovery_profile setup-sql-done
 }
 
 locked() {
