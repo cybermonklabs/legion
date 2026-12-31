@@ -199,8 +199,9 @@ type editNotice struct {
 
 // readEditNotice runs before the owner's lock is taken, because comparing two large versions is slow
 // and each write of that owner waits for the lock. Its answer stays true while the notice's row holds
-// the same two version numbers: the text of a stored version never changes, and each write of the row
-// names a newer version.
+// the same two version numbers and the served block schema is the same: the text of a stored version
+// never changes, each write of the row names a newer version, and the schema decides what a text's
+// typed blocks are.
 func (s *Service) readEditNotice(ctx context.Context, q store.Queryer, artifactID string) (notice editNotice, due bool, err error) {
 	var editors, lastEditor []byte
 	err = q.QueryRow(ctx, dueEditNotice, artifactID).Scan(&notice.payload.FromVersion, &notice.payload.ToVersion, &editors, &lastEditor)
@@ -243,9 +244,6 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if s.afterEditNoticeRead != nil {
 		s.afterEditNoticeRead(artifactID)
 	}
-	if schemaMovedFrom(schema) != nil {
-		return false, nil
-	}
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin edit notice transaction: %w", err)
@@ -257,6 +255,9 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	}
 	if err != nil {
 		return false, err
+	}
+	if schemaMovedFrom(schema) != nil {
+		return false, nil
 	}
 	claimed := func(row pgx.Row) error {
 		var from, to int

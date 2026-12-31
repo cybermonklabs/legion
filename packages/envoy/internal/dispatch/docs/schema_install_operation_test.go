@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func useCalloutKindUncreatable(t *testing.T) {
@@ -728,23 +730,18 @@ func TestATaskCountAnInstallOvertakesIsCountedAgainInItsPass(t *testing.T) {
 	}
 }
 
-// An edit notice whose versions an install overtook while the sweep compared them sends nothing
-// and fails nothing; the next sweep sends it.
-//
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
+func dueNoticeOfAPersonsEdit(t *testing.T) (*Service, string) {
+	t.Helper()
 	useCalloutKindUncreatable(t)
 	service, _ := newTestService(t)
 	document := createProjectDocument(t, service.store, "First.")
 	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
-	installed := false
-	service.afterEditNoticeRead = func(string) {
-		if !installed {
-			installed = true
-			installRespellingSchema(t)
-		}
-	}
-	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 0 {
+	return service, document
+}
+
+func requireSentByTheNextSweep(t *testing.T, service *Service, document string, sent int, err error) {
+	t.Helper()
+	if err != nil || sent != 0 {
 		t.Fatalf("the sweep an install overtook = %d sent, %v; want none sent and no failure", sent, err)
 	}
 	if edits := humanEdits(t, service.store, document); len(edits) != 0 {
@@ -756,6 +753,55 @@ func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
 	if edits := humanEdits(t, service.store, document); len(edits) != 1 {
 		t.Errorf("after the next sweep the document has %d notices, want 1", len(edits))
 	}
+}
+
+// An edit notice whose versions an install overtook while the sweep compared them sends nothing
+// and fails nothing; the next sweep sends it.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
+	service, document := dueNoticeOfAPersonsEdit(t)
+	installed := false
+	service.afterEditNoticeRead = func(string) {
+		if !installed {
+			installed = true
+			installRespellingSchema(t)
+		}
+	}
+	sent, err := service.sendDueEditNotices(context.Background())
+	requireSentByTheNextSweep(t, service, document, sent, err)
+}
+
+// A write of the document's owner can hold its lock for longer than an install takes.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnEditNoticeOvertakenWhileItWaitsForItsOwnerIsSentByTheNextSweep(t *testing.T) {
+	service, document := dueNoticeOfAPersonsEdit(t)
+	ctx := context.Background()
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write that holds the owner: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.ArtifactOwner(document)); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		sent int
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		sent, err := service.sendDueEditNotices(ctx)
+		answered <- answer{sent, err}
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	installRespellingSchema(t)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the write that holds the owner: %v", err)
+	}
+	swept := testwait.Receive(t, "the sweep that waited for the owner", answered)
+	requireSentByTheNextSweep(t, service, document, swept.sent, swept.err)
 }
 
 func requireRoomOpen(t *testing.T, service *Service, id, what string) {
