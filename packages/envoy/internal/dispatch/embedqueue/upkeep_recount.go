@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -23,10 +24,8 @@ const (
 	upkeepRecountRetry    = time.Hour
 )
 
-const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
-
 func lockCounts(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
+	if _, err := advisorystore.LockSearchCoverageCounts().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("take the counts lock: %w", err)
 	}
 	return nil
