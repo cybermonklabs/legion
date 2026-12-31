@@ -6,7 +6,11 @@ import (
 
 func openSessionTuplesStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
-	database := openTestStore(t)
+	return withSessionTuples(t, openTestStore(t))
+}
+
+func withSessionTuples(t *testing.T, database *Store) (*Store, RowSecurityList) {
+	t.Helper()
 	classes := graphPropagationClasses()
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	setSessionHistory(t, database, "-infinity")

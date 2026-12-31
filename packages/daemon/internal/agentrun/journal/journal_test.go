@@ -213,6 +213,42 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	}
 }
 
+func TestAHeldJobStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when string, want ...Held) {
+		t.Helper()
+		if got := r.Held(); !slices.Equal(got, want) {
+			t.Errorf("%s: Held = %+v, want %+v", when, got, want)
+		}
+	}
+	first := Held{ID: "job:call_1", Name: "command `make`", State: HeldRuns}
+	second := Held{ID: "job:call_2", Name: `subagent "Look" (thread-2)`, State: HeldStopped}
+	third := Held{ID: "job:call_3", Name: strings.Repeat("é", 300), State: HeldEnded}
+	r.must(r.Runs([]Held{{ID: "job:call_0", Name: "command `ls`", State: HeldRuns}, first}))
+	r.must(r.Hold(second, third))
+	r.must(r.Runs([]Held{first}))
+	third.Name = strings.Repeat("é", 200)
+	r.reopen()
+	want("after a reopen", first, second, third)
+	first.State = HeldEnded
+	r.must(r.Hold(first))
+	// A turn can end between the end of a job and the new list of those that run.
+	r.must(r.Runs([]Held{{ID: "job:call_1", Name: "command `make`", State: HeldRuns}}))
+	r.must(r.Runs(nil))
+	want("after a job that ran has ended", first, second, third)
+	r.must(r.Hold(second))
+	r.Held()[0] = Held{ID: "changed"}
+	want("after a change of an answer", first, second, third)
+	r.must(r.Release("job:call_1", "job:call_3"))
+	r.reopen()
+	want("after a release", second)
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	want("after the same conversation again", second)
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	want("in a new conversation, where the job is not known")
+}
+
 func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
