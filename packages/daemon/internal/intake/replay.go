@@ -134,8 +134,11 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		g.spec.Logger.Log(context.Background(), level, line,
 			append(attributes, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq, "replay", given.ID)...)
 	}
-	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now}),
-		g.spec.HandlerLimit)
+	ctx = withReplayClose(ctx, replayClose{
+		project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now,
+		issue: decoded.IssueKey, held: g.held,
+	})
+	work, cancel := context.WithTimeout(ctx, g.spec.HandlerLimit)
 	defer cancel()
 	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
 	switch outcome.kind {
@@ -186,6 +189,9 @@ func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, gi
 func (g *GiveUps) closeAlone(ctx context.Context, replayed ReplayedGiveUp, how record.IntakeClosedHow, caller string) ReplayedGiveUp {
 	var closed bool
 	err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := checkReplayHold(ctx, tx); err != nil {
+			return err
+		}
 		var err error
 		closed, err = record.NewStore().CloseIntakeGiveUp(ctx, tx, g.spec.Project, replayed.ID, how, caller, g.spec.Clock.Now())
 		return err
@@ -245,12 +251,30 @@ type replayClose struct {
 	id      int64
 	by      string
 	now     func() time.Time
+	issue   string
+	held    func(string) bool
 }
 
 type replayCloseKey struct{}
 
 func withReplayClose(ctx context.Context, replay replayClose) context.Context {
 	return context.WithValue(ctx, replayCloseKey{}, replay)
+}
+
+func checkReplayHold(ctx context.Context, tx pgx.Tx) error {
+	replay, _ := ctx.Value(replayCloseKey{}).(replayClose)
+	if replay.issue == "" || replay.held == nil {
+		return nil
+	}
+	// Installing an admission hold can race the stored event read. Serialize this check with
+	// that installation until the replay commits.
+	if err := store.LockAdmission(ctx, tx); err != nil {
+		return err
+	}
+	if replay.held(replay.issue) {
+		return &ReplayHeldError{Issue: replay.issue}
+	}
+	return nil
 }
 
 func closeReplayed(ctx context.Context, tx pgx.Tx, how record.IntakeClosedHow) error {
