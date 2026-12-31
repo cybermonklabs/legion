@@ -203,12 +203,19 @@ test("the bar plans a change on the real server, lands the ticked rows, keeps a 
   const followUp = (await started).postDataJSON() as { continues?: string; words?: string };
   expect(followUp.words, "the follow-up's words").toBe(`set ${rigging} to P2`);
   expect(followUp.continues, "the follow-up names the run it follows").toBe(firstRun);
-  await expect(ticks, "a tick for the follow-up's one row").toHaveCount(1);
-  await expect(planRow(plan, rigging), "the follow-up's row").toBeVisible();
-  const approveOne = plan.getByRole("button", { name: "Approve 1 change" });
+  const now = bar(page).locator("[data-plan-now]");
+  await expect(now.getByRole("checkbox"), "a tick for the follow-up's one row").toHaveCount(1);
+  await expect(planRow(now, rigging), "the follow-up's row").toBeVisible();
+  await expect(
+    planRow(bar(page).locator("[data-plan-earlier]"), rigging),
+    "the first run's rigging row, kept above the follow-up"
+  ).toHaveCount(1);
+  const approveOne = now.getByRole("button", { name: "Approve 1 change" });
   await expect(approveOne, "Approve once the follow-up's plan can be read").toBeEnabled();
   await approveOne.click();
-  await expect(foot, "the foot once the follow-up landed").toContainText("Made 1 change");
+  await expect(now.locator("[data-plan-foot]"), "the foot once the follow-up landed").toContainText(
+    "Made 1 change"
+  );
   await expect
     .poll(() => priorityOf(rigging), {
       message: "the rigging issue's priority after the follow-up",

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,20 +48,54 @@ type fakeRun struct {
 	systems  []string
 	records  []string
 	states   []string
+
+	holding     bool
+	held        []shownFrame
+	dropped     int
+	readFirst   chan struct{}
+	readOnce    sync.Once
+	judgedAlone bool
 }
 
 func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
+	if r.readFirst != nil {
+		r.readOnce.Do(func() { close(r.readFirst) })
+	}
+	body, found := r.reads[path]
+	status := cmp.Or(r.statuses[path], 200)
+	if !found {
+		body, status = `{"code":"NOT_FOUND"}`, 404
+	}
+	if r.holding {
+		r.held = append(r.held, shownFrame{label, path})
+		return Read{Status: status, Body: []byte(body)}, nil
+	}
+	r.save(label, path)
+	return Read{Step: r.step, Status: status, Body: []byte(body)}, nil
+}
+
+func (r *fakeRun) save(label, path string) {
 	r.step++
 	r.frames = append(r.frames, shownFrame{FrameStep, label})
 	if r.steps == nil {
 		r.steps = map[int]string{}
 	}
 	r.steps[r.step] = path
-	body, held := r.reads[path]
-	if !held {
-		return Read{Step: r.step, Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
+}
+
+func (r *fakeRun) Hold() { r.holding = true }
+
+func (r *fakeRun) Release(_ context.Context, keep bool) error {
+	held := r.held
+	r.holding, r.held = false, nil
+	for _, read := range held {
+		if !keep {
+			r.dropped++
+			continue
+		}
+		r.save(read.name, read.data)
 	}
-	return Read{Step: r.step, Status: cmp.Or(r.statuses[path], 200), Body: []byte(body)}, nil
+	return nil
 }
 
 func (r *fakeRun) denies(state json.RawMessage) bool {
@@ -78,6 +113,13 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 	}
 	maps.Copy(r.asked, questions)
 	r.states = append(r.states, string(state))
+	if _, looks := questions[aspectRecords]; looks && r.readFirst != nil {
+		select {
+		case <-r.readFirst:
+		case <-time.After(time.Second):
+			r.judgedAlone = true
+		}
+	}
 	if _, claimed := questions[claimAsk]; claimed {
 		var held claimState
 		_ = json.Unmarshal(state, &held)
@@ -995,6 +1037,39 @@ func TestAGeneralQuestionIsAnsweredFromWhatTheModelKnows(t *testing.T) {
 	}
 	if run.step != 0 {
 		t.Errorf("a question that general knowledge alone answers made %d reads, want none: %v", run.step, run.steps)
+	}
+}
+
+func TestTheFirstReadsRunBesideTheLookAtWhatTheQuestionAsks(t *testing.T) {
+	run := ferryRun("FERRY-7 is late.")
+	run.yes, run.readFirst = map[string]bool{aspectRecords: true}, make(chan struct{})
+	if _, err := Answer(t.Context(), run, Request{Words: "why is FERRY-7 late", Issue: "FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}); err != nil {
+		t.Fatal(err)
+	}
+	if run.judgedAlone {
+		t.Fatal("no read started before the look at what the question asks was answered")
+	}
+	if run.steps[1] != "/api/v2/issues/FERRY-7" || run.dropped != 0 {
+		t.Errorf("a question about Dispatch kept %v and dropped %d reads, want the page's issue kept first and none dropped", run.steps, run.dropped)
+	}
+}
+
+func TestAGeneralQuestionDropsTheReadsThatRanBesideTheLook(t *testing.T) {
+	const written = "CRDT stands for conflict-free replicated data type: data that replicas change apart and merge without conflicts."
+	run := ferryRun(written)
+	run.yes = map[string]bool{aspectGeneral: true}
+	outcome, err := Answer(t.Context(), run, Request{Words: "what does CRDT stand for", Issue: "FERRY-7", Path: "/issues/FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Answer != written || run.dropped == 0 {
+		t.Fatalf("the answer is %q after %d dropped reads, want the draft kept and the reads that ran beside the look dropped", outcome.Answer, run.dropped)
+	}
+	if run.step != 0 || slices.ContainsFunc(run.frames, func(f shownFrame) bool { return f.name == FrameStep }) {
+		t.Errorf("a dropped read shows as a step: %d steps, frames %v", run.step, run.frames)
+	}
+	if strings.Contains(run.inputs[0], "FERRY-7") {
+		t.Errorf("the writer was given what a dropped read held:\n%s", run.inputs[0])
 	}
 }
 
