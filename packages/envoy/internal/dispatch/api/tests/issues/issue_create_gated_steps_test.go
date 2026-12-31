@@ -3,12 +3,10 @@
 package issues_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -58,22 +56,10 @@ func TestASessionsIssueCreateBesideTheDaemonsBootPublishOfGatedStepsIsCreated(t 
 			"actor":   apitest.SessionActor(),
 		})
 	}()
-	testwait.UntilPolling(t, 20*time.Millisecond, "the create to wait on a lock the publish's transaction holds (the sessions waiting on a lock)", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			return waiting, true
-		}
-		select {
-		case response := <-created:
-			t.Fatalf("the create answered while the publish's transaction was held, waiting on nothing: status=%d body=%s",
-				response.Code, response.Body.String())
-		default:
-		}
-		return waiting, false
-	})
+	if response, early := storetest.AwaitWriterInMemory(t, database, "the create", created); early {
+		t.Fatalf("the create answered while the publish's transaction was held, waiting on nothing: status=%d body=%s",
+			response.Code, response.Body.String())
+	}
 	held.Let()
 
 	createResponse := apitest.AwaitAnswer(t, created, "the session's create")
