@@ -5167,7 +5167,7 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 		burst := time.Now()
 		reading := testwait.ReadingContext(t)
 		testwait.Until(t, "the burst to settle: no settlement owed and a version written since the keystrokes", func() (string, bool) {
-			owed, err := trySettlementOwed(reading, pair.database, artifactID)
+			owed, err := trySettlementOwed(reading, pair.database.Pool, artifactID)
 			if err != nil {
 				return err.Error(), false
 			}
@@ -5983,8 +5983,17 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 		period := multiprocessResumptionPeriod
 		start := time.Now().Truncate(period).Add(period)
 		end := start.Add(period)
-		testwait.Eventually(t, "one complete settlement lease period", func() bool {
-			return !time.Now().Before(end)
+		reading := testwait.ReadingContext(t)
+		testwait.Until(t, "a settlement resumption pass of a period after the measured one", func() (string, bool) {
+			var passes string
+			var later bool
+			if err := pair.database.Pool.QueryRow(reading, `
+				select coalesce(string_agg(boundary::text, ', '), 'no pass recorded'), coalesce(bool_or(boundary >= $3), false)
+				from duty_passes where lease = $1 and period_ns = $2`,
+				"settlement-resumption", period.Nanoseconds(), end).Scan(&passes, &later); err != nil {
+				t.Fatalf("read the settlement resumption's last pass: %v", err)
+			}
+			return passes, later
 		})
 		resumed := pair.resumedBetween(t, artifactID, start, end)
 		if len(resumed) != 1 {

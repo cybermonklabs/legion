@@ -343,7 +343,7 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. " +
+            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'. " +
               "A fold or an ended close requires this value on the first attempt. If a fold's reply is lost, repeat the same command with the original value: " +
               "Dispatch refuses a stale fold with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
               "If an ended close's reply is lost, read the issue and run the command again only if it is not closed: each run sends a new request_id, " +

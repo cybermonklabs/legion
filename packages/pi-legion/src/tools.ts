@@ -882,7 +882,7 @@ export function createLegionTool(deps: {
         "While the child's own tree is unknown, no tree stops the walk. " +
         "The parent's architect may not end a child that reports itself as a tree root, a child whose key is its own tree, " +
         "or one whose tree differs from the parent's. " +
-        "Read the child's `last_seq` with `dispatch api --path /api/v1/issues/<child>`, then run " +
+        "Read the child's `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`, then run " +
         "`dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>`. " +
         "Say in the reason why the work was abandoned or superseded. The CLI sends one reasoned close request to Dispatch. " +
         "Dispatch records a cancellation with the request ID and the reason when it finds unfinished work and no open child. " +
@@ -890,7 +890,7 @@ export function createLegionTool(deps: {
         "Cancellation leaves the child's tasks in the plan and its check results, and supplies no delivery or passing result. " +
         "If the reply is lost, read the child: `done` means the close landed. " +
         "Delivered work whose checks fail or have not run is not ended: fix it and call `close_root`.\n" +
-        "  - To fold a child, read its `last_seq` with `dispatch api --path /api/v1/issues/<child>`. From the current parent's proven session run " +
+        "  - To fold a child, read its `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. From the current parent's proven session run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
         "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
         "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
@@ -923,7 +923,7 @@ export function createLegionTool(deps: {
         "- Use the ranked Dispatch issue board as your work list. Read the relevant issues and plans directly. " +
         "Use the `person-request` label to find open board requests from people, not as a list of all work.\n" +
         "- Change an issue's status in Dispatch with `dispatch issue-update --issue <KEY> --status <STATUS>`. " +
-        "For a conditional write, read `last_seq` with `dispatch api --path /api/v1/issues/<KEY>` and pass `--expected-sequence <last_seq>`. " +
+        "For a conditional write, read `last_seq` with `dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'` and pass `--expected-sequence <last_seq>`. " +
         "A new root is eligible for admission only when it is `todo` and has the `legion` label. " +
         "For backlog or icebox, follow the controller's role and deployment instructions and cite the reason on the issue. " +
         "When Dispatch accepts your `done`, `backlog`, `icebox` or `triage` write, Legion applies the exit and drops the issue's queued status writes. " +

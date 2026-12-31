@@ -218,6 +218,21 @@ under `_INBOX.`, and sends one event at a time. An image that does not read the 
 Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
 runs no Dispatch.
 
+`roleDelivery` says who delivers what Dispatch sends to a role: `listener`, the default, or `service`,
+Envoy's role service. At `service` the component sets `DISPATCH_ROLE_DELIVERY=service` on
+`envoy-dispatch` in the Deployment of every `roles` entry, and on the migrate Job with `migrateStep`.
+At `listener`, or unset, it leaves the variable unset. It refuses any other value, and `clusterOnly`
+refuses the input, since that mode runs no Dispatch.
+Before you set `service`, set `envoyImage` to an image that knows `DISPATCH_ROLE_DELIVERY`. The
+component does not read the image's release, and an image that does not know the name goes on sending
+through the listener. With `migrateStep`, that image's migrate Job logs
+`dispatch: migrate goes on past a setting this build does not know`, or, where the image is older than
+that line, refuses the name, and the update stops there. An image that knows the name gives the
+setting's value as `role_delivery` on `/healthz`.
+Turn `ownReplyInbox` on first too. An image that knows the setting refuses to start at `service`
+without `ENVOY_MACHINE_ID`, and the component does not check that both inputs are set.
+Each change between `listener` and `service` replaces the app's pods once.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network (A cluster and a database instance the component does
@@ -1591,7 +1606,7 @@ already binds (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS subdomain or a
+other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
