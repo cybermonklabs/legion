@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -257,6 +259,180 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 	}
 }
 
+// An end lets a worker's process go and keeps its session and its role (supervise letGo, from ended): a stop on
+// request, the end_session row of an idle release (idle.go, leftPodStopRows) and a move's end (stopInLeftTree,
+// stopCarried) each leave the worker queued, with no process and no recorded end. The next task of the same agent that
+// needs another model or another role must not start in that kept session: the launch compares the kept session with
+// the task (taskSessionMismatch), as it does for a ready worker or one whose process ended, and starts a fresh process
+// of the task's model and role. Main and #18515 skipped the comparison for a queued worker with no process and no
+// recorded end, and resumed the old session under the old role (INFRA-9239 record 33f01ad1, gap 7). A claim whose
+// launch is unfinished is searched first (recoverUnfinishedTaskProcess): a process the search finds is adopted and is
+// not replaced as a kept session; a launch the search proves absent leaves a kept session, compared as above.
+func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testing.T) {
+	t.Parallel()
+	const firstModel, changedModel = "old-provider/old-model", "new-provider/new-model"
+	const repo, agent, task = "acme/widgets", "same-worker", "build"
+	planRoles := func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+		return []stepplan.PlanRole{{Name: "builder", Type: stepplan.TypeImplementation, Model: firstModel},
+			{Name: "checker", Type: stepplan.TypeTesting, Model: firstModel}}, nil
+	}
+	const stop, end, unfinished, standing = "stop", "end", "unfinished", "standing"
+	for _, tc := range []struct {
+		name                string
+		how                 string
+		firstRole, nextRole claim.Role
+		nextModel           string
+	}{
+		{name: "another model, after a stop on request", how: stop, firstRole: claim.RoleImplementer, nextRole: claim.RoleImplementer, nextModel: changedModel},
+		{name: "another model, after the end of an idle release or a move", how: end, firstRole: claim.RoleImplementer, nextRole: claim.RoleImplementer, nextModel: changedModel},
+		{name: "another role of the same agent, after a stop on request", how: stop, firstRole: "builder", nextRole: "checker", nextModel: firstModel},
+		{name: "an unfinished launch whose process the search proves absent", how: unfinished, firstRole: claim.RoleImplementer, nextRole: claim.RoleImplementer, nextModel: changedModel},
+		{name: "an unfinished launch whose process the search finds", how: standing, firstRole: claim.RoleImplementer, nextRole: claim.RoleImplementer, nextModel: changedModel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{firstModel, changedModel}, repositoryRoles: planRoles}}
+			searches := &launchSearches{Runtime: r.rt}
+			r.sup.deps.Runtime = searches
+			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker, err := claim.AgentToken(r.project, custodyTestIssue, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			issuePlace := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			admitted := supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
+				TreeEpoch: life.Epoch, Role: tc.firstRole, State: supervise.StateQueued}
+			lingering := tc.how == unfinished || tc.how == standing
+			if lingering {
+				// A start of this task resumed the session at generation 2, and the daemon lost it before the start
+				// recorded a process: the claim is launching with no locator, and the launch is bound to that generation.
+				admitted.State, admitted.Generation = supervise.StateLaunching, 2
+				admitted.Session, admitted.SessionFile = "ses-implementer", "/sessions/implementer.jsonl"
+				admitted.SessionRun = supervise.SessionRun{WorkerModel: firstModel, Backend: runtime.BackendOmp, Role: tc.firstRole}
+			}
+			prior, _, err := createPinnedForTest(t, r.sup, ctx, admitted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var attempts []dispatch.WorkflowAttempt
+			kept := prior.Claim()
+			if lingering {
+				launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: task, Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, worker)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.BindTaskProcess(ctx, launch, admitted.Generation); err != nil {
+					t.Fatal(err)
+				}
+				if !kept.UnfinishedLaunch() || kept.Session == "" {
+					t.Fatalf("the claim is %s with locator %v and session %q, want an unfinished launch that holds a session", kept.State, kept.Locator, kept.Session)
+				}
+			} else {
+				r.conns.Register(worker, fake.NewConn())
+				priorTask := dispatch.WorkflowTask{ID: "previous", Role: string(tc.firstRole), Type: "implementation", Agent: agent, Model: firstModel, Repository: repo}
+				if err := prior.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: priorTask, Placement: issuePlace}), supervise.RequestSpawn{Claim: worker}); err != nil {
+					t.Fatal(err)
+				}
+				r.sayReady(worker, prior)
+				held := prior.Claim()
+				if err := prior.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: held.Generation, Model: firstModel}); err != nil {
+					t.Fatal(err)
+				}
+				attempts = append(attempts, recordReadyTaskLaunch(t, st, held, priorTask, &issuePlace))
+				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+				var ending supervise.Event = supervise.RequestStop{Claim: worker, By: supervise.AskedByOperator, Asked: true}
+				if tc.how == end {
+					ending = supervise.RequestEnd{Claim: worker, Reason: "the idle worker's pod is released"}
+				}
+				if err := prior.Handle(ctx, ending); err != nil {
+					t.Fatalf("end the ready worker by %T: %v", ending, err)
+				}
+				testwait.Returns(t, "the end to settle", prior.Wait)
+				kept = prior.Claim()
+				if kept.State != supervise.StateQueued || kept.Locator != nil || kept.Session != held.Session || kept.Session == "" ||
+					!kept.ProcessEndedAt().IsZero() || kept.Role != tc.firstRole {
+					t.Fatalf("the %T left the worker %s with locator %v, session %q, role %s and process end %v; want it queued, with no process and no recorded end, keeping session %q and role %s",
+						ending, kept.State, kept.Locator, kept.Session, kept.Role, kept.ProcessEndedAt(), held.Session, tc.firstRole)
+				}
+			}
+			searches.standing.Store(tc.how == standing)
+			before := len(r.rt.Calls())
+
+			definition := dispatch.WorkflowTask{ID: task, Role: string(tc.nextRole), Type: "implementation", Agent: agent, Model: tc.nextModel, Repository: repo}
+			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: append([]dispatch.WorkflowAttempt{attempt}, attempts...)}
+			slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
+			client := &holdReuseConfirmation{team: take.TeamRun, placement: issuePlace, entered: make(chan report.Binding, 1), proceed: make(chan struct{})}
+			close(client.proceed)
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
+			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+				t.Fatalf("the launch pass: %v", err)
+			}
+			testwait.Returns(t, "the launch to settle", prior.Wait)
+
+			var starts, stops []fake.Call
+			for _, call := range r.rt.Calls()[before:] {
+				switch call.Method {
+				case "Spawn", "Resume":
+					starts = append(starts, call)
+				case "Stop":
+					stops = append(stops, call)
+				}
+			}
+			started := make([]string, 0, len(starts))
+			for _, call := range starts {
+				started = append(started, fmt.Sprintf("%s of model %s as role %s at generation %d resuming session %q (file %q)",
+					call.Method, call.Spec.Model, call.Spec.Role, call.Spec.Generation, cmp.Or(call.Spec.ResumeSessionID, call.Spec.ResumeSession), call.Spec.ResumeSessionFile))
+			}
+			now := prior.Claim()
+			if lingering && !slices.Equal(searches.searched, []uint64{admitted.Generation}) {
+				t.Fatalf("the launch searched the generations %v for the unfinished launch's process, want generation %d searched once before the claim is judged; started %v",
+					searches.searched, admitted.Generation, started)
+			}
+			if tc.how == standing {
+				if len(starts) != 0 || len(stops) != 0 || now.Locator == nil || now.Locator.Incarnation != "standing" ||
+					now.Session != kept.Session || now.Abandoned.Session != "" || now.Role != tc.firstRole {
+					t.Fatalf("after the search found the unfinished launch's process the launch made %v and %d stops, and the claim holds %v with session %q (abandoned %q) as role %s; want the found process adopted, its session %q kept, and nothing started or stopped",
+						started, len(stops), now.Locator, now.Session, now.Abandoned.Session, now.Role, kept.Session)
+				}
+				return
+			}
+			if len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.Model != tc.nextModel || starts[0].Spec.Role != tc.nextRole ||
+				starts[0].Spec.ResumeSessionID != "" || starts[0].Spec.ResumeSessionFile != "" || starts[0].Spec.ResumeSession != "" {
+				t.Fatalf("the next task of model %s as role %s started %v; want one fresh Spawn of that model and role, resuming no session: the kept session %q ran under model %s as role %s",
+					tc.nextModel, tc.nextRole, started, kept.Session, firstModel, tc.firstRole)
+			}
+			if len(stops) != 0 {
+				t.Fatalf("the launch stopped %d processes, want none: the kept session had no process", len(stops))
+			}
+			if now.Role != tc.nextRole || now.Abandoned.Session != kept.Session {
+				t.Fatalf("after the fresh start the claim runs as role %s and abandoned session %q, want role %s and the kept session %q abandoned",
+					now.Role, now.Abandoned.Session, tc.nextRole, kept.Session)
+			}
+			bound, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+			if err != nil || !found || bound.Session == kept.Session || bound.ProcessGeneration != starts[0].Spec.Generation {
+				t.Fatalf("the next task's launch is %+v (found %t, %v), want it bound to the fresh process at generation %d and to no kept session",
+					bound, found, err, starts[0].Spec.Generation)
+			}
+		})
+	}
+}
+
 func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -433,7 +609,12 @@ func (s reuseModelSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runt
 		return runtime.SpawnSpec{}, err
 	}
 	role, err := s.resolveTaskRole(ctx, c, launch, repo, "")
-	return runtime.SpawnSpec{Model: role.def.Model, Backend: runtime.Backend(role.def.Backend), Repository: repo}, err
+	spec := runtime.SpawnSpec{Model: role.def.Model, Backend: runtime.Backend(role.def.Backend), Repository: repo}
+	// As specs.workerSpawnSpec does, a repository role's start records its type, which the session keeps.
+	if !claim.IsBuiltin(c.Role) && launch.Definition.RolePrompt == nil {
+		spec.RoleType = string(role.def.Type)
+	}
+	return spec, err
 }
 
 type holdReuseConfirmation struct {
