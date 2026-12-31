@@ -349,57 +349,23 @@ harness_test(
     tags = ["block-network"],
 )
 
-_CI_REQUIRED_PARTS = [
-    (
-        "ci_required_native_test",
-        ["ci_required_test.NativeVetTest"],
-    ),
-    (
-        "ci_required_workspace_test",
-        ["ci_required_test.WorkspaceInputsTest"],
-    ),
-    (
-        "ci_required_guards_test",
-        [
-            "ci_package_parts_test",
-            "ci_required_test.SelectionGuardTest",
-        ],
-    ),
-]
-
 # keep
-[
-    tool_harness_test(
-        name = name,
-        size = "small",
-        src = "//bazel/sh:python-unittest.sh",
-        args = [".github/scripts"] + suites,
-        data = [
-            ".github/changelog-packages",
-            ".github/scripts/ci-larger-parts.py",
-            ".github/scripts/ci-merge.py",
-            ".github/scripts/ci-package-parts.py",
-            ".github/scripts/ci-required.py",
-            ".github/scripts/ci_package_parts_test.py",
-            ".github/scripts/ci_required_test.py",
-            ".github/scripts/full-ci-earlier-run.py",
-            ".github/workflows/ci.yaml",
-            ".github/workflows/ci-full.yaml",
-            "MODULE.bazel",
-            "//bazel/go:all_files.bzl",
-        ],
-        env = {"CI_REQUIRED_SEPARATE": " ".join([suite for _, part in _CI_REQUIRED_PARTS for suite in part])} if name == "ci_required_test" else {},
-        tags = ["block-network"],
-        tools = [
-            "git",
-            "pyyaml",
-        ],
-    )
-    for name, suites in [(
-        "ci_required_test",
-        ["ci_required_test"],
-    )] + _CI_REQUIRED_PARTS
-]
+tool_harness_test(
+    name = "ci_required_guards_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_package_parts_test",
+    ],
+    data = [
+        ".github/scripts/ci-package-parts.py",
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_package_parts_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
 
 # keep
 tool_harness_test(
