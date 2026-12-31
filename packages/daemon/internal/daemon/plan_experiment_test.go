@@ -175,8 +175,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 	var workers sync.Map
 	observeLaunch := func(ctx context.Context) error {
 		launch, ok := taskLaunchFrom(ctx)
-		if ok && launch.Snapshot.Plan != nil && launch.Snapshot.Approval.Approved &&
-			!launch.Outside && launch.WorkerIssue == launch.Snapshot.Issue &&
+		if ok && launch.Snapshot.Plan != nil && !launch.Outside && launch.WorkerIssue == launch.Snapshot.Issue &&
 			slices.ContainsFunc(launch.Snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 				return slot.Attempt != "" && !slot.Cancelled && slot.ClosedAt == nil && slot.ID == launch.Definition.ID
 			}) {
