@@ -270,6 +270,7 @@ go_control_run_test(
         ("last-copy-with-another-behind-it", "TestEachQuietSessionsLastCopyIsItsNewestAndLiesInItsPart", "behind its last one"),
         ("late-storing-before-a-stop-is-not-counted", "TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop", "; want 20 of 100"),
         ("mail-without-an-own-end-left-out", "TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad/no_entry_of_it_at_all", "the load owes the message to [], with 0 and 0 signs of rest, want [0]"),
+        ("missing-cpu-figure-ends-the-play", "TestAWatchGoesOnWhereTheContainerShowsNoCPU", "the watch does not start: open"),
         ("needed-blocks-of-another-server", "TestTheNeededOldBlocksAreThoseOfTheServerThatLedTheMailboxes", "8 sessions with a block each on n2"),
         ("no-row-written-again", "TestAFillingHasARowForEachSessionAndWritesHalfAgain", "40 rows and 0 written again"),
         ("one-leaders-clock-taken-for-two", "TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate", "copies excused by the clocks; want a miss true and copies excused false"),
