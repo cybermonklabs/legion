@@ -63,10 +63,9 @@ func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	valid = valid.ForEdits()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, err = valid.QuoteFinder().Find("x"+strings.Repeat(" ", spaces)+"y", nil, nil)
+	_, err = valid.EditQuoteFinder().Find("x"+strings.Repeat(" ", spaces)+"y", nil, nil)
 	runtime.ReadMemStats(&after)
 	var ambiguous *ErrTargetAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != paragraphs {
