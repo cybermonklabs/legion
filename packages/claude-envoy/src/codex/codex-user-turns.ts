@@ -72,7 +72,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     return true
   }
   const askAside = (question: string, sessionId: string): Promise<DeliveryReplyArgs> =>
-    options.ask(question, sessionId).then(
+    options.ask(question, options.runningSession() || sessionId).then(
       (body) => ({ body }),
       (error: unknown) => ({ error: messageFor(error) }),
     )

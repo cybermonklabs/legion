@@ -387,7 +387,6 @@ export class UnwrittenFrames {
       if (card.sessionID !== sessionID) continue;
       this.#unread.delete(card);
       const attempt = handledAttemptKey(card.delivery.id, card.delivery.attempt);
-      if (told.has(attempt)) continue;
       told.add(attempt);
       void this.#tellUnreadStopped(card);
     }
@@ -608,7 +607,7 @@ export class UnwrittenFrames {
     if (typed !== undefined) return [{ turn: typed, waiting: typed }];
     return this.#cards.flatMap((card) =>
       card.tag !== tag || card.turn === undefined ? [] : [{ turn: card.turn, waiting: card }]
-    );
+    ).slice(0, 1);
   }
 
   #takeTurn(messageID: string): UnwrittenTurn | undefined {
