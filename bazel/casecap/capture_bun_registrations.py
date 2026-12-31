@@ -33,6 +33,8 @@ EVIDENCE_FIELDS = {"format", "target", "bun", "directory", "arguments", "entries
 RECORDER = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
 TRUSTED_TIMEOUT = "bazel/bun/case-timeout.sh"
 GLOBAL_LAUNCH_INPUTS = {"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", ".bazelrc", ".bazelversion"}
+# The packages where an UNKNOWN fails the action check. Elsewhere it is a notice.
+UNKNOWN_FAILS_PACKAGES = "bazel/casecap/unknown-fails-packages.txt"
 LEGACY_DIGESTS = {
     "bazel/bun/runner.sh": "0982136ddf2211c102f3b10fd6234365b53238c6b59993aeec7d2d0992476076",
     "bazel/bun/defs.bzl": "4918e37d80f547bb7f4312be7ccf96d1363f149acc2524cea7bff371c4f9e718",
@@ -99,11 +101,25 @@ def packages_at(root, commit):
             if path.rsplit(b"/", 1)[-1] in (b"BUILD", b"BUILD.bazel")}
 
 
+def unknown_list(root, commit):
+    """The package paths that the UNKNOWN list names at `commit`, none when it is absent. The action check
+    reads and validates the same lines."""
+    if not git(root, "ls-tree", commit, "--", UNKNOWN_FAILS_PACKAGES):
+        return set()
+    lines = (line.strip() for line in read_blob(root, commit, UNKNOWN_FAILS_PACKAGES).decode().splitlines())
+    return {line for line in lines if line and not line.startswith("#")}
+
+
 def changed_packages(root, base, head, package_sets, graphs):
     changed = [os.fsdecode(path) for path in git(root, "diff", "--name-only", "--no-renames",
                                                 "-z", base, head).split(b"\0") if path]
     packages = set()
+    # An UNKNOWN fails in a package that the change adds to the list, so that package's actions are compared.
+    # Taking a package off the list changes nothing, because the base's list still applies.
+    added = unknown_list(root, head) - unknown_list(root, base) if UNKNOWN_FAILS_PACKAGES in changed else set()
     for known, graph in zip(package_sets, graphs, strict=True):
+        packages.update(package for package in known
+                        if any(package == path or package.startswith(f"{path}/") for path in added))
         seeds = set()
         tests = set(graph.tests())
         build_packages = set()

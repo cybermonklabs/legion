@@ -12,12 +12,12 @@ import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
-from bazel_patterns import RuleGraph, bazel_args, path_of
+from bazel_patterns import RuleGraph, bazel_args, manifest_of, path_of
 from casecap.bun_timeouts import (
     DEFAULT_MS, MAX_MS, SOURCE, command_words, expanded_bun_runner, git_files, recorder_digest, runner_env,
     shaped_manifests, timeout_compiler, tracked_files, workspace_exports,
 )
-from casecap.capture_bun_registrations import GLOBAL_LAUNCH_INPUTS
+from casecap.capture_bun_registrations import GLOBAL_LAUNCH_INPUTS, UNKNOWN_FAILS_PACKAGES
 from casecap.graph import EXCEPTIONS, read_rows
 from casecap.registrations import (
     Unknown, compare_target, milliseconds, read_bundle, source_positions, source_site, workflow_identity,
@@ -32,8 +32,6 @@ VALUE_FLAGS = frozenset((
     "--tsconfig-override",
 ))
 _RECEIPT_DRIVER = "bazel/casecap/capture_bun_registrations.py"
-# The packages where an UNKNOWN fails the action check. Elsewhere it is a notice.
-UNKNOWN_FAILS_PACKAGES = "bazel/casecap/unknown-fails-packages.txt"
 _PACKAGE_PATH = re.compile(r"[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*")
 _FIXTURE_HOOK_BOUNDS = {
     ("packages/activity/server/surfaces/overview/deploys.test.ts", None, ("beforeAll",)): 20_000,
@@ -181,10 +179,36 @@ def runner_command(graph, runner, files):
     return directory, command_words(command, files.get(manifest, "{}"))
 
 
-def graph_commands(graph, files, problems, *, unresolved=None, side=""):
+_BUN_TEST = re.compile(r"(?<![\w-])bun[ \t]+test(?![\w-])")
+
+
+def runs_bun_test(command, manifest):
+    """Whether a Bun runner's command runs `bun test`, as itself or in the package script that `bun run` names."""
+    if command[:2] == ["bun", "test"]:
+        return True
+    if len(command) < 3 or command[:2] != ["bun", "run"]:
+        return False
+    script = (manifest_of("a manifest", manifest)[0] or {}).get("scripts", {}).get(command[2])
+    return isinstance(script, str) and bool(_BUN_TEST.search(script))
+
+
+def graph_commands(graph, files, problems, *, unresolved=None, side="", places=None):
+    """Yield the label, Bun directory and `bun test` words of each JUnit Bun test. A test whose Bun runner runs
+    `bun test` without JUnit records no receipts, so it is an UNKNOWN. With `places`, record each Bun directory."""
     for rule in graph.tests():
-        if ("--junit" not in graph.values(rule, "args")
-                and "bun-case-cap" not in graph.values(rule, "tags")):
+        args = graph.values(rule, "args")
+        if "--junit" not in args and "bun-case-cap" not in graph.values(rule, "tags"):
+            if _BUN_RUNFILE not in args:
+                continue
+            try:
+                directory, command, _ = runner_argv(graph, rule)
+            except (ValueError, KeyError, IndexError):
+                continue
+            if runs_bun_test(command, files.get(str(PurePosixPath(directory) / "package.json"), "{}")):
+                if places is not None:
+                    places[rule].add(directory)
+                problems.append(Unknown(f"UNKNOWN: {side}{rule}: runs bun test without JUnit, so this check "
+                                        "records and compares none of its timeouts", rule))
             continue
         label = rule
         try:
@@ -193,6 +217,8 @@ def graph_commands(graph, files, problems, *, unresolved=None, side=""):
             if label == rule and rule.endswith("_service") and graph.rules[rule].kind == "service_test":
                 label = rule.removesuffix("_service")
             directory, words = runner_command(graph, rule, files)
+            if places is not None:
+                places[label].add(directory)
             yield label, directory, words
         except (ValueError, KeyError, IndexError) as error:
             if unresolved is not None:
@@ -657,55 +683,61 @@ def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs
         command, preloads = new_launches[target]
         try:
             limit = action_defaults(receipt, command, preloads, after_ids, scanned, graph=head_graph)
-            if target in thresholds or target not in base:
-                threshold = thresholds.get(target, DEFAULT_MS)
-                if limit > threshold:
-                    yield f"{target}: inherited Bun default rose from {threshold} to {limit} ms"
-                prior = base.get(target)
-                old_launch = old_launches.get(target)
-                selected_paths = source_positions({target: prior} if prior else {}, {target: receipt})
-                sources = selected_paths[0].keys() | selected_paths[1].keys() | set(preloads)
-                graph_changed, changed_inputs = action_input_delta(target, graphs, changed_paths)
-                changed_inputs.update(sources & changed_paths)
-                launch_changed = global_changes or old_launch != new_launches[target] or graph_changed
-                proof = None
-                affected = None
-                if launch_changed or changed_inputs:
-                    declared = tuple(action_sources(graph, target) if graph is not None else set()
-                                     for graph in graphs)
-                    proof = []
-                    for (sites, dispatches), positions, graph, paths, evidence in zip(
-                            literal_sites, selected_paths, graphs, declared,
-                            ownership_sources or (None, None), strict=True):
-                        proved = {}
-                        for path, points in positions.items():
-                            if graph is not None and path not in paths:
-                                continue
-                            for point in points:
-                                site = path, *point
-                                calls = dispatches.get(site)
-                                if site in sites and (not calls or evidence is not None
-                                                      and evidence.proves_calls(path, calls, paths)):
-                                    proved[site] = sites[site]
-                        proof.append(proved)
-                    affected = ownership_impact((old_launch, new_launches[target]), declared,
-                                                ownership_sources, changed_inputs, launch_changed)
-                yield from target_findings(target, compare_target(
-                    prior, receipt, threshold, hook_grants=hook_grants, case_caps=head_caps,
-                    prior_hook_grants=prior_hook_grants, prior_case_caps=prior_caps,
-                    unchanged_sources=unchanged_sources, literal_sites=proof, affected=affected))
         except ValueError as error:
-            message = str(error)
-            yield Unknown(message if message.startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {message}", target)
+            # The comparison below takes the base default, so it can still prove a rise in this target.
+            # Only its definite findings are added to this UNKNOWN.
+            limit = None
+            yield head_unknown(target, error)
+        if target in base and target not in thresholds:
+            continue
+        threshold = thresholds.get(target, DEFAULT_MS)
+        if limit is not None and limit > threshold:
+            yield f"{target}: inherited Bun default rose from {threshold} to {limit} ms"
+        try:
+            prior = base.get(target)
+            old_launch = old_launches.get(target)
+            selected_paths = source_positions({target: prior} if prior else {}, {target: receipt})
+            sources = selected_paths[0].keys() | selected_paths[1].keys() | set(preloads)
+            graph_changed, changed_inputs = action_input_delta(target, graphs, changed_paths)
+            changed_inputs.update(sources & changed_paths)
+            launch_changed = global_changes or old_launch != new_launches[target] or graph_changed
+            proof = None
+            affected = None
+            if launch_changed or changed_inputs:
+                declared = tuple(action_sources(graph, target) if graph is not None else set()
+                                 for graph in graphs)
+                proof = []
+                for (sites, dispatches), positions, graph, paths, evidence in zip(
+                        literal_sites, selected_paths, graphs, declared,
+                        ownership_sources or (None, None), strict=True):
+                    proved = {}
+                    for path, points in positions.items():
+                        if graph is not None and path not in paths:
+                            continue
+                        for point in points:
+                            site = path, *point
+                            calls = dispatches.get(site)
+                            if site in sites and (not calls or evidence is not None
+                                                  and evidence.proves_calls(path, calls, paths)):
+                                proved[site] = sites[site]
+                    proof.append(proved)
+                affected = ownership_impact((old_launch, new_launches[target]), declared,
+                                            ownership_sources, changed_inputs, launch_changed)
+            findings = compare_target(
+                prior, receipt, threshold, hook_grants=hook_grants, case_caps=head_caps,
+                prior_hook_grants=prior_hook_grants, prior_case_caps=prior_caps,
+                unchanged_sources=unchanged_sources, literal_sites=proof, affected=affected)
+        except ValueError as error:
+            if limit is not None:
+                yield head_unknown(target, error)
+            continue
+        yield from (finding for finding in findings if limit is not None or not isinstance(finding, Unknown))
 
 
-def target_findings(target, findings):
-    """Mark each UNKNOWN from comparing one target as about that target; a definite finding stays as it is."""
-    for finding in findings:
-        if isinstance(finding, Unknown) or not finding.startswith("UNKNOWN:"):
-            yield finding
-        else:
-            yield Unknown(finding, target)
+def head_unknown(target, error):
+    """An UNKNOWN about `target` from comparing its head. The prefix test decides only the message text."""
+    message = str(error)
+    return Unknown(message if message.startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {message}", target)
 
 
 def receipt_packages():
@@ -751,24 +783,28 @@ def enforced_package(package, enforced):
     return any(package == listed or package.startswith(f"{listed}/") for listed in enforced)
 
 
-def launch_inputs(graph, files, problems, side):
+def launch_inputs(graph, files, problems, side, places=None):
     unknown = set()
     commands = {
         target: (directory, words)
-        for target, directory, words in graph_commands(graph, files, problems, unresolved=unknown, side=f"{side} ")
+        for target, directory, words in graph_commands(graph, files, problems, unresolved=unknown, side=f"{side} ",
+                                                       places=places)
     }
     if not commands and not unknown:
         raise ValueError(f"no Bun commands in the {side} graph")
     return commands, unknown
 
 
-def route_findings(findings, enforced, problems, notices):
+def route_findings(findings, enforced, problems, notices, places=None):
     """Send each finding to `problems`, or to `notices` when it is an UNKNOWN whose targets all lie
-    outside the `enforced` packages. A timeout that rose, an UNKNOWN that names no target and an
-    UNKNOWN of the run itself always fail."""
+    outside the `enforced` packages. A target lies in each package that holds its label, its Bun
+    directory or one of its entry files; `places` maps a target to that directory and those files.
+    A timeout that rose, an UNKNOWN that names no target and an UNKNOWN of the run itself always fail."""
+    places = places or {}
     for finding in findings:
         if (notices is not None and enforced is not None and isinstance(finding, Unknown) and finding.targets
-                and not any(enforced_package(target_package(target), enforced) for target in finding.targets)):
+                and not any(enforced_package(path, enforced) for target in finding.targets
+                            for path in (target_package(target), *places.get(target, ())))):
             notices.append(finding)
         else:
             problems.append(finding)
@@ -777,7 +813,7 @@ def route_findings(findings, enforced, problems, notices):
 def check(graph, base, previous_graph, problems, notices=None):
     """Append failing findings to `problems`. With a `notices` list, an UNKNOWN about targets
     outside the listed packages goes there instead and does not fail the check."""
-    findings, enforced = [], None
+    findings, enforced, places = [], None, defaultdict(set)
     try:
         if not base or previous_graph is None:
             raise ValueError("the trusted base or its Bun rule graph is missing")
@@ -795,8 +831,8 @@ def check(graph, base, previous_graph, problems, notices=None):
             for revision, paths in zip(revisions, tracked, strict=True)
         )
         graphs = previous_graph, graph
-        before_commands, unresolved_base = launch_inputs(previous_graph, old, findings, "base")
-        after_commands, unresolved_head = launch_inputs(graph, head, findings, "head")
+        before_commands, unresolved_base = launch_inputs(previous_graph, old, findings, "base", places)
+        after_commands, unresolved_head = launch_inputs(graph, head, findings, "head", places)
         for target, (_, words) in after_commands.items():
             if target in unresolved_base:
                 continue
@@ -827,6 +863,9 @@ def check(graph, base, previous_graph, problems, notices=None):
         unavailable = unresolved_base | unresolved_head
         receipts = tuple({target: receipt for target, receipt in side.items() if target not in unavailable}
                          for side in receipts)
+        for side in receipts:
+            for target, receipt in side.items():
+                places[target].update(receipt["entries"])
         positions = source_positions(*receipts)
         sources = positions[0].keys() | positions[1].keys() | {key[0] for key in _FIXTURE_HOOK_BOUNDS}
         launches = []
@@ -857,7 +896,7 @@ def check(graph, base, previous_graph, problems, notices=None):
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         message = str(error)
         findings.append(message if message.startswith("UNKNOWN:") else f"UNKNOWN: {message}")
-    route_findings(findings, enforced, problems, notices)
+    route_findings(findings, enforced, problems, notices, places)
 
 
 def read_rules(path):

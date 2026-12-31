@@ -253,6 +253,22 @@ class CaptureBunRegistrationsTest(TestCase):
         self.assertEqual(capture.changed_packages(self.root, base, head, packages, (graph, graph)),
                          {"provider", "consumer"})
 
+    def test_a_package_the_change_adds_to_the_unknown_list_is_captured(self):
+        """The action check fails on an UNKNOWN in a package that the change adds to its list, so the change
+        captures that package's actions and the packages below it. Taking a package off the list captures none."""
+        for package in ("listed", "listed/web", "other", "unlisted"):
+            self.write(f"{package}/BUILD.bazel", "")
+        self.write(capture.UNKNOWN_FAILS_PACKAGES, "# Packages where an UNKNOWN fails.\nother\n")
+        base = self.commit()
+        self.write(capture.UNKNOWN_FAILS_PACKAGES, "# Packages where an UNKNOWN fails.\nlisted\n")
+        head = self.commit()
+        graph = RuleGraph(json.dumps({"type": "RULE", "rule": {
+            "name": name, "ruleClass": "sh_test", "ruleInput": [],
+        }}) for name in ("//listed:test", "//listed/web:test", "//other:test", "//unlisted:test"))
+        packages = tuple(capture.packages_at(self.root, rev) for rev in (base, head))
+        self.assertEqual(capture.changed_packages(self.root, base, head, packages, (graph, graph)),
+                         {"listed", "listed/web"})
+
     def test_capture_refuses_a_saved_graph_from_the_wrong_tree(self):
         self.write(capture.GRAPH_READER, (WORKSPACE / capture.GRAPH_READER).read_text())
         self.write("provider/BUILD.bazel", 'exports_files(["barrel.ts"])\n')

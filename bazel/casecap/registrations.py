@@ -649,8 +649,9 @@ def ownership_findings(target, old_rows, head_rows, threshold, literal_sites, ca
             if kind in raised_kinds:
                 reported_entries.add(entry)
                 display = " > ".join((*titles, name))
-                yield (f"UNKNOWN: {target}: cannot match the above-default Bun timeouts from removed repeated "
-                       f"registrations for {display!r} in {entry} to higher deadlines under other titles.")
+                yield Unknown(f"UNKNOWN: {target}: cannot match the above-default Bun timeouts from removed "
+                              f"repeated registrations for {display!r} in {entry} to higher deadlines under other "
+                              "titles.", target)
     for (entry, kind, titles, name), current in sorted(current_groups.items()):
         prior = prior_groups.get((entry, kind, titles, name), ())
         old_sites, new_sites = literal_sites
@@ -681,9 +682,9 @@ def ownership_findings(target, old_rows, head_rows, threshold, literal_sites, ca
                              or any(body_inputs_changed(sites, row, side) for sites, row, side in literal_rows)))
         if body_unknown:
             reported_entries.add(entry)
-            yield (f"UNKNOWN: {target}: indistinguishable Bun {label} registrations for {display!r} in {entry} "
-                   "share a title and unequal timeouts, and what a callback runs changed. "
-                   "Give the cases distinct titles.")
+            yield Unknown(f"UNKNOWN: {target}: indistinguishable Bun {label} registrations for {display!r} in {entry} "
+                          "share a title and unequal timeouts, and what a callback runs changed. "
+                          "Give the cases distinct titles.", target)
         remaining = defaultdict(set)
         for index, row in enumerate(current):
             if index not in new_matched:
@@ -719,7 +720,9 @@ def ownership_findings(target, old_rows, head_rows, threshold, literal_sites, ca
 def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,
                    prior_hook_grants=None, prior_case_caps=None, unchanged_sources=(),
                    literal_sites=None, affected=None):
-    """Compare registration ownership when inputs changed and count the invocation budgets."""
+    """Compare registration ownership when inputs changed and count the invocation budgets.
+
+    Each UNKNOWN in the result is an `Unknown` about the head's target. Every other finding is definite."""
     target = head.get("target") if isinstance(head, dict) else None
     if (not isinstance(target, str) or not valid_receipt(head, target)
             or (prior is not None and not valid_receipt(prior, target))):
@@ -731,10 +734,11 @@ def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,
     if prior is not None:
         base_populated = {row["entry"] for row in old_rows if not row["preload"] and row["kind"] == "row"}
         if not base_populated:
-            return [*problems, f"UNKNOWN: zero base candidate registrations for {target}"]
+            return [*problems, Unknown(f"UNKNOWN: zero base candidate registrations for {target}", target)]
         missing = (set(prior["entries"]) & set(head["entries"])) - base_populated
         if missing:
-            return [*problems, f"UNKNOWN: missing base registrations for {target}: {', '.join(sorted(missing))}"]
+            return [*problems, Unknown(f"UNKNOWN: missing base registrations for {target}: "
+                                       f"{', '.join(sorted(missing))}", target)]
 
     case_caps, prior_case_caps = case_caps or {}, prior_case_caps or {}
     if literal_sites is not None:
@@ -748,9 +752,9 @@ def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,
     before, after, ambiguous = reserve_exemptions(previous, current, prior_candidates, head_candidates, threshold)
     before, after, unresolved = compare_case_reservations(before, after, ambiguous)
     for _, entry, *titles in unresolved:
-        problems.append(f"UNKNOWN: {target}: Bun case exception for {' > '.join(titles)!r} in {entry} "
-                        "could match multiple registrations. Give the duplicate tests distinct titles "
-                        "or keep the cap at its original registration.")
+        problems.append(Unknown(f"UNKNOWN: {target}: Bun case exception for {' > '.join(titles)!r} in {entry} "
+                                "could match multiple registrations. Give the duplicate tests distinct titles "
+                                "or keep the cap at its original registration.", target))
     for label, base, proposal in (("case", before, after), ("hook", previous["hook"], current["hook"])):
         if label == "case" and unresolved:
             continue

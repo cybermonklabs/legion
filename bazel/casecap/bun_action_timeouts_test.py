@@ -1182,8 +1182,12 @@ class BunActionTimeoutTest(TestCase):
                         "5000 ms (3 head and 1 base above 5000 ms)",
                     )
                 else:
-                    self.assertEqual(len(findings), 1, findings)
+                    # A receipt that misses a committed registration is an UNKNOWN. The rows it holds still count,
+                    # so one observed 20000 ms case is a definite rise beside that UNKNOWN.
                     self.assertIn("missing or repeated committed row registrations", findings[0])
+                    self.assertEqual(findings[1:], [] if count == 0 else [
+                        f"{target}: Bun case budget 2 is 20000 ms, above the base allowance of 5000 ms "
+                        "(2 head and 1 base above 5000 ms)"])
 
     def test_default_phase_checks_source_registrations_absent_from_the_receipt(self):
         entry = "pkg/phase.test.ts"
