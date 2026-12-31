@@ -117,6 +117,24 @@ def read_output(uri, root, run, shard):
             return found
     return None
 
+xsi_nil = "{http://www.w3.org/2001/XMLSchema-instance}nil"
+outcome_names = {"status", "result", "outcome", "state", "executed", "enabled"}
+
+def refused_suite(element):
+    # The suite attributes the checker (internal/junit validateSuiteOutcomes) refuses: a true or
+    # unreadable xsi:nil, a testcase outcome, or a disabled or skipped count it cannot read.
+    for name, value in element.attrib.items():
+        if name == xsi_nil:
+            if value.strip(" \t\r\n") not in ("false", "0"):
+                return True
+            continue
+        local = name.rpartition("}")[2].lower()
+        if local in outcome_names:
+            return True
+        if local in ("disabled", "skipped") and not (value.isascii() and value.isdigit() and int(value) < 1 << 64):
+            return True
+    return False
+
 remaining = run_limit
 for (label, run, shard), output_lists in sorted(attempts.items()):
     pkg, colon, target = label.removeprefix("//").partition(":")
@@ -154,9 +172,10 @@ for (label, run, shard), output_lists in sorted(attempts.items()):
             data = documents[0][0]
         else:
             # The checker reads Bazel's run/shard paths. Keep every retry in one JUnit file at that path.
-            # The joined root cannot keep a retry's suite-list attributes, which the checker judges,
-            # so such retries are not joined, and the target has no XML.
-            if any(kind == "testsuites" and document.attrib for _, document, _, kind in documents):
+            # The joined root drops each retry's suite-list attributes. Dropping one the checker refuses
+            # would turn a refused report into an accepted one, so such retries are not joined, and
+            # the target has no XML. Any other attribute, such as bun's name and tests, drops.
+            if any(kind == "testsuites" and refused_suite(document) for _, document, _, kind in documents):
                 continue
             space = documents[0][2]
             suites = ElementTree.Element(f"{{{space}}}testsuites" if space else "testsuites")

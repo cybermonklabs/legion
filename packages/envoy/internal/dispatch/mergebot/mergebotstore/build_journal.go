@@ -155,24 +155,6 @@ func (s *Store) MainBuildRunsAt(ctx context.Context, repo, commit string) ([]mer
 	})
 }
 
-// PredecessorBuildRunAt reads the recorded chain edge and the commit the staging ahead tested;
-// an equal staging commit is not an edge.
-func (s *Store) PredecessorBuildRunAt(ctx context.Context, follower mergebot.Staging) (mergebot.BuildPredecessor, error) {
-	var predecessor mergebot.BuildPredecessor
-	err := s.pool.QueryRow(ctx, `select p.id,b.n,p.sha
-		from merge_bot_stagings f
-		join merge_bot_stagings p on p.repo=f.repo and p.id=(to_jsonb(f)->>'ahead')::uuid
-		join merge_bot_staging_pushes b on (b.repo,b.staging)=(p.repo,p.id)
-		where f.repo=$1 and f.id=$2 and f.base_sha=$3 and f.tester='build' and f.ended_at is null and f.discarded_at is null
-			and p.id<>f.id and p.sha=f.base_sha and p.tester='build' and p.ended_at is null and p.discarded_at is null
-			and b.n>0 and b.sent_at is not null and b.n=(select max(n) from merge_bot_staging_pushes where repo=p.repo and staging=p.id)
-		`, follower.Repo, follower.ID, follower.BaseSHA).Scan(&predecessor.Run.Staging, &predecessor.Run.Push, &predecessor.Commit)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return mergebot.BuildPredecessor{}, nil
-	}
-	return predecessor, err
-}
-
 // BuildJobEvents is every event of the Job the API server named name, by its create's run key,
 // and every event that names name itself, in the order of their writes.
 func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergebot.BuildEvent, error) {

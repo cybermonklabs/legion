@@ -14,9 +14,6 @@ const (
 	TesterBuild  = "build"
 )
 
-// Testers is every tester a staging can record, which its column's check lists.
-var Testers = []string{TesterGitHub, TesterBuild}
-
 // GroupTester tests a staging commit and advances the staging when it has a result.
 type GroupTester interface {
 	Kind() string

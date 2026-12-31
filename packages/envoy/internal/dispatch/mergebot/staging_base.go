@@ -5,18 +5,11 @@ import (
 	"slices"
 )
 
-// BuildPredecessor is the build run of the staging just ahead of a group, with the commit
-// that staging tested.
-type BuildPredecessor struct {
-	Run    BuildRunRef
-	Commit string
-}
-
 func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile {
-	if s.BaseSHA == "" {
+	if s.BaseSHA == "" || t.MainRunsAt == nil {
 		return nil
 	}
-	read := func(ref BuildRunRef, main bool) (BuildRead, bool, error) {
+	read := func(ref BuildRunRef) (BuildRead, bool, error) {
 		if !ref.valid() || ref.Staging == s.ID {
 			return BuildRead{}, false, nil
 		}
@@ -30,9 +23,7 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 			return BuildRead{}, false, nil
 		}
 		event := events[i]
-		if event.Repo != s.Repo || event.Staging != ref.Staging || event.Push != ref.Push ||
-			(main && !mainRunAt(events[:i], event, s.BaseSHA)) ||
-			(!main && event.MainCommit != "") {
+		if event.Repo != s.Repo || event.Staging != ref.Staging || event.Push != ref.Push || !mainRunAt(events[:i], event, s.BaseSHA) {
 			return BuildRead{}, false, nil
 		}
 		result, _ := replayResult(events)
@@ -40,31 +31,6 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 			return BuildRead{}, false, nil
 		}
 		return result, true, nil
-	}
-	var files []BaseFile
-	predecessorState := BuildPending
-	if t.PredecessorRunAt != nil {
-		predecessor, err := t.PredecessorRunAt(ctx, s)
-		if err != nil {
-			t.log().Warn("cannot read the group's predecessor at the base", "repo", s.Repo, "base", s.BaseSHA, "staging", s.ID, "error", err)
-			return nil
-		}
-		if predecessor.Run.valid() && predecessor.Commit != s.BaseSHA {
-			t.log().Warn("the group's predecessor tested another commit than the base", "repo", s.Repo, "base", s.BaseSHA,
-				"staging", s.ID, "predecessor", predecessor.Run.Staging, "commit", predecessor.Commit)
-			predecessor = BuildPredecessor{}
-		}
-		run, accepted, err := read(predecessor.Run, false)
-		if err != nil {
-			return nil
-		}
-		if accepted {
-			predecessorState = run.State
-			files = buildBaseFilesOf(predecessor.Run, run)
-		}
-	}
-	if t.MainRunsAt == nil {
-		return files
 	}
 	main, err := t.MainRunsAt(ctx, s.Repo, s.BaseSHA)
 	if err != nil {
@@ -74,7 +40,7 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 	var accepted BuildRunRef
 	var result BuildRead
 	for _, ref := range main {
-		run, ok, err := read(ref, true)
+		run, ok, err := read(ref)
 		if err != nil {
 			return nil
 		}
@@ -86,10 +52,7 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		}
 		accepted, result = ref, run
 	}
-	if accepted.valid() && predecessorState != BuildPending && predecessorState != result.State {
-		return nil
-	}
-	return append(files, buildBaseFilesOf(accepted, result)...)
+	return buildBaseFilesOf(accepted, result)
 }
 
 func mainRunAt(before []BuildEvent, result BuildEvent, commit string) bool {

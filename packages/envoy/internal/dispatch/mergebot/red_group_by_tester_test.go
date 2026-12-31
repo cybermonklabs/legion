@@ -328,7 +328,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		requireSubmittedMainPlan(t, r, main)
 		r.b.BuildTester = &mergebot.BuildTester{
 			Settings: tester.Settings, Manager: tester.Manager, Bucket: tester.Bucket,
-			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt, PredecessorRunAt: r.s.PredecessorBuildRunAt,
+			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt,
 			PublishTargetReports: tester.PublishTargetReports,
 		}
 		failure := testerBuildFailure(testerReachedTarget, "pkg/x.go")
@@ -880,7 +880,6 @@ func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainF
 	r.g.noRuns = true
 	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, []string{"--config=ci"}, testerReachedTarget, testerUnrelatedTarget)
 	tester.MainRunsAt = r.s.MainBuildRunsAt
-	tester.PredecessorRunAt = r.s.PredecessorBuildRunAt
 	publish := tester.PublishTargetReports
 	tester.PublishTargetReports = func(ctx context.Context, repo, run, commit string, body []byte) error {
 		if err := publish(ctx, repo, run, commit, body); err != nil {
