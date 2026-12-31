@@ -398,6 +398,13 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
 
 - `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
   It may ask an `answer` between them.
+  A request is open until the engine has taken its `done` line, and the engine takes your lines in the order in which you wrote them.
+
+- Change and delete nothing that the units of a request used until the engine says `{"taken": 7}`, with the number of that request: it still looks at it for their records.
+  It says so only where your first line has `"taken": true`, once for each request that ended, and wants no reply.
+  A `run` request that comes after your `done` does not show that moment: it can have been on its way.
+  What a record names and you change after that is another answer for the next run, as if somebody else had changed it.
+  So delete only what no record names.
 
 - `{"names": [question, …]}` gives numbers to questions, from 0 on.
   Later lines can say the number in place of the question.

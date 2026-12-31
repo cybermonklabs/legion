@@ -579,6 +579,32 @@ fn a_file_that_it_sees_in_part_and_that_changes_while_it_runs() {
     assert!(ran_without(&ends["u"], "incomplete/unsure", "may have changed while it ran"), "{ends:?}");
 }
 
+/// What it sees changes right after the engine said that it needs the files of that unit no more: an output of another unit, or a file of
+/// the project. Before a record is written, the engine looks at such an output once more and keeps such a file, to compare it
+/// later. So it says it only after that.
+#[test]
+fn what_it_sees_in_part_and_that_changes_once_the_engine_needs_it_no_more() {
+    for (sees_files, what) in [(false, "out/a"), (true, "a.in")] {
+        let (scratch, language, changed) = (three(), Language::default(), Cell::new(0));
+        language.sees_files.set(sees_files);
+        let mut plugin = language.plugin(&scratch);
+        plugin.hears_taken = Some(Box::new(|unit| {
+            if unit == "u" {
+                changed.set(changed.get() + 1);
+                scratch.write(what, "x 1\ny 5\n");
+            }
+        }));
+        scratch.drive(&mut plugin);
+        assert_eq!(changed.get(), 1, "{what}");
+        assert_eq!(plugin.not_taken, BTreeMap::new(), "{what}: the engine says it of each request");
+        plugin.hears_taken = None;
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ends["u"], KEPT, "{what}");
+        let of_u = plugin.started.borrow().iter().flatten().filter(|one| one.unit == "u").count();
+        assert_eq!(of_u, 1, "{what}: its record holds, as only a name differs that it did not use");
+    }
+}
+
 #[test]
 fn a_list_that_nobody_gives_or_that_names_itself() {
     for sees in ["nobody", "round"] {
