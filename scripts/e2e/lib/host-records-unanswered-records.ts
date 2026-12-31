@@ -302,6 +302,7 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
   relay.assertHeld(copy);
   await nothingShown(session, old, waiting);
   await session.capture("removed-while-running");
+  if (session.noticesWait !== true) await session.agentReads();
   const goneShown = holding(await session.rows(), GONE);
   const goneWaits =
     session.noticesWait === true ? (await session.queued()).split(GONE).length - 1 : 0;

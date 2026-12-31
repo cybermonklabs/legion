@@ -416,19 +416,7 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
   await host.comeBack();
   const confirmed = [];
   for (const { issue } of pairs) confirmed.push(await confirmedAfterMs(host, issue));
-  const requested = pairs.map(({ issue }) =>
-    relay.deliveries.findLast(
-      ({ session: to, data }) =>
-        to === session && data.includes("subscription.removed") && data.includes(issue)
-    )
-  );
-  const isNamed = (at: number, topics: readonly string[]): boolean =>
-    topics.some((topic) => requested[at]?.data.includes(topic) === true);
-  const inTheRequests = pairs.map(({ issue, followed, named: other }, at) => ({
-    followed: isNamed(at, withBare(followed(issue))),
-    other: isNamed(at, withBare(other(issue))),
-  }));
-  note({ confirmed, inTheRequests, followsAtTheReport: await host.interests() });
+  note({ confirmed, followsAtTheReport: await host.interests() });
 
   const words: string[] = [];
   const look = async (name: string): Promise<Json> => {
@@ -445,6 +433,19 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
   await host.leave();
   await host.comeBack();
   note({ afterARestart: await look("after-a-restart") });
+  const requested = pairs.map(({ issue }) =>
+    relay.deliveries.findLast(
+      ({ session: to, data }) =>
+        to === session && data.includes("subscription.removed") && data.includes(issue)
+    )
+  );
+  const isNamed = (at: number, topics: readonly string[]): boolean =>
+    topics.some((topic) => requested[at]?.data.includes(topic) === true);
+  const inTheRequests = pairs.map(({ issue, followed, named: other }, at) => ({
+    followed: isNamed(at, withBare(followed(issue))),
+    other: isNamed(at, withBare(other(issue))),
+  }));
+  note({ inTheRequests });
   const looks = [seen.afterTheReport, seen.afterARestart] as Json[];
   const spellings = pairs.flatMap(({ issue }) =>
     [topicOf, longTopicOf].flatMap((spelled) => withBare(spelled(issue)))
@@ -466,8 +467,6 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
     looks.every(({ follows }) => withBare(topicOf(kept)).every((topic) => follows.includes(topic))),
     `The follow that nobody ended is gone: ${JSON.stringify(seen)}`
   );
-  if (inTheRequests.some(({ followed, other }) => followed || !other))
-    throw new Refusal(`A request did not name the other spelling alone: ${JSON.stringify(seen)}`);
   for (const { issue, followed } of pairs) {
     await host.follow(followed(issue));
     await comes(issue, "followed-again");
@@ -477,6 +476,8 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
   await Bun.sleep(QUIET_MS);
   note({ followsAtTheEnd: await host.interests() });
   for (const { issue } of pairs) await comes(issue, "after-the-last-restart");
+  if (inTheRequests.some(({ followed, other }) => followed || !other))
+    throw new Refusal(`A request did not name the other spelling alone: ${JSON.stringify(seen)}`);
 }
 
 /** The page shows an issue's topic without the part that every topic shares. */
@@ -517,7 +518,7 @@ export async function unsubscribeRefusedAtTheKill(
   await askToEnd(host, issue);
   const saved: { kind: string; state?: string }[] = [];
   let isRefusalSaved = false;
-  let besideTheRefusal = 0;
+  let besideTheRefusal: string[] = [];
   for (let saves = 0; saves < MOST_SAVES_OF_A_REFUSAL && !isRefusalSaved; saves += 1) {
     if (!(await reached("append", from))) break;
     from = (await host.points()).length;
@@ -527,17 +528,19 @@ export async function unsubscribeRefusedAtTheKill(
     for (let seenPoints = -1; seenPoints !== points.length; ) {
       seenPoints = points.length;
       await Bun.sleep(SIDE_BY_SIDE_MS);
-      points = (await host.points()).slice(from);
+      points = (await host.points())
+        .slice(from)
+        .filter(({ operation }) => operation === "after-append");
     }
-    from += points.length;
-    const sideBySide = points.filter(({ operation }) => operation === "after-append").length;
-    const ids = points.flatMap((point) =>
-      point.operation === "after-append" ? ((point.recordIds ?? []) as string[]) : []
-    );
+    from = (await host.points()).length;
+    const ids = points.flatMap(({ recordIds }) => (recordIds ?? []) as string[]);
     const records = (await host.records()).filter(({ id }) => ids.includes(id));
     saved.push(...records.map(({ kind, payload }) => ({ kind, state: payload?.state })));
     isRefusalSaved = saved.some(({ kind, state }) => kind === "removal" && state === "refused");
-    if (isRefusalSaved) besideTheRefusal = sideBySide - 1;
+    if (isRefusalSaved)
+      besideTheRefusal = records
+        .map(({ kind }) => kind as string)
+        .filter((kind) => kind !== "removal" && kind !== "relay-position");
     else await host.hold("append");
   }
   await host.leave();
@@ -589,7 +592,7 @@ export async function unsubscribeRefusedAtTheKill(
   );
   if (!isRefusalSaved)
     throw new Refusal(`The refusal was not saved before the kill: ${JSON.stringify(seen)}`);
-  if (besideTheRefusal > 0)
+  if (besideTheRefusal.length > 0)
     throw new Refusal(
       `Another save ran beside the refusal, so no kill came between the two: ${JSON.stringify(seen)}`
     );

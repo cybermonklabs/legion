@@ -37,6 +37,7 @@ async function lateCards(scenarios: Scenarios, dir: string, lastFrom: LastFrom):
   const isRead = (words: string): boolean => model.requests.some((each) => reads(each, words));
   const stuck: string[] = [];
   let came = 0;
+  let cameLate = 0;
   let stuckRounds = 0;
   for (let round = 0; round < ROUNDS; round += 1) {
     await Bun.sleep(QUIET_MS);
@@ -87,11 +88,12 @@ async function lateCards(scenarios: Scenarios, dir: string, lastFrom: LastFrom):
       );
       await Bun.sleep(QUIET_MS);
       seen.cameWithTheNextPrompt = missing.filter(isRead).length;
+      cameLate += missing.filter(isRead).length;
     }
     record(join(own, "rounds.jsonl"), seen);
   }
   record(join(own, "end.json"), { rounds: ROUNDS, stuckRounds, came, stuck: stuck.length });
-  if (came === 0) throw new Refusal("No message reached the agent by itself, so the row drove no agent");
+  if (came + cameLate === 0) throw new Refusal("No message reached the agent, so the row drove no agent");
   assert.deepEqual(
     stuck,
     [],
