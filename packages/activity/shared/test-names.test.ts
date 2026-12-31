@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { bunTestExtensions, bunTestForms, root, runByBun } from "./package-files.fixture";
+import { bunTestExtensions, bunTestForms, outputs, root, runByBun } from "./package-files.fixture";
 
-// BUILD.bazel without its comment lines. Its strings hold no quote, bracket or comma that the
-// readers below would take for code.
+// BUILD.bazel without its comment lines. Its strings hold no quote that the readers below would
+// take for the end of a string.
 const build = readFileSync(join(root, "BUILD.bazel"), "utf8").replace(/^[ \t]*#.*\n/gm, "");
 
 // A top-level assignment's value on one line: up to the next line that starts a statement.
@@ -20,62 +20,80 @@ function strings(text: string): string[] {
   return Array.from(text.matchAll(/"([^"]*)"/g), ([, item]) => item ?? "");
 }
 
-// The text between the bracket at `open` and the one that closes it.
-function inside(text: string, open: number): string {
-  let depth = 0;
-  for (let index = open; index < text.length; index++) {
-    const char = text[index] ?? "";
-    if (char === '"') index = text.indexOf('"', index + 1);
-    else if ("([{".includes(char)) depth++;
-    else if (")]}".includes(char) && --depth === 0) return text.slice(open + 1, index);
-  }
-  throw new Error(`no closing bracket after ${text.slice(open, open + 40)}`);
-}
-
-// The keyword arguments of a call, name to value text.
-function keywords(args: string): Map<string, string> {
+// The parts of `text` between the separators that stand outside every bracket and string.
+function split(text: string, separator: string): string[] {
   const parts: string[] = [];
   let depth = 0;
   let start = 0;
-  for (let index = 0; index < args.length; index++) {
-    const char = args[index] ?? "";
-    if (char === '"') index = args.indexOf('"', index + 1);
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index] ?? "";
+    if (char === '"') index = text.indexOf('"', index + 1);
     else if ("([{".includes(char)) depth++;
     else if (")]}".includes(char)) depth--;
-    else if (char === "," && depth === 0) {
-      parts.push(args.slice(start, index));
-      start = index + 1;
+    else if (depth === 0 && text.startsWith(separator, index)) {
+      parts.push(text.slice(start, index));
+      start = index + separator.length;
+      index = start - 1;
     }
   }
-  parts.push(args.slice(start));
+  parts.push(text.slice(start));
+  return parts.map((part) => part.trim());
+}
+
+// The keyword arguments of a call, name to value text on one line.
+function keywords(args: string): Map<string, string> {
   return new Map(
-    parts.flatMap((part) => {
-      const match = /^\s*(\w+) = ([\s\S]*)$/.exec(part);
-      return match ? [[match[1] ?? "", match[2]?.trim() ?? ""] as const] : [];
+    split(args, ",").flatMap((part) => {
+      const match = /^(\w+) = ([\s\S]*)$/.exec(part);
+      return match ? [[match[1] ?? "", (match[2] ?? "").replace(/\s+/g, " ")] as const] : [];
     })
   );
 }
 
+// The arguments of each call of `name` in `text`.
 function calls(text: string, name: string): string[] {
-  return Array.from(text.matchAll(new RegExp(`\\b${name}\\(`, "g")), (match) =>
-    inside(text, match.index + name.length)
-  );
+  return Array.from(text.matchAll(new RegExp(`\\b${name}\\(`, "g")), (match) => {
+    let depth = 0;
+    for (let index = match.index + name.length; index < text.length; index++) {
+      const char = text[index] ?? "";
+      if (char === '"') index = text.indexOf('"', index + 1);
+      else if ("([{".includes(char)) depth++;
+      else if (")]}".includes(char) && --depth === 0)
+        return text.slice(match.index + name.length + 1, index);
+    }
+    throw new Error(`${name}( has no closing bracket`);
+  });
 }
 
-// Each glob() of a list and of the lists it adds that keeps the files Bun runs, and each such file
-// it names itself.
-function testFilesIn(name: string): string[] {
-  const value = definition(name);
-  const kept = calls(value, "glob")
-    .filter((args) => !/\b_BUN_TESTS\b/.test(keywords(args).get("exclude") ?? ""))
-    .map((args) => `${name}: glob(${args.trim()}) keeps them`);
-  let rest = value;
-  for (const args of calls(value, "glob")) rest = rest.replace(`glob(${args})`, "");
-  const named = strings(rest)
-    .filter(runByBun)
-    .map((path) => `${name}: names ${path}`);
-  const added = Array.from(new Set(rest.match(/\b_[A-Z][A-Z_]*\b/g) ?? [])).flatMap(testFilesIn);
-  return [...kept, ...named, ...added];
+// The values an expression can take: both branches of a conditional, less a fail() branch.
+function branches(expression: string): string[] {
+  const [value = "", condition] = split(expression, " if ");
+  if (condition === undefined) return [expression];
+  const otherwise = split(condition, " else ")[1] ?? "";
+  return otherwise.startsWith("fail(") ? [value] : [value, ...branches(otherwise)];
+}
+
+// What in a data expression, and in each list it adds, holds files that bun test runs: a glob()
+// whose exclude does not add all of _BUN_TESTS, a string that names such a file or a target of this
+// package, or a list that holds one. Labels of other packages lie outside the folder Bun runs in.
+function testFilesIn(expression: string, where: string): string[] {
+  return branches(expression).flatMap((value) => {
+    const globs = calls(value, "glob");
+    let rest = value;
+    for (const args of globs) rest = rest.replace(`glob(${args})`, "");
+    const kept = globs
+      .filter((args) => !split(keywords(args).get("exclude") ?? "", " + ").includes("_BUN_TESTS"))
+      .map((args) => `${where}: glob(${args.replace(/\s+/g, " ").trim()}) keeps them`);
+    const named = strings(rest)
+      .filter((item) => runByBun(item) || /^(?::|\/\/packages\/activity(?:[:/]|$))/.test(item))
+      .map((item) => `${where}: names ${item}`);
+    const lists = new Set(rest.replace(/"[^"]*"/g, '""').match(/\b_[A-Z][A-Z_]*\b/g) ?? []);
+    return [
+      ...kept,
+      ...named,
+      ...Array.from(lists).flatMap((name) => testFilesIn(definition(name), name)),
+    ];
+  });
 }
 
 test("BUILD.bazel's test name forms and extensions are the ones web/test/dom-load.test.ts reads", () => {
@@ -84,11 +102,19 @@ test("BUILD.bazel's test name forms and extensions are the ones web/test/dom-loa
   expect(build).not.toMatch(/"\*\*\/\*\.test\.tsx?"/);
 });
 
-test("BUILD.bazel's rule for those names lower-cases the path and skips hidden folders, as Bun does", () => {
-  const rule = definition("_BUN_TESTS");
-  expect(rule).toContain("if path.lower().endswith(tuple([");
-  expect(rule).toContain(
-    'and not any([folder.startswith(".") for folder in path.split("/")[:-1]])'
+// Bun's rule, word for word as BUILD.bazel writes it: every form before a dot and every extension,
+// in any letter case, outside hidden folders and the build outputs. A rule in other words fails here
+// until this text says it too.
+const bunRule = [
+  '[ path for path in glob( ["**/*"], exclude = _OUTPUTS, )',
+  'if path.lower().endswith(tuple([ form + "." + extension for form in _BUN_TEST_FORMS for extension in _BUN_TEST_EXTENSIONS ]))',
+  'and not any([folder.startswith(".") for folder in path.split("/")[:-1]]) ]',
+].join(" ");
+
+test("BUILD.bazel's rule for those names is Bun's, as written above, and leaves out only the build outputs", () => {
+  expect(definition("_BUN_TESTS")).toBe(bunRule);
+  expect(strings(definition("_OUTPUTS")).sort()).toEqual(
+    ["**/node_modules/**", ...Array.from(outputs, (folder) => `${folder}/**`)].sort()
   );
 });
 
@@ -105,10 +131,7 @@ test("each bun_test target names its files from ./, or its data leaves out every
       return files === wanted ? [] : [`${name}: bun_args = ${files}, not ${wanted}`];
     }
     whole.push(name);
-    const data = /\b_[A-Z][A-Z_]*\b/.exec(target.get("data") ?? "")?.[0];
-    return data === undefined
-      ? [`${name}: data = ${target.get("data")} is no list`]
-      : testFilesIn(data).map((fault) => `${name} data ${fault}`);
+    return testFilesIn(target.get("data") ?? "[]", "data").map((fault) => `${name} ${fault}`);
   });
   expect(faults).toEqual([]);
   expect(named).toEqual(['"bun_test_markers"', '"bun_test_source_names"']);
