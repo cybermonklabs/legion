@@ -31,15 +31,26 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 		{name: "issuer mismatch"},
 		{name: "uppercase issuer field"},
 		{name: "uppercase field shadows issuer mismatch"},
+		{name: "uppercase token endpoint field"},
+		{name: "uppercase field shadows token endpoint", wantRefresh: 1, wantIdentity: true},
 		{name: "matching HTTPS issuer and endpoint", wantRefresh: 1, wantIdentity: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var awayRequests, awayCredentials atomic.Int32
+			var awayRequests, awayRefreshes, awayClientSecrets, awayRefreshTokens atomic.Int32
 			away := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				awayRequests.Add(1)
-				if r.ParseForm() == nil && (r.Form.Has("client_secret") || r.Form.Has("refresh_token") || r.Header.Get("Authorization") != "") {
-					awayCredentials.Add(1)
+				if r.ParseForm() == nil {
+					if r.Method == http.MethodPost && r.PostForm.Get("grant_type") == "refresh_token" {
+						awayRefreshes.Add(1)
+					}
+					_, basicSecret, _ := r.BasicAuth()
+					if r.PostForm.Get("client_secret") == clientSecret || basicSecret == clientSecret {
+						awayClientSecrets.Add(1)
+					}
+					if r.PostForm.Get("refresh_token") == refreshToken {
+						awayRefreshTokens.Add(1)
+					}
 				}
 				w.WriteHeader(http.StatusForbidden)
 			}))
@@ -75,6 +86,13 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 					case "uppercase field shadows issuer mismatch":
 						_, _ = fmt.Fprintf(w, `{"issuer":%q,"token_endpoint":%q,"jwks_uri":%q,"ISSUER":%q}`,
 							away.URL, origin+"/token", origin+"/keys", origin)
+						return
+					case "uppercase token endpoint field":
+						delete(metadata, "token_endpoint")
+						metadata["TOKEN_ENDPOINT"] = away.URL + "/token"
+					case "uppercase field shadows token endpoint":
+						_, _ = fmt.Fprintf(w, `{"issuer":%q,"token_endpoint":%q,"jwks_uri":%q,"TOKEN_ENDPOINT":%q}`,
+							origin, origin+"/token", origin+"/keys", away.URL+"/token")
 						return
 					}
 					_ = json.NewEncoder(w).Encode(metadata)
@@ -129,8 +147,9 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 				t.Errorf("issuer got %d discovery requests, %d redirected discoveries and %d refresh grants; want %d, %d and %d",
 					discoveries.Load(), redirectedDiscoveries.Load(), refreshes.Load(), wantDiscoveries, wantRedirectedDiscoveries, tc.wantRefresh)
 			}
-			if awayRequests.Load() != 0 || awayCredentials.Load() != 0 {
-				t.Errorf("other peer got %d requests, %d carrying credentials; want zero", awayRequests.Load(), awayCredentials.Load())
+			if awayRequests.Load() != 0 {
+				t.Errorf("other peer got %d requests, %d refresh grants, %d client secrets and %d refresh tokens; want zero of each",
+					awayRequests.Load(), awayRefreshes.Load(), awayClientSecrets.Load(), awayRefreshTokens.Load())
 			}
 		})
 	}
