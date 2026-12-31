@@ -823,7 +823,7 @@ func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
 	if !held {
 		t.Fatalf("the frame carries trees %v, want one at payload.body", carried.Trees)
 	}
-	want := pmdoc.DisplayJSON(apitest.LiveFixtureEventBody, pmdoc.DisplayLatest)
+	want := pmdoc.DisplayJSONWithout(apitest.LiveFixtureEventBody, pmdoc.DisplayLatest, nil)
 	if !bytes.Equal(tree, want) {
 		t.Errorf("payload.body tree\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
 	}

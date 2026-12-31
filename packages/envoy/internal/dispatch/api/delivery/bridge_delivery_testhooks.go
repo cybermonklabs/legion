@@ -19,9 +19,7 @@ type DeployResponseForTest = deployResponse
 
 type ForwardMergesResponseForTest = forwardMergesResponse
 
-type MergeBotGroupV2ForTest = mergeBotGroupV2
-
-var MergeBotGroupV2OfForTest = mergeBotGroupV2Of
+type MergeBotGroupV2ForTest = MergeBotGroupV2
 
 type MergeBotGroupsV2ForTest = mergeBotGroupsV2
 

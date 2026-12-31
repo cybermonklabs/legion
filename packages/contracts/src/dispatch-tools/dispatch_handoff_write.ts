@@ -18,7 +18,7 @@ export function dispatch_handoff_write() {
       "Record a handoff for one phase of an open issue. " +
       "Each write creates the next version for that phase under your session and keeps older versions. " +
       "Use dispatch handoff-read to retrieve any version. " +
-      "For ISSUE_CLOSED, use handoff-read to check for a saved handoff. For CAP_EXCEEDED, shorten the body.",
+      "For ISSUE_CLOSED, use handoff-read to check for a saved handoff. For REQUEST_TOO_LARGE, shorten the body.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
       phase: z

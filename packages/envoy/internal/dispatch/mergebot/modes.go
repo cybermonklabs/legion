@@ -17,7 +17,7 @@ type Modes map[string]string
 // ParseModes reads the modes' setting, raw: comma-separated `owner/name=<mode>` entries, each
 // owner/name trimmed and lowercased as repos, the window's repository list, names it, one of repos
 // and named once, and each mode off, print, stage, land or drain:<id>, a drain with its own drain
-// id (Drain). A blank raw names no mode. Any other entry is refused, naming it.
+// id. A blank raw names no mode. Any other entry is refused, naming it.
 func ParseModes(raw string, repos []string) (Modes, error) {
 	return parseModes(raw, repos, true)
 }
@@ -60,7 +60,7 @@ func parseModes(raw string, repos []string, listed bool) (Modes, error) {
 }
 
 // Of is repo's configured mode, or ModeOff for a missing or unrecognized mode. A drain with its id
-// (Drain) is ModeDrain.
+// is ModeDrain.
 func (m Modes) Of(repo string) string {
 	switch mode := m[repo]; mode {
 	case ModePrint, ModeStage, ModeDrain, ModeLand:
@@ -77,11 +77,6 @@ func (m Modes) Of(repo string) string {
 func (m Modes) DrainID(repo string) string {
 	id, _ := drainID(m[repo])
 	return id
-}
-
-// Drain is the mode of a drain whose id is id, `drain:<id>`. Each drain names an id of its own.
-func Drain(id string) string {
-	return ModeDrain + ":" + id
 }
 
 const maxDrainID = 64
