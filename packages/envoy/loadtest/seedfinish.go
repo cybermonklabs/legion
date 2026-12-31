@@ -36,7 +36,7 @@ const (
 const searchCoveragePath = "/api/v1/search/coverage"
 
 const (
-	sqlUnpublishedEvents       = "select count(*) from public.events where published_at is null"
+	sqlUnpublishedEvents       = "select count(*) from public.events where published_at is null and (payload ->> 'pending') is distinct from 'true'"
 	sqlVacuumAnalyze           = "vacuum analyze"
 	sqlNoStatementTimeout      = "set statement_timeout = 0"
 	sqlRequestKeysTable        = "select to_regclass('public.request_keys') is not null"
@@ -105,7 +105,7 @@ type seedFinishFlags struct {
 func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the seeded dispatch database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long a Postgres count that seed-finish waits on may go without a new lowest value before the wait fails, and how long one read may take")
+	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long a Postgres count that seed-finish waits on may go without a new lowest value, or a fill without passing a row, before the wait fails, and how long one read may take")
 	fs.StringVar(&f.url, "url", "", "Dispatch base URL; with it, seed-finish also waits for meaning search to embed the seed")
 	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer, required with -url")
 	f.tokenGiven.register(fs, "token", "-token-file")
@@ -324,20 +324,33 @@ func scanOn(ctx context.Context, db pgSession, query string, dest any) error {
 	return nil
 }
 
-// waitOwed waits until owed answers 0. The timeout counts from the last time the answer was lower
-// than each one before it, so a large seed that settles for longer than the timeout is not refused.
 func (f seedFinisher) waitOwed(ctx context.Context, owed func(context.Context) (int64, error), refusal func(int64) string) error {
-	deadline, least, last := f.now().Add(f.timeout), int64(math.MaxInt64), ""
+	return f.waitMoving(ctx, owed, func(context.Context) (string, error) { return "", nil }, refusal)
+}
+
+// waitMoving waits until owed answers 0. The timeout counts from the last time the answer was lower
+// than each one before it, or position changed, so a large seed that settles for longer than the
+// timeout is not refused, nor a fill whose debt reads 1 until its cursor has passed every row.
+func (f seedFinisher) waitMoving(ctx context.Context, owed func(context.Context) (int64, error), position func(context.Context) (string, error), refusal func(int64) string) error {
+	deadline, least, last, stood := f.now().Add(f.timeout), int64(math.MaxInt64), "", ""
 	for {
 		var n int64
-		if err := f.bounded(ctx, last, func(ctx context.Context) (err error) { n, err = owed(ctx); return err }); err != nil {
+		var stands string
+		if err := f.bounded(ctx, last, func(ctx context.Context) (err error) {
+			if n, err = owed(ctx); err == nil && n > 0 {
+				stands, err = position(ctx)
+			}
+			return err
+		}); err != nil {
 			return err
 		}
+		moved := stands != stood
+		stood = stands
 		switch {
 		case n == 0:
 			return nil
-		case n < least:
-			least, deadline = n, f.now().Add(f.timeout)
+		case n < least || moved:
+			least, deadline = min(n, least), f.now().Add(f.timeout)
 		case f.now().Before(deadline):
 		case n > least:
 			return fmt.Errorf("%s after %s, and %d at the least", refusal(n), seconds(f.timeout), least)
@@ -434,12 +447,27 @@ func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.
 	if past > 0 {
 		f.lg.Printf("%s: %d documents are never settled (-unindexed-documents), so the wait ends at %d", work.Name, past, past)
 	}
-	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
+	return f.waitMoving(ctx, func(ctx context.Context) (int64, error) {
 		n, err := work.Owed(ctx, db)
 		return max(0, n-past), err
+	}, func(ctx context.Context) (at string, err error) {
+		if query, walks := seedFinishCursors[work.Name]; walks {
+			err = scanOn(ctx, db, query, &at)
+		}
+		return at, err
 	}, func(n int64) string {
 		return fmt.Sprintf("Dispatch still owes %s, %s", bootwork.Debt{Name: work.Name, Count: n + past}, work.What)
 	})
+}
+
+// seedFinishCursors read how far a fill has come whose debt does not say it: 1 until the fill is
+// done, the tables it has not finished, or rows up to a cap. Each names only what its walk moves.
+var seedFinishCursors = map[string]string{
+	"meaning_vectors":               "select coalesce(max(concat_ws(' ', kind, id)), '') from public.meaning_vectors_fill",
+	"search_items_bm25_terms_fill":  "select coalesce(max(concat_ws(' ', kind, id)), '') from public.search_items_bm25_terms_fill",
+	"anchor_artifact_spelling_fill": "select coalesce(max(concat_ws(' ', comments, asks)), '') from public.anchor_artifact_spelling_fill",
+	seedFinishKeyFill:               "select coalesce(string_agg(concat_ws(' ', table_name, next_block), ',' order by table_name), '') from public.key_fills",
+	"search_text_versions_fill":     "select coalesce(max(event_id)::text, '') from public.search_text_versions_fill",
 }
 
 const seedFinishVectors = "vectors"

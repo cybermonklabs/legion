@@ -6219,8 +6219,10 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   [ -z "$(held_copy_stays --discard-copy)" ] || fail "down --discard-copy keeps the copy"
   ready=true
   [ -z "$(held_copy_stays "")" ] || fail "down keeps a finished copy whose snapshot is ready"
+  echo '{"database": "cloudsql", "steps": {"copy": {"ended_at": "2026-12-29T00:00:00Z"}}}' >"$STATE"
+  [ -z "$(held_copy_stays "")" ] || fail "down keeps a run whose finished copy is in a Cloud SQL instance"
 )
-pass "down keeps a finished copy until its snapshot is ready to use, or --discard-copy says that it may go"
+pass "down keeps a finished copy until its snapshot is ready to use, or --discard-copy says that it may go, and keeps no run whose copy is in a Cloud SQL instance"
 
 
 (
@@ -10893,6 +10895,7 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 ! grep -qE '/work/loadgen judge( |$)' "$fake/kubectl.log" "$fake/runner-starts" 2>/dev/null ||
   fail "tenfold --reuse-copy ran loadgen judge; the judge runs in the issue pod, not in the Job"
 pass "tenfold --reuse-copy runs up, start --reuse-copy (its guard and completeness check) with no copy step, then replay-mix and down, in that order, running no judge; with --schedule or --plan, loadgen replay-plan checks it against the reused copy's record before up makes anything"
+tenfold_held_cloudsql "$(cloudsql_work)"
 }
 
 

@@ -394,13 +394,20 @@
 #                      [--accept-dump SNAPSHOT --accept-dump-reason TEXT]
 #                      [--accept-private-projects FILE --accept-private-reason TEXT]
 #       Loads a dump of production's dispatch database (agent-infra's dump Job writes one prefix of
-#       the bucket per snapshot) into the run's database. For the copy's Postgres pod it stops
+#       the bucket per snapshot) into the run's database, or one that loadgen dump wrote: of a
+#       seeded database, which the copy's source then records as a seed, or, with -of-copy, of a
+#       scrubbed copy, whose restore keeps the snapshot and the dump of production that the copy's
+#       source names and takes its own start as the build's, so that loadgen copy finds the scrub
+#       done and only multiplies. Before the load it refuses a copy that other scrub rules than this
+#       loadgen's made; its last log line names the copy's id and the flags that loadgen copy must be
+#       given again. For the copy's Postgres pod it stops
 #       Dispatch and both listeners, makes database dispatch empty, creates the restore Job
 #       (manifests/restore.yaml: one pod of the Postgres image, as the restore identity's
 #       ServiceAccount, the one account of the namespace that may read the bucket, with the dump's
 #       prefix alone mounted read-only through the Cloud Storage FUSE CSI driver; --dump-claim CLAIM
-#       mounts a claim of the namespace whose root holds the dump in place of the bucket, and a sealed
-#       dump needs the bucket), copies the run's
+#       mounts a claim of the namespace whose root holds the dump's manifest.json and parts in place
+#       of the bucket, --dump-prefix is then only the name that the copy's source records, and a
+#       sealed dump needs the bucket), copies the run's
 #       loadgen into it and runs loadgen restore there, with the copy's DSN on the exec's standard
 #       input. For a database outside the pod (up --database cloudsql, and --db-empty for a new
 #       instance), the restore Job's pod reads the run's login Secret (state.json cloudsql
@@ -1069,6 +1076,7 @@
 #                   | --database cloudsql ... (--recovery-point RFC3339 --build-start RFC3339
 #                     --private-projects none --public-projects FILE [copy's flags]
 #                     | --reuse-copy copy.json --private-projects none --public-projects FILE
+#                       [--hold-before-window]
 #                     | --dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ [restore's flags]
 #                     --private-projects none --public-projects FILE [copy's flags]))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
@@ -1167,6 +1175,14 @@
 #       StatefulSet and claims through up's apply; matching values keep the hub.
 #       The step applies both listeners and Dispatch's listener URL, then start brings them up.
 #       A completed bus step is skipped when the next take-over's flags match the record.
+#       With --database cloudsql, --hold-before-window needs --reuse-copy and holds the run on the
+#       finished copy in the instance. Its steps are copy, which checks that copy as start --reuse-copy
+#       does and restores nothing, start and window. A copy that the check refuses takes the run down;
+#       where a later step fails, the run is held. The hold ends an hour after the last command, or 20
+#       minutes before the Job's deadline where that comes first. Each end of the run, next -- release
+#       and a deleted Job included, takes it down and leaves the instance and the copy in it, so
+#       --take-over is refused. What a window writes stays in the copy: the log and the report of a
+#       window name the run's windows before it.
 #       --snapshot takes a snapshot of the finished copy's disk before its window, of the
 #       VolumeSnapshotClass dispatch-scratch-copy or of --snapshot-class CLASS, one whose deletionPolicy
 #       is Delete: copy.json, copy-steps.json, the census, the rankings and each stage's span are kept
@@ -1188,7 +1204,9 @@
 #       run's --duration twice, for these windows), release ends the Job and leaves the run, down removes
 #       it; any other is that command of cluster.sh on the run, with its own flags: start, copy and
 #       snapshot need --private-projects and --public-projects there too. The Job's log holds its
-#       output, and no list of private projects. A window after the 24 hours of the run's
+#       output, and no list of private projects. A held run on a Cloud SQL instance takes neither copy
+#       nor snapshot, since it does not stop, copy or snapshot the instance, and release takes it down.
+#       A window after the 24 hours of the run's
 #       --public-projects FILE takes a newer one, window NAME --public-projects FILE, copied into the
 #       Job's pod first.
 #       Repeated --mix-change values replace the run's changes for that window, in the given order.
@@ -1206,12 +1224,14 @@
 #       name their paths there. Each window writes steps/NAME and its own files to the Job's log, so a
 #       step that fails leaves the judged hour's as they are, and the hold goes on; loadgen judge reads
 #       one window by -from and -to, the times of the two HOLD lines around it. End the run with down
-#       --discard-copy: go-on would run the judged hour once more.
+#       --discard-copy, or on a Cloud SQL instance with down alone, which leaves the copy: go-on would
+#       run the judged hour once more.
 #   cluster.sh snapshot --namespace NS --private-projects none --public-projects FILE [--snapshot-class CLASS] [--name NAME]
 #                       [--snapshot-ends TIME --snapshot-ends-reason TEXT] | --delete NAME
 #       Takes the snapshot of the run's finished copy, as tenfold's step does, under NAME (default
 #       copy-<run>), once the copy is held to the list and to this build's privacy rules as start
-#       --reuse-copy holds it, or deletes one that cluster.sh took.
+#       --reuse-copy holds it, or deletes one that cluster.sh took. It refuses a run on a Cloud SQL
+#       instance.
 #   cluster.sh instance --namespace NS --instance-prefix P --tool-configmap NAME --tool-key KEY
 #                  [--scratch-sql-image REF@sha256:DIGEST] VERB ARGS...
 #       One verb of the deployment's scratch-instance tool, the script the namespace's ConfigMap
@@ -12455,8 +12475,10 @@ cmd_tenfold() {
     [ -z "$seed_multiple$seed_image" ] || die "tenfold: --seed-multiple and --seed-image belong to --seed"
     [ -z "${OPT[db-empty]:-}" ] ||
       die "tenfold: --db-empty is tenfold's own: it sets it for a restore of the dump's flags into a database outside the pod"
-    [ "$database" = incluster ] || [ -z "${OPT[dump-claim]:-}${OPT[from-snapshot]:-}${OPT[snapshot-class]:-}${OPT[take-over]:-}${OPT[hold-before-window]:-}" ] ||
-      die "tenfold: --dump-claim, --from-snapshot, --snapshot-class, --take-over and --hold-before-window are of a copy in the Postgres pod, not of --database $database"
+    [ "$database" = incluster ] || [ -z "${OPT[dump-claim]:-}${OPT[from-snapshot]:-}${OPT[snapshot-class]:-}${OPT[take-over]:-}" ] ||
+      die "tenfold: --dump-claim, --from-snapshot, --snapshot-class and --take-over are of a copy in the Postgres pod, not of --database $database"
+    [ "$database" = incluster ] || [ -z "${OPT[hold-before-window]:-}" ] || [ -n "$reuse" ] ||
+      die "tenfold: --hold-before-window with --database $database holds a run on a finished copy, so it needs --reuse-copy"
     case $database in
       incluster)
         db_readings_seed_only tenfold
@@ -12535,7 +12557,7 @@ cmd_tenfold() {
   HUB_CLAIM_GI=$HUB_NEED_GI HUB_CLAIM_WHY="; $HUB_NEED_WORDS"
   hub_claim_given tenfold "$HUB_NEED_GI" "$HUB_NEED_WORDS"
   note "tenfold: each hub claim is ${HUB_CLAIM_GI}Gi: $HUB_NEED_WORDS"
-  if [ -z "$seed" ] && [ "$database" = incluster ]; then
+  if [ -n "${OPT[hold-before-window]:-}" ] || { [ -z "$seed" ] && [ "$database" = incluster ]; }; then
     held_run "${args[@]}"
     return
   fi

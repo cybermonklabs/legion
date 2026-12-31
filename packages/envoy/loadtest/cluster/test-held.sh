@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets cluster, tmp, ns, fake, up_args, embed_args, replay_mix_file, restore_bucket, restore_prefix, restore_snapshot, public_projects, agents_mix_file, after_mix_file and commit_ok
+# shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets cluster, tmp, ns, fake, up_args, embed_args, cloudsql_args, cloudsql_instance, fake_args, reuse_file, replay_mix_file, restore_bucket, restore_prefix, restore_snapshot, public_projects, agents_mix_file, after_mix_file and commit_ok
 
 held_loads() { grep -c "/work/loadgen restore -dump " "$fake/restore-runs" || true; }
 
@@ -205,6 +205,107 @@ run_cluster next --namespace "$ns" -- down --discard-copy
 held_ended
 [ ! -f "$fake/lock.json" ] || fail "down after the steps left the run: $(tail -n 5 "$tmp/held-out")"
 pass "a held run takes the judged hour's window and then, on the same copy, a step at another hour's mix, multiple, warm-up and duration, with no restore, multiply, ranking or vacuum, and without the run's schedule, plan and phase; that step's failure leaves the first one's files, already in the Job's log, as they were, and the hold goes on"
+}
+
+# cloudsql_work: each kind of runner job, of loadgen copy call and of call on an instance or a Postgres
+# pod that the run made, once, without its window's name.
+cloudsql_work() {
+  {
+    grep -oE '^[a-z][a-z0-9-]+ ' "$fake/runner-starts" | sed -E 's/-(tfr|first|writes|searches)(-| )/\2/'
+    grep -oE '/work/loadgen copy -[a-z-]+|statefulsets?[ /]postgres|postgres-0|vacuum' "$fake/kubectl.log"
+    [ ! -s "$fake/scratch-sql-calls" ] || cut -d' ' -f2- "$fake/scratch-sql-calls"
+  } | LC_ALL=C sort -u
+}
+
+# tenfold_held_cloudsql WORK: part_tenfold_reuse's run with --hold-before-window; WORK is the
+# cloudsql_work of the same run without it.
+tenfold_held_cloudsql() {
+  local unheld=$1 HELD_FLAGS HELD_PID bad name end want notes="" left="as this run's earlier windows left it, with what they wrote" root=$tmp/root-tenfold-reuse-held
+  HELD_FLAGS=("${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --private-projects none --public-projects "$public_projects"
+    --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tfr --hold-before-window)
+
+  reset_fake
+  run_cluster tenfold "${HELD_FLAGS[@]}"
+  { ((RC != 0)) && grep -qF 'tenfold: --hold-before-window with --database cloudsql holds a run on a finished copy, so it needs --reuse-copy' "$tmp/out" && no_create; } ||
+    fail "tenfold --database cloudsql took --hold-before-window with no finished copy: exit $RC: $(tail -n 3 "$tmp/out")"
+  HELD_FLAGS+=(--reuse-copy "$reuse_file")
+  for bad in "--take-over lt-earlier" --snapshot "--from-snapshot earlier" "--dump-claim small-dump"; do
+    # shellcheck disable=SC2086 # the flag and its value
+    run_cluster tenfold "${HELD_FLAGS[@]}" $bad
+    { ((RC != 0)) && grep -qF -- '--snapshot-class and --take-over are of a copy in the Postgres pod, not of --database cloudsql' "$tmp/out" && no_create; } ||
+      fail "a held tenfold on a Cloud SQL instance took $bad: exit $RC: $(tail -n 3 "$tmp/out")"
+  done
+  export LOADTEST_CLUSTER_ROOT=$root-foreign
+  FAKE_REUSE=foreign run_cluster tenfold "${HELD_FLAGS[@]}"
+  { ((RC == 1)) && grep -qF 'the finished copy did not pass its check (above), so there is none to hold' "$tmp/out" && ! grep -qF 'HOLD:' "$tmp/out" &&
+    ! grep -q ' scale deployment ' "$fake/kubectl.log" && [ ! -f "$fake/lock.json" ]; } ||
+    fail "tenfold held a run on a foreign copy, scaled a server on it or left the lock: exit $RC: $(tail -n 5 "$tmp/out")"
+  pass "tenfold --database cloudsql takes --hold-before-window with --reuse-copy alone, refuses --take-over and every snapshot or claim flag beside it before it creates anything, and takes a run whose finished copy is refused down with no hold"
+
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$root
+  held_start
+  held_until
+  wait_for "the hold to say when it ends" grep -qF "HOLD: the run goes down, and the copy stays in the instance $cloudsql_instance, after 3600 s without a command" "$tmp/held-out"
+  grep -qF 'HOLD: the copy is ready, and --hold-before-window' "$tmp/held-out" || fail "the hold is not the one before the window: $(grep -F HOLD: "$tmp/held-out")"
+  ! grep -qE 'HOLD:.*snapshot' "$tmp/held-out" || fail "a hold on a Cloud SQL instance offers a snapshot: $(grep -F HOLD: "$tmp/held-out")"
+  grep -qE " cp [^ ]*/${reuse_file##*/} [^ ]*:/work/copy/copy\.json " "$fake/kubectl.log" || fail "the finished copy's record was not put into the runner: $(grep -F /work/copy/copy.json "$fake/kubectl.log" | head -n 3)"
+  for bad in "snapshot --private-projects none|run $run's Postgres is a Cloud SQL instance, which a held run does not stop, copy or snapshot, so it takes no snapshot" \
+    "copy --private-projects none|run $run's Postgres is a Cloud SQL instance, which a held run does not stop, copy or snapshot, so it takes no copy" \
+    "stop|'stop' is no command of a held tenfold"; do
+    # shellcheck disable=SC2086 # the command's words
+    run_cluster next --namespace "$ns" -- ${bad%%|*}
+    { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out" && [ ! -e "$run_dir/next.json" ]; } || fail "next took '${bad%%|*}' on a Cloud SQL instance: exit $RC: $(cat "$tmp/out")"
+  done
+  run_cluster snapshot --namespace "$ns" --private-projects none
+  { ((RC != 0)) && grep -qF "run $run's Postgres is a Cloud SQL instance, and this command takes a snapshot of the disk of the copy's Postgres pod alone" "$tmp/out"; } ||
+    fail "snapshot took a run on a Cloud SQL instance: exit $RC: $(tail -n 3 "$tmp/out")"
+  for name in first writes searches; do
+    run_cluster next --namespace "$ns" -- window "$name" --rate-multiple 1
+    ((RC == 0)) || fail "next -- window $name exited $RC: $(cat "$tmp/out")"
+    wait_for "the window $name to end" grep -qF "HOLD: window $name ended with status" "$tmp/held-out"
+    grep -qF "HOLD: window $name ended with status 0" "$tmp/held-out" || fail "the window $name failed: $(tail -n 5 "$tmp/held-out")"
+    notes+=$(jq -c .report_notes "$run_dir/state.json")$'\n'
+  done
+  want=$(printf '%s\n' '[]' "[\"window writes runs on the copy $left: first\"]" "[\"window searches runs on the copy $left: first, writes\"]")
+  [ "${notes%$'\n'}" = "$want" ] || fail "the report of each window does not name the windows before it on the copy: $notes"
+  run_cluster next --namespace "$ns" -- go-on
+  ((RC == 0)) || fail "next -- go-on exited $RC: $(cat "$tmp/out")"
+  held_ended
+  { ((RC == 0)) && [ "$(held_starts replay-mix-tfr)" = 1 ] && [ ! -f "$fake/lock.json" ]; } || fail "tenfold did not run its own window and down after its hold: exit $RC: $(tail -n 8 "$tmp/held-out")"
+  [ "$(cloudsql_work)" = "$unheld" ] || fail "the held run's work on the instance is not that of the run without a hold: $(diff <(printf '%s\n' "$unheld") <(cloudsql_work))"
+  { [ ! -e "$fake/restore-runs" ] && [ ! -e "$fake/run-state.json" ]; } || fail "a held run on a Cloud SQL instance restored a dump or kept its state for a take-over"
+  pass "tenfold --database cloudsql --reuse-copy --hold-before-window holds the run on the finished copy, refuses a snapshot, a copy and a stop, runs three windows and its own on that copy, each naming the ones before it, and does to the instance what the run without a hold does"
+
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$root-idle
+  FAKE_RC_FAIL_JOB=reuse-seed-finish run_cluster_override 'HOLD_IDLE_SECONDS=1' tenfold "${HELD_FLAGS[@]}"
+  { ((RC == 1)) && grep -qF 'HOLD: step start failed with status 1' "$tmp/out" &&
+    grep -qF "no command came in 1 s, and the copy stays in the instance $cloudsql_instance, so the hold ends and run" "$tmp/out" && [ ! -f "$fake/lock.json" ]; } ||
+    fail "a run held on a failed start did not go down once no command came: exit $RC: $(tail -n 5 "$tmp/out")"
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$root-deadline
+  LOADTEST_JOB_DEADLINE_SECONDS=1201 run_cluster tenfold "${HELD_FLAGS[@]}"
+  { ((RC == 1)) && grep -qF 'HOLD: the copy is ready' "$tmp/out" && grep -qF "this Job's deadline is 1200 s away and no command came, so the hold ends and run" "$tmp/out" && [ ! -f "$fake/lock.json" ]; } ||
+    fail "a hold on a Cloud SQL instance did not go down before its Job's deadline: exit $RC: $(tail -n 5 "$tmp/out")"
+  for end in release down TERM; do
+    reset_fake
+    export LOADTEST_CLUSTER_ROOT=$root-$end
+    held_start
+    held_until
+    want=0
+    if [ "$end" = TERM ]; then
+      want=143
+      kill -TERM "$HELD_PID"
+    else
+      run_cluster next --namespace "$ns" -- "$end"
+      ((RC == 0)) || fail "next -- $end exited $RC: $(cat "$tmp/out")"
+    fi
+    held_ended
+    { ((RC == want)) && grep -qF "tearing run $run down" "$tmp/held-out" && [ ! -f "$fake/lock.json" ]; } ||
+      fail "a hold on a Cloud SQL instance ended by $end did not take its run down: exit $RC, not $want: $(tail -n 5 "$tmp/held-out")"
+  done
+  pass "a hold on a Cloud SQL instance takes its run down and leaves the copy when no command comes in time, before its Job's deadline, on next -- release, on next -- down with no --discard-copy, and on a signal"
 }
 
 part_tenfold_take_over() {

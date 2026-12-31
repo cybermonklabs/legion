@@ -140,6 +140,8 @@ func (r fakeRow) Scan(dest ...any) error {
 		*d = r.v.(int64)
 	case *bool:
 		*d = r.v.(bool)
+	case *string:
+		*d = fmt.Sprint(r.v)
 	default:
 		return fmt.Errorf("fakeRow: cannot scan into %T", d)
 	}
@@ -224,6 +226,27 @@ func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
 	var recorder bool
 	if err := db.Pool.QueryRow(t.Context(), "select to_regclass('public.loadtest_event_commits') is not null").Scan(&recorder); err != nil || !recorder {
 		t.Errorf("seed-finish ended without its last step, the commit-time trigger (%v)", err)
+	}
+}
+
+func TestSeedFinishWaitsForEachEventThatDispatchStillPublishes(t *testing.T) {
+	t.Parallel()
+	db := openServedDatabase(t)
+	request := func(payload string) {
+		t.Helper()
+		if _, err := db.Pool.Exec(t.Context(), `insert into events (seq, type, actor, payload, notify)
+			select coalesce(max(seq), 0) + 1, 'subscription.remove_requested', '{}'::jsonb, $1::jsonb, false from events`, payload); err != nil {
+			t.Fatalf("append an unpublished request with the payload %s: %v", payload, err)
+		}
+	}
+	f, _ := fakeFinisher(time.Minute, &logtest.Buffer{})
+	request(`{"pending": true}`)
+	if err := f.finish(t.Context(), db.Pool); err != nil {
+		t.Errorf("seed-finish waited for a pending request, which no build of Dispatch publishes: %v", err)
+	}
+	request(`{}`)
+	if err := f.finish(t.Context(), db.Pool); err == nil || !strings.Contains(err.Error(), "the outbox still holds 1 unpublished events") {
+		t.Errorf("seed-finish ended with %v beside a request that the outbox has not published, want that one event named", err)
 	}
 }
 
@@ -368,6 +391,76 @@ func TestSeedFinishTimeoutCountsFromTheLastTimeACountFell(t *testing.T) {
 			err := f.waitZero(t.Context(), sessionAnswering{sqlUnpublishedEvents: c.answers}, sqlUnpublishedEvents, "the outbox still holds %d unpublished events")
 			if got := fmt.Sprint(err); c.want == "" && err != nil || c.want != "" && got != c.want {
 				t.Errorf("the wait ended with %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestSeedFinishWaitsWhileAFillPassesRowsAndRefusesOneThatStands(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	exec := func(t *testing.T, sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	for _, c := range []struct{ work, table, open, move, end string }{
+		{"meaning_vectors", "meaning_vectors_fill", "", "id = $1", ""},
+		{"search_items_bm25_terms_fill", "search_items_bm25_terms_fill", "done = false, completed_at = null", "id = $1", "done = true"},
+		{"anchor_artifact_spelling_fill", "anchor_artifact_spelling_fill", "done = false", "asks = $1::text::bigint", "done = true"},
+		{seedFinishKeyFill, "key_fills", "done_at = null", "next_block = $1::text::bigint", "done_at = now()"},
+		{"search_text_versions_fill", "search_text_versions_fill", "", "event_id = $1::text::bigint", ""},
+	} {
+		query, walks := seedFinishCursors[c.work]
+		if !walks {
+			t.Errorf("no cursor is read for %s", c.work)
+			continue
+		}
+		before, after := "", ""
+		if err := scanOn(t.Context(), database.Pool, query, &before); err != nil {
+			t.Fatal(err)
+		}
+		if c.open != "" {
+			exec(t, "update "+c.table+" set "+c.open)
+		}
+		exec(t, "update "+c.table+" set "+c.move, "7")
+		if err := scanOn(t.Context(), database.Pool, query, &after); err != nil {
+			t.Fatal(err)
+		}
+		if after == before {
+			t.Errorf("the cursor of %s reads %q before and after its fill moved", c.work, before)
+		}
+		if c.end == "" {
+			continue
+		}
+		exec(t, "update "+c.table+" set "+c.end)
+	}
+
+	work, _ := bootWorkNamed("search_items_bm25_terms_fill")
+	for _, c := range []struct {
+		name  string
+		polls int
+		moves bool
+		want  string
+	}{
+		{"a walk of ten times the timeout", 50, true, ""},
+		{"a walk that stands still", 50, false, "Dispatch still owes search_items_bm25_terms_fill (1), " + work.What + " after 10 s"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			exec(t, "update search_items_bm25_terms_fill set done = false, completed_at = null, kind = 'comment', id = ''")
+			f, clock := fakeFinisher(10*time.Second, &logtest.Buffer{})
+			polls := 0
+			f.sleep = func(_ context.Context, d time.Duration) bool {
+				*clock = clock.Add(d)
+				if polls++; c.moves {
+					exec(t, "update search_items_bm25_terms_fill set id = $1, done = $2", fmt.Sprintf("%06d", polls), polls >= c.polls)
+				}
+				return true
+			}
+			err := f.waitWork(t.Context(), database.Pool, work)
+			if got := fmt.Sprint(err); c.want == "" && err != nil || c.want != "" && got != c.want {
+				t.Errorf("the wait ended with %v after %d polls, want %q", err, polls, c.want)
 			}
 		})
 	}

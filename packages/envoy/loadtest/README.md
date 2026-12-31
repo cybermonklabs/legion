@@ -325,6 +325,8 @@ A fenced CronJob in the deployment repository dumps production's `dispatch` data
 `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, or missing Postgres extensions before loading, creating extensions before tables.
 `loadgen restore` and `loadgen copy` each take an older snapshot only by name (`-accept-dump <snapshot time> -accept-dump-reason <text>`), and *copy.json*'s source records its age and the reason.
 `loadgen dump -dsn-file <file> -out <dir>` writes a dump of the same form from a database `dispatch-seed` seeded, so a small copy can prove each step first; its copy's source is of kind `seed`.
+With `-of-copy` it dumps a copy that `loadgen copy -scrub-only` scrubbed and whose title check is recorded; a database restored from that dump is only multiplied, and its source record keeps production's snapshot, with the new restore's start as the start of the build.
+With `-dump <dir> -dump-manifest-sha256 <hex>`, `loadgen restore` takes only the dump whose `manifest.json` has that SHA-256.
 With `--dump-key-secret projects/<project>/secrets/<name>/versions/<number> --dump-manifest-sha256 <hex>` the prefix is a sealed dump's, `sealed/<snapshot>/`, whose objects are encrypted with a customer-supplied key.
 The restore then mounts no bucket: `loadgen restore -dump-bucket` reads the key and the objects as that ServiceAccount, gives `pg_restore` each table's rows on standard input and writes no row to a file.
 Before the first paid preparation, and again when either commit is another, `restore-proof.sh <release> <head>` proves that the head's migrations run on a restored dump of the release that production runs:
@@ -561,6 +563,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects none` and `--public-projects`); `--seed` swaps in synthetic data.
    `--private-projects` takes `none` alone: the copy refuses a restored database with a project that is not public (*dump-counts.sql*), and `--public-projects` ([the copy](#ten-times-run)) stops a copy with one that was closed since.
    On a dump restored into the Postgres pod, a step that fails after the load keeps the copy and prints a line that starts `HOLD:`; `cluster.sh next` repeats that step, goes on or ends the run, and `--take-over` gives the held copy to a new Job.
+   With `--database cloudsql --reuse-copy`, `--hold-before-window` holds the run in the same way on the finished copy in the instance; the hold ends an hour after the last command, every end takes the run down and leaves the copy, and `--take-over` and snapshots are refused.
    When the NATS image or volume differs from *state.json*, take-over's `bus` step checks quota with the old claims freed, stops the copy and unfinished window's clients, and replaces the hub and claims through `up`'s apply.
    A changed listener image or a run made with one listener also runs the step, applying both listeners before the hold; matching recorded settings skip it.
    Each window's *layout.json* and report name the hub image, disk and listeners that window used.

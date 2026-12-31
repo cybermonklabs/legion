@@ -9,6 +9,8 @@ SNAPSHOT_TAKE_SECONDS=1800 SNAPSHOT_READY_SECONDS=21600 SNAPSHOT_LOOK_SECONDS=60
 SNAPSHOT_RECORDS=/var/lib/postgresql/copy/run-records.tar
 SNAPSHOT_CLASS_DEFAULT=dispatch-scratch-copy SNAPSHOT_SWEEP_ROLE=dispatch-scratch-sql
 
+held_outside() { state_is '.database == "cloudsql"'; }
+
 snapshot_read() {
   kube get "$SNAPSHOT_KIND" "$1" --ignore-not-found -o json || die "$CMD: kubectl could not read the VolumeSnapshot $1 in $NS"
 }
@@ -47,6 +49,7 @@ snapshot_volume() {
 }
 
 postgres_up() {
+  ! held_outside || return 0
   copy_is_ours "the StatefulSet postgres" || die "refusing to start Postgres in $NS: the lock does not give this run that StatefulSet (above)"
   kube scale statefulset postgres --replicas 1 >/dev/null || die "kubectl could not scale the StatefulSet postgres to 1"
   kube_for 1260 rollout status statefulset/postgres --timeout=1200s >/dev/null || die "Postgres was not ready within 20 min of its start"
@@ -197,15 +200,20 @@ cmd_snapshot() {
   OPT[snapshot-class]=${OPT[snapshot-class]:-$SNAPSHOT_CLASS_DEFAULT}
   valid pod "${OPT[snapshot-class]}" || die "snapshot: --snapshot-class '${OPT[snapshot-class]}' is no name of a VolumeSnapshotClass"
   use_run
+  ! held_outside ||
+    die "snapshot: run $RUN's Postgres is a Cloud SQL instance, and this command takes a snapshot of the disk of the copy's Postgres pod alone; nothing was stopped or made"
   require_own_issuer
-  ! state_is '.restore.kind != "seed" and (.restore != null or .database == "cloudsql")' || public_projects_check snapshot "${OPT[public-projects]:-}"
+  ! state_is '.restore.kind != "seed" and .restore != null' || public_projects_check snapshot "${OPT[public-projects]:-}"
   name=${name:-copy-$RUN}
   valid pod "$name" || die "snapshot: --name '$name' is no name of a Kubernetes object"
   snapshot_take "${OPT[snapshot-class]}" "$name"
 }
 
+# Only --take-over reads the Secret, and a run on a Cloud SQL instance refuses it. The Secret's name
+# is one for the namespace, which such runs share under names of their own.
 run_state_keep() {
   local manifest
+  ! held_outside || return 0
   # shellcheck disable=SC2016 # $n, $l, $r and $s are jq's variables
   manifest=$(jq -n --arg n "$RUN_STATE_SECRET" --arg l "$RUN_LABEL" --arg r "$RUN" --rawfile s "$STATE" \
     '{apiVersion: "v1", kind: "Secret", type: "Opaque",
@@ -223,6 +231,7 @@ run_samples_put() {
   done
 }
 
+# down removes no copy that a Cloud SQL instance holds, so such a run needs no snapshot to go down.
 held_copy_stays() {
   local discard=$1 kept name said
   [ -z "$discard" ] || return 0
@@ -233,7 +242,7 @@ held_copy_stays() {
     # shellcheck disable=SC2016 # $l and $r are jq's variables
     kept=$(jq -r --arg l "$RUN_LABEL" --arg r "$RUN" 'select(.metadata.labels[$l] == $r) | .data["state.json"] | @base64d' <<<"${kept:-null}") || return 1
   fi
-  [ -n "$kept" ] && [ -n "$(jq -r '.steps.copy.ended_at // empty' <<<"$kept")" ] || return 0
+  [ -n "$kept" ] && [ -n "$(jq -r 'select(.database != "cloudsql") | .steps.copy.ended_at // empty' <<<"$kept")" ] || return 0
   name=$(jq -r '.snapshot.name // empty' <<<"$kept")
   if [ -n "$name" ]; then
     said=$(snapshot_read "$name") || return 1
@@ -278,6 +287,7 @@ held_step() {
     fi
     HELD_FAILED=$rc
     [ "$step" != load ] || die "tenfold: the dump was not loaded (above), so there is no copy to hold"
+    [ "$step" != copy ] || ! held_outside || die "tenfold: the finished copy did not pass its check (above), so there is none to hold"
     held_wait "step $step failed with status $rc, its reason above" repeat
     if [ "$HELD_NEXT" = go-on ]; then
       HELD_FAILED=0
@@ -296,16 +306,21 @@ held_step_end() {
 }
 
 held_wait() {
-  local why=$1 repeat=${2:-} end="" since=$EPOCHSECONDS look=0 word request=()
+  local why=$1 repeat=${2:-} end="" since=$EPOCHSECONDS look=0 word request=() outside=""
+  local commands="copy ... | snapshot ... | release | down [--discard-copy]" idle="once a snapshot of the copy is ready, the hold ends" kept="has a snapshot"
   HELD_NEXT=""
+  if held_outside; then
+    outside=1 commands="start ... | replay-mix ... | release | down" kept="stays in the instance $(state .cloudsql.instance)"
+    idle="the run goes down, and the copy $kept,"
+  fi
   [ -z "$JOB_DEADLINE_SECONDS" ] || end=$((JOB_STARTED + JOB_DEADLINE_SECONDS - HOLD_END_SLACK_SECONDS))
   run_state_keep
   rm -f -- "$RUN_DIR/next.json"
   : >"$RUN_DIR/held"
   note "HOLD: $why. Run $RUN's copy, its pods and the lock stay."
-  note "HOLD: the next command, given in this pod: cluster.sh next --namespace $NS -- ${repeat:+repeat | }go-on | window NAME [replay-mix flags] | copy ... | snapshot ... | release | down [--discard-copy]"
+  note "HOLD: the next command, given in this pod: cluster.sh next --namespace $NS -- ${repeat:+repeat | }go-on | window NAME [replay-mix flags] | $commands"
   [ -z "$end" ] || note "HOLD: it ends at $(hold_at "$end"), $HOLD_END_SLACK_SECONDS s before this Job's deadline, and takes the run down then"
-  note "HOLD: once a snapshot of the copy is ready, the hold ends after $HOLD_IDLE_SECONDS s without a command"
+  note "HOLD: $idle after $HOLD_IDLE_SECONDS s without a command"
   while :; do
     if [ -f "$RUN_DIR/next.json" ]; then
       request=()
@@ -323,9 +338,9 @@ held_wait() {
       snapshot_ready || true
       look=$((EPOCHSECONDS + SNAPSHOT_LOOK_SECONDS))
     fi
-    if ((EPOCHSECONDS - since >= HOLD_IDLE_SECONDS)) && [ "$(state '.snapshot.ready // false')" = true ]; then
+    if ((EPOCHSECONDS - since >= HOLD_IDLE_SECONDS)) && { [ -n "$outside" ] || [ "$(state '.snapshot.ready // false')" = true ]; }; then
       HELD_KEEP=""
-      die "tenfold: no command came in $HOLD_IDLE_SECONDS s, and the copy has a snapshot, so the hold ends and run $RUN goes down"
+      die "tenfold: no command came in $HOLD_IDLE_SECONDS s, and the copy $kept, so the hold ends and run $RUN goes down"
     fi
     if [ -n "$end" ] && ((EPOCHSECONDS >= end)); then
       [ -z "$(state '.snapshot.name // empty')" ] || snapshot_ready ||
@@ -357,7 +372,11 @@ held_command() {
       ;;
     go-on) HELD_NEXT=go-on ;;
     release)
-      note "tenfold: this Job ends and leaves run $RUN to the next one"
+      if held_outside; then
+        note "tenfold: this Job ends and run $RUN goes down, since no later Job can take it over; the copy stays in the instance $(state .cloudsql.instance)"
+      else
+        note "tenfold: this Job ends and leaves run $RUN to the next one"
+      fi
       exit 0
       ;;
     down)
@@ -415,7 +434,7 @@ held_window_options() {
 }
 
 held_step_run() {
-  local tries
+  local tries earlier=""
   use_run
   require_own_issuer
   trap 'replay_sender_cancel; replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel; dispatch_rank_cancel' EXIT
@@ -424,6 +443,12 @@ held_step_run() {
   case $LOADTEST_TENFOLD_STEP in
     load) restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS" "$DUMP_CLAIM" ;;
     copy)
+      if held_outside; then
+        runner_exec mkdir -p "$COPY_DIR" || die "tenfold: mkdir $COPY_DIR in the runner failed"
+        runner_put "$reuse" "$COPY_DIR/copy.json"
+        held_copy_check
+        return
+      fi
       snapshot=$(copy_snapshot tenfold)
       build_start=$(copy_build_start tenfold)
       copy_migrate_image
@@ -444,6 +469,12 @@ held_step_run() {
       held_copy_up
       snapshot_wait_ready
       while [ -e "$RUN_DIR/steps/$name" ]; do name+=-again; done
+      [ ! -f "$RUN_DIR/phases/replay-mix" ] || earlier=$(paste -sd ' ' -- "$RUN_DIR/phases/replay-mix")
+      if [ -n "$earlier" ] && held_outside; then
+        earlier="window $name runs on the copy as this run's earlier windows left it, with what they wrote: ${earlier// /, }"
+        REPORT_NOTES+=("$earlier")
+        note "tenfold: $earlier"
+      fi
       # shellcheck disable=SC2016 # $n is jq's variable
       state_set '.window_open = $n' --arg n "$name"
       tenfold_visibility "$probe"
@@ -524,8 +555,9 @@ held_replicas() {
 }
 
 # The rows it cleans are those the first migrate step of a build writes, so a window on the same
-# build does without it.
+# build does without it. A Cloud SQL instance gets no vacuum, since a run without the hold gives none.
 held_priorities_vacuum() {
+  ! held_outside || return 0
   [ "$(state '.dispatch_commit != null and .copy.priorities_vacuumed == .dispatch_commit')" != true ] || return 0
   [ "$(psql_at dispatch "select to_regclass('public.priority_members') is not null")" != t ] ||
     psql_maintenance dispatch 'vacuum (analyze) public.priority_members' >/dev/null || die "tenfold: vacuuming priority_members after the migrate step failed"
@@ -585,6 +617,7 @@ exit 0' sh "$open") || die "tenfold: reading the runner jobs of window $open fai
 
 held_run() {
   local step steps=(load copy)
+  [ "${OPT[database]}" != cloudsql ] || steps=(copy)
   HELD_ARGS=("$@") HELD_KEEP="" RUN_TAKEN=""
   trap held_exit EXIT
   exit_on_signal
@@ -755,6 +788,8 @@ cmd_next() {
     *) die "next: '${inner[0]:-}' is no command of a held tenfold: give repeat, go-on, window, copy, snapshot, start, replay-mix, release or down after --" ;;
   esac
   use_run
+  [[ ${inner[0]} != copy && ${inner[0]} != snapshot ]] || ! held_outside ||
+    die "next: run $RUN's Postgres is a Cloud SQL instance, which a held run does not stop, copy or snapshot, so it takes no ${inner[0]}; nothing was given to it"
   [ -f "$RUN_DIR/held" ] || die "next: tenfold holds run $RUN only where its log says HOLD, and it does not now; nothing was given to it"
   tmp=$(mktemp "$RUN_DIR/.next.XXXXXX") || die "next: making a temporary file in $RUN_DIR failed"
   jq -nc '$ARGS.positional' --args -- "${inner[@]}" >"$tmp" || die "next: writing the command failed"
