@@ -151,6 +151,7 @@ go_test(
         "send_resolved_delivery_test.go",
         "server_test.go",
         "session_copy_project_test.go",
+        "session_list_test.go",
         "subscribers_forms_test.go",
         "subscribers_golden_test.go",
         "subscribers_subject_test.go",

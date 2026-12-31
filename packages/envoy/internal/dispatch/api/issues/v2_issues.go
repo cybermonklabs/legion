@@ -622,8 +622,8 @@ func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[issueSubscribersV2Query](r)
-	if err := query.CheckPosition(); err != nil {
+	position, err := core.V2Query[issueSubscribersV2Query](r).Position()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -636,7 +636,7 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, query.SessionListQuery, func(row core.Subscriber) string { return row.SessionID }))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {

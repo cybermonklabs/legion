@@ -401,6 +401,7 @@ go_library(
         "server_source_maps_state.go",
         "server_testhooks.go",
         "server_writes_state.go",
+        "session_list.go",
         "session_moves.go",
         "session_use.go",
         "sight.go",
