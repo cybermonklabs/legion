@@ -14,6 +14,7 @@ import {
   PaneItemNavContext,
 } from "./pane-item-nav";
 import { ItemStepButtons } from "./phone-controls";
+import { AskSnoozeWritesProvider } from "./useAskSnooze";
 
 function inBody(html: string): HTMLElement {
   const host = document.createElement("div");
@@ -168,9 +169,11 @@ function PaneHead({ withNav }: { withNav: HeadSteps | null }): ReactNode {
   return (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <PaneItemNavContext value={withNav}>
-          <PaneItemHead copy="CORE-1" drawn={DRAWN} frame={frame} />
-        </PaneItemNavContext>
+        <AskSnoozeWritesProvider>
+          <PaneItemNavContext value={withNav}>
+            <PaneItemHead copy="CORE-1" drawn={DRAWN} frame={frame} />
+          </PaneItemNavContext>
+        </AskSnoozeWritesProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -196,7 +199,7 @@ test("the head's one line holds the issue, the actions, then the list button in 
     expect(controlsOrder(head).at(-1)).toBe("Hide the list");
     await userEvent.click(line.getByRole("button", { name: "Hide the list" }));
     expect(onToggle).toHaveBeenCalledTimes(1);
-    expect(view.getAllByRole("button", { name: "Snooze" })).toHaveLength(1);
+    expect(view.getAllByRole("button", { name: /^Snooze/ })).toHaveLength(1);
     view.rerender(<PaneHead withNav={nav(true, onToggle)} />);
     expect(line.getByRole("button", { name: "Previous item" })).toHaveAttribute(
       "aria-disabled",
@@ -204,7 +207,7 @@ test("the head's one line holds the issue, the actions, then the list button in 
     );
     expect(line.queryByRole("button", { name: "Hide the list" })).toBeNull();
     const issue = line.getByRole("link", { name: "CORE-1 Core work" });
-    const snooze = line.getByRole("button", { name: "Snooze" });
+    const snooze = line.getByRole("button", { name: /^Snooze/ });
     expect(
       issue.compareDocumentPosition(snooze) & Node.DOCUMENT_POSITION_FOLLOWING,
       "the issue before the actions"
