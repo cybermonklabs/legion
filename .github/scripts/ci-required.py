@@ -75,6 +75,10 @@ CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
+# stub_recordings_test reads the Dispatch document in packages/contracts and the GitHub proxy's contract in githubapi.
+STUB_RECORDINGS = 'packages/dispatch'
+STUB_RECORDINGS_INPUTS = {DISPATCH + '/githubapi'}
+STUB_RECORDINGS_INPUT_TREES = ('packages/contracts',)
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -100,6 +104,7 @@ RELATED_TESTS = {
     **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
+    STUB_RECORDINGS: {'stub_recordings_test'},
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
@@ -358,6 +363,9 @@ def related_targets(changed, definitions, script_tests, census):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
+    if changed & STUB_RECORDINGS_INPUTS or any(
+            name == tree or name.startswith(tree + '/') for name in changed for tree in STUB_RECORDINGS_INPUT_TREES):
+        targets[STUB_RECORDINGS] = RELATED_TESTS[STUB_RECORDINGS]
     return labels_in(targets, definitions)
 
 
@@ -454,7 +462,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
-    if mode == 'rules':
+    if mode in ('rules', 'test rules'):
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
@@ -480,6 +488,9 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             loaded.add(package)
         elif entry['type'] == 'RULE' and mode == 'rules':
             labels.add(label)
+        elif entry['type'] == 'RULE' and mode == 'test rules':
+            if rule['ruleClass'].endswith('_test'):
+                labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
             if (package in changed or label in related or extra) and not any(
@@ -523,13 +534,14 @@ def check_demotions(missing, packages):
 
 
 def check_kept(omitted, packages):
-    present = query_labels({label[2:].partition(':')[0] for label in omitted} & packages, 'rules')
+    present = query_labels({label[2:].partition(':')[0] for label in omitted} & packages, 'test rules')
     gone = sorted(omitted - present)
     for label in gone:
-        print(f'Removed or renamed a check that every pull request runs: {label}', file=sys.stderr)
+        print(f'No test rule in the merge for a check that every pull request runs: {label}', file=sys.stderr)
     if gone:
-        sys.exit('KNOWN_FAILURES omits that check from each run, so no run would show that it is gone. '
-                 'For an intentional change, first merge a selector that no longer adds it to every pull request.')
+        sys.exit('KNOWN_FAILURES omits that check from each run, so no run would show that it is gone or no longer '
+                 'a test. For an intentional change, first merge a selector that no longer adds it to every pull '
+                 'request.')
 
 
 WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum')
