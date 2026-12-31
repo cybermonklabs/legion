@@ -696,7 +696,7 @@ func TestAListingOfARootWhoseAppliedTodoALaterStopHoldsRecordsDispatchsLaterStat
 func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResumesItOnce(t *testing.T) {
 	t.Parallel()
 	const child = "CAPTURE-962"
-	for _, direct := range []bool{false, true} {
+	for _, direct := range []bool{true, false} {
 		how := "through the daemon"
 		if direct {
 			how = "its own"

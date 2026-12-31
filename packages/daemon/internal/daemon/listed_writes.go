@@ -469,8 +469,12 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
 		if err != nil {
 			return fmt.Errorf("prepare the todo %d of the stopped %s: %w", entry.seq, recorded.Key, err)
 		}
+		handlers := w.handlers
+		if w.taskIssues == nil {
+			handlers = append([]intake.Handler{taskLifecycleFactWrite(w.clearStopOnTodo)}, w.handlers...)
+		}
 		var later *intake.RetryLater
-		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", intake.DispatchEventID(entry.id), prepared, w.handlers...); errors.As(err, &later) {
+		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", intake.DispatchEventID(entry.id), prepared, handlers...); errors.As(err, &later) {
 			w.log.Info("workflow: the todo of a stopped listed issue waits for its own status write to settle; its event applies when it arrives",
 				"issue", recorded.Key, "seq", entry.seq, "error", err)
 			return nil
@@ -489,6 +493,20 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
 		return nil
 	}
 	return nil
+}
+
+func (w *workflowRuntime) clearStopOnTodo(ctx context.Context, tx pgx.Tx, settled intake.Fact) error {
+	issue, ok := settled.(intake.DispatchIssue)
+	if !ok {
+		return nil
+	}
+	current, err := w.records.Issue(ctx, tx, issue.Key)
+	if err != nil || current == nil || current.StoppedBy == "" || !current.Behind(issue.Seq) || !workflow.TodoMoveClearsStop(*current, issue) ||
+		current.StopSeq > 0 && !current.TodoClearsHold(issue.Seq) {
+		return err
+	}
+	_, err = w.records.ResumeStopped(ctx, tx, issue.Key)
+	return err
 }
 
 func (w *workflowRuntime) listedEvents(ctx context.Context, recorded record.Issue, after int64) ([]json.RawMessage, error) {
