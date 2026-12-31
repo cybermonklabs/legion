@@ -92,18 +92,21 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	}
 	p.board.place("FP-99", "in_progress", "", false)
 	p.move(11, "in_progress", "FP-99")
-	var linked record.VisibleBlockers
 	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on FP-99", func(api.State) bool {
-		linked = keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"]
-		return slices.Equal(linked.Keys, []string{"FP-99"})
+		return slices.Equal(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys, []string{"FP-99"})
 	})
 	keepsSlot("while it waits on FP-99")
 	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept through a wait", initial...)
-	p.move(11, "in_progress")
-	p.waitState("the daemon to keep Dispatch's newer answer that FP-11 waits on nothing", func(api.State) bool {
-		kept, held := keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"]
-		return held && kept.Revision > linked.Revision && len(kept.Keys) == 0
+	unlinked := p.move(11, "in_progress")
+	p.waitState("the daemon to apply Dispatch's event that takes FP-11's link to FP-99 off", func(api.State) bool {
+		var applied int64
+		var blockers []string
+		if err := p.st.Pool().QueryRow(t.Context(), `select applied_seq, blockers from dispatch_issues where key = $1`, "FP-11").
+			Scan(&applied, &blockers); err != nil {
+			t.Fatalf("read the daemon's copy of FP-11: %v", err)
+		}
+		return applied >= unlinked && len(blockers) == 0
 	})
 	keepsSlot("once its link is gone")
 	p.wantInFlight("slot kept after a wait", r11, r12, r13, r14)
@@ -256,7 +259,7 @@ func (r *flowLive) boot() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
 }
 
-func (r *flowLive) move(n int, status string, blockers ...string) {
+func (r *flowLive) move(n int, status string, blockers ...string) int64 {
 	r.t.Helper()
 	key := fmt.Sprintf("%s-%d", r.cfg.Project, n)
 	before, held := r.board.issueFacts(key)
@@ -288,7 +291,7 @@ func (r *flowLive) move(n int, status string, blockers ...string) {
 		kind = "issue.closed"
 	}
 	actor := map[string]string{"kind": "user", "id": "human"}
-	_, stored, eventID := r.board.storeIssueUpdateNext(key, 0, nil, func(seq int64, _ map[string]any) map[string]any {
+	seq, stored, eventID := r.board.storeIssueUpdateNext(key, 0, nil, func(seq int64, _ map[string]any) map[string]any {
 		payload := map[string]any{
 			"key": key, "title": key, "number": n, "project": r.cfg.Project, "ancestors": []string{},
 			"status": status, "changed": changed, "rank": "U", "labels": liveDispatchLabels(true),
@@ -305,6 +308,7 @@ func (r *flowLive) move(n int, status string, blockers ...string) {
 		}
 	})
 	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", eventID, string(stored))
+	return seq
 }
 
 func (r *flowLive) seedPhase(key string, at phase.Phase) {
