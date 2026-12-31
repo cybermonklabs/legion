@@ -81,6 +81,13 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
 		return
 	}
+	if records, ok := b.Stagings.(LandStore); ok {
+		defer func() {
+			if err := b.advanceMainBuild(ctx, records, repo); err != nil {
+				b.log().Warn("dispatch: merge bot: main build", "repo", repo, "error", err)
+			}
+		}()
+	}
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
@@ -125,6 +132,13 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeState) (bool, error) {
 	mode := b.Modes.Of(repo)
 	if mode == ModeDrain {
+		return false, nil
+	}
+	tester, err := b.newStagingTester()
+	if err != nil {
+		return false, err
+	}
+	if seen, judged := b.latest[repo]; !judged || !seen.readinessCurrent() {
 		return false, nil
 	}
 	if mode == ModeLand {
@@ -225,7 +239,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		if found && (mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
+		sameMode := mode != ModeLand || last.StartedMode == ModeLand &&
+			(last.EndedMode == ModeLand || tester == TesterGitHub && last.EndedMode == ModeStage)
+		if found && sameMode && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) && last.Tester == tester {
 			return false, nil
 		}
 		if _, ok := b.membersAccess(ctx, repo, members); !ok {
@@ -235,7 +251,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode, RequireCurrentGroup: true}
+		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode, RequireCurrentGroup: true, Tester: tester}
 		var halfDrops []StagingDrop
 		if hasHalf {
 			staging.HalfOf = split.ID
@@ -312,9 +328,13 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
-		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s)))
+		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s)))
 	}
 	return false, err
+}
+
+func endsStagingEarly(reason LeftOutReason) bool {
+	return reason == LeftOutHeld || reason == LeftOutDraft || reason == LeftOutFromFork
 }
 
 func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
@@ -325,11 +345,13 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if found {
 		var held []StagingLeft
 		for _, left := range group.LeftOut {
-			if left.Reason != LeftOutHeld && left.Reason != LeftOutDraft && left.Reason != LeftOutFromFork {
+			if !endsStagingEarly(left.Reason) {
 				continue
 			}
 			if m, member := memberNumber(s.Members, left.Number); member {
-				held = append(held, stagingLeft(s, m, LeftNotReady, 0, string(left.Reason), []int{}))
+				departure := stagingLeft(s, m, LeftNotReady, 0, string(left.Reason), []int{})
+				departure.IssueKey = departureIssue(m, left.Head, left.Rank)
+				held = append(held, departure)
 			}
 		}
 		if len(held) > 0 {
@@ -381,6 +403,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
+	return b.testerOf(s).step(ctx, b, s, push, dbNow, cache)
+}
+
+func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
 	var pushRun StagingRun
 	if completionErr == nil {
@@ -478,9 +504,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
 		}
 		evidenceRun.Completed = true
-		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, evidenceRun, members, cache, func() []BaseFile {
-			return b.baseFiles(ctx, s.Repo, s.BaseSHA, cache)
-		})
+		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, evidenceRun, members, cache)
 		if err != nil {
 			return false, err
 		}
@@ -540,7 +564,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			if reason == "" {
 				reason, namesOnlyMembers = "the failed targets do not identify a unique responsible member of this unit", true
 			}
-			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, namesOnlyMembers, b.endMode(s)))
+			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, namesOnlyMembers, b.endMode(s), b.departureIssueChanges(s)))
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 	}
@@ -561,7 +585,33 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 }
 
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
-	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, b.endMode(s)))
+	left = withLayersAbove(s, left, run)
+	for i := range left {
+		if left[i].Reason == LeftNotReady {
+			continue
+		}
+		if m, found := memberNumber(s.Members, left[i].Number); found {
+			left[i].IssueKey = b.evaluatedDepartureIssue(s.Repo, m, left[i].Head)
+		}
+	}
+	mode := b.endMode(s)
+	if mode == ModeLand && s.Tester != TesterBuild && (verdict == StagingPassed || verdict == StagingLands) {
+		mode = ModeStage
+	}
+	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, mode))
+}
+
+func (b *Bot) departureIssueChanges(s Staging) map[int]string {
+	var changes map[int]string
+	for _, m := range s.Members {
+		if issue := b.evaluatedDepartureIssue(s.Repo, m, m.Head); issue != m.Rank.IssueKey {
+			if changes == nil {
+				changes = make(map[int]string)
+			}
+			changes[m.Number] = issue
+		}
+	}
+	return changes
 }
 
 func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {

@@ -680,7 +680,7 @@ func TestAnApprovalBeforeAMergeOfMainKeepsANativeTaskReady(t *testing.T) {
 			p["headRefOid"], p["reviewDecision"] = head, row.decision
 			p["reviewRequests"] = map[string]any{"totalCount": 0}
 			p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}
-			p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{row.review}
+			p["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{row.review}}
 			fake.mu.Lock()
 			fake.pulls = []map[string]any{p}
 			fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request", "parameters": map[string]any{
@@ -713,9 +713,9 @@ func TestAPassReadsClassicProtectionOncePerRepositoryAndBase(t *testing.T) {
 				p := readinessTestPull("MERGEABLE", "base")
 				p["number"], p["headRefOid"], p["headRefName"] = number, head, fmt.Sprintf("branch-%d", number)
 				p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}
-				p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{map[string]any{"id": fmt.Sprintf("review-%d", number),
+				p["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{map[string]any{"id": fmt.Sprintf("review-%d", number),
 					"databaseId": number, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z", "author": map[string]any{"login": "alice"},
-					"commit": map[string]any{"oid": fmt.Sprintf("approved-%d", number)}}}
+					"commit": map[string]any{"oid": fmt.Sprintf("approved-%d", number)}}}}
 				pulls = append(pulls, p)
 			}
 			fake.mu.Lock()

@@ -148,13 +148,19 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftCancelledThrice:
 		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
 	case mergebot.LeftNotReady:
-		body += mergeBotTellRunLine(left) + "Not ready:\n"
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "Not ready:\n"
 	case mergebot.LeftFailedAlone:
 		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
 	case mergebot.LeftLayerBelow:
 		body += mergeBotTellRunLine(left) + "Layer below:\n"
-	default:
-		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
+	case mergebot.LeftOwnFailure:
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "Failed test:\n"
 	}
 	suffix := ""
 	if mode == mergebot.ModeStage {
@@ -176,6 +182,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 }
 
 func mergeBotTellRunLine(left mergebot.StagingLeft) string {
+	if left.BuildPush > 0 {
+		run := mergebot.BuildTargetRun(mergebot.Staging{ID: left.Staging}, left.BuildPush)
+		return "Run: build:" + run + "\n"
+	}
 	if left.Run > 0 {
 		return fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
 	}

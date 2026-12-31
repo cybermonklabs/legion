@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -30,7 +30,6 @@ func (startup *startupState) startGitHubLoops() func() {
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
-	approvalCheck := startup.approvalCheck
 	leases, wakes, runner := startup.leases, startup.wakes, &startup.runner
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
 	mergeWindowWakes, mergeGroupCancelWake := wakes.mergeWindow, wakes.mergeGroupCancel
@@ -130,9 +129,8 @@ func (startup *startupState) startGitHubLoops() func() {
 		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
 		window := delivery.NewWindowReconcile(database.Pool, readGitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
-			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository).
-			WithFileListBaseWorker(appCtx.ConflictWorker())
+			WithHeads(attributor, broker).
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
 		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
@@ -144,7 +142,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	switch {
 	case !runner.allows(jobMergeWindowReconcile):
 	case readGitHub != nil && appCtx.GitHub() == nil && len(mergeWindow) > 0:
-		evaluator := mergeWindowEvaluator(boot, database.Pool, readGitHub, mergeWindow, nil, attributor, appCtx.ConflictWorker())
+		evaluator := mergeWindowEvaluator(boot, database.Pool, readGitHub, primaryApp, mergeWindow, nil, attributor, appCtx.ConflictWorker())
 		evaluator.ReadOnly = true
 		evaluator.ContentsTokens = boot.MergeWindowContentsTokens
 		evaluator.Events = appCtx.APIDeps().Events
@@ -173,7 +171,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			startup.exitBoot()
 		}
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
-		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
+		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), primaryApp, mergeWindow, bot, attributor, worker)
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
 		if startup.natsClient != nil {
 			view.Records = startCIRecordRevisions(ctx, startup.natsClient)
@@ -186,9 +184,18 @@ func (startup *startupState) startGitHubLoops() func() {
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"running_holder_limits", boot.MergeWindowRunningHolderLimits,
-			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
+			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes,
 			"ci_gate", boot.MergeWindowCIGate, "worker", redact.URL(boot.MergeWindowWorkerURL))
-		startMergeBotLoop(bot, mergeWindow, func() { runner.startJob(jobMergeBot, func() { bot.Run(ctx) }) })
+		if bot.BuildTester != nil && natsClient != nil {
+			publisher := &lanerepair.Publisher{Bus: natsClient}
+			bot.BuildTester.PublishTargetReports = publisher.PublishBuildTargetReports
+		}
+		startMergeBotLoop(bot, mergeWindow, func() {
+			runner.startJob(jobMergeBot, func() {
+				go bot.RunMainFailureRecords(ctx)
+				bot.Run(ctx)
+			})
+		})
 		runner.startJob(jobMergeWindow, func() {
 			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWakes...)
 		})

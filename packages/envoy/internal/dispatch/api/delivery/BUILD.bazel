@@ -25,6 +25,7 @@ go_library(
         "merge_bot.go",
         "merge_bot_groups.go",
         "merge_bot_journal.go",
+        "merge_bot_main_failures.go",
         "merge_bot_shadow.go",
         "merge_bot_sight.go",
         "merge_bot_staging.go",

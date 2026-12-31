@@ -59,6 +59,10 @@ func applyCoverageSettings(boot bootConfig) {
 	}
 }
 
+func openAPIAtBoot(boot bootConfig) bool {
+	return !boot.OpenAPIOnFirstRequest
+}
+
 func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	if testHooksOff {
 		return
