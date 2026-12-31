@@ -12,8 +12,9 @@ import (
 // the bot (PushOutsideCancel). Stalled says why a run gave no verdict in its time, which ends the
 // group. Cause is read only for a failed run. NotReady holds each member not ready at the run's
 // end.
-// PriorUnknown counts the earlier ends of the same unit, at the same heads, whose cause no run
-// proved; a one-unit group with one such end has already run once more alone on main.
+// PriorUnknown counts the earlier ends of the same unit, or of the lower layers of its stack, at
+// the same heads, whose cause no run proved; a one-unit group with one such end has already run
+// once more alone on main.
 // RunAgainNamed is each other pull request that the RunAgain works may name (StagingLeft.Named).
 type GroupResult struct {
 	Push          StagingPush
@@ -55,8 +56,7 @@ type GroupOutcome struct {
 // group. A passed run, or a failure that no member can have caused, merges the group. Each member
 // that a failed test proves as its only possible cause leaves, and the others run again together.
 // With no proven cause the group splits in two, in board order. A group of one unit cannot split:
-// with no cause evidence it leaves, and with an unknown cause it runs once more alone on main and
-// leaves when that run fails too.
+// with no proven cause it runs once more alone on main, and leaves when that run fails too.
 func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	run := r.Push.Run
 	if r.Stalled != "" {
@@ -128,7 +128,7 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 		o.Verdict, o.Halves = StagingSplits, halves
 		return o
 	}
-	if r.PriorUnknown > 0 || r.Cause.Unknown == "" && !r.Cause.Complete {
+	if r.PriorUnknown > 0 {
 		numbers := make([]int, len(s.Members))
 		for i, m := range s.Members {
 			numbers[i] = m.Number
@@ -191,9 +191,17 @@ func (b *Bot) cancelledOutside(ctx context.Context, s Staging, push StagingPush,
 }
 
 func (b *Bot) priorUnknown(ctx context.Context, s Staging) (int, error) {
-	if len(StagingUnits(s.Members)) != 1 {
+	units := StagingUnits(s.Members)
+	if len(units) != 1 {
 		return 0, nil
 	}
-	h, err := b.Stagings.StagingUnitHold(ctx, s.Repo, s.Members)
-	return h.Count, err
+	prior := 0
+	for n := range units[0] {
+		h, err := b.Stagings.StagingUnitHold(ctx, s.Repo, units[0][:n+1])
+		if err != nil {
+			return 0, err
+		}
+		prior = max(prior, h.Count)
+	}
+	return prior, nil
 }
