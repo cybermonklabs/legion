@@ -255,6 +255,7 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     bench.service.role("reviewer").restore(before);
     await runTo(bench, 18 * MINUTE + 1);
     expect(holdOf(bench)).toBeUndefined();
+    expect(bench.hears()).toEqual([]);
   });
 
   test("rule 8: a heartbeat between the late done and the answer of the look that crossed it takes back no look", async () => {
@@ -277,6 +278,7 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     void bench.program.mail.holder(REVIEWER);
     await bench.run(6.5 * MINUTE);
     expect(holdOf(bench)).toBeUndefined();
+    expect(bench.hears()).toEqual(["reviewer held"]);
   });
 
   test("rule 8: a late claim_again for a release that a look has crossed is not the last word, and the older lease that came back between them is released within seven minutes", async () => {
@@ -296,6 +298,7 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     bench.service.role("reviewer").restore(before);
     await bench.run(7 * MINUTE);
     expect(holdOf(bench)).toBeUndefined();
+    expect(bench.hears()).toEqual(["reviewer held"]);
   });
 
   test("rule 8: a late claim_again answers a receipt from before the release, a look has crossed it, and the older lease that came back between them is released within seven minutes", async () => {
@@ -315,6 +318,7 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     void bench.program.mail.holder(REVIEWER);
     await bench.run(7 * MINUTE);
     expect(holdOf(bench)).toBeUndefined();
+    expect(bench.hears()).toEqual(["m1"]);
   });
 
   test("rule 8: a look from before the release arrives only once the release is done and the older lease has come back, and that one is released within seven minutes", async () => {
@@ -335,6 +339,7 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     bench.service.role("reviewer").restore(before);
     await bench.run(7 * MINUTE);
     expect(holdOf(bench)).toBeUndefined();
+    expect(bench.hears()).toEqual(["m1"]);
   });
 
   test("rule 2: a late superseded for the release of an old epoch ends only that try, and the lease that a look has named again since is released", async () => {
